@@ -397,6 +397,12 @@ def main():
                     values[name]=dict(point=[x,y],role=role,actual=actual,expected=expected)
                 result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,high_contrast=contrast_expected,accent=accent_expected,values=values))
                 assert all(tuple(item['actual'])==tuple(item['expected'])for item in values.values()),values
+            if not args.installed_bundle:
+                view = settings()['ui']
+                choices = view['appearance_choices']
+                expected = [view[key] for key in ('accent', 'menu_bar_auto_hide', 'title_bar_double_click', 'dock_size', 'dock_position')]
+                assert [choice.get('value') for choice in choices] == expected and all(choice['text'] for choice in choices), choices
+                record('all five appearance choices have labels and saved values before any theme change', choices=choices)
             for index,scheme in enumerate(('dark','light','dark')):
                 click(scheme)
                 applied=wait(lambda:theme_states(scheme),'all three actual processes apply the same token source and selected palette')
@@ -487,8 +493,8 @@ def main():
 
                 animation=exercise_motion(False)
                 record('real switcher movement reverses from an in-flight position and cancel and confirm act on original windows', motion=animation)
-                button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=False)
-                record('real titlebar hover starts and reverses the shared button symbol while pointer targets stay fixed', motion=button)
+                button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=False,high_contrast=contrast_expected)
+                record('high contrast keeps the idle and hovered symbols visible' if contrast_expected else 'real titlebar hover starts and reverses the shared button symbol while pointer targets stay fixed', motion=button)
                 activate_window_menu(control,run,original['id'],ev)
                 click('motion_control')
                 reduce_expected = True
@@ -501,8 +507,8 @@ def main():
                 record('actual Reduce motion control stores the choice without resetting Dark or restarting clients', states=observations)
                 still=exercise_motion(True)
                 record('reduced mode shows the selected position immediately in observed frames and preserves visible feedback and window actions', motion=still)
-                button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=True)
-                record('the reduced-motion titlebar shows and clears the hovered symbol immediately in observed frames', motion=button)
+                button=verify_window_button_motion(control=control,run=run,ev=ev,note=note,reduced=True,high_contrast=contrast_expected)
+                record('high contrast keeps the symbol visible with reduced motion' if contrast_expected else 'the reduced-motion titlebar shows and clears the hovered symbol immediately in observed frames', motion=button)
                 activate_window_menu(control,run,original['id'],ev)
             if args.accent:
                 def select_accent(value):

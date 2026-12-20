@@ -30,6 +30,137 @@ ApplicationWindow {
     Component.onCompleted: updateNavigationLayout()
     onCompactWidthChanged: Qt.callLater(updateNavigationLayout)
     onActiveChanged: if (!active) sectionsDrawer.close()
+    component PreferenceChoice: ComboBox {
+        id: choice
+        // indexOfValue can run before ComboBox has populated its delegate
+        // model. Resolve the saved value directly on the first binding pass.
+        function savedIndex(value) {
+            return model.findIndex(item => item.value === value)
+        }
+        implicitWidth: Math.max(130, contentItem.implicitWidth + leftPadding + rightPadding)
+        implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
+        leftPadding: 10
+        rightPadding: 30
+        contentItem: Label {
+            text: choice.displayText
+            color: theme.tokens.colors.text
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            Accessible.ignored: true
+        }
+        background: Rectangle {
+            radius: 7
+            color: choice.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: choice.visualFocus ? 2 : 1
+            border.color: choice.visualFocus ? theme.tokens.colors.focus
+                : theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.17)
+        }
+        indicator: Rectangle {
+            x: choice.width - width - 4
+            anchors.verticalCenter: parent.verticalCenter
+            width: 18
+            height: 18
+            radius: 5
+            color: choice.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+            Repeater {
+                model: 4
+                Rectangle {
+                    required property int index
+                    x: index % 2 ? 8 : 5
+                    y: index < 2 ? 5 : 11
+                    width: 5
+                    height: 2
+                    radius: 1
+                    rotation: index === 0 || index === 3 ? -42 : 42
+                    color: theme.tokens.colors.onAccent
+                }
+            }
+        }
+    }
+
+    component PreferenceGroup: Pane {
+        default property alias rows: stack.data
+        Layout.fillWidth: true
+        Layout.leftMargin: theme.tokens.space.page
+        Layout.rightMargin: theme.tokens.space.page
+        padding: 1
+        contentItem: ColumnLayout {
+            id: stack
+            spacing: 0
+        }
+        background: Rectangle {
+            radius: 11
+            color: theme.tokens.colors.surface
+            border.color: theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.10)
+        }
+    }
+
+    // Keep native keyboard and accessibility behavior. Only the saved
+    // preference drives the switch, including after a rejected write.
+    component PreferenceToggle: CheckBox {
+        id: toggle
+        Layout.fillWidth: true
+        implicitHeight: Math.max(42, label.implicitHeight + 16)
+        leftPadding: 14
+        rightPadding: 58
+        nextCheckState: function() { return checkState }
+        background: Rectangle {
+            radius: 10
+            color: toggle.down ? theme.tokens.colors.selection : "transparent"
+            border.width: toggle.visualFocus ? 2 : 0
+            border.color: theme.tokens.colors.focus
+            Rectangle {
+                visible: toggle !== toggle.parent.children[0]
+                x: 14
+                width: parent.width - 28
+                height: 1
+                color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.10)
+            }
+        }
+        contentItem: Label {
+            id: label
+            text: toggle.text
+            wrapMode: Text.WordWrap
+            verticalAlignment: Text.AlignVCenter
+            color: theme.tokens.colors.text
+            Accessible.ignored: true
+        }
+        indicator: Rectangle {
+            width: 32
+            height: 20
+            radius: 10
+            x: toggle.width - width - 14
+            anchors.verticalCenter: parent.verticalCenter
+            color: toggle.checked ? theme.tokens.colors.accent
+                : Qt.alpha(theme.tokens.colors.text, toggle.hovered ? 0.32 : 0.23)
+            border.width: theme.highContrast ? 2 : 0
+            border.color: theme.tokens.colors.text
+            Luma.MotionValue {
+                id: slide
+                targetValue: toggle.checked ? 12 : 0
+                duration: theme.tokens.motion.control
+                animated: !theme.reduceMotion && toggle.visible
+            }
+            Rectangle {
+                x: 2 + slide.value
+                y: 3
+                width: 16
+                height: 16
+                radius: 8
+                color: "#30000000"
+                Rectangle {
+                    y: -1
+                    width: parent.width
+                    height: width
+                    radius: width / 2
+                    color: "white"
+                    border.width: theme.highContrast ? 1 : 0
+                    border.color: "black"
+                }
+            }
+        }
+    }
+
     function selectedNavigation() {
         const entry = finder.entries.find(candidate => candidate.section === section)
         return entry ? entry.navigation : null
@@ -333,6 +464,8 @@ ApplicationWindow {
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
             save_schedule: box(saveSchedule), reset_schedule: box(resetSchedule),
             schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
+            appearance_choices: [accentChoice, menuBarAutoHideChoice, titleBarDoubleClickChoice, dockSizeChoice, dockPositionChoice]
+                .map(choice => ({value: choice.currentValue, text: choice.displayText})),
             accent: theme.accent, accent_choice: box(accentChoice), accent_displayed: accentChoice.currentValue,
             accent_popup: accentChoice.popup.visible,
             native_focused: displays.windowFocused(window),
@@ -957,25 +1090,25 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { text: "Accent color" }
+                    Label { Layout.fillWidth: true; text: "Accent color" }
                     Rectangle {
                         Layout.preferredWidth: theme.tokens.space.control
                         Layout.preferredHeight: width
                         radius: width / 2
                         color: theme.tokens.colors.accent
                     }
-                    ComboBox {
+                    PreferenceChoice {
                         id: accentChoice
                         Layout.preferredWidth: 142
                         model: theme.accentChoices
                         textRole: "label"
                         valueRole: "value"
-                        currentIndex: indexOfValue(theme.accent)
+                        currentIndex: savedIndex(theme.accent)
                         Accessible.name: "Accent color"
                         Accessible.onPressAction: popup.open()
                         onActivated: index => {
                             if (!theme.chooseAccent(valueAt(index))) {
-                                currentIndex = Qt.binding(() => indexOfValue(theme.accent))
+                                currentIndex = Qt.binding(() => savedIndex(theme.accent))
                                 Qt.callLater(function() { window.revealControl(appearanceError) })
                             }
                         }
@@ -985,7 +1118,6 @@ ApplicationWindow {
                             function onClosed() { window.record() }
                         }
                     }
-                    Item { Layout.fillWidth: true }
                 }
                 Label {
                     id: appearanceError
@@ -997,24 +1129,21 @@ ApplicationWindow {
                     color: theme.tokens.colors.error
                     Accessible.role: Accessible.AlertMessage
                 }
-                CheckBox {
-                    id: contrastCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Increase contrast"
-                    Accessible.description: "Increase contrast for Luma text, focus indicators, and controls."
-                    checked: theme.highContrast
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseHighContrast(!theme.highContrast)
-                }
-                CheckBox {
-                    id: reduceMotionCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Reduce motion"
-                    Accessible.description: "Skip animations in the Dock, app switcher, and window controls."
-                    checked: theme.reduceMotion
-                    // Keep the check mark tied to the saved setting on write failure.
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseReducedMotion(!theme.reduceMotion)
+                PreferenceGroup {
+                    PreferenceToggle {
+                        id: contrastCheck
+                        text: "Increase contrast"
+                        Accessible.description: "Increase contrast for Luma text, focus indicators, and controls."
+                        checked: theme.highContrast
+                        onClicked: theme.chooseHighContrast(!theme.highContrast)
+                    }
+                    PreferenceToggle {
+                        id: reduceMotionCheck
+                        text: "Reduce motion"
+                        Accessible.description: "Skip animations in the Dock, app switcher, and window controls."
+                        checked: theme.reduceMotion
+                        onClicked: theme.chooseReducedMotion(!theme.reduceMotion)
+                    }
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -1024,9 +1153,10 @@ ApplicationWindow {
                     columnSpacing: theme.tokens.space.md
                     Label {
                         id: menuBarAutoHideLabel
+                        Layout.fillWidth: true
                         text: qsTr("Hide menu bar")
                     }
-                    ComboBox {
+                    PreferenceChoice {
                         id: menuBarAutoHideChoice
                         model: [{text: qsTr("Always"), value: "always"},
                                 {text: qsTr("On Desktop"), value: "desktop"},
@@ -1034,14 +1164,14 @@ ApplicationWindow {
                                 {text: qsTr("Never"), value: "never"}]
                         textRole: "text"
                         valueRole: "value"
-                        currentIndex: indexOfValue(theme.menuBarAutoHide)
+                        currentIndex: savedIndex(theme.menuBarAutoHide)
                         Accessible.name: menuBarAutoHideLabel.text
                         Accessible.description: qsTr("Move the pointer to the top edge or press Super+F2 to show the hidden menu bar.")
                         Accessible.onPressAction: popup.open()
                         onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
                         onActivated: index => {
                             if (!theme.chooseMenuBarAutoHide(valueAt(index)))
-                                currentIndex = Qt.binding(() => indexOfValue(theme.menuBarAutoHide))
+                                currentIndex = Qt.binding(() => savedIndex(theme.menuBarAutoHide))
                         }
                         Connections {
                             target: menuBarAutoHideChoice.popup
@@ -1058,22 +1188,23 @@ ApplicationWindow {
                     columnSpacing: theme.tokens.space.md
                     Label {
                         id: titleBarDoubleClickLabel
+                        Layout.fillWidth: true
                         text: qsTr("Double-click title bar")
                     }
-                    ComboBox {
+                    PreferenceChoice {
                         id: titleBarDoubleClickChoice
                         model: [{text: qsTr("Fill work area"), value: "fill"},
                                 {text: qsTr("Minimize"), value: "minimize"},
                                 {text: qsTr("No action"), value: "none"}]
                         textRole: "text"
                         valueRole: "value"
-                        currentIndex: indexOfValue(theme.titleBarDoubleClick)
+                        currentIndex: savedIndex(theme.titleBarDoubleClick)
                         Accessible.name: titleBarDoubleClickLabel.text
                         Accessible.onPressAction: popup.open()
                         onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
                         onActivated: index => {
                             if (!theme.chooseTitleBarDoubleClick(valueAt(index)))
-                                currentIndex = Qt.binding(() => indexOfValue(theme.titleBarDoubleClick))
+                                currentIndex = Qt.binding(() => savedIndex(theme.titleBarDoubleClick))
                         }
                         Connections {
                             target: titleBarDoubleClickChoice.popup
@@ -1082,88 +1213,76 @@ ApplicationWindow {
                         }
                     }
                 }
-                CheckBox {
-                    id: tileByDraggingCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Drag to side edges to tile")
-                    Accessible.description: qsTr("Drag to a side for a half tile, or a corner for a quarter tile.")
-                    checked: theme.tileByDragging
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseTileByDragging(!theme.tileByDragging)
-                }
-                CheckBox {
-                    id: fillByDraggingCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Drag to top edge to fill")
-                    Accessible.description: qsTr("Drag a window to the top edge to fill the display’s work area.")
-                    checked: theme.fillByDragging
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseFillByDragging(!theme.fillByDragging)
-                }
-                CheckBox {
-                    id: tileWithAltCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Hold Alt while dragging to tile")
-                    Accessible.description: qsTr("Hold the left Alt key to preview half and quarter tiles near an edge.")
-                    checked: theme.tileWithAlt
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseTileWithAlt(!theme.tileWithAlt)
-                }
-                CheckBox {
-                    id: tileMarginsCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Tiled window margins")
-                    Accessible.description: qsTr("Leave space around tiled windows when their size limits allow it.")
-                    checked: theme.tileMargins
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseTileMargins(!theme.tileMargins)
-                }
-                CheckBox {
-                    id: translucentMenuBarCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Translucent menu bar"
-                    Accessible.description: "Show a blurred background through the menu bar. Increase contrast uses a solid background."
-                    checked: theme.translucentMenuBar
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseTranslucentMenuBar(!theme.translucentMenuBar)
-                }
-                CheckBox {
-                    id: translucentDockCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Translucent Dock"
-                    Accessible.description: "Show a blurred background through the Dock. Increase contrast uses a solid background."
-                    checked: theme.translucentDock
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseTranslucentDock(!theme.translucentDock)
-                }
-                CheckBox {
-                    id: dockAutoHideCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Automatically hide the Dock"
-                    Accessible.description: "Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it."
-                    checked: theme.dockAutoHide
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
+                PreferenceGroup {
+                    PreferenceToggle {
+                        id: tileByDraggingCheck
+                        text: qsTr("Drag to side edges to tile")
+                        Accessible.description: qsTr("Drag to a side for a half tile, or a corner for a quarter tile.")
+                        checked: theme.tileByDragging
+                        onClicked: theme.chooseTileByDragging(!theme.tileByDragging)
+                    }
+                    PreferenceToggle {
+                        id: fillByDraggingCheck
+                        text: qsTr("Drag to top edge to fill")
+                        Accessible.description: qsTr("Drag a window to the top edge to fill the display’s work area.")
+                        checked: theme.fillByDragging
+                        onClicked: theme.chooseFillByDragging(!theme.fillByDragging)
+                    }
+                    PreferenceToggle {
+                        id: tileWithAltCheck
+                        text: qsTr("Hold Alt while dragging to tile")
+                        Accessible.description: qsTr("Hold the left Alt key to preview half and quarter tiles near an edge.")
+                        checked: theme.tileWithAlt
+                        onClicked: theme.chooseTileWithAlt(!theme.tileWithAlt)
+                    }
+                    PreferenceToggle {
+                        id: tileMarginsCheck
+                        text: qsTr("Tiled window margins")
+                        Accessible.description: qsTr("Leave space around tiled windows when their size limits allow it.")
+                        checked: theme.tileMargins
+                        onClicked: theme.chooseTileMargins(!theme.tileMargins)
+                    }
+                    PreferenceToggle {
+                        id: translucentMenuBarCheck
+                        text: "Translucent menu bar"
+                        Accessible.description: "Show a blurred background through the menu bar. Increase contrast uses a solid background."
+                        checked: theme.translucentMenuBar
+                        onClicked: theme.chooseTranslucentMenuBar(!theme.translucentMenuBar)
+                    }
+                    PreferenceToggle {
+                        id: translucentDockCheck
+                        text: "Translucent Dock"
+                        Accessible.description: "Show a blurred background through the Dock. Increase contrast uses a solid background."
+                        checked: theme.translucentDock
+                        onClicked: theme.chooseTranslucentDock(!theme.translucentDock)
+                    }
+                    PreferenceToggle {
+                        id: dockAutoHideCheck
+                        text: "Automatically hide the Dock"
+                        Accessible.description: "Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it."
+                        checked: theme.dockAutoHide
+                        onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { text: "Dock size" }
-                    ComboBox {
+                    Label { Layout.fillWidth: true; text: "Dock size" }
+                    PreferenceChoice {
                         id: dockSizeChoice
                         model: [{text: "Small", value: "small"}, {text: "Medium", value: "medium"},
                                 {text: "Large", value: "large"}]
                         textRole: "text"
                         valueRole: "value"
-                        currentIndex: indexOfValue(theme.dockSize)
+                        currentIndex: savedIndex(theme.dockSize)
                         Accessible.name: "Dock size"
                         Accessible.onPressAction: popup.open()
                         onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
                         onActivated: index => {
                             if (!theme.chooseDockSize(valueAt(index)))
-                                currentIndex = Qt.binding(() => indexOfValue(theme.dockSize))
+                                currentIndex = Qt.binding(() => savedIndex(theme.dockSize))
                         }
                         Connections {
                             target: dockSizeChoice.popup
@@ -1171,27 +1290,26 @@ ApplicationWindow {
                             function onClosed() { window.record() }
                         }
                     }
-                    Item { Layout.fillWidth: true }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { text: "Dock position" }
-                    ComboBox {
+                    Label { Layout.fillWidth: true; text: "Dock position" }
+                    PreferenceChoice {
                         id: dockPositionChoice
                         model: [{text: "Left", value: "left"}, {text: "Bottom", value: "bottom"},
                                 {text: "Right", value: "right"}]
                         textRole: "text"
                         valueRole: "value"
-                        currentIndex: indexOfValue(theme.dockPosition)
+                        currentIndex: savedIndex(theme.dockPosition)
                         Accessible.name: "Dock position"
                         Accessible.onPressAction: popup.open()
                         onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
                         onActivated: index => {
                             if (!theme.chooseDockPosition(valueAt(index)))
-                                currentIndex = Qt.binding(() => indexOfValue(theme.dockPosition))
+                                currentIndex = Qt.binding(() => savedIndex(theme.dockPosition))
                         }
                         Connections {
                             target: dockPositionChoice.popup
@@ -1199,34 +1317,29 @@ ApplicationWindow {
                             function onClosed() { window.record() }
                         }
                     }
-                    Item { Layout.fillWidth: true }
                 }
-                CheckBox {
-                    id: dockMagnificationCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Magnify Dock icons")
-                    Accessible.description: qsTr("Enlarge each application icon when the pointer rests over its Dock button.")
-                    checked: theme.dockMagnification
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseDockMagnification(!theme.dockMagnification)
-                }
-                CheckBox {
-                    id: dockSeparateMinimizedCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Show minimized windows separately")
-                    Accessible.description: qsTr("Restore each minimized window from its own Dock item.")
-                    checked: theme.dockSeparateMinimized
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseDockSeparateMinimized(!theme.dockSeparateMinimized)
-                }
-                CheckBox {
-                    id: dockRecentAppsCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: qsTr("Show recently closed apps in the Dock")
-                    Accessible.description: qsTr("Keep up to three recently closed apps from this session available to reopen.")
-                    checked: theme.dockRecentApps
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseDockRecentApps(!theme.dockRecentApps)
+                PreferenceGroup {
+                    PreferenceToggle {
+                        id: dockMagnificationCheck
+                        text: qsTr("Magnify Dock icons")
+                        Accessible.description: qsTr("Enlarge each application icon when the pointer rests over its Dock button.")
+                        checked: theme.dockMagnification
+                        onClicked: theme.chooseDockMagnification(!theme.dockMagnification)
+                    }
+                    PreferenceToggle {
+                        id: dockSeparateMinimizedCheck
+                        text: qsTr("Show minimized windows separately")
+                        Accessible.description: qsTr("Restore each minimized window from its own Dock item.")
+                        checked: theme.dockSeparateMinimized
+                        onClicked: theme.chooseDockSeparateMinimized(!theme.dockSeparateMinimized)
+                    }
+                    PreferenceToggle {
+                        id: dockRecentAppsCheck
+                        text: qsTr("Show recently closed apps in the Dock")
+                        Accessible.description: qsTr("Keep up to three recently closed apps from this session available to reopen.")
+                        checked: theme.dockRecentApps
+                        onClicked: theme.chooseDockRecentApps(!theme.dockRecentApps)
+                    }
                 }
                 Label {
                     Layout.leftMargin: theme.tokens.space.page
@@ -1315,23 +1428,21 @@ ApplicationWindow {
                         }
                     }
                 }
-                CheckBox {
-                    id: translucentPopupsCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Translucent desktop menus"
-                    Accessible.description: "Show blurred backgrounds in desktop menus and panels. Increase contrast uses solid backgrounds."
-                    checked: theme.translucentPopups
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseTranslucentPopups(!theme.translucentPopups)
-                }
-                CheckBox {
-                    id: applicationBlurCheck
-                    Layout.leftMargin: theme.tokens.space.page
-                    text: "Application background blur"
-                    Accessible.description: "Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off."
-                    checked: theme.applicationBlur
-                    nextCheckState: function() { return checkState }
-                    onClicked: theme.chooseApplicationBlur(!theme.applicationBlur)
+                PreferenceGroup {
+                    PreferenceToggle {
+                        id: translucentPopupsCheck
+                        text: "Translucent desktop menus"
+                        Accessible.description: "Show blurred backgrounds in desktop menus and panels. Increase contrast uses solid backgrounds."
+                        checked: theme.translucentPopups
+                        onClicked: theme.chooseTranslucentPopups(!theme.translucentPopups)
+                    }
+                    PreferenceToggle {
+                        id: applicationBlurCheck
+                        text: "Application background blur"
+                        Accessible.description: "Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off."
+                        checked: theme.applicationBlur
+                        onClicked: theme.chooseApplicationBlur(!theme.applicationBlur)
+                    }
                 }
             }
         }

@@ -19,7 +19,7 @@ def first_frame(read, matches, description):
     raise AssertionError('No rendered frame for ' + description)
 
 
-def verify_window_button_motion(*, control, run, ev, note, reduced):
+def verify_window_button_motion(*, control, run, ev, note, reduced, high_contrast=False):
     """Move the real pointer into and out of a Notes chrome control."""
     activate_window_menu(control, run, note['id'], ev)
     snapshot = control.state()['state']
@@ -38,17 +38,18 @@ def verify_window_button_motion(*, control, run, ev, note, reduced):
         return motion['target'] == motion['progress'] == target and not motion['running']
 
     outside()
-    box = first_frame(chrome, lambda box: settled(box, 0), 'button initially idle')
+    idle = int(high_contrast)
+    box = first_frame(chrome, lambda box: not box['hovered'] and settled(box, idle), 'button initially idle')
     ev('mousemove', round((window['x'] + box['x'] + box['width'] / 2) * scale),
        round((window['y'] + box['y'] + box['height'] / 2) * scale))
-    if reduced:
+    if reduced or high_contrast:
         entered = first_frame(chrome, lambda box: box['hovered'], 'button first hovered frame')
         assert settled(entered, 1), entered
         # Return to the original content point, including if hovering began
         # with a Wayland enter rather than an in-window move.
         outside()
         left = first_frame(chrome, lambda box: not box['hovered'], 'button first frame after pointer leaves')
-        assert settled(left, 0), left
+        assert settled(left, idle), left
     else:
         entered = first_frame(chrome, lambda box: box['hovered'] and box['symbol']['running']
                              and 0 < box['symbol']['progress'] < 1, 'moving button symbol')
