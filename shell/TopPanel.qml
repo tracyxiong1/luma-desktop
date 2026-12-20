@@ -31,8 +31,10 @@ Window {
     readonly property bool glass: theme.translucentMenuBar && !theme.highContrast
     readonly property color headerColor: glass ? "#071529" : theme.tokens.colors.header
     readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
-    readonly property color hoverTint: glass ? "#1fffffff" : theme.tokens.colors.panel
-    readonly property color selectedTint: glass ? "#3affffff" : theme.tokens.colors.selection
+    // A white overlay defeats the compositor brightness cap on pale scenes.
+    // Use a midtone that lifts dark skies but stays readable under white ink.
+    readonly property color hoverTint: glass ? "#52576687" : theme.tokens.colors.panel
+    readonly property color selectedTint: glass ? "#99576687" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
     Rectangle {
@@ -324,8 +326,9 @@ Window {
             anchors.rightMargin: parent.trailingInset
             radius: theme.tokens.radius.medium
             color: parent.color
-            border.width: theme.highContrast && color.a > 0 ? 1 : 0
-            border.color: panel.foreground
+            border.width: (theme.highContrast || panel.glass) && color.a > 0 ? 1 : 0
+            border.color: !panel.glass ? panel.foreground
+                : parent.color === panel.selectedTint ? "#55ffffff" : "#29ffffff"
         }
     }
     component MenuHeader: ToolButton {

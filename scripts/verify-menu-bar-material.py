@@ -168,6 +168,28 @@ def main():
         ratio = min(map(contrast, neutral))
         assert ratio >= 4.5, (ratio, neutral)
         record('white menu text retains contrast over a white wallpaper', pixels=neutral, ratio=ratio)
+        # The first menu is centered at x=28. Sample above its glyph, inside
+        # the rounded highlight, while the white wallpaper remains in place.
+        def highlight(name, previous):
+            def changed():
+                frame = shot(name)
+                pixel = frame.getpixel((28, 5))[:3]
+                if frame.getpixel((28, 2))[0] - pixel[0] < 16:
+                    return None
+                return pixel if max(abs(a-b) for a, b in zip(pixel, previous)) >= 4 else None
+            return wait(changed, name)
+        desk.send('mousemove', 28, 14)
+        hover = highlight('white-hover', neutral[0])
+        desk.send('mousedown', 1)
+        try:
+            pressed = highlight('white-pressed', hover)
+        finally:
+            desk.send('mouseup', 1)
+            desk.send('key', 'Escape')
+            desk.send('mousemove', 640, 40)
+        ratios = [contrast(pixel) for pixel in (hover, pressed)]
+        assert min(ratios) >= 4.5, (hover, pressed, ratios)
+        record('hover and press keep white menu symbols legible', pixels=[hover, pressed], ratios=ratios)
         # White menu text uses the same background treatment in both schemes.
         # Wait for the Shell itself, then replace the wallpaper so stale light
         # frames cannot satisfy the dark-mode pixel check.
