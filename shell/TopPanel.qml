@@ -47,9 +47,10 @@ Window {
     readonly property int titleWidth: Math.ceil(desktopTitle.contentItem.implicitWidth)
     readonly property bool desktopMenusFit: {
         if (inlineMenus) return true
-        if (iconHeaders || statusLabel.visible) return false
+        if (statusLabel.visible) return false
         const labels = panel.titleWidth + fileButton.implicitWidth + goButton.implicitWidth
-            + desktopButton.implicitWidth + windowButton.implicitWidth
+            + (iconHeaders ? desktopButton.Layout.preferredWidth + windowButton.Layout.preferredWidth
+                           : desktopButton.implicitWidth + windowButton.implicitWidth)
         const status = controlButton.Layout.preferredWidth + notificationButton.Layout.preferredWidth
             + timeLabel.Layout.preferredWidth
         return headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
@@ -518,7 +519,7 @@ Window {
         CatalogHeader {
             id: systemButton
             menuIndex: panel.systemIndex
-            visible: !panel.iconHeaders
+            visible: !panel.iconHeaders || fileButton.visible
             contentItem: Item {
                 PanelSymbol {
                     anchors.centerIn: parent
