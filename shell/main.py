@@ -214,7 +214,9 @@ class CatalogModel(WindowModel):
         if len(self.rows) < 2:
             return -1
         last = self.rows[-1]
+        # Go ends with Trash, File with the destructive review action.
         if (last.get('desktop_action') == 'ReviewEmptyTrash'
+                or (last.get('desktop_id') == 'org.luma.Files.desktop' and last.get('desktop_action') == 'OpenTrash')
                 or (self.rows[0].get('system_action') and last['desktop_id'] == 'org.luma.Settings.desktop')):
             return len(self.rows) - 1
         return -1

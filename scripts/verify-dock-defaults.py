@@ -177,7 +177,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             wait(lambda: ui().get('catalog_popup_native_focused') and
                  ui()['catalog_actions']['focused'] == 'NewWindow', 'the first desktop opens Go')
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                          and b['height'] == 90 and b['width'] == 240 else None, 'Go popup settles')
+                          and b['height'] == 99 and b['width'] == 240 else None, 'Go popup settles')
             def painted_menu():
                 snapshot(desk, base/'desktop-go.png')
                 with Image.open(base/'desktop-go.png') as frame:
@@ -185,7 +185,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     selected = frame.getpixel((x+208, y+19))[:3]
                     panel = frame.getpixel((x+208, y+45))[:3]
                     corner = frame.getpixel((x+1, y+1))[:3]
-                    for row in (19, 45, 71):
+                    for row in (19, 45, 80):
                         symbol = frame.crop((x+13, y+row-8, x+29, y+row+8)).convert('L')
                         low, high = symbol.getextrema()
                         if high - low < 100:
@@ -225,7 +225,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     rim = frame.getpixel((x+208, y+1))[0]
                     if not panel[0]+6 <= lip < rim or foot >= panel[0]:
                         return False
-                    for center in (45, 71):
+                    for center in (45, 80):
                         for left, right in ((13, 29), (36, 75)):
                             ink = frame.crop((x+left, y+center-8, x+right, y+center+8)).convert('L')
                             bins = ink.histogram()

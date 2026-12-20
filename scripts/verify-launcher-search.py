@@ -335,7 +335,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                  and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'Go opens on Home')
             places = ['NewWindow', 'OpenDesktop', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash']
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == places
-            go_size = (menu_width, 12 + len(places) * row_height)
+            go_size = (menu_width, 12 + len(places) * row_height + 9)
+            trash_divider = 6 + (len(places)-1) * row_height + 4
             root_index = places.index('OpenFilesystem')
             root_y = first_y + root_index * row_height
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
@@ -347,9 +348,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
                 if image.getpixel((bounds['x']+204, bounds['y']+root_y))[:3] != selected_rgb:
                     return False
+                divider = image.getpixel((bounds['x'] + menu_width//2, bounds['y'] + trash_divider))
+                if divider[:3] != tuple(bytes.fromhex(colors[scheme]['border'][1:])):
+                    return False
                 image.save(run/'desktop-go-menu.png')
                 return True
-            wait(painted_go, 'Go paints the Filesystem row')
+            wait(painted_go, 'Go paints the Filesystem row and the divider before Trash')
+            desk.send('mousemove', bounds['x']+90, bounds['y']+trash_divider, 'click', 1)
+            assert system_ready('org.luma.Files.desktop')
+            assert shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem'
+            record('the divider before Trash leaves Filesystem selected without launching either row')
             preference = run/'config/luma/appearance.json'
             state = run/'appearance'/f"{desk.session['shell_pid']}.json"
             def popup_material(enabled):
@@ -482,7 +490,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             for index, action in enumerate(places):
                 if action == 'OpenFilesystem':
                     continue  # Already exercised above.
-                center = first_y + index * row_height
+                center = first_y + index * row_height + (9 if action == 'OpenTrash' else 0)
                 desk.click(bar, go)
                 wait(lambda: system_ready('org.luma.Files.desktop') and focused_file_action() == 'NewWindow',
                      'Go returns to Home')
