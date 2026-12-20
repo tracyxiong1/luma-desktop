@@ -28,7 +28,9 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--overflow', action='store_true', help='cycle nine distinct apps at 2x scale')
     args = parser.parse_args()
+    extras = []
     run = ROOT/'.local/verification'/f'switcher-shell-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     build = ROOT/'.local'/('build-'+run.name)
     sources = [Path(__file__), ROOT/'shell/Shell.qml', ROOT/'shell/DockArtwork.qml', ROOT/'scripts/validation_dock.py', *sorted((ROOT/'shell').glob('*.py')),
@@ -430,6 +432,58 @@ def main():
             assert active() == menu_target
             assert not control.request('metrics')['pointer_grabbed']
             record('original Launcher search and Dock native window-menu selection work after nonactivating Shell clicks')
+            if args.overflow:
+                for n in range(6):
+                    identity = f'org.luma.Preview{n}'
+                    extras.append(launch_fifo_fixture(control, session, run, ev,
+                        desktop_id=identity+'.desktop', name=f'Gallery {n}', argv=[binary], app_ids=[identity],
+                        environment={'LUMA_MODAL_PROTOCOL_APP_ID': identity,
+                                     'LUMA_MODAL_PROTOCOL_LOG': str(run/f'gallery-{n}.json')}))
+                original = active()
+                ev('keydown', 'Super_L', 'key', 'Tab')
+                wait(centered_preview, 'centered overlay on the resized output')
+                entries = switcher()['entries']
+                assert len(entries) == 9, entries
+                seen = []
+                for step in range(len(entries)+1):
+                    view = wait(synced_ui, 'selection reaches Shell')
+                    index = view['position'] - 1
+                    assert active() == original and view['name'] == entries[index]['name']
+                    seen.append(index)
+                    if index in (0, 4, 8):
+                        capture_dock(f'overflow-{index}.png')
+                    if step < len(entries):
+                        ev('key', 'Tab')
+                        wait(lambda: switcher()['selected'] == entries[(index+1)%len(entries)]['id'],
+                             'advance one application across the strip')
+                assert len(set(seen)) == 9 and seen[0] == seen[-1], seen
+                for target in (0, len(entries)-1):
+                    ev('keydown', 'Shift_L', 'key', 'Tab', 'keyup', 'Shift_L')
+                    wait(lambda: switcher()['selected'] == entries[target]['id'] and synced_ui(),
+                         'reverse across the first application')
+                response = control.request('configure_output', width=1280, height=800, scale=1)
+                assert response['status'] == 'accepted', response
+                wait(lambda: state()['outputs'][0]['configuration_id'] == response['configuration_id']
+                     and centered_preview(), 'the open preview recenters on the larger desktop')
+                def all_icons():
+                    image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    if image.size != (1280, 800):
+                        return None
+                    # Nine 77px tiles now fit. The first and last tiles are
+                    # both present, with the last one still selected.
+                    for slot in range(9):
+                        x = 640 + (slot-4)*77
+                        icon = image.crop((x-24, 354, x+24, 402)).convert('L')
+                        lo, hi = icon.getextrema()
+                        if hi-lo < 60:
+                            return None
+                    if image.getpixel((948, 352))[:3] == selection:
+                        return image
+                wait(all_icons, 'nine distinct painted tiles with the final selection').save(run/'all-apps.png')
+                assert switcher()['selected'] == entries[-1]['id'] and active() == original
+                ev('key', 'Escape', 'keyup', 'Super_L')
+                wait(lambda: not switcher()['active'] and active() == original, 'cancel returns to original app')
+                record('nine applications wrap without transferring keyboard focus', positions=seen)
             result['final_state'] = state()
             result['final_ui'] = ui()
         result['passed'] = True
@@ -444,6 +498,11 @@ def main():
             except Exception as capture_error:
                 result['capture_error'] = str(capture_error)
     finally:
+        for extra in extras:
+            if extra.poll() is None:
+                extra.terminate()
+            extra.wait(timeout=10)
+            extra.close()
         if fixture:
             if fixture.poll() is None:
                 fixture.terminate()

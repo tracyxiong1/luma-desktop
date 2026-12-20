@@ -43,7 +43,9 @@ ApplicationWindow {
             width: Math.min(760, desktop.outputWidth - 24)
             height: 192
             readonly property int total: shellWindow.switcherIcons.length
-            readonly property int slots: Math.min(total, Math.max(1, Math.floor((width - 60) / 100)))
+            // Fit more apps before scrolling, keeping a legible minimum tile.
+            readonly property int slots: Math.min(total, Math.max(1, Math.floor((width - 60) / 72)))
+            readonly property int pitch: Math.min(100, Math.floor((width - 60) / Math.max(1, slots)))
             readonly property int first: Math.max(0, Math.min(total - slots,
                 shellWindow.selectedIndex - Math.floor(slots / 2)))
             // Keep the shadow inside the transparent input-free surface.
@@ -63,22 +65,39 @@ ApplicationWindow {
             Rectangle {
                 id: previewPlate
                 anchors.centerIn: parent
-                width: overlay.slots * 100 + 32
+                width: overlay.slots * overlay.pitch + 32
                 height: 144
                 radius: 30
                 color: theme.tokens.colors.panel
                 border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
                 border.width: theme.highContrast ? 2 : 1
+                Repeater {
+                    model: 2
+                    Label {
+                        required property int index
+                        visible: index ? overlay.first + overlay.slots < overlay.total : overlay.first > 0
+                        text: index ? "›" : "‹"
+                        x: index ? parent.width - 17 : 1
+                        y: 10
+                        width: 16
+                        height: 100
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: 22
+                        color: theme.tokens.colors.muted
+                        Accessible.ignored: true
+                    }
+                }
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    y: 10
+                    y: 10 + (100 - overlay.pitch) / 2
                     Repeater {
                         model: overlay.slots
                         delegate: Item {
                             required property int index
                             readonly property int position: overlay.first + index
-                            width: 100
-                            height: 100
+                            width: overlay.pitch
+                            height: width
                             Rectangle {
                                 anchors.fill: parent
                                 anchors.margins: 2
@@ -90,7 +109,7 @@ ApplicationWindow {
                             }
                             ApplicationIcon {
                                 anchors.centerIn: parent
-                                width: 84
+                                width: parent.width - 16
                                 height: width
                                 info: shellWindow.switcherIcons[parent.position] ?? ({ name: "" })
                                 useArtwork: true
