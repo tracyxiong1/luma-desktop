@@ -2830,7 +2830,8 @@ class Desktop(QObject):
         if self._separate_minimized:
             for app in self._applications.rows:
                 rows.extend(dict(id=w['id'], title=w.get('title') or app['name'], application=app['name'],
-                                 dock_id=identity_string(app['id']), artwork=app['artwork'], icon_url=app['icon_url'],
+                                 dock_id=identity_string(app['id']), artwork=app['artwork'],
+                                 has_icon=app['has_icon'], icon_url=app['icon_url'],
                                  workspace=w.get('workspace_label', ''))
                             for w in app['windowsModel'].rows if w['minimized'])
             state = (self.last_snapshot or {}).get('state', {})

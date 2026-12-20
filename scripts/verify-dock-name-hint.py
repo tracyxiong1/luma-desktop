@@ -381,7 +381,17 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                          else None, 'full side tool name for '+key)
             sample_logical(shown)
             assert abs(shown['y'] + shown['height']/2 - center) <= 1, (key, shown, box)
-        frame(report/'side-tools.png')
+        image = frame(report/'side-tools.png')
+        # The two fixtures have no supplied icons. Their blue and purple
+        # monograms should be distinguishable on both light and dark surfaces.
+        for identity, direction in ((SHORT[0], 1), (LONG[0], -1)):
+            box = entry(identity)['geometry']
+            x, y = panel['x']+box['x'], panel['y']+box['y']
+            tile = image.crop(tuple(round(n*scale) for n in (x, y, x+box['width'], y+box['height'])))
+            area = sum(n for n, (r, g, b) in tile.convert('RGB').getcolors(tile.width*tile.height)
+                       if b > r+25 and (g-r)*direction > 18)
+            assert area >= 140*scale*scale, (identity, area)
+        record('two iconless entries use distinct colored initials')
         record('all four compact side tools show their full names on the matching row')
 
 

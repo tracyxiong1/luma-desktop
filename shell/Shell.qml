@@ -1034,6 +1034,33 @@ ApplicationWindow {
         }
         DockFocusRing {}
     }
+    component ApplicationIcon: Luma.PlatformIcon {
+        id: appImage
+        required property var info
+        property bool useArtwork: shellWindow.toolArtworkEnabled
+        readonly property string glyph: useArtwork ? info.artwork || "" : ""
+        readonly property string label: info.name || info.application || ""
+        // Keep supplied icons, including custom desktop entries, authoritative.
+        readonly property bool monogram: !glyph && !info.has_icon && !info.icon
+            && notifications.applicationBadge(label).initials.length > 0
+        source: !glyph && !monogram ? info.icon_url : ""
+        Loader {
+            anchors.fill: parent
+            active: appImage.visible && appImage.glyph.length > 0
+            sourceComponent: DockArtwork { glyph: appImage.glyph }
+        }
+        Loader {
+            anchors.centerIn: parent
+            active: appImage.visible && appImage.monogram
+            sourceComponent: NotificationBadge {
+                controller: notifications
+                sourceLabel: appImage.label
+                size: Math.round(Math.min(appImage.width, appImage.height) * 0.94)
+                width: size
+                height: size
+            }
+        }
+    }
     component MinimizedDockEntry: Item {
         id: minimizedEntry
         required property var windowInfo
@@ -1185,7 +1212,8 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        Luma.PlatformIcon {
+                        ApplicationIcon {
+                            info: windowInfo
                             anchors.verticalCenter: parent.verticalCenter
                             // Touch the frame without covering compositor-owned window pixels.
                             anchors.verticalCenterOffset: thumbnailRow.cornerBadge ? (thumbnailFrame.height - height) / 2 : 0
@@ -1195,13 +1223,7 @@ ApplicationWindow {
                             width: thumbnailRow.cornerBadge ? thumbnailRow.iconLane : thumbnailRow.livePreview ? thumbnailRow.iconSize
                                 : Math.max(0, Math.min(thumbnailFrame.width, thumbnailFrame.height) - 6)
                             height: width
-                            source: previewIcon.supported ? "" : windowInfo.icon_url
                             visible: !thumbnailRow.livePreview || thumbnailRow.iconLane > 0
-                            DockArtwork {
-                                id: previewIcon
-                                anchors.fill: parent
-                                glyph: shellWindow.toolArtworkEnabled ? windowInfo.artwork : ""
-                            }
                         }
                     }
                     Label {
@@ -3108,14 +3130,10 @@ ApplicationWindow {
                                         Layout.preferredWidth: applicationDirectory.denseSearchResults
                                             || applicationResult.actionOnDetailLine ? 24 : 36
                                         Layout.preferredHeight: Layout.preferredWidth
-                                        Luma.PlatformIcon {
+                                        ApplicationIcon {
                                             anchors.fill: parent
-                                            source: visible && !applicationResult.artwork ? catalogInfo.icon_url : ""
-                                        }
-                                        Loader {
-                                            anchors.fill: parent
-                                            active: visible && applicationResult.artwork.length > 0
-                                            sourceComponent: DockArtwork { glyph: applicationResult.artwork }
+                                            info: catalogInfo
+                                            useArtwork: true
                                         }
                                     }
                                     Loader {
@@ -4056,8 +4074,9 @@ ApplicationWindow {
                                     readonly property int statusGap: shellWindow.dockMetric(2)
                                     readonly property real alongside: applicationEntry.compactRow && dockStatus.visible
                                         ? dockStatus.width + statusGap : 0
-                                    Luma.PlatformIcon {
+                                    ApplicationIcon {
                                         id: dockIcon
+                                        info: applicationInfo
                                         // Reserve room for the running mark and hover lift even at 48px.
                                         readonly property int preferredSize: shellWindow.shortTools ? 25
                                             : shellWindow.iconStrip ? shellWindow.stripIconSize
@@ -4096,12 +4115,6 @@ ApplicationWindow {
                                             duration: theme.tokens.motion.control
                                             animated: theme.dockMagnification && !theme.reduceMotion
                                             targetValue: 1 + applicationEntry.magnificationWeight * (dockIcon.maximumScale - 1)
-                                        }
-                                        source: artwork.supported ? "" : applicationInfo.icon_url
-                                        DockArtwork {
-                                            id: artwork
-                                            anchors.fill: parent
-                                            glyph: shellWindow.toolArtworkEnabled ? applicationInfo.artwork : ""
                                         }
                                     }
                                     Row {
