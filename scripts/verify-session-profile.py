@@ -145,14 +145,17 @@ class Desktop:
         return next((w for w in self.state()['windows']
                      if w['app_id'] == app_id and w['mapped'] and w['visible'] and w['buffer']), None)
 
-    def click(self, window, box):
+    def hit_point(self, window, box):
         scale = self.state()['outputs'][0]['scale']
         offset = window['geometry_offset']
         displayed = window.get('presentation', window)
         fit = displayed.get('scale', 1)
         x = displayed['x'] + (box['x'] + box['width']/2 - offset['x']) * fit
         y = displayed['y'] + (box['y'] + box['height']/2 - offset['y']) * fit
-        self.send('mousemove', round(x*scale), round(y*scale), 'click', 1)
+        return round(x*scale), round(y*scale)
+
+    def click(self, window, box):
+        self.send('mousemove', *self.hit_point(window, box), 'click', 1)
 
     def open_app(self, name, app_id, *, desktop_id=None):
         self.request_app(desktop_id or app_id+'.desktop')
@@ -161,10 +164,32 @@ class Desktop:
     def request_app(self, desktop_id):
         def shell():
             return read(self.run/'shell-state.json')
-        ui = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'Launcher geometry')
-        dock = wait(lambda: next((w for w in self.state()['windows']
-                                  if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
-                    'mapped Dock')
+        last_point = None
+        def launch_target():
+            nonlocal last_point
+            dock = next((w for w in self.state()['windows']
+                         if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']
+                         and not w.get('layout_pending')), None)
+            if not dock:
+                return None
+            ui = shell().get('switcher_ui', {})
+            button = ui.get('buttons', {}).get('launcher')
+            if not button or not button.get('visible') or not button.get('enabled') or ui.get('active'):
+                return None
+            # Startup publishes a provisional row before the first Dock resize.
+            # A stale launcher center can hit the application switcher instead.
+            if 'dock_width' in ui:
+                if (ui['dock_width'], ui['dock_height']) != (dock['width'], dock['height']):
+                    return None
+                point = self.hit_point(dock, button)
+                if point != last_point:
+                    self.send('mousemove', *point)
+                    last_point = point
+                    return None
+                if not ui['launcher_hovered']:
+                    return None
+            return dock, button
+        dock, ui = wait(launch_target, 'Launcher geometry on the mapped Dock')
         self.click(dock, ui)
         def search_ready():
             state = shell()

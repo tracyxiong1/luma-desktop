@@ -764,6 +764,8 @@ ApplicationWindow {
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
             active: switcherState.active, instantiated: preview !== null,
+            dock_width: shellWindow.width, dock_height: shellWindow.height,
+            launcher_hovered: launcherButton.hovered,
             mode: switcherState.mode, catalog_actions: launcherPopup?.actionSnapshot() ?? {},
             generation: switcherState.generation, selected: switcherState.selected,
             dock_name_hint_instantiated: dockHintLoader.item !== null,
@@ -1839,6 +1841,29 @@ ApplicationWindow {
         }
     }
     component SwitcherButton: Button {
+        id: action
+        hoverEnabled: true
+        contentItem: Text {
+            text: action.text
+            font: action.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: !action.enabled ? theme.tokens.colors.disabled
+                : action.highlighted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+        }
+        background: Rectangle {
+            implicitHeight: shellWindow.dockMetric(30)
+            anchors.centerIn: parent
+            width: action.width
+            height: Math.min(action.height, implicitHeight)
+            radius: height / 2
+            color: action.highlighted && action.enabled
+                ? action.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+                : action.down ? theme.tokens.colors.selection
+                : action.hovered ? theme.tokens.colors.surface : theme.tokens.colors.panel
+            border.width: theme.highContrast ? 2 : 1
+            border.color: action.highlighted && action.enabled ? theme.tokens.colors.accent : theme.tokens.colors.border
+        }
         Layout.preferredHeight: shellWindow.dockMetric(shellWindow.compactSwitcher ? 30 : 54)
         Layout.preferredWidth: shellWindow.dockMetric(32)
         Layout.fillWidth: shellWindow.compactSwitcher
@@ -1875,7 +1900,8 @@ ApplicationWindow {
         readonly property bool glass: theme.translucentDock && !theme.highContrast
         readonly property color dockColor: theme.tokens.colors.dock
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
-                       glass ? (theme.scheme === "dark" ? theme.tokens.material.darkDockTintAlpha : theme.tokens.material.dockTintAlpha) : 1)
+                       !glass ? 1 : shellWindow.switcherState.active ? 0.94
+                       : theme.scheme === "dark" ? theme.tokens.material.darkDockTintAlpha : theme.tokens.material.dockTintAlpha)
         border.color: glass ? "#32ffffff" : theme.tokens.colors.border
         Rectangle {
             visible: parent.glass
@@ -1944,6 +1970,9 @@ ApplicationWindow {
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
+                onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                onXChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                onWidthChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 readonly property real toolScale: launcherButtonArtwork.scale
                 Layout.column: shellWindow.iconStrip && !shellWindow.launcherFirst ? 1 : 0
                 Layout.row: 0
