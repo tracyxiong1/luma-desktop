@@ -6465,14 +6465,14 @@ ApplicationWindow {
                             Keys.onReturnPressed: clicked()
                             onClicked: { browser.place(index); root.returnFromPlaces(); }
                             contentItem: Label {
-                                leftPadding: root.compactWidth || width < 120 ? 0 : 24
+                                leftPadding: width < 88 ? 0 : (width < 120 ? 20 : 24)
                                 PlaceSymbol {
                                     visible: parent.leftPadding > 0
                                     anchors.verticalCenter: parent.verticalCenter
                                     location: placeRow.modelData.label
                                     ink: placeRow.enabled ? theme.tokens.colors.accent : theme.tokens.colors.disabled
                                 }
-                                rightPadding: placeRow.readOnlyLocation ? 18 : 0
+                                rightPadding: placeRow.readOnlyLocation ? (width < 120 ? 15 : 18) : 0
                                 Item {
                                     visible: placeRow.readOnlyLocation && !placeRow.dropMode.length
                                     anchors.right: parent.right

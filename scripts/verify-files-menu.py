@@ -338,6 +338,16 @@ def exercise(desk, home, startup=False, restart=False):
                     return False
             if not lights(image, True) or not selected_fill(image, 'accent') or not menu()['focused']:
                 return False
+            # Home stays identifiable in the 130px sidebar, including when selected.
+            owner = desk.window(FILES)
+            home = next((row['geometry'] for row in ui()['visiblePlaces'] if row['index'] == 0), None)
+            if not home:
+                return False
+            left = round(owner['x'] - owner['geometry_offset']['x'] + home['x'])
+            top = round(owner['y'] - owner['geometry_offset']['y'] + home['y'])
+            icon = image.crop((left+4, top+4, left+25, top+round(home['height'])-4)).convert('RGB')
+            if sum(n for n, (r, _, b) in icon.getcolors(icon.width * icon.height) if b-r > 90) < 9:
+                return False
             image.save(desk.run/('narrow-go.png' if width == 800 else 'compact-go.png'))
             return True
         wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
