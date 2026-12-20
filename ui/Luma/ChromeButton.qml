@@ -53,7 +53,9 @@ Button {
         id: symbolReveal
         duration: button.appearance.tokens.motion.control
         animated: button.visible && button.enabled && !button.appearance.reduceMotion
-        targetValue: button.enabled && (button.groupHovered || button.visualFocus || button.down) ? 1 : 0
+        // Keep the dirty-document dot until the user targets the controls.
+        targetValue: button.enabled && (button.groupHovered || button.visualFocus || button.down
+            || (button.appearance.highContrast && !button.documentModified)) ? 1 : 0
     }
     contentItem: Item {
         visible: button.enabled && symbolReveal.value > 0

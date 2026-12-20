@@ -24,8 +24,10 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, record, screenshot, check_hints, scheme):
+def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
     dark = scheme == "dark"
+    palette = 'highContrastColors' if contrast else 'colors'
+    tokens = json.loads((ROOT/'ui/tokens.json').read_text())[palette][scheme]
     (home/'Archive').mkdir()
     (home/'Meeting Notes.txt').write_text('Files toolbar verification\n')
     (home/'Project Brief.txt').write_text('Desktop delivery\n')
@@ -114,7 +116,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
                     icon = frame.crop((x, y, x+28, y+round(home_row['height'])))
                     def blue_pixels(image):
                         colors = image.convert('RGB').getcolors(image.width * image.height)
-                        return sum(count for count, (r, _, b) in colors if b-r > 75)
+                        return sum(count for count, (r, _, b) in colors if b-r > (50 if contrast and dark else 75))
                     if blue_pixels(icon) < 8:
                         return None
                     if wide.get('folderTitleIcon'):
@@ -134,53 +136,59 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
                 previous, previous_strip = previous_strip, strip
                 return frame if previous == strip else None
             frame = wait(ready_for_capture, 'Files headers are painted and the launcher hint is gone')
+            frame.save(desk.run/'files-window.png')
             if 'vividSelection' in wide:
-                assert wide['vividSelection'] and wide['rowHeight'] == 26
                 window = desk.window(FILES)
                 x = window['x'] - window['geometry_offset']['x'] + wide['listing']['x']
                 y = window['y'] - window['geometry_offset']['y'] + wide['listing']['y']
-                tokens = json.loads((ROOT/'ui/tokens.json').read_text())['colors'][scheme]
                 def rgb(key):
                     return tuple(bytes.fromhex(tokens[key][1:]))
-                base_color, alternate = rgb('surface'), rgb('window')
-                if dark and 'listBase' in wide:
-                    base_color = rgb('window')
-                    alternate = tuple(round(c + (255-c)*8/255) for c in base_color)
-                fills = [(13, rgb('accent')), (39, alternate), (65, base_color)]
-                if 'emptyBands' in wide:
-                    assert wide['emptyBands'] >= 2
-                    fills.extend([(91, alternate), (117, base_color), (143, alternate)])
-                    kind = wide['sortColumns'][1]['geometry']
-                    divider = round(window['x'] - window['geometry_offset']['x'] + kind['x'] - 5)
-                    assert frame.getpixel((divider, round(y-14)))[:3] == rgb('border')
+                if contrast:
+                    assert not wide['vividSelection'] and wide['rowHeight'] == 34 and not wide['emptyBands']
+                    assert frame.getpixel((round(x+210), round(y+17)))[:3] == rgb('selection')
+                    assert frame.getpixel((round(x+210), round(y)))[:3] == rgb('focus')
+                    record('high contrast keeps a distinct outline around the selected file')
                 else:
-                    fills.append((91, base_color))
-                for offset, expected in fills:
-                    actual = frame.getpixel((round(x+210), round(y+offset)))[:3]
-                    assert actual == expected, (offset, actual, expected)
-                record('the 26px active row uses the accent above alternating rows')
-                if check_hints:
-                    left = round(window['x'] - window['geometry_offset']['x'])
-                    edge = round(x)
-                    row = round(y + 220)
-                    rim = tuple(bytes.fromhex(tokens['window'][1:]))
-                    for col in (left+2, edge-2):
-                        assert frame.getpixel((col, row))[:3] == rim
-                    for col in (left+6, edge-6):
-                        assert frame.getpixel((col, row))[:3] != rim
-                    record('the glass sidebar sits inside the window frame on both sides')
-            frame.save(desk.run/'files-window.png')
+                    assert wide['vividSelection'] and wide['rowHeight'] == 26
+                    base_color, alternate = rgb('surface'), rgb('window')
+                    if dark and 'listBase' in wide:
+                        base_color = rgb('window')
+                        alternate = tuple(round(c + (255-c)*8/255) for c in base_color)
+                    fills = [(13, rgb('accent')), (39, alternate), (65, base_color)]
+                    if 'emptyBands' in wide:
+                        assert wide['emptyBands'] >= 2
+                        fills.extend([(91, alternate), (117, base_color), (143, alternate)])
+                        kind = wide['sortColumns'][1]['geometry']
+                        divider = round(window['x'] - window['geometry_offset']['x'] + kind['x'] - 5)
+                        assert frame.getpixel((divider, round(y-14)))[:3] == rgb('border')
+                    else:
+                        fills.append((91, base_color))
+                    for offset, expected in fills:
+                        actual = frame.getpixel((round(x+210), round(y+offset)))[:3]
+                        assert actual == expected, (offset, actual, expected)
+                    record('the 26px active row uses the accent above alternating rows')
+                    if check_hints:
+                        left = round(window['x'] - window['geometry_offset']['x'])
+                        edge = round(x)
+                        row = round(y + 220)
+                        rim = tuple(bytes.fromhex(tokens['window'][1:]))
+                        for col in (left+2, edge-2):
+                            assert frame.getpixel((col, row))[:3] == rim
+                        for col in (left+6, edge-6):
+                            assert frame.getpixel((col, row))[:3] != rim
+                        record('the glass sidebar sits inside the window frame on both sides')
             if check_hints and wide.get('singleToolbar'):
-                # Sample the clear strip between the two arrow glyphs.
-                back, forward = wide['back'], wide['forward']
-                mid = round(left + (back['x'] + back['width'] + forward['x']) / 2)
-                center = round(window['y'] - window['geometry_offset']['y']
-                               + back['y'] + back['height']/2)
-                samples = [frame.getpixel((mid, center + dy))[0] for dy in (-16, 0, 14, 15, 16)]
-                top, face, lower, shadow, header = samples
-                assert top > face and top - lower >= 12, samples
-                assert shadow < header < face, samples
-                record(f'history group has a brighter top rim and a contact shadow {samples}')
+                left = round(window['x'] - window['geometry_offset']['x'])
+                center = round(window['y'] - window['geometry_offset']['y'] + wide['back']['y'] + wide['back']['height']/2)
+                if not contrast:
+                    # Sample the clear strip between the two arrow glyphs.
+                    back, forward = wide['back'], wide['forward']
+                    mid = round(left + (back['x'] + back['width'] + forward['x']) / 2)
+                    samples = [frame.getpixel((mid, center + dy))[0] for dy in (-16, 0, 14, 15, 16)]
+                    top, face, lower, shadow, header = samples
+                    assert top > face and top - lower >= 12, samples
+                    assert shadow < header < face, samples
+                    record(f'history group has a brighter top rim and a contact shadow {samples}')
                 # Move Notes below the Files toolbar to compare the same control.
                 notes = 'org.luma.Probe'
                 other = desk.open_app('Notes', notes, desktop_id='org.luma.Notes.desktop')
@@ -216,18 +224,26 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
                     image = capture(desk.session['display'], desk.session['xauthority'], None,
                                     desk.session['host_window'])
                     blue = folder_blue(image)
-                    if active and abs(blue-active_blue) > 3:
+                    if (active or contrast) and abs(blue-active_blue) > 3:
                         return None
-                    if not active and not 0.4 < blue/active_blue < 0.7:
+                    if not (active or contrast) and not 0.4 < blue/active_blue < 0.7:
                         return None
-                    expected = pixels(frame) if active else int(tokens['muted'][1:3], 16)
+                    expected = pixels(frame) if active or contrast else int(tokens['muted'][1:3], 16)
                     return image if abs(pixels(image)-expected) <= 3 else None
                 background = wait(lambda: toolbar_frame(False), 'History and folder icons soften behind Notes')
                 background.save(desk.run/'files-background.png')
-                record(f'folder title blue softens from {active_blue} to {folder_blue(background)}')
+                if contrast:
+                    for image in (frame, background):
+                        for control in ('close', 'minimize', 'fullscreen'):
+                            box = wide['chrome'][control]
+                            cx = round(left + box['x'] + box['width']/2)
+                            disc = image.crop((cx-4, center-4, cx+4, center+4)).convert('L')
+                            assert sum(disc.histogram()[:90]) >= 4, control
+                    record('all three title symbols remain visible without hover in both focus states')
+                record(f'folder title blue changes from {active_blue} to {folder_blue(background)}')
                 desk.click(desk.window(notes), dict(x=11, y=8, width=21, height=28))
                 wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History and folder icons regain their original ink')
-                record('History softens in the background and recovers on return')
+                record('History and folder title follow the theme on focus changes')
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
                     desk.session['host_window'])
@@ -238,8 +254,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
         assert toggle['x'] + toggle['width'] <= wide['back']['x']
         if screenshot and check_hints:
             window = desk.window(FILES)
-            colors = json.loads((ROOT/'ui/tokens.json').read_text())['colors'][scheme]
-            panel = tuple(bytes.fromhex(colors['panel'][1:]))
+            panel = tuple(bytes.fromhex(tokens['panel'][1:]))
             for name, target in [('minimize', wide['chrome']['minimize']), ('sidebar', toggle)]:
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
                         for k, size in [('x', 'width'), ('y', 'height')])
@@ -535,6 +550,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
+    parser.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -543,12 +559,12 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='files-toolbar-run-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
-    if args.scheme == 'dark':
+    if args.scheme == 'dark' or args.high_contrast:
         SessionProfile(profile).close()
         config = profile/'config/luma'
         config.mkdir(mode=0o700, exist_ok=True)
         write_private_json(config/"qt-appmenu.json", dict(version=1, enabled=True))
-        write_private_json(config/'appearance.json', dict(version=1, scheme=args.scheme,
+        write_private_json(config/'appearance.json', dict(version=1, scheme=args.scheme, high_contrast=args.high_contrast,
                            application_blur=True, translucent_menu_bar=True,
                            translucent_popups=True, translucent_dock=True))
     product, bundle, launch = ROOT, None, HELPERS.launch
@@ -557,7 +573,7 @@ def main():
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     if not bundle:
         sources += (product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
-    result = dict(passed=False, scheme=args.scheme, remote_input=args.remote_input, checks=[],
+    result = dict(passed=False, scheme=args.scheme, high_contrast=args.high_contrast, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,
                   sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
@@ -573,7 +589,7 @@ def main():
                 product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, not bundle, args.scheme)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, not bundle, args.scheme, args.high_contrast)
             finally:
                 if remote:
                     remote.close(control)
