@@ -764,14 +764,14 @@ fn output_elements(
             };
             let bounds = output_pixels(geometry, logical.loc, clip.loc, scale);
             // Include the shadow in the Dock range so it never feeds its own blur.
-            if matches!(kind, BackdropKind::Dock) && bounds.size.w > bounds.size.h {
+            if matches!(kind, BackdropKind::Dock) {
                 shadow::append(
                     renderer,
                     window,
                     bounds,
                     clip,
                     scale,
-                    shadow::Style::Dock(corner_radius),
+                    shadow::Style::Dock(corner_radius, state.dock_edge),
                     elements,
                 );
             }

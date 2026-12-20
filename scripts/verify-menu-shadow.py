@@ -24,7 +24,8 @@ def exercise(desk, result):
         return capture(session['display'], session['xauthority'], None, session['host_window'])
 
     def popup():
-        return desk.control.request('metrics').get('shell_popup_geometry')
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        return box if box and box['width'] > 0 and box['height'] > 0 else None
 
     if desk.remote:
         desk.remote.configure_output(1440, 960, 1.5)

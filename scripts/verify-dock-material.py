@@ -289,6 +289,10 @@ def main():
                     record('both glass dividers remain visible on '+str(value), edges=edges)
                 return line
 
+            settings = desk.window(SETTINGS)
+            frame = helpers.read(run/'display-settings.json')['ui']['chrome']['drag']
+            placement['drag'](desk, frame, 240-settings['x'], 0, window=settings)
+            wait(lambda: desk.window(SETTINGS)['x'] == 240, 'Settings clears both display edges')
             bright = status_mark(255)
             # The shadow is outside the input rectangle and should fade out
             # before reaching the display edge. Use a blank white background.
@@ -303,6 +307,48 @@ def main():
             assert min(shade(0)[0], shade(width-1)[0]) > levels[0] + 40
             assert frame.getpixel((x+width//2, y-1)) == (255, 255, 255)
             record('bottom Dock casts a tapered shadow clear of the top and outer corners', red=levels)
+            def position(side):
+                def ui():
+                    return helpers.read(run/'display-settings.json')['ui']
+                click('dock_position_control')
+                wait(lambda: ui()['dock_position_popup'] and ui()['dock_position_highlighted'] >= 0,
+                     'Dock position menu highlights the current choice')
+                desk.send('mousemove', 640, 300)
+                index = ('left', 'bottom', 'right').index(side)
+                for _ in range(4):
+                    current = ui()['dock_position_highlighted']
+                    if current == index:
+                        break
+                    desk.send('key', 'Down' if current < index else 'Up')
+                    wait(lambda: ui()['dock_position_highlighted'] != current, 'highlight moves')
+                assert ui()['dock_position_highlighted'] == index
+                desk.send('key', 'Return')
+                wait(lambda: desk.state()['dock_position'] == side and ui()['dock_position'] == side
+                     and helpers.read(run/'shell-state.json')['switcher_ui']['dock_scroll']['vertical'] == (side != 'bottom'),
+                     'Dock moves to '+side)
+
+            screen = frame.width
+            for side in ('left', 'right'):
+                position(side)
+                def side_shadow():
+                    sx, sy, sw, sh = dock_rect()
+                    if sw >= sh:
+                        return None
+                    image = shot('shadow-'+side)
+                    edge, step = (sx-1, -1) if side == 'left' else (sx+sw, 1)
+                    samples = [image.getpixel((edge+step*i, sy+sh//2))[0] for i in (0, 4, 8, 14)]
+                    if samples[0] >= 205:
+                        return None
+                    assert all(a < b for a, b in zip(samples, samples[1:])) and samples[-1] >= 252, samples
+                    # Notes covers the midpoint of the old left edge after reflow.
+                    assert image.getpixel((screen-1-edge, sy+sh*5//6)) == (255, 255, 255)
+                    assert image.getpixel((screen//2, bottom)) == (255, 255, 255)
+                    return samples
+                measured = wait(side_shadow, side+' shadow replaces the previous shadow')
+                assert max(abs(a-b) for a,b in zip(measured, levels)) <= 2, measured
+                record(side+' Dock shadow follows the display edge', red=measured)
+            position('bottom')
+            wait(lambda: dock_rect() == (x, y, width, height), 'original bottom geometry returns')
             dim = status_mark(0)
             record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
             original = note()['id']
