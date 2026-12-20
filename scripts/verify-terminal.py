@@ -9,6 +9,8 @@ import runpy
 import sys
 import time
 
+from PIL import Image, ImageDraw
+
 from application_model import process_start
 from capture import capture
 from control_client import ControlClient
@@ -101,20 +103,66 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         send('mousemove', window['x']+160, window['y']+80)
         preference = run/'config/luma/appearance.json'
         assert not preference.exists()
-        def palette(name, key, scheme):
+        def appearance(scheme, **options):
+            temporary = preference.with_suffix('.next')
+            temporary.write_text(json.dumps(dict(version=1, scheme=scheme, **options)))
+            temporary.chmod(0o600)
+            temporary.replace(preference)
+
+        def palette(name, key, scheme, target_window=window):
             target = tokens[key][scheme]['header']
             def painted():
                 frame = screen()
-                return frame if frame.getpixel((window['x']+120, window['y']+16)) == tuple(bytes.fromhex(target[1:])) else None
+                return frame if frame.getpixel((target_window['x']+120, target_window['y']+16)) == tuple(bytes.fromhex(target[1:])) else None
             wait(painted, name).save(run/(name+'.png'))
         for contrast in (False, True):
-            temporary = preference.with_suffix('.next')
-            temporary.write_text(json.dumps(dict(version=1, scheme='dark', high_contrast=contrast)))
-            temporary.replace(preference)
+            appearance('dark', high_contrast=contrast)
             palette('terminal-contrast' if contrast else 'terminal-dark',
                     'highContrastColors' if contrast else 'colors', 'dark')
         preference.unlink()
         palette('terminal-light', 'colors', 'light')
+        wallpaper = run/'config/wallpaper.png'
+        assert not wallpaper.exists()
+        mid = window['x'] + window['width']//2
+        row = window['y']+8
+        appearance('light', application_blur=True)
+        def natural_tint():
+            frame = screen()
+            pixel = frame.getpixel((window['x']+120, window['y']+16))
+            return frame if pixel != tuple(bytes.fromhex(colors['header'][1:])) else None
+        wait(natural_tint, 'live header tint').save(run/'terminal-glass.png')
+        for flip in (False, True):
+            left, right = (25, 65, 245), (245, 65, 25)
+            if flip:
+                left, right = right, left
+            split = Image.new('RGB', idle.size, left)
+            ImageDraw.Draw(split).rectangle((mid, 0, split.width, split.height), fill=right)
+            temporary = wallpaper.with_suffix('.next')
+            split.save(temporary, format='PNG')
+            temporary.chmod(0o600)
+            temporary.replace(wallpaper)
+            name = 'terminal-blur-flipped' if flip else 'terminal-blur'
+            def blurred():
+                frame = screen()
+                values = [frame.getpixel((mid+dx, row))[0] for dx in (-60, -3, 3, 60)]
+                a, b, c, d = reversed(values) if flip else values
+                return frame if a < b < c < d and d-a > 30 else None
+            try:
+                frame = wait(blurred, name)
+            except AssertionError:
+                screen().save(run/(name+'.png'))
+                raise
+            frame.save(run/(name+'.png'))
+            assert frame.getpixel((mid, row+90)) == idle.getpixel((mid, row+90))
+        appearance('light', application_blur=True, high_contrast=True)
+        palette('terminal-blur-contrast', 'highContrastColors', 'light')
+        preference.unlink()
+        wallpaper.unlink()
+        palette('terminal-solid', 'colors', 'light')
+        appearance('light', application_blur=True)
+        wait(natural_tint, 'terminal regains blur after the preference is restored')
+        record('the live terminal blurs a moving wallpaper boundary only in its header')
+
         def layout_closed():
             return screen().getpixel((window['x']+20, window['y']+80)) == idle.getpixel(
                 (window['x']+20, window['y']+80))
@@ -243,6 +291,8 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         activate_window_menu(desk.control, run, window['id'], send)
     resized = dimensions('resized.txt')
     assert resized != initial_size and int(resized.split()[1]) > int(initial_size.split()[1]), (initial_size, resized)
+    if check_titlebar:
+        palette('terminal-filled', 'colors', 'light', desk.window(APP_ID))
     record('a real window Fill changes the kernel PTY size without replacing its process', resized=resized)
 
     again, current, same_pid = open_terminal()

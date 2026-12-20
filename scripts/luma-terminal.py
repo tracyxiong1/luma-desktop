@@ -28,13 +28,15 @@ def color(specification):
     return rgba
 
 
-def titlebar_css(colors):
+def titlebar_css(colors, alpha):
     return f"""
         headerbar.luma-terminal {{
             min-height: 44px; padding: 0 12px; border: none;
             border-radius: 14px 14px 0 0; background: {colors['header']};
             box-shadow: inset 0 -1px rgba(0,0,0,0.1); color: {colors['text']};
         }}
+        window.terminal-window {{ background: transparent; }}
+        headerbar.luma-terminal.blurred {{ background: alpha({colors['header']}, {alpha}); }}
         headerbar.luma-terminal:backdrop {{ color: {colors['muted']}; }}
         headerbar.luma-terminal .title {{ font-size: 13px; font-weight: 600; }}
         headerbar.luma-terminal button {{
@@ -74,30 +76,114 @@ def titlebar_css(colors):
     """.encode()
 
 
-def layout_request(window):
-    """Resolve the GTK Wayland surface afresh on every query or command."""
-    try:
-        gdk = ctypes.CDLL('libgdk-3.so.0')
-        helper = TOKENS_PATH.parents[1]/'.local/files-placement/libfiles-placement.so'
-        request = ctypes.CDLL(str(helper)).luma_window_layout
-        display = gdk.gdk_wayland_display_get_wl_display
-        surface = gdk.gdk_wayland_window_get_wl_surface
-    except (OSError, AttributeError):
-        return lambda choice: 0
+def wayland_handles(window):
+    if window.get_display().__gtype__.name != 'GdkWaylandDisplay':
+        return lambda: (None, None)
+    gdk = ctypes.CDLL('libgdk-3.so.0')
+    display = gdk.gdk_wayland_display_get_wl_display
+    surface = gdk.gdk_wayland_window_get_wl_surface
     pointer = ctypes.pythonapi['PyCapsule_GetPointer']
     pointer.argtypes = (ctypes.py_object, ctypes.c_char_p)
     pointer.restype = ctypes.c_void_p
     for function in (display, surface):
         function.argtypes = (ctypes.c_void_p,)
         function.restype = ctypes.c_void_p
+
+    def handles():
+        return (display(pointer(window.get_display().__gpointer__, None)),
+                surface(pointer(window.get_window().__gpointer__, None)))
+
+    return handles
+
+
+class TitlebarBlur:
+    """Keep one background effect per mapped GTK Wayland surface."""
+    Notify = ctypes.CFUNCTYPE(None, ctypes.c_uint32)
+
+    def __init__(self, window, header):
+        self.window = window
+        self.header = header
+        self.context = self.effect = self.region = None
+        self.available = self.requested = False
+        self.notify = self.Notify(self.capability)
+        try:
+            native = wayland_handles(window)
+            library = ctypes.CDLL(str(TOKENS_PATH.parents[1]/'.local/files-placement/libfiles-placement.so'))
+            ptr = ctypes.c_void_p
+            for name, args, result in (
+                    ('connect', (ptr, self.Notify), ptr), ('create', (ptr, ptr), ptr),
+                    ('set_regions', (ptr, ptr) + (ctypes.c_int,)*8, ctypes.c_int),
+                    ('release', (ptr,), None), ('disconnect', (ptr,), None)):
+                fn = getattr(library, 'luma_titlebar_blur_'+name)
+                fn.argtypes, fn.restype = args, result
+                setattr(self, name, fn)
+        except (OSError, AttributeError):
+            return
+        self.native = native
+        header.connect('size-allocate', self.update)
+        window.connect('map', self.update)
+        window.connect('window-state-event', self.update)
+        window.connect('unmap', self.close)
+        window.connect('unrealize', self.close)
+
+    def capability(self, flags):
+        self.available = bool(flags)
+        if self.context:
+            GLib.idle_add(self.update)
+
+    def update(self, *_args):
+        if not self.window.get_mapped() or not hasattr(self, 'native'):
+            return False
+        enabled = self.requested and not self.window.get_window().get_state() & (
+            Gdk.WindowState.MAXIMIZED | Gdk.WindowState.FULLSCREEN)
+        if enabled and not self.effect:
+            display, surface = self.native()
+            if display and surface:
+                if not self.context:
+                    self.context = self.connect(display, self.notify)
+                if self.context and self.available:
+                    self.effect = self.create(self.context, surface)
+        if not self.effect:
+            return False
+        box = self.header.get_allocation()
+        region = (box.x, box.y, box.width, box.height, 14, 0, 0, 0) if enabled and self.available else (0,)*8
+        if region != self.region:
+            if not self.set_regions(self.context, self.effect, *region):
+                region = (0,)*8
+                self.set_regions(self.context, self.effect, *region)
+            self.region = region
+            style = self.header.get_style_context()
+            if region[2]:
+                style.add_class('blurred')
+            else:
+                style.remove_class('blurred')
+            self.window.queue_draw()
+        return False
+
+    def close(self, *_args):
+        if self.effect:
+            self.release(self.effect)
+        if self.context:
+            self.disconnect(self.context)
+        self.context = self.effect = self.region = None
+        self.available = False
+        self.header.get_style_context().remove_class('blurred')
+
+
+def layout_request(window):
+    try:
+        native = wayland_handles(window)
+        helper = TOKENS_PATH.parents[1]/'.local/files-placement/libfiles-placement.so'
+        request = ctypes.CDLL(str(helper)).luma_window_layout
+    except (OSError, AttributeError):
+        return lambda choice: 0
     request.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
     request.restype = ctypes.c_uint32
 
     def apply(choice):
-        if not window.is_active() or not window.get_mapped() or window.get_display().__gtype__.name != 'GdkWaylandDisplay':
+        if not window.is_active() or not window.get_mapped():
             return 0
-        connection = display(pointer(window.get_display().__gpointer__, None))
-        target = surface(pointer(window.get_window().__gpointer__, None))
+        connection, target = native()
         return request(connection, target, choice) if connection and target else 0
 
     return apply
@@ -219,6 +305,8 @@ def install_titlebar(window, overlay):
     header = Gtk.HeaderBar(title=window.get_title(), has_subtitle=False, show_close_button=False)
     header.get_style_context().add_class('luma-terminal')
     window.set_titlebar(header)
+    window.get_style_context().add_class('terminal-window')
+    blur = TitlebarBlur(window, header)
     provider = Gtk.CssProvider()
     preference = Preferences()
     timer = None
@@ -226,7 +314,10 @@ def install_titlebar(window, overlay):
     def refresh():
         nonlocal timer
         now = time.time()
-        provider.load_from_data(titlebar_css(palette_colors(tokens, preference, preference.effective_scheme(now))))
+        palette = palette_colors(tokens, preference, preference.effective_scheme(now))
+        provider.load_from_data(titlebar_css(palette, tokens['material']['titleBarTintAlpha']))
+        blur.requested = preference.application_blur and not preference.high_contrast
+        blur.update()
         timer = None
         if preference.mode == 'auto':
             timer = GLib.timeout_add(int(seconds_until_local_minute(now) * 1000) + 1, refresh)
@@ -283,6 +374,7 @@ def install_titlebar(window, overlay):
         return False
 
     window.connect('key-press-event', exit_fullscreen)
+    return blur
 
 
 def configure(terminal, settings):
@@ -323,7 +415,7 @@ def main():
 
     window = Gtk.Window(title=args.title)
     overlay = Gtk.Overlay()
-    install_titlebar(window, overlay)
+    blur = install_titlebar(window, overlay)
     terminal = Vte.Terminal()
     columns, rows = configure(terminal, settings)
     overlay.add(terminal)
@@ -359,7 +451,10 @@ def main():
         return 1
     window.show_all()
     terminal.grab_focus()
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        blur.close()
     return status
 
 
