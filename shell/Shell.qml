@@ -301,25 +301,31 @@ ApplicationWindow {
             color: theme.tokens.colors.transparent
             readonly property int horizontalPadding: theme.tokens.space.lg
             readonly property int verticalPadding: theme.tokens.space.sm
+            readonly property int shadowInset: theme.highContrast ? 0 : 5
             readonly property int tipSize: 6
-            readonly property int tipHeight: shellWindow.verticalDock || width < 40 ? 0 : tipSize
+            readonly property int tipHeight: shellWindow.verticalDock || width - 2 * shadowInset < 40 ? 0 : tipSize
             readonly property int leftTip: desktop.dockPosition === "left" ? tipSize : 0
             readonly property int rightTip: desktop.dockPosition === "right" ? tipSize : 0
             readonly property real tipCenter: {
                 const button = dockHint.hintAnchor
-                const length = shellWindow.verticalDock ? height : width
+                const length = (shellWindow.verticalDock ? height : width) - 2 * shadowInset
                 if (!button) return length / 2
                 const center = button.mapToItem(shellWindow.contentItem, button.width / 2, button.height / 2)
                 const offset = shellWindow.verticalDock ? center.y - anchorPosition.y : center.x - anchorPosition.x
                 const inset = Math.min(18, length / 2)
-                return Math.round(Math.max(inset, Math.min(length - inset, offset)))
+                return Math.round(Math.max(inset, Math.min(length - inset, offset - shadowInset)))
             }
-            readonly property point anchorPosition: dockHint.hintAnchor
-                ? shellWindow.dockNameHintPosition(dockHint.hintAnchor, width, height) : Qt.point(0, 0)
+            readonly property point anchorPosition: {
+                if (!dockHint.hintAnchor) return Qt.point(0, 0)
+                const pos = shellWindow.dockNameHintPosition(dockHint.hintAnchor, width, height)
+                // Keep the visible tip at the same distance from the Dock.
+                return Qt.point(pos.x + (rightTip ? shadowInset : leftTip ? -shadowInset : 0),
+                                pos.y + (shellWindow.verticalDock ? 0 : shadowInset))
+            }
             visible: dockHint.requested
             width: shellWindow.dockPopupWidth(Math.min(280,
-                Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1) + leftTip + rightTip)
-            height: hintText.implicitHeight + 2 * verticalPadding + tipHeight
+                Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1) + leftTip + rightTip + 2 * shadowInset)
+            height: hintText.implicitHeight + 2 * verticalPadding + tipHeight + 2 * shadowInset
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
                     x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
@@ -330,12 +336,25 @@ ApplicationWindow {
                 font: hintText.font
                 text: dockHint.text
             }
+            Repeater {
+                model: hintWindow.shadowInset
+                delegate: Rectangle {
+                    required property int index
+                    anchors.fill: hintFace
+                    anchors.margins: -index
+                    transform: Translate { y: 1 }
+                    radius: hintFace.radius + index
+                    color: "#071225"
+                    opacity: (5 - index) * 0.018
+                }
+            }
             Rectangle {
                 id: hintFace
                 anchors.fill: parent
-                anchors.leftMargin: hintWindow.leftTip
-                anchors.rightMargin: hintWindow.rightTip
-                anchors.bottomMargin: hintWindow.tipHeight
+                anchors.topMargin: hintWindow.shadowInset
+                anchors.leftMargin: hintWindow.shadowInset + hintWindow.leftTip
+                anchors.rightMargin: hintWindow.shadowInset + hintWindow.rightTip
+                anchors.bottomMargin: hintWindow.shadowInset + hintWindow.tipHeight
                 color: shellWindow.palette.toolTipBase
                 border.color: theme.tokens.colors.border
                 radius: 10
@@ -366,9 +385,9 @@ ApplicationWindow {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.leftMargin: hintWindow.horizontalPadding + hintWindow.leftTip
-                anchors.rightMargin: hintWindow.horizontalPadding + hintWindow.rightTip
-                anchors.topMargin: hintWindow.verticalPadding
+                anchors.leftMargin: hintWindow.horizontalPadding + hintWindow.shadowInset + hintWindow.leftTip
+                anchors.rightMargin: hintWindow.horizontalPadding + hintWindow.shadowInset + hintWindow.rightTip
+                anchors.topMargin: hintWindow.verticalPadding + hintWindow.shadowInset
                 text: dockHint.text
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap

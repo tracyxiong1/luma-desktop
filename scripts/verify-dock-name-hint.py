@@ -26,7 +26,7 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, check_side_tools):
+def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, check_side_tools, check_shadow):
     width, height = size
 
     def ui():
@@ -153,6 +153,15 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
 
     image, delta = wait(painted, 'the expected tooltip rectangle contains real compositor pixels')
     image.save(report/'dock-name-hint.png')
+    if check_shadow and position == 'bottom' and width == 640 and scale == 1:
+        # The right edge falls on the light Notes surface. Compare to the same
+        # pixels before hover so the face border cannot satisfy this check.
+        y = crop[1] + 18
+        def shade(x):
+            return sum(baseline.getpixel((x, y))[:3]) - sum(image.getpixel((x, y))[:3])
+        levels = [shade(crop[2] - distance) for distance in (5, 3, 1)]
+        assert levels[0] > levels[1] > levels[2] and abs(levels[2]) <= 3, levels
+        record('the shadow fades to the original window before the tooltip edge', levels=levels)
     assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
     assert not desk.control.request('metrics')['pointer_grabbed']
     if expect_deferred_hint:
@@ -567,7 +576,8 @@ def main():
                     else:
                         exercise(desk, args.dock_position, size, args.scale, base, record,
                                  cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,
-                                 expect_deferred_hint=args.expect_deferred_hint, check_side_tools=not bundle)
+                                 expect_deferred_hint=args.expect_deferred_hint, check_side_tools=not bundle,
+                                 check_shadow=not bundle and args.scheme == 'light')
                 finally:
                     if remote:
                         remote.close(control)
