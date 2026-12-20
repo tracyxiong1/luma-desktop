@@ -3,7 +3,7 @@ varying vec2 v_coords;
 uniform vec2 size;
 uniform float alpha;
 uniform vec4 params;
-uniform vec2 profile; // corner radius and Gaussian falloff in logical units
+uniform vec3 profile; // radius, Gaussian falloff and underside-only mask
 
 float edgeDistance(vec2 position, vec2 halfSize) {
     float radius = min(profile.x, min(halfSize.x, halfSize.y));
@@ -20,5 +20,8 @@ void main() {
     float contact = 0.13 * exp(-0.21 * edge * edge);
     // Do not shade the wallpaper seen through translucent window contents.
     float coverage = smoothstep(-0.5, 0.5, edge * params.y);
+    // Fade around the two lower corners without shading the upper rim.
+    if (profile.z > 0.5)
+        coverage *= smoothstep(0.0, halfSize.y, position.y);
     gl_FragColor = vec4(0.0, 0.0, 0.0, alpha * coverage * (ambient + contact));
 }

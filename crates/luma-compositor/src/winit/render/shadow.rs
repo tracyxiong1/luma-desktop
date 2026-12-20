@@ -1,4 +1,4 @@
-//! A non-interactive, output-clipped shadow behind floating windows and Shell popups.
+//! A non-interactive, output-clipped shadow behind floating windows, Shell popups and the Dock.
 use super::*;
 use smithay::backend::renderer::gles::{
     element::PixelShaderElement, GlesPixelProgram, Uniform, UniformName, UniformType,
@@ -6,15 +6,24 @@ use smithay::backend::renderer::gles::{
 use std::cell::RefCell;
 
 struct Program(Option<GlesPixelProgram>);
+// A Dock menu and its parent can both cast a shadow in the same frame.
+// Each needs a distinct element identity for damage tracking.
+#[derive(Default)]
+struct ShadowCache {
+    normal: RefCell<Option<Shadow>>,
+    dock: RefCell<Option<Shadow>>,
+}
+
 struct Shadow {
     element: PixelShaderElement,
     parameters: [f32; 4],
-    profile: [f32; 2],
+    profile: [f32; 3],
 }
 
 pub(super) enum Style {
     Window(bool),
     Popup(u32),
+    Dock(u32),
 }
 
 pub(super) fn append(
@@ -30,6 +39,7 @@ pub(super) fn append(
     let extent = match style {
         Style::Window(_) => 48.0,
         Style::Popup(_) => 36.0,
+        Style::Dock(_) => 18.0,
     };
     let padding = (scale * extent).ceil() as i32;
     let area = Rectangle::new(
@@ -47,7 +57,7 @@ pub(super) fn append(
                 include_str!("shadow.frag"),
                 &[
                     UniformName::new("params", UniformType::_4f),
-                    UniformName::new("profile", UniformType::_2f),
+                    UniformName::new("profile", UniformType::_3f),
                 ],
             )
             .map_err(|error| eprintln!("Window shadows unavailable: {error}"))
@@ -66,9 +76,10 @@ pub(super) fn append(
         return;
     };
     let (profile, strength, offset) = match style {
-        Style::Window(true) => ([14.0, 0.0028], 0.225, 10.0),
-        Style::Window(false) => ([14.0, 0.0042], 0.115, 4.0),
-        Style::Popup(radius) => ([radius as f32, 0.006], 0.19, 5.0),
+        Style::Window(true) => ([14.0, 0.0028, 0.0], 0.225, 10.0),
+        Style::Window(false) => ([14.0, 0.0042, 0.0], 0.115, 4.0),
+        Style::Popup(radius) => ([radius as f32, 0.006, 0.0], 0.19, 5.0),
+        Style::Dock(radius) => ([radius as f32, 0.035, 1.0], 0.18, 3.0),
     };
     let parameters = [padding as f32, scale as f32, strength, offset];
     let uniforms = || {
@@ -79,23 +90,23 @@ pub(super) fn append(
     };
     // Keep the element identity stable for the damage tracker. The window
     // owns its cache, so destroyed surfaces do not leave renderer entries.
-    let mut cached = window
-        .user_data()
-        .get_or_insert(|| {
-            RefCell::new(Shadow {
-                element: PixelShaderElement::new(
-                    program.clone(),
-                    area,
-                    None,
-                    1.0,
-                    uniforms(),
-                    Kind::Unspecified,
-                ),
-                parameters,
-                profile,
-            })
-        })
-        .borrow_mut();
+    let cache = window.user_data().get_or_insert(ShadowCache::default);
+    let mut slot = match style {
+        Style::Dock(_) => cache.dock.borrow_mut(),
+        _ => cache.normal.borrow_mut(),
+    };
+    let cached = slot.get_or_insert_with(|| Shadow {
+        element: PixelShaderElement::new(
+            program.clone(),
+            area,
+            None,
+            1.0,
+            uniforms(),
+            Kind::Unspecified,
+        ),
+        parameters,
+        profile,
+    });
     cached.element.resize(area, None);
     if cached.parameters != parameters || cached.profile != profile {
         cached.profile = profile;

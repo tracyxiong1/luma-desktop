@@ -24,7 +24,9 @@ SETTINGS, LEFT, RIGHT = (menu[name] for name in ('SETTINGS', 'LEFT', 'RIGHT'))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, launch = ROOT, helpers.launch
     if args.installed_bundle:
@@ -50,6 +52,9 @@ def main():
               'scripts/appearance.py', 'scripts/appearance_preferences.py',
               'shell/main.py', 'shell/TopPanel.qml', 'shell/Shell.qml', 'settings/Displays.qml',
               'ui/tokens.json', 'scripts/verify-dock-material.py', 'scripts/verify-menu-bar-material.py']
+    if not args.installed_bundle:
+        inputs += ['crates/luma-compositor/src/winit/render/shadow.rs',
+                   'crates/luma-compositor/src/winit/render/shadow.frag']
     tokens = helpers.read(product/'ui/tokens.json')
     normal = {name: tuple(bytes.fromhex(tokens['colors']['light'][name][1:])) for name in ('dock', 'header')}
     contrast = {name: tuple(bytes.fromhex(tokens['highContrastColors']['light'][name][1:]))
@@ -285,6 +290,19 @@ def main():
                 return line
 
             bright = status_mark(255)
+            # The shadow is outside the input rectangle and should fade out
+            # before reaching the display edge. Use a blank white background.
+            x, y, width, height = dock_rect()
+            frame = shot('dock-shadow')
+            bottom = y + height
+            def shade(dx):
+                return [frame.getpixel((x+dx, bottom+i))[0] for i in (0, 4, 8, 14)]
+            levels = shade(width//2)
+            assert levels[0] < 205 and levels[0] < levels[1] < levels[2] < levels[3], levels
+            assert levels[3] >= 252, levels
+            assert min(shade(0)[0], shade(width-1)[0]) > levels[0] + 40
+            assert frame.getpixel((x+width//2, y-1)) == (255, 255, 255)
+            record('bottom Dock casts a tapered shadow clear of the top and outer corners', red=levels)
             dim = status_mark(0)
             record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
             original = note()['id']
@@ -339,7 +357,11 @@ def main():
         record('disabling Dock material clears its effect and preserves the menu bar material')
 
     try:
-        with launch(run, home, profile, remote=args.remote_input) as (process, live):
+        options = {} if args.installed_bundle else {'extra_args': ('--profile', args.profile)}
+        with launch(run, home, profile, remote=args.remote_input, **options) as (process, live):
+            result['profile'] = live['compositor_build']['profile']
+            if not args.installed_bundle:
+                assert result['profile'] == args.profile
             result['core_sha256'] = live['compositor_build']['sha256']
             if args.installed_bundle:
                 runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor'](live, product, bundle)
