@@ -363,6 +363,7 @@ ApplicationWindow {
     }
     header: Luma.WindowTitleBar {
         id: chrome
+        revealPointer: root.immersive ? edgeHover : null
         transform: Translate { y: root.immersive && !edgeHover.hovered ? -chrome.height : 0 }
         targetWindow: root
         appearance: theme

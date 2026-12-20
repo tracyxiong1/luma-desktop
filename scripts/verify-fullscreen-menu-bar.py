@@ -67,7 +67,7 @@ def exercise(desk, dual_output, record):
     full = fullscreen(True)
     bar_id = panel()['id']
     shown(False)
-    def check_chrome(revealed, name):
+    def check_chrome(revealed, name, *, symbols=False):
         if desk.remote or dual_output:
             return
         def painted():
@@ -78,6 +78,12 @@ def exercise(desk, dual_output, record):
                 red, green, _ = corner.split()
                 if ImageChops.subtract(red, green).getextrema()[1] < 100:
                     return None
+                # Check both enabled discs. Minimize stays disabled in fullscreen.
+                for x in (22, 62):
+                    disc = corner.crop((x-4, 18, x+4, 26)).convert('L')
+                    darkest = disc.getextrema()[0]
+                    if (symbols and darkest > 85) or (not symbols and darkest < 125):
+                        return None
             elif corner.convert('L').getextrema()[0] < 245:
                 return None
             return frame
@@ -195,7 +201,11 @@ def exercise(desk, dual_output, record):
         move(96)
         shown(False)
         desk.send('mousemove', 62, 22)
-        check_chrome(True, 'green-hover.png')
+        check_chrome(True, 'green-hover.png', symbols=True)
+        move(22)
+        check_chrome(True, 'title-hover.png')
+        desk.send('mousemove', 62, 22)
+        check_chrome(True, 'green-return.png', symbols=True)
         desk.send('click', 1)
         wait(lambda: not window()['fullscreen'] and not window()['layout_pending'],
              'revealed green button leaves fullscreen')

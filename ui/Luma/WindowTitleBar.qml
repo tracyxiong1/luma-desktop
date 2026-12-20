@@ -20,6 +20,13 @@ Rectangle {
     }
     readonly property color captionInk: decoratedActive || appearance.highContrast
                                         ? appearance.tokens.colors.text : appearance.tokens.colors.muted
+    // An offscreen header misses the event that brings it under the pointer.
+    // Its stationary reveal area can supply that first position in header space.
+    property HoverHandler revealPointer: null
+    readonly property bool controlsHovered: revealPointer
+        ? revealPointer.hovered && controls.contains(Qt.point(
+            revealPointer.point.position.x - controls.x, revealPointer.point.position.y - controls.y))
+        : controlsHover.hovered
     property bool sectionHeading: false
     // A custom header can reserve both ends for interactive controls.
     property real dragStart: controls.x + controls.width + 8
@@ -301,7 +308,7 @@ Rectangle {
             documentModified: chrome.documentModified
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
             text: "Close " + chrome.caption; symbol: "close"
-            windowActive: chrome.decoratedActive; groupHovered: controlsHover.hovered
+            windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canClose && !chrome.modalBlocked
             onClicked: chrome.targetWindow.close()
         }
@@ -309,7 +316,7 @@ Rectangle {
             id: minimizeControl
             x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
             text: "Minimize " + chrome.caption; symbol: "minimize"
-            windowActive: chrome.decoratedActive; groupHovered: controlsHover.hovered
+            windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
             onClicked: chrome.targetWindow.showMinimized()
         }
@@ -322,7 +329,7 @@ Rectangle {
                 : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen")))
                 + " — " + chrome.caption
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
-            windowActive: chrome.decoratedActive; groupHovered: controlsHover.hovered
+            windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
             onHoveredChanged: {
                 if (hovered && chrome.layoutAllowed) layoutDelay.restart()
