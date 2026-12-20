@@ -83,6 +83,17 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
                 'create': sample(image, first['geometry'], dock, colors['text'], border=colors['focus']),
                 'disabled': sample(image, disabled['geometry'], dock, colors['disabled']),
             }
+            if 'bundle' not in result:
+                selection = source['highContrastColors']['dark'] if contrast else source['colors']['light']
+                measured['create'] = sample(image, first['geometry'], dock, selection['onAccent'])
+                for label, key in [('Show Desktop', 'D'), ('Window Overview', 'F9'), ('Application Overview', 'F10')]:
+                    row = actions[label]
+                    assert row['shortcut'] == 'Super+' + key
+                    box = row['geometry']
+                    measured[label] = sample(image, dict(box, x=box['x']+box['width']-68, width=64),
+                                             dock, colors['muted'])
+                return measured, (measured['create']['background'] == rgb(selection['accent'])
+                                  and measured['disabled']['background'] == rgb(colors['panel']))
             return measured, (measured['create']['focus_edge_pixels'] >= 12
                               and measured['disabled']['background'] == rgb(colors['panel']))
 
@@ -118,6 +129,16 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
         def workspace_menu():
             return shell()['switcher_ui']['workspace_menu']
 
+        if 'bundle' not in result:
+            target = next(a for a in workspace_menu()['actions'] if a['name'] == 'Window Overview')
+            box = target['geometry']
+            x = round(dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)
+            y = round(dock['y'] - dock['geometry_offset']['y'] + box['y'] + box['height']/2)
+            desk.send('mousemove', x-16, y, 'mousemove', x, y)
+            wait(lambda: workspace_menu()['focused_action'] == 'Window Overview', 'pointer selects Window Overview')
+            desk.send('key', 'Home')
+            wait(menu, 'keyboard takes focus back from the stationary pointer')
+            result['checks'].append('pointer motion and Home move a single selection')
         revision = desk.state()['workspaces']['revision']
         desk.send('keydown', 'Return')
         try:
@@ -155,12 +176,20 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
             if popup.get('opening') and popup.get('native_focused') and popup.get('focused_action') == 'New Desktop':
                 return popup
 
+        if 'bundle' not in result:
+            keys = desk.state()['shortcuts']
+            custom = dict(keys['bindings'], show_desktop='j', workspace_overview='F5', application_overview='u')
+            desk.control.request('set_shortcuts', revision=keys['revision'], bindings=custom)
+            wait(lambda: desk.state()['shortcuts']['bindings'] == custom, 'remapped overview shortcuts')
         if keyboard_top:
             desk.send('key', 'Super_L+F2')
             wait(top_header_focused, 'the Desktops header has actual keyboard focus')
             desk.send('key', 'Return')
         else:
-            header = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'the actual top bar Desktops header')
+            # File and Go appear when the new empty desktop replaces Notes.
+            header = wait(lambda: p['desktop_button'] if (p := shell().get('top_panel', {}))
+                          and not p.get('window') and ('bundle' in result or p.get('go_button', {}).get('visible'))
+                          else None, 'the top bar reflects the new empty desktop')
             desk.click(window('menu_bar'), header)
         try:
             popup = wait(focused_top_menu, 'the native top bar Desktops menu has keyboard focus')
@@ -172,6 +201,14 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
                 'workspace': desk.state()['workspaces']['active'],
             }
             raise
+        if 'bundle' not in result:
+            def remapped():
+                actions = {a['name']: a.get('shortcut') for a in top_menu()['actions']}
+                return (actions.get('Show Desktop') == 'Super+J' and actions.get('Window Overview') == 'Super+F5'
+                        and actions.get('Application Overview') == 'Super+U')
+            wait(remapped, 'Spaces shows all three remapped shortcuts')
+            capture(desk.session['display'], desk.session['xauthority'], base/'remapped.png', desk.session['host_window'])
+            result['checks'].append('Spaces follows three remapped bindings')
         if keyboard_top:
             revision = desk.state()['workspaces']['revision']
             desk.send('key', 'Escape')

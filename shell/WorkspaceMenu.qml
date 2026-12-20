@@ -9,6 +9,14 @@ Popup {
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
     property bool dockMenu: false
+    readonly property bool trackNativePointer: dockMenu
+    Connections {
+        target: menu.bridge
+        enabled: menu.dockMenu && menu.opened
+        function onPopupPointerMoved(popup, x, y, held) {
+            if (popup === menu && !held && !menu.focusedItem?.confirmKey) menu.movePointerAt(x, y, held)
+        }
+    }
     popupType: Popup.Window
     palette: Luma.ControlPalette { appearance: theme }
     property var pointerHeaders: []
@@ -194,6 +202,7 @@ Popup {
                 const action = {name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled, hovered: !!item.hovered,
                     visible: at.y >= 0 && at.y + item.height <= menuScroll.availableHeight,
                     geometry: {x: point.x, y: point.y, width: item.width, height: item.height}}
+                if (item.showShortcut) action.shortcut = item.shortcut
                 if (item.operation === "switch") {
                     action.label_lines = item.contentItem.lineCount
                     action.label_truncated = item.contentItem.truncated
@@ -324,10 +333,25 @@ Popup {
         property string handle: ""
         property int confirmKey: 0
         Layout.fillWidth: true
-        readonly property bool selected: enabled && (down || hovered)
-        readonly property color ink: !enabled ? colors.disabled : selected ? colors.onAccent : colors.text
+        readonly property bool selected: enabled && (down || activeFocus)
+        readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
         leftPadding: 32
-        rightPadding: 8
+        property string shortcut: ""
+        readonly property bool showShortcut: shortcut.length > 0
+            && width >= leftPadding + contentItem.implicitWidth + hint.implicitWidth + 20
+        rightPadding: showShortcut ? hint.implicitWidth + 20 : 8
+        Accessible.description: shortcut
+        Label {
+            id: hint
+            visible: desktopAction.showShortcut
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: desktopAction.shortcut
+            font.pixelSize: theme.tokens.font.small
+            color: desktopAction.enabled && !desktopAction.selected ? desktopAction.colors.muted : desktopAction.ink
+            Accessible.ignored: true
+        }
         contentItem: Label {
             text: desktopAction.text
             textFormat: Text.PlainText
@@ -342,9 +366,9 @@ Popup {
             implicitHeight: 28
             radius: 6
             color: desktopAction.down ? desktopAction.colors.accentPressed
-                : desktopAction.selected ? desktopAction.colors.accent
+                : desktopAction.selected ? theme.menuSelection.fill
                 : !desktopAction.enabled && menu.dockMenu ? desktopAction.colors.panel : "transparent"
-            border.width: desktopAction.activeFocus && (!desktopAction.hovered || theme.highContrast) ? 2 : 0
+            border.width: desktopAction.activeFocus && theme.highContrast ? 2 : 0
             border.color: desktopAction.colors.focus
         }
         Canvas {
@@ -565,16 +589,19 @@ Popup {
                 MenuSeparator { Layout.fillWidth: true }
                 DesktopAction {
                     text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
+                    shortcut: menu.bridge.shortcutLabels.show_desktop
                     operation: menu.bridge.workspaces.desktop_shown ? "hide_desktop" : "show_desktop"
                 }
                 DesktopAction {
                     text: qsTr("Window Overview")
+                    shortcut: menu.bridge.shortcutLabels.workspace_overview
                     operation: "show_window_overview"
                     enabled: menu.currentOpening && !menu.pendingAction.length
                         && menu.openingOverviewRevision === menu.bridge.workspaces.overview_revision
                 }
                 DesktopAction {
                     text: qsTr("Application Overview")
+                    shortcut: menu.bridge.shortcutLabels.application_overview
                     operation: "show_application_overview"
                     windowTarget: menu.openingWindow
                     enabled: menu.currentOpening && !menu.pendingAction.length && windowTarget.length > 0
