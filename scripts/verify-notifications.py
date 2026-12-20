@@ -150,7 +150,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
             if orca:
                 await exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note)
             elif search_center:
-                await exercise_center_search(desk, a11y, record, notify, close, event, note, center_height)
+                await exercise_center_search(desk, a11y, record, notify, close, event, note, center_height, check_symbols)
             elif history_navigation:
                 await exercise_history_navigation(desk, a11y, record, notify, event, note, center_height, check_symbols)
             elif message_preview:
@@ -618,7 +618,7 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
     record('restoring the wider output keeps all three actions in one accessible row', actions=wide)
 
 
-async def exercise_center_search(desk, a11y, record, notify, close, event, note, height):
+async def exercise_center_search(desk, a11y, record, notify, close, event, note, height, check_symbols):
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
@@ -693,6 +693,21 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     a11y.node('Accounting', 'heading')
     visible_count(2)
     assert not a11y.find('Fresh budget', 'label')
+    if check_symbols:
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        _, top, _, h = a11y.node(expand, 'push button', focused=True)['rect']
+        x = round(popup['x'] + popup['width']/2)
+        # The front card and two inset cards end four pixels apart at 1x.
+        def stack_edges():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                            desk.session['host_window'])
+            line = [frame.getpixel((x, top+h+i))[0] for i in range(2, 17)]
+            edges = [i for i in range(1, len(line)-1) if min(line[i-1], line[i+1]) - line[i] >= 10]
+            if any(i+4 in edges and i+8 in edges for i in edges):
+                frame.save(desk.run/'collapsed-group.png')
+                return edges
+        record('three staggered card edges are visible below the folded heading',
+               edges=wait(stack_edges, 'three folded notification cards'))
     record('collapsing an application hides its rows without changing another group, and live arrivals keep its focus')
 
     search('RECEIPT', pointer=height!=240)
@@ -1278,6 +1293,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     wait(open_center, 'keyboard opens the authorized native notification center')
     a11y.node('No notifications', 'label')
     a11y.node('Do Not Disturb', 'check box', focused=True)
+    if check_symbols:
+        assert not a11y.find('Clear history', 'push button')
     bell = verify_symbol(False, 'bar-bell')
     keyboard_popup = desk.control.request('metrics')['shell_popup_geometry']
     if check_symbols:

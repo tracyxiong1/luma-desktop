@@ -537,6 +537,7 @@ Popup {
                 }
                 Item { Layout.fillWidth: true }
                 CenterButton {
+                    visible: center.controller.hasHistory
                     text: qsTr("Clear history")
                     revealOnFocus: center.scrollHeader
                     operation: "clear"
@@ -675,77 +676,110 @@ Popup {
                             }
                             return summary
                         }
-                        RowLayout {
+                        Item {
+                            id: groupHeader
                             Layout.fillWidth: true
                             Layout.topMargin: theme.tokens.space.sm
                             visible: row.notificationInfo.heading
-                            spacing: theme.tokens.space.sm
-                            NotificationBadge {
-                                visible: center.width >= 360
-                                sourceLabel: row.notificationInfo.application || ""
-                                dockFiles: row.notificationInfo.dock_files === true
-                                controller: center.controller
-                                size: 22
+                            readonly property int layers: row.collapsed ? Math.min(2, row.groupCount - 1) : 0
+                            readonly property int inset: row.collapsed ? theme.tokens.space.sm : 0
+                            implicitHeight: groupControls.implicitHeight + 2 * inset + layers * 4
+
+                            // Only draw the edges of additional cards. Hidden
+                            // notifications must not expose titles or actions.
+                            Repeater {
+                                model: row.collapsed ? groupHeader.layers + 1 : 0
+                                Rectangle {
+                                    required property int index
+                                    readonly property int depth: groupHeader.layers - index
+                                    x: depth * 9
+                                    y: depth * 4
+                                    width: parent.width - 2 * x
+                                    height: groupControls.implicitHeight + 2 * groupHeader.inset
+                                    radius: theme.tokens.radius.large
+                                    color: theme.tokens.colors.surface
+                                    opacity: theme.highContrast ? 1 : 0.94 - depth * 0.21
+                                    border.color: theme.highContrast ? theme.tokens.colors.border : "#260b1526"
+                                    Accessible.ignored: true
+                                }
                             }
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: row.applicationName
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                Accessible.role: Accessible.Heading
-                                color: theme.tokens.colors.muted
-                                font.bold: true
-                            }
-                            CenterButton {
-                                id: groupToggle
-                                visible: row.groupCount > 1
-                                text: String(row.groupCount)
-                                contentItem: Row {
-                                    spacing: theme.tokens.space.xxs
-                                    Label {
-                                        text: groupToggle.text
-                                        color: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        Accessible.ignored: true
-                                    }
-                                    Item {
-                                        width: 12
-                                        height: 16
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        PanelSymbol {
-                                            anchors.centerIn: parent
-                                            glyph: "disclose"
-                                            rotation: row.collapsed ? 0 : 90
-                                            ink: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                            RowLayout {
+                                id: groupControls
+                                x: groupHeader.inset
+                                y: groupHeader.inset
+                                width: parent.width - 2 * x
+                                spacing: theme.tokens.space.sm
+                                NotificationBadge {
+                                    visible: center.width >= 360
+                                    sourceLabel: row.notificationInfo.application || ""
+                                    dockFiles: row.notificationInfo.dock_files === true
+                                    controller: center.controller
+                                    size: 22
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: row.applicationName
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    Accessible.role: Accessible.Heading
+                                    color: row.collapsed ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                    font.bold: true
+                                }
+                                CenterButton {
+                                    id: groupToggle
+                                    visible: row.groupCount > 1
+                                    text: String(row.groupCount)
+                                    contentItem: Row {
+                                        spacing: theme.tokens.space.xxs
+                                        Label {
+                                            text: groupToggle.text
+                                            color: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            Accessible.ignored: true
+                                        }
+                                        Item {
+                                            width: 12
+                                            height: 16
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            PanelSymbol {
+                                                anchors.centerIn: parent
+                                                glyph: "disclose"
+                                                rotation: row.collapsed ? 0 : 90
+                                                Behavior on rotation {
+                                                    enabled: !theme.reduceMotion
+                                                    NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
+                                                }
+                                                ink: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                            }
                                         }
                                     }
+                                    Accessible.name: row.collapsed
+                                        ? qsTr("Expand %1 notifications").arg(row.applicationName)
+                                        : qsTr("Collapse %1 notifications").arg(row.applicationName)
+                                    Accessible.description: qsTr("%n notifications", "", row.groupCount)
+                                    revealOnFocus: true
+                                    operation: "toggle_group"
+                                    key: row.notificationInfo.application
                                 }
-                                Accessible.name: row.collapsed
-                                    ? qsTr("Expand %1 notifications").arg(row.applicationName)
-                                    : qsTr("Collapse %1 notifications").arg(row.applicationName)
-                                Accessible.description: qsTr("%n notifications", "", row.groupCount)
-                                revealOnFocus: true
-                                operation: "toggle_group"
-                                key: row.notificationInfo.application
-                            }
-                            CenterButton {
-                                id: clearGroup
-                                visible: ticket.length > 0
-                                text: qsTr("Clear")
-                                Accessible.name: qsTr("Clear %1 history").arg(row.applicationName)
-                                revealOnFocus: true
-                                operation: "clear_group"
-                                ticket: row.notificationInfo.history_ticket || ""
-                            }
-                            CenterButton {
-                                id: dismissGroup
-                                visible: ticket.length > 0
-                                text: qsTr("Dismiss")
-                                Accessible.name: qsTr("Dismiss %1 notifications").arg(row.applicationName)
-                                revealOnFocus: true
-                                operation: "dismiss_group"
-                                ticket: row.notificationInfo.dismiss_ticket || ""
+                                CenterButton {
+                                    id: clearGroup
+                                    visible: ticket.length > 0
+                                    text: qsTr("Clear")
+                                    Accessible.name: qsTr("Clear %1 history").arg(row.applicationName)
+                                    revealOnFocus: true
+                                    operation: "clear_group"
+                                    ticket: row.notificationInfo.history_ticket || ""
+                                }
+                                CenterButton {
+                                    id: dismissGroup
+                                    visible: ticket.length > 0
+                                    text: qsTr("Dismiss")
+                                    Accessible.name: qsTr("Dismiss %1 notifications").arg(row.applicationName)
+                                    revealOnFocus: true
+                                    operation: "dismiss_group"
+                                    ticket: row.notificationInfo.dismiss_ticket || ""
+                                }
                             }
                         }
                         Rectangle {
