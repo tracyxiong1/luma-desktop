@@ -2274,9 +2274,21 @@ ApplicationWindow {
                         // Set the grid's implicit height before creating the native popup.
                         if (alternatePage) layoutWindowPage()
                     }
-                    readonly property bool filesMenu: systemMenu && currentHeader !== topPanel.systemAnchor
+                    readonly property bool desktopTitleMenu: currentHeader === topPanel.desktopTitleAnchor
+                    readonly property bool filesMenu: systemMenu && !desktopTitleMenu && currentHeader !== topPanel.systemAnchor
                     readonly property bool goMenu: currentHeader === topPanel.goAnchor
                     property bool switchingCatalogPage: false
+                    function pointAtCatalogRow(x, y) {
+                        // Moving the popup under a stationary pointer must not
+                        // change a keyboard selection or cancel a held command.
+                        if (!systemMenu || !opened || pendingAction.length) return
+                        const point = applicationList.contentItem.mapFromGlobal(x, y)
+                        const index = applicationList.indexAt(point.x, point.y)
+                        const row = index >= 0 ? applicationList.itemAtIndex(index) : null
+                        if (row && row.enabled && point.y >= row.y + row.sectionGap
+                                && (index !== applicationList.currentIndex || !row.activeFocus))
+                            applicationList.focusResult(index)
+                    }
                     function selectCatalogHeader(header) {
                         if (!opened || !barMenu || editingName || pendingAction.length || !header.visible || currentHeader === header) return
                         // Never carry a held confirmation across a change of actions.
@@ -2309,8 +2321,8 @@ ApplicationWindow {
                         // Detach the old delegates before publishing a different
                         // page. Keep the native popup and its input grab intact.
                         switchingCatalogPage = true
-                        if (header === topPanel.systemAnchor) {
-                            desktop.directory.search(">", true)
+                        if (header === topPanel.systemAnchor || header === topPanel.desktopTitleAnchor) {
+                            desktop.directory.search(">", true, header === topPanel.desktopTitleAnchor)
                         } else if (!desktop.directory.showFilesMenu(header === topPanel.goAnchor)) {
                             switchingCatalogPage = false
                             close()
@@ -2350,22 +2362,24 @@ ApplicationWindow {
                         return Qt.point(Math.round((left + right - width) / 2),
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
-                    height: workspacePage ? workspaceHeight : systemMenu ? Math.min(shellWindow.launcherPopupHeight,
-                        12 + lastActionGap + Math.max(1, desktop.directory.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
+                    readonly property int catalogHeight: Math.min(shellWindow.launcherPopupHeight,
+                        12 + lastActionGap + Math.max(1, desktop.directory.count) * menuRowHeight + (actionError.length ? 40 : 0))
+                    height: workspacePage ? workspaceHeight : systemMenu ? catalogHeight : shellWindow.launcherPopupHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
-                        headerLeft)), topPanel.height) : filesMenu ? Qt.point(headerLeft, topPanel.height)
+                        headerLeft)), topPanel.height) : filesMenu || desktopTitleMenu ? Qt.point(headerLeft, topPanel.height)
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? searchPosition()
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
                     function fitHeight() {
-                        if (!workspacePage || !opened || nativeMenuWindow?.height !== workspaceHeight) return
+                        const target = workspacePage ? workspaceHeight : catalogHeight
+                        if (!barMenu || !opened || nativeMenuWindow?.height !== target) return
                         const frame = contentItem.parent
-                        if (frame && frame === background.parent && frame.height !== workspaceHeight)
-                            frame.height = workspaceHeight
-                        Qt.callLater(revealFocus)
+                        if (frame && frame === background.parent && frame.height !== target)
+                            frame.height = target
+                        if (workspacePage) Qt.callLater(revealFocus)
                     }
                     // Several layout signals fire during a page change. Send only
                     // the final bounds after the new content has been laid out.
@@ -2378,8 +2392,9 @@ ApplicationWindow {
                     // A late Wayland configure for the previous header can
                     // arrive after the user has already switched back.
                     function fitCatalogPage() {
-                        if (systemMenu && opened)
-                            desktop.repositionPopup(applicationDirectory, width, height)
+                        if (!systemMenu || !opened) return
+                        desktop.repositionPopup(applicationDirectory, width, catalogHeight)
+                        fitHeight()
                     }
                     Connections {
                         target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
@@ -2639,7 +2654,7 @@ ApplicationWindow {
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
                         // Each surface owns its text field, but the directory is shared.
-                        desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu)
+                        desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu, desktopTitleMenu)
                         desktop.directory.popup(true)
                         if (filesMenu && !desktop.directory.showFilesMenu(goMenu)) {
                             close()
@@ -3142,7 +3157,8 @@ ApplicationWindow {
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: applicationDirectory.goMenu ? qsTr("Go") : applicationDirectory.filesMenu ? qsTr("File")
+                            Accessible.name: applicationDirectory.desktopTitleMenu ? qsTr("Desktop menu")
+                                : applicationDirectory.goMenu ? qsTr("Go") : applicationDirectory.filesMenu ? qsTr("File")
                                 : applicationDirectory.systemMenu ? qsTr("Desktop Actions")
                                 : desktop.directory.contentSearch ? "Document text results"
                                 : desktop.directory.fileMode ? "Filename results"
@@ -3419,13 +3435,18 @@ ApplicationWindow {
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
                                     if (applicationDirectory.systemMenu)
-                                        applicationDirectory.selectCatalogHeader(!applicationDirectory.filesMenu ? topPanel.fileAnchor
+                                        applicationDirectory.selectCatalogHeader(applicationDirectory.currentHeader === topPanel.systemAnchor
+                                            && topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor
+                                            : !applicationDirectory.filesMenu ? topPanel.fileAnchor
                                             : applicationDirectory.goMenu || !topPanel.goAnchor.visible ? topPanel.spacesAnchor : topPanel.goAnchor)
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
-                                    if (applicationDirectory.filesMenu)
-                                        applicationDirectory.selectCatalogHeader(applicationDirectory.goMenu ? topPanel.fileAnchor : topPanel.systemAnchor)
+                                    if (applicationDirectory.desktopTitleMenu)
+                                        applicationDirectory.selectCatalogHeader(topPanel.systemAnchor)
+                                    else if (applicationDirectory.filesMenu)
+                                        applicationDirectory.selectCatalogHeader(applicationDirectory.goMenu ? topPanel.fileAnchor
+                                            : topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor : topPanel.systemAnchor)
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {
@@ -3454,11 +3475,6 @@ ApplicationWindow {
                                     if (applicationDirectory.systemMenu) return applicationList.previousResult()
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
-                                }
-                                onHoveredChanged: {
-                                    if (hovered && applicationDirectory.systemMenu && applicationDirectory.opened
-                                            && !applicationDirectory.pendingAction.length)
-                                        applicationList.focusResult(index)
                                 }
                                 readonly property bool searchHighlight: applicationDirectory.wideSearch
                                     && !applicationDirectory.systemMenu && applicationDirectory.searchMode === "app"

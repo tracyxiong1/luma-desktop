@@ -11,7 +11,7 @@ Popup {
     property bool workspacePage: true
     property bool dockMenu: false
     readonly property bool trackNativePointer: dockMenu
-    readonly property bool trackNativeEnter: dockMenu
+    readonly property bool trackNativeEnter: dockMenu || (navigationEnabled && !workspacePage)
     Connections {
         target: menu.bridge
         enabled: menu.dockMenu && menu.opened
@@ -184,7 +184,7 @@ Popup {
     onLayoutGeometryChanged: if (visible) cancelFocusedConfirmation()
     padding: theme.tokens.space.xl
     focus: true
-    readonly property var nativeMenuWindow: menuScroll.Window.window
+    readonly property var nativeMenuWindow: contentItem?.Window.window
     property Item focusedItem: null
     signal diagnosticsChanged()
     readonly property string focusedAction: focusedItem ? (focusedItem.Accessible.name || focusedItem.text || "") : ""

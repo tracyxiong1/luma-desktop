@@ -280,10 +280,18 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             desk.send('keydown', 'Return')
             try:
                 desk.send('key', 'Right')
+                wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'desktop',
+                     'Right opens the Desktop menu even while confirmation is held')
+                assert [row['desktop_id'] for row in shell()['filtered_catalog']] == [
+                    'system:desktop.show', 'org.luma.Settings.desktop']
+                desk.send('key', 'Right')
                 wait(lambda: system_ready('org.luma.Files.desktop')
-                     and shell()['top_panel']['selected_menu'] == 'file', 'Right moves from Luma to File')
+                     and shell()['top_panel']['selected_menu'] == 'file', 'Right moves from Desktop to File')
             finally:
                 desk.send('keyup', 'Return')
+            desk.send('key', 'Left')
+            wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'desktop',
+                 'Left returns to Desktop without applying the cancelled action')
             desk.send('key', 'Left')
             wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'system',
                  'Left restores system actions after a cancelled Show Desktop')
@@ -308,7 +316,10 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             wait(lambda: shell()['top_panel']['selected_menu'] == 'go', 'Go precedes Spaces')
         if shell()['top_panel'].get('file_button', {}).get('visible'):
             desk.send('key', 'Left')
-            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File follows the system menu')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File precedes Go')
+        if shell()['top_panel'].get('desktop_title', {}).get('visible'):
+            desk.send('key', 'Left')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'desktop', 'Desktop precedes File')
         desk.send('key', 'Left')
         wait(lambda: shell()['top_panel']['selected_menu'] == 'system', 'arrow keys reach Luma')
         desk.send('key', 'Down')
@@ -362,6 +373,44 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 wait(lambda: labelled_dock(True), 'labelled controls expand after Settings closes')
                 record('contrast Dock reflows from four equal controls to pairs and back around Settings')
             record('the Luma menu launches the installed System Settings application')
+            title = wait(lambda: t if (t := shell()['top_panel']['desktop_title'])['visible'] else None,
+                         'Desktop title returns after Settings closes')
+            desk.click(bar, title)
+            wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'desktop',
+                 'clicking Desktop opens its own menu')
+            def painted_desktop():
+                box = desk.control.request('metrics').get('shell_popup_geometry')
+                if (not box or abs(box['x'] - title['x']) > 1 or box['y'] != 28
+                        or (box['width'], box['height']) != (menu_width, 21 + 2 * row_height)):
+                    return None
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                x = box['x'] + 155
+                if (frame.getpixel((x, box['y'] + first_y))[:3] == selected_rgb
+                        and frame.getpixel((x, box['y'] + box['height'] - first_y))[:3] == panel_rgb):
+                    return frame
+            wait(painted_desktop, 'Desktop paints both actions below its title').save(run/'desktop-title.png')
+            desk.send('key', 'Return')
+            wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
+                 'Desktop displays the workspace')
+            desk.click(bar, title)
+            wait(lambda: system_ready('system:desktop.restore'), 'Desktop now offers Restore Windows')
+            desk.send('key', 'Return')
+            wait(lambda: not desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
+                 'Desktop restores the workspace')
+            record('the Desktop title toggles Show Desktop and Restore Windows from its own two-command menu')
+            desk.click(bar, title)
+            wait(lambda: system_ready('system:desktop.show'), 'Desktop reopens after restoring windows')
+            desk.send('key', 'End')
+            wait(lambda: system_ready('org.luma.Settings.desktop'), 'Desktop offers System Settings after the divider')
+            desk.send('key', 'Return')
+            settings = wait(lambda: not shell()['catalog_popup_visible'] and desk.window('org.luma.Settings'),
+                            'Desktop launches the installed Settings app')
+            wait(lambda: not shell()['top_panel']['desktop_title']['visible'], 'the active app replaces Desktop')
+            close = wait(lambda: helpers.read(run/'display-settings.json').get('ui', {}).get('chrome', {}).get('close'),
+                         'Settings close control after launch from Desktop')
+            desk.click(settings, close)
+            wait(lambda: not desk.window('org.luma.Settings'), 'Settings closes after a launch from Desktop')
+            record('Desktop launches System Settings and yields the menu bar to it')
             def file_header():
                 header = shell()['top_panel']['file_button']
                 return header if header['visible'] else None
@@ -490,8 +539,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 # even if the previous Wayland reposition is still pending.
                 for cycle in range(20):
                     desk.send('key', 'Left')
-                    wait(lambda: system_ready('system:desktop.show') and shortcut_ready('Super+D'),
-                         'File switches to Luma and restores the configured Show Desktop shortcut')
+                    def desktop_entry(name):
+                        return (system_ready('system:desktop.show') and shortcut_ready('Super+D')
+                                and shell()['top_panel']['selected_menu'] == name
+                                and shell()['switcher_ui']['catalog_actions']['opening'] == original)
+                    wait(lambda: desktop_entry('desktop'), 'File switches to Desktop')
+                    if cycle % 2:
+                        desk.send('key', 'Left')
+                        wait(lambda: desktop_entry('system'), 'Desktop switches to Luma')
+                        desk.send('key', 'Right')
+                        wait(lambda: desktop_entry('desktop'), 'Luma returns to Desktop')
                     for key, name, anchor, size in [('Right', 'file', header, menu_size),
                                                     ('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
                         desk.send('key', key)
@@ -508,7 +565,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                             capture(desk.session['display'], desk.session['xauthority'], run/'menu-failed.png',
                                     desk.session['host_window'])
                             raise
-                record('20 rounds of system, File and Go switching preserve the popup and action focus')
+                record('20 rounds of Desktop, File and Go switching with alternating Luma visits preserve the popup and action focus')
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
@@ -798,7 +855,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 9 + [EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop'] * 2 + ['org.luma.Files.desktop'] * 9 + [EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')
@@ -1351,7 +1408,7 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output

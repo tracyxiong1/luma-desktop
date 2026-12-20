@@ -187,7 +187,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] and t['file_button']['visible'] else None,
                                    'desktop commands fit before Spaces')
-                        headers = [top[key] for key in ('system_button', 'file_button', 'go_button',
+                        assert top['desktop_title']['visible'] and not top['truncated'], top['application_geometry']
+                        headers = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
                                    'desktop_button', 'window_button', 'control_button',
                                    'notification_button', 'clock_geometry')]
                         assert all(a['x'] + a['width'] <= b['x'] for a,b in zip(headers, headers[1:])), headers
@@ -234,7 +235,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     if width == 600:
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')
-                        targets = [top[key] for key in ('system_button', 'file_button', 'go_button',
+                        targets = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
                                    'desktop_button', 'window_button', 'search_button', 'control_button',
                                    'notification_button', 'clock_geometry')]
                         assert all(b.get('visible', True) and b['width'] > 0 for b in targets)
@@ -258,6 +259,32 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 dock = settled_panel(3)
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             top = shell()['top_panel']
+            title = top['desktop_title']
+            assert title['visible'] and title['width'] > 0 and not top['truncated'], title
+            desk.send('mousemove', round((title['x'] + title['width']/2)*scale), 0, 'click', 1)
+            def title_row(action):
+                state = shell()
+                view = state['switcher_ui']
+                selected = view['catalog_actions']
+                return (view['catalog_popup_native_focused'] and state['top_panel']['selected_menu'] == 'desktop'
+                        and selected['result_focused'] and selected['result_desktop_id'] == action)
+            wait(lambda: title_row('system:desktop.show'), 'Desktop opens at the top edge')
+            page = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
+                        and b['height'] == 73 and abs(b['x']-title['x']) <= 1 else None, 'Desktop popup position')
+            desk.send('mousemove', round((page['x']+54)*scale), round((page['y']+54)*scale))
+            wait(lambda: title_row('org.luma.Settings.desktop'), 'pointer selects Settings in Desktop')
+            desk.send('key', 'Up')
+            wait(lambda: title_row('system:desktop.show'), 'Up takes over from the stationary pointer')
+            def desktop_painted():
+                image = base/'desktop-title.png'
+                snapshot(desk, image)
+                with Image.open(image) as frame:
+                    r,g,b = frame.getpixel((round((page['x']+155)*scale),round((page['y']+18)*scale)))[:3]
+                    return b-r > 100
+            wait(desktop_painted, 'the Desktop selection is painted on the glass desktop')
+            desk.send('key', 'Escape')
+            wait(lambda: not shell()['catalog_popup_visible'], 'Escape closes Desktop')
+            record('Desktop opens from the top edge and shares selection between pointer and keyboard')
             strip = [top[key] for key in ('search_button', 'control_button', 'notification_button', 'clock_geometry')]
             assert all(a['x'] + a['width'] == b['x'] for a,b in zip(strip, strip[1:])), strip
             assert all(box['width'] == 32 for box in strip[:-1]), strip

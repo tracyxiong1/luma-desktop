@@ -9,6 +9,8 @@ Window {
     required property var bridge
     required property Component searchComponent
     readonly property Item systemAnchor: systemButton
+    readonly property Item desktopTitleAnchor: desktopTitle
+    readonly property int desktopTitleIndex: 14
     readonly property Item fileAnchor: fileButton
     readonly property Item goAnchor: goButton
     readonly property Item spacesAnchor: desktopButton
@@ -42,10 +44,11 @@ Window {
     readonly property bool inlineMenus: width >= 600
     // Below the inline app-menu breakpoint, measure the desktop pair
     // independently. Layout-assigned widths would feed back into visibility.
+    readonly property int titleWidth: Math.ceil(desktopTitle.contentItem.implicitWidth)
     readonly property bool desktopMenusFit: {
         if (inlineMenus) return true
         if (iconHeaders || statusLabel.visible) return false
-        const labels = currentApp.implicitWidth + fileButton.implicitWidth + goButton.implicitWidth
+        const labels = panel.titleWidth + fileButton.implicitWidth + goButton.implicitWidth
             + desktopButton.implicitWidth + windowButton.implicitWidth
         const status = controlButton.Layout.preferredWidth + notificationButton.Layout.preferredWidth
             + timeLabel.Layout.preferredWidth
@@ -64,7 +67,7 @@ Window {
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
-    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, fileButton, goButton]
+    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, goButton]
     readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
@@ -212,6 +215,7 @@ Window {
         return count
     }
     function headerAt(index) {
+        if (index === desktopTitleIndex) return desktopTitle
         if (index === systemIndex) return systemButton
         if (index === goIndex) return goButton
         if (index === fileIndex) return fileButton
@@ -234,7 +238,7 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -282,7 +286,7 @@ Window {
         return menu
     }
     function record() {
-        const title = appMenuButton.namedHeader ? appMenuButton.contentItem : currentApp
+        const title = appMenuButton.namedHeader ? appMenuButton.contentItem : desktopTitle.visible ? desktopTitle.contentItem : currentApp
         const app = title.mapToItem(panel.contentItem, 0, 0)
         const clockPoint = timeLabel.mapToItem(panel.contentItem, 0, 0)
         bridge.recordTopPanel({width: width, height: height, name: currentApp.text,
@@ -298,7 +302,7 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -322,6 +326,8 @@ Window {
                 x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
             go_button: {visible: goButton.visible, x: goButton.x + goButton.parent.x,
                 y: goButton.y + goButton.parent.y, width: goButton.width, height: goButton.height},
+            desktop_title: {visible: desktopTitle.visible, x: desktopTitle.x + desktopTitle.parent.x,
+                y: desktopTitle.y + desktopTitle.parent.y, width: desktopTitle.width, height: desktopTitle.height},
             file_button: {visible: fileButton.visible, x: fileButton.x + fileButton.parent.x,
                 y: fileButton.y + fileButton.parent.y, width: fileButton.width, height: fileButton.height},
             system_button: {visible: systemButton.visible, x: systemButton.x + systemButton.parent.x,
@@ -360,12 +366,13 @@ Window {
         // pointer. Switch pages only on motion routed to this popup.
         function onPopupPointerMoved(popup, x, y, held) {
             if (popup && popup === desktopMenu && !held && !popup.editingName) {
-                for (const header of [systemButton, fileButton, goButton, desktopButton, windowButton]) {
+                for (const header of [systemButton, desktopTitle, fileButton, goButton, desktopButton, windowButton]) {
                     if (header.visible && header.contains(header.mapFromGlobal(x, y))) {
                         popup.selectCatalogHeader(header)
                         return
                     }
                 }
+                popup.pointAtCatalogRow(x, y)
             }
             if (popup !== desktopMenu || !desktopMenuOpen || desktopMenu.pendingAction.length) return
             const point = panel.contentItem.mapFromGlobal(x, y)
@@ -519,7 +526,7 @@ Window {
         }
         Label {
             id: currentApp
-            visible: !appMenuButton.namedHeader
+            visible: !appMenuButton.namedHeader && !desktopTitle.visible
             Layout.fillWidth: panel.compactHeaders && !fileButton.visible
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
@@ -529,6 +536,24 @@ Window {
             font.bold: true
             color: panel.foreground
             Accessible.name: panel.bridge.tileMessage || ("Current application: " + text)
+        }
+        CatalogHeader {
+            id: desktopTitle
+            menuIndex: panel.desktopTitleIndex
+            visible: fileButton.visible && !panel.bridge.tileMessage
+            text: currentApp.text
+            Accessible.name: qsTr("Desktop menu")
+            Layout.preferredWidth: panel.titleWidth + 2 * extension
+            leftPadding: extension
+            rightPadding: extension
+            contentItem: Label {
+                text: currentApp.text
+                textFormat: Text.PlainText
+                font: currentApp.font
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                color: panel.foreground
+            }
         }
         MenuHeader {
             id: appMenuButton
