@@ -183,6 +183,27 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     assert min(sizes) >= 32 and len(set(sizes)) == 1, sizes
                     if width != output['width']:
                         snapshot(desk, base/f'desktop-{width}.png')
+                    if width == 432:
+                        star = wait(lambda: t['system_button'] if (t := shell()['top_panel'])['width'] == width
+                                    and t['system_button']['visible'] else None, 'compact system menu')
+                        desk.send('mousemove', round(star['x'] + star['width']/2), 0, 'click', 1)
+                        wait(lambda: ui()['catalog_popup_native_focused']
+                             and ui()['catalog_actions']['result_desktop_id'] == 'system:desktop.show',
+                             'system menu opens at the top edge')
+                        def painted_system_menu():
+                            bounds = desk.control.request('metrics').get('shell_popup_geometry')
+                            if not bounds:
+                                return False
+                            snapshot(desk, base/'system-432.png')
+                            with Image.open(base/'system-432.png') as frame:
+                                x, y = bounds['x'], bounds['y']
+                                row = frame.crop((x+8, y+6, x+180, y+32)).convert('L')
+                                lo, hi = row.getextrema()
+                                return hi - lo > 95
+                        wait(painted_system_menu, 'first system action is painted')
+                        desk.send('key', 'Escape')
+                        wait(lambda: not shell()['catalog_popup_visible'], 'compact system menu closes')
+                        record('system menu opens and dismisses at 432px')
                     if width == 600:
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')

@@ -493,7 +493,7 @@ Window {
         CatalogHeader {
             id: systemButton
             menuIndex: panel.systemIndex
-            visible: !panel.compactHeaders
+            visible: !panel.iconHeaders
             contentItem: Item {
                 PanelSymbol {
                     anchors.centerIn: parent

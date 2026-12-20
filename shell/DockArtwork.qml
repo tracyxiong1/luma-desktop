@@ -153,17 +153,17 @@ Item {
                 p.restore()
                 break
             case "windows":
-                tile("#7597c0", "#101e38")
-                rect(7,11,50,40,7,"#53041333")
-                rect(7,9,50,40,7,gradient("#243951","#0b0e19",9,49),"#c0e2ff")
-                rect(10,12,44,34,4,gradient("#48defe","#1542b3",12,46))
-                // Stagger the three panes like the window overview.
-                rect(13,16,21,14,2.5,gradient("#fff","#aacfff",16,30),"#ceffffff")
-                rect(13,32,14,10,2,gradient("#ffccef","#ac61fb",32,42),"#bdffffff")
-                rect(30,27,22,17,3,"#4d102043")
-                rect(30,25,21,16,3,gradient("#ffdb6f","#fc732d",25,41),"#ffe8ca")
-                line(26,54,38,54,"#27122540",4)
-                line(26,53,38,53,"#f0f6ff",3)
+                tile("#50dfff", "#2543ce")
+                // Keep a visible gutter between the overview panes at Dock size.
+                for (const [x,y,w,h,top,bottom] of [
+                        [9,12,29,19,"#ffffff","#b1d6ff"],
+                        [9,34,17,16,"#ffe6ff","#c273ff"],
+                        [29,27,26,25,"#fff5ae","#ff852b"]]) {
+                    rect(x-1,y+2,w+2,h+1,5,"#33201976")
+                    rect(x,y+1,w,h,4,"#70201e81")
+                    rect(x,y,w,h,4,gradient(top,bottom,y,y+h),"#f5ffffff",1.3)
+                    line(x+4,y+3,x+w-4,y+3,"#aaffffff",2)
+                }
                 break
             case "desktops":
                 // Echo the coastal wallpaper. Keep the bright horizon and
