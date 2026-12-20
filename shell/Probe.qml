@@ -321,21 +321,23 @@ ApplicationWindow {
             PanelSymbol {
                 anchors.centerIn: parent
                 glyph: tool.symbol
-                ink: tool.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                ink: !tool.enabled ? theme.tokens.colors.disabled
+                    : tool.hovered ? theme.tokens.colors.text : chrome.captionInk
                 scale: 20 / width
             }
         }
     }
 
-    component ToolGroup: Rectangle {
+    component ToolGroup: Item {
         default property alias buttons: groupRow.data
         width: groupRow.width + 4
-        height: 32
-        radius: 16
-        readonly property color surface: theme.tokens.colors.surface
-        color: Qt.rgba(surface.r, surface.g, surface.b, theme.highContrast ? 1 : 0.56)
-        border.width: 1
-        border.color: theme.highContrast ? theme.tokens.colors.border : "#35ffffff"
+        height: face.height
+        Luma.ToolbarSurface {
+            id: face
+            width: parent.width
+            appearance: theme
+            windowActive: root.active
+        }
         Row {
             id: groupRow
             anchors.centerIn: parent

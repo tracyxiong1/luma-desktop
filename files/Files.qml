@@ -445,26 +445,11 @@ ApplicationWindow {
             owner.dismiss()
         }
     }
-    component HeaderGroup: Rectangle {
-        id: groupFace
-        opacity: root.active ? 1 : 0.55
+    component HeaderGroup: Luma.ToolbarSurface {
+        appearance: theme
+        windowActive: root.active
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
-        height: 32
-        radius: height / 2
-        readonly property bool dark: theme.scheme === "dark"
-        color: dark ? "#36000000" : "#180c1931"
-        // Leave one pixel below the face for its contact shadow.
-        Rectangle {
-            anchors.fill: parent
-            anchors.bottomMargin: 1
-            radius: height / 2
-            gradient: Gradient {
-                GradientStop { position: 0; color: groupFace.dark ? "#864e515c" : "#e8ffffff" }
-                GradientStop { position: 1; color: groupFace.dark ? "#86383b44" : "#a6ffffff" }
-            }
-            border.color: parent.dark ? "#40ffffff" : "#ccffffff"
-        }
     }
     component ToolbarSymbol: ToolButton {
         id: control

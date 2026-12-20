@@ -45,7 +45,7 @@ def main():
     dark = tuple(bytes.fromhex(tokens['colors']['dark']['header'][1:]))
     inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'settings/Displays.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
-              'ui/tokens.json', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
+              'ui/tokens.json', 'ui/Luma/ToolbarSurface.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
               'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
               'crates/luma-compositor/src/winit/render/shadow.frag']
@@ -207,9 +207,31 @@ def main():
         desk.click(window(SETTINGS), dict(x=110, y=12, width=40, height=12))
         wait(lambda: settings_ready() and title_present('notes-background', 'muted'),
              'background document title')
+        # Bring the toolbar back on screen while keeping it to the right of Settings.
+        right_edge = output()['physical_width'] - round(20*scale)
+        left, _, note_width, _ = bounds(NOTES)
+        placement['drag'](desk, dict(x=110, y=12, width=66, height=12),
+                          round((right_edge-left-note_width)/scale), 0, window=window(NOTES))
+
+        def tool_present(label, key):
+            left, top, width, _ = bounds(NOTES)
+            if left + width != right_edge:
+                return False
+            # Search sits in a 36px group with a 12px trailing margin.
+            cx, cy = right_edge-round(30*scale), top+round(22*scale)
+            pad = round(10*scale)
+            box = (cx-pad, cy-pad, cx+pad, cy+pad)
+            ink = tuple(bytes.fromhex(tokens['colors']['light'][key][1:]))
+            return ink in shot(label).crop(box).get_flattened_data()
+
+        wait(lambda: tool_present('tools-focused', 'text'), 'active Notes search icon')
+        desk.click(window(SETTINGS), dict(x=110, y=12, width=40, height=12))
+        wait(lambda: settings_ready() and tool_present('tools-background', 'muted'),
+             'inactive Notes search icon')
+        record('Notes toolbar symbols follow document focus')
         # Notes remembers its origin on close. Keep its resize grip on screen
         # for the later resize exercise.
-        placement['drag'](desk, dict(x=110, y=12, width=66, height=12),
+        placement['drag'](desk, dict(x=350, y=12, width=12, height=12),
                           round((note_x-bounds(NOTES)[0])/scale), 0, window=window(NOTES))
         wait(lambda: window(NOTES)['active'] and bounds(NOTES)[0] == note_x,
              'Notes returns to its original position')
