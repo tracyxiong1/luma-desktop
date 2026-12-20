@@ -674,9 +674,25 @@ def exercise_compact_bottom(desk, record, result):
                 patch = frame.crop((x-10, y-10, x+10, y+10))
                 # Distinguish colored artwork from monochrome labels on the solid Dock.
                 counts[key] = sum(n for n, rgb in patch.getcolors(400) if max(rgb)-min(rgb) > 60)
-            return counts if min(counts.values()) >= 60 else None
+            if min(counts.values()) < 60:
+                return None
+            notes_pin = pin(PINS[0], view)
+            if not notes_pin or notes_pin['icon_size'] < 24:
+                return None
+            mark = notes_pin['status_mark']['geometry']
+            if not mark['visible'] or mark['y'] + mark['height'] > short['height']:
+                return None
+            x = round(short['x'] + mark['x'] + mark['width']/2)
+            y = round(short['y'] + mark['y'] + mark['height']/2)
+            # The yellow Notes strip spans most of the icon above the running dot.
+            strip = frame.crop((x-13, y-32, x+13, y-10))
+            yellow = sum(n for n, (r, g, b) in strip.getcolors(26*22) if r > 210 and g > 145 and r-b > 90)
+            if yellow < 60 or max(frame.getpixel((x, y))) > 115:
+                return None
+            result['short_notes'] = dict(size=notes_pin['icon_size'], yellow=yellow, mark=mark)
+            return counts
 
-        result['stacked_icons'] = wait(stacked_icons, 'four colored utility icons fit the short Dock')
+        result['stacked_icons'] = wait(stacked_icons, 'four tools, Notes artwork and its running dot fit the short Dock')
         result['short_bottom_screenshot'] = str(image.relative_to(ROOT))
     elif not desk.remote:
         image = desk.run/'short-bottom-dock.png'

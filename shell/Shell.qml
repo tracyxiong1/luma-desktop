@@ -3648,7 +3648,8 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
-                            readonly property int normalHeight: shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
+                            readonly property int normalHeight: shellWindow.shortTools ? shellWindow.dockUtilityHeight
+                                : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool canMagnify: dockIconHover.hovered
                                 && applicationButton.showPointerFeedback && !applicationButton.down
@@ -3859,7 +3860,9 @@ ApplicationWindow {
                                         ? dockStatus.width + statusGap : 0
                                     Luma.PlatformIcon {
                                         id: dockIcon
-                                        readonly property int preferredSize: shellWindow.iconStrip ? shellWindow.stripIconSize
+                                        // Reserve room for the running mark and hover lift even at 48px.
+                                        readonly property int preferredSize: shellWindow.shortTools ? 25
+                                            : shellWindow.iconStrip ? shellWindow.stripIconSize
                                             : shellWindow.dockArtwork && !theme.dockMagnification ? shellWindow.dockMetric(30)
                                             : shellWindow.dockMetric(shellWindow.regularBottom && !theme.dockMagnification
                                                 ? (applicationInfo.has_icon ? 38 : 34) : 26)
@@ -3870,14 +3873,17 @@ ApplicationWindow {
                                         readonly property real compactBottom: parent.height - focusInset
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.horizontalCenterOffset: -dockButtonContent.alongside / 2
-                                        y: applicationEntry.compactRow
+                                        y: shellWindow.stackedArtwork && shellWindow.compactBottom
+                                            ? Math.max(applicationButton.iconHeadroom,
+                                                Math.floor((parent.height - height - dockStatus.height) / 2))
+                                            : applicationEntry.compactRow
                                             ? Math.min((parent.height + height * maximumScale) / 2, compactBottom) - height
                                             : applicationButton.iconHeadroom
                                         width: Math.min(height, availableWidth)
                                         height: applicationEntry.compactRow
                                             ? Math.max(0, Math.min(preferredSize, compactBottom - focusInset,
                                                 Math.floor((compactBottom - 1) / compactScaleLimit)))
-                                            : preferredSize
+                                            : shellWindow.stackedArtwork ? Math.min(preferredSize, availableWidth) : preferredSize
                                         readonly property real maximumScale: width > 0 && height > 0
                                             ? Math.min(applicationEntry.compactRow ? compactScaleLimit
                                                 : 1 + applicationButton.iconHeadroom / height, availableWidth / width)
@@ -3914,7 +3920,7 @@ ApplicationWindow {
                                             id: dockStatus
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: shellWindow.dockMetric(16)
-                                            height: shellWindow.dockMetric(shellWindow.iconStrip ? 9 : 14)
+                                            height: shellWindow.shortTools ? 8 : shellWindow.dockMetric(shellWindow.iconStrip ? 9 : 14)
                                             readonly property string kind: applicationInfo.recent ? "recent"
                                                 : applicationInfo.launch_state === "running" && applicationInfo.minimized
                                                     ? "minimized" : applicationInfo.launch_state
@@ -4104,11 +4110,12 @@ ApplicationWindow {
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
-                                    text: shellWindow.verticalDock && shellWindow.dockArtwork && !applicationEntry.showTools ? ""
+                                    text: shellWindow.stackedArtwork && !applicationEntry.showTools && applicationInfo.window_count <= 1 ? ""
+                                        : shellWindow.verticalDock && shellWindow.dockArtwork && !applicationEntry.showTools ? ""
                                         : shellWindow.iconStrip ? (windowChooser.hovered || windowChooser.visualFocus ? "⋮" : "") : windowChooser.text
                                     color: applicationEntry.showTools || applicationInfo.window_count > 1
                                         ? theme.tokens.colors.text : theme.tokens.colors.muted
-                                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
+                                    font.pixelSize: Math.max(shellWindow.shortTools ? 11 : 0, shellWindow.dockMetric(theme.tokens.font.small))
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -4170,7 +4177,7 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     columns: 2
                                     spacing: 2
-                                    opacity: shellWindow.iconStrip ? (pinGrip.containsMouse ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.dockArtwork ? 0 : 0.35
+                                    opacity: shellWindow.iconStrip ? (pinGrip.containsMouse ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
                                     Repeater {
                                         model: 6
                                         Rectangle {
