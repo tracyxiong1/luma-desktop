@@ -152,8 +152,8 @@ def main():
         sky = (36, 68, 105)
         wallpaper(target, sky, sky)
         sky_pixels = sampled('sky', lambda points: all(
-            max(abs(a-b) for a, b in zip(pixel, sky)) <= 5 for pixel in points))
-        record('dark wallpaper stays within five levels per channel', pixels=sky_pixels)
+            max(abs(a-b) for a, b in zip(pixel, sky)) <= 1 for pixel in points))
+        record('dark wallpaper stays within one level per channel', pixels=sky_pixels)
 
         white = (255, 255, 255)
         wallpaper(target, white, white)

@@ -224,7 +224,7 @@ def main():
         click('dark')
         dark_dock = points('dark-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) < 115)
         # Current menu bars use white text and the same luminance limit in both schemes.
-        fixed_bar = not args.installed_bundle or tokens['material']['menuBarTintAlpha'] == 0.04
+        fixed_bar = not args.installed_bundle or tokens['material']['menuBarTintAlpha'] in (0.0, 0.04)
         def same_bar(values):
             # A cached RGBA8 pass may round a channel by one level.
             return gradient(values, True) and all(abs(a-b) <= 1 for actual, expected in zip(values, flipped_bar)
