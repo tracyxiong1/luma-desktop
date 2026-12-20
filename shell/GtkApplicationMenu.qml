@@ -494,14 +494,12 @@ Popup {
                         font.bold: row.heading
                         Accessible.ignored: true
                     }
-                    Label {
+                    MenuShortcutLabel {
                         color: row.highlighted || !row.enabled ? row.ink : theme.tokens.colors.muted
                         visible: row.shortcut.length > 0
                         Layout.maximumWidth: row.width * 0.45
-                        text: row.shortcut
-                        textFormat: Text.PlainText
+                        shortcut: row.shortcut
                         elide: Text.ElideRight
-                        Accessible.ignored: true
                     }
                     Label {
                         color: row.ink
@@ -538,7 +536,7 @@ Popup {
                 }
                 Accessible.onPressAction: submit()
             }
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { visible: size < 1 }
         }
     }
 }

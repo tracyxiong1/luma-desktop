@@ -5,8 +5,30 @@ Label {
     id: hint
     required property string shortcut
     property string fallback: ""
-    readonly property bool compact: shortcut.startsWith("Super+") && shortcut.length > 6
-    readonly property string symbol: compact ? "⌘ " + shortcut.slice(6) : shortcut
+    readonly property string symbol: {
+        const keys = shortcut.split("+")
+        const key = keys.pop()
+        if (!key || !keys.length) return shortcut
+        let prefix = ""
+        for (const modifier of keys) {
+            switch (modifier) {
+            case "Super": prefix += "⌘"; break
+            case "Ctrl": prefix += "⌃"; break
+            case "Shift": prefix += "⇧"; break
+            case "Alt": prefix += "⌥"; break
+            default: return shortcut
+            }
+        }
+        switch (key) {
+        case "Left": return prefix + " ←"
+        case "Right": return prefix + " →"
+        case "Up": return prefix + " ↑"
+        case "Down": return prefix + " ↓"
+        case "Enter": return prefix + " ↵"
+        default: return prefix + " " + key
+        }
+    }
+    readonly property bool compact: symbol !== shortcut
     // Keep the right edge fixed. The parent announces the Linux binding.
     text: pointer.hovered && compact ? shortcut : symbol || fallback
     textFormat: Text.PlainText

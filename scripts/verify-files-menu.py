@@ -75,6 +75,26 @@ def exercise(desk, home):
                 frame.save(desk.run/(group+'.png'))
                 return True
         wait(painted, 'painted selection for '+label)
+        if label == 'New Tab':
+            box = desk.control.request('metrics')['shell_popup_geometry']
+            right, y = box['x'] + box['width'], box['y'] + 22 + 32*index
+
+            def shortcut_painted(expanded):
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                # Ctrl+T extends farther left than the compact control symbol.
+                strip = frame.crop((right-52, y-8, right-34, y+8)).convert('RGB')
+                white = sum(n for n, rgb in strip.getcolors(288) if min(rgb) >= 195)
+                if (expanded and white < 6) or (not expanded and white > 0):
+                    return False
+                assert menu()['selection'] == index
+                assert desk.control.request('metrics')['shell_popup_geometry'] == box
+                if expanded:
+                    frame.save(desk.run/'shortcut-hover.png')
+                return True
+
+            for offset, expanded in [(16, True), (98, False)]:
+                desk.send('mousemove', right-offset, y)
+                wait(lambda: shortcut_painted(expanded), 'New Tab shortcut hover ' + str(expanded))
         desk.send('key', 'Return')
         wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus')
         print(label, flush=True)
