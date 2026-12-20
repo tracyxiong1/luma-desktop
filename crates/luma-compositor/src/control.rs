@@ -1842,8 +1842,7 @@ impl Luma {
             } else if sharing {
                 (260.min(geometry.size.w.max(1)), 40)
             } else if keyboard {
-                self.screen_keyboard
-                    .panel_size(inset.size, self.bottom_dock_clearance(geometry.size.h))
+                self.screen_keyboard_rect(geometry).size.into()
             } else if overview {
                 self.overview_status_size(geometry.size)
             } else {
@@ -1872,8 +1871,7 @@ impl Luma {
                         geometry.loc.y + crate::window_layout::MENU_BAR_HEIGHT + 8,
                     )
                 } else if keyboard {
-                    self.screen_keyboard
-                        .panel_origin(inset, self.bottom_dock_clearance(geometry.size.h))
+                    self.screen_keyboard_rect(geometry).loc.into()
                 } else if content {
                     (
                         (geometry.size.w - size.0) / 2,

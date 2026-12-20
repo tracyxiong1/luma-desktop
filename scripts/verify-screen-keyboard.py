@@ -73,6 +73,13 @@ def exercise(desk, lock_commands, record, *, worktree):
     if worktree:
         button, model = wait(lambda: panel(desk, False), 'compact keyboard button')
         assert model['size'] == [40, 40] and (button['width'], button['height']) == (40, 40)
+        state = desk.state()
+        dock = next(w for w in state['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+        work = state['outputs'][0]['work_area']
+        assert button['x'] >= dock['x'] + dock['width'] + 16, (button, dock)
+        assert button['y'] >= work['y'] + work['height'], (button, work)
+        assert button['y'] == dock['y'] + (dock['height'] - button['height']) // 2
+        record('keyboard button clears the work area and aligns with the bottom Dock')
         capture(session['display'], session['xauthority'], run/'keyboard-button.png', session['host_window'])
         record('collapsed keyboard exposes a 40px square surface and hit target')
     window, _ = open_keyboard()

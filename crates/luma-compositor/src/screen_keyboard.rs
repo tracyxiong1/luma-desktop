@@ -163,23 +163,6 @@ impl ScreenKeyboard {
         }
     }
 
-    pub(crate) fn panel_origin(
-        &self,
-        output: Rectangle<i32, Logical>,
-        dock_clearance: i32,
-    ) -> (i32, i32) {
-        let (width, height) = self.panel_size(output.size, dock_clearance);
-        let x = if self.expanded {
-            (output.size.w - width) / 2
-        } else {
-            output.size.w - width - DOCK_MARGIN
-        };
-        (
-            output.loc.x + x.max(0),
-            output.loc.y + (output.size.h - height - dock_clearance).max(0),
-        )
-    }
-
     fn key_at(&self, point: Point<f64, Logical>, size: Size<i32, Logical>) -> Option<u16> {
         if !self.expanded {
             return Some(OPEN);
@@ -261,6 +244,33 @@ impl Luma {
         })
     }
 
+    pub(crate) fn screen_keyboard_rect(
+        &self,
+        output: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let area = self.inset_dock_sides(output);
+        let clearance = self.bottom_dock_clearance(output.size.h);
+        let (width, height) = self.screen_keyboard.panel_size(area.size, clearance);
+        let x = if self.screen_keyboard.expanded {
+            (area.size.w - width) / 2
+        } else {
+            area.size.w - width - DOCK_MARGIN
+        };
+        let mut y = area.size.h - height - clearance;
+        // Keep the collapsed button outside maximized windows when the
+        // bottom Dock leaves room for it and a full gap on the right.
+        if !self.screen_keyboard.expanded && clearance > 0 {
+            let dock = self.dock_bounds(output);
+            if area.loc.x + x >= dock.loc.x + dock.size.w + DOCK_MARGIN {
+                y = dock.loc.y - area.loc.y + (dock.size.h - height) / 2;
+            }
+        }
+        Rectangle::new(
+            (area.loc.x + x.max(0), area.loc.y + y.max(0)).into(),
+            (width, height).into(),
+        )
+    }
+
     pub(crate) fn screen_keyboard_model(&mut self) -> Value {
         let expanded = self.screen_keyboard.expanded;
         let size = self
@@ -269,10 +279,8 @@ impl Luma {
             .next()
             .and_then(|out| self.space.output_geometry(out))
             .map(|rect| {
-                self.screen_keyboard.panel_size(
-                    self.inset_dock_sides(rect).size,
-                    self.bottom_dock_clearance(rect.size.h),
-                )
+                let size = self.screen_keyboard_rect(rect).size;
+                (size.w, size.h)
             });
         let mut keys = Vec::new();
         if expanded {
@@ -315,12 +323,8 @@ impl Luma {
         if !self.is_screen_keyboard(window) {
             return None;
         }
-        let output =
-            self.inset_dock_sides(self.space.output_geometry(self.space.outputs().next()?)?);
-        let margin = self.bottom_dock_clearance(output.size.h);
-        let size = self.screen_keyboard.panel_size(output.size, margin);
-        let loc = self.screen_keyboard.panel_origin(output, margin);
-        let rect = Rectangle::new(loc.into(), size.into());
+        let output = self.space.output_geometry(self.space.outputs().next()?)?;
+        let rect = self.screen_keyboard_rect(output);
         if self.space.element_location(window) != Some(rect.loc)
             || window.geometry().size != rect.size
             || !rect.to_f64().contains(position)
