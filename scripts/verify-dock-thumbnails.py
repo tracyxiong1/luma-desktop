@@ -42,7 +42,7 @@ def has_buffer(window):
 
 
 def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False,
-             launch_handoff=None, card_app_icon=False):
+             launch_handoff=None, card_app_icon=False, application_actions=True):
     state = desk.state
 
     def resize_dual(width, height, scale):
@@ -170,14 +170,27 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
 
     def open_menu():
         def dock_entry():
-            buttons = ui()['dock_buttons']
-            return next((row['geometry'] for row in buttons if row['application'] == first['application']
-                         and row['geometry']['visible']), None)
-        entry = wait(dock_entry, 'live Dock entry for both windows')
-        dock = wait(lambda: next((w for w in state()['windows']
-                                 if w.get('shell_panel') == 'dock' and w['visible']), None), 'native Dock')
-        scale = state()['outputs'][0]['scale']
-        desk.send('mousemove', round((dock['x']+entry['x']+30)*scale),
+            scene = state()
+            output = scene['outputs'][0]
+            dock = next((w for w in scene['windows'] if w.get('shell_panel') == 'dock'
+                         and w['visible'] and w['buffer'] and not w['layout_pending']), None)
+            # A scale change can precede both the new Dock buffer and the
+            # corresponding button layout. Never click the former coordinates.
+            if not dock or dock['width'] != bottom_dock_width(scene, output['width']):
+                return None
+            if abs(dock['buffer']['width'] - dock['width'] * output['scale']) > 1:
+                return None
+            snapshot = helpers.read(run/'shell-state.json')
+            panel = next((w for w in snapshot['state']['windows'] if w['id'] == dock['id']), None)
+            if not panel or panel['buffer'] != dock['buffer']:
+                return None
+            entry = next((row['geometry'] for row in snapshot['switcher_ui']['dock_buttons']
+                          if row['application'] == first['application'] and row['geometry']['visible']), None)
+            if entry:
+                return dock, entry, output['scale']
+
+        dock, entry, scale = wait(dock_entry, 'scaled Dock entry for both windows')
+        desk.send('mousemove', round((dock['x']+entry['x']+entry['width']/2)*scale),
                   round((dock['y']+entry['y']+entry['height']/2)*scale), 'click', 3)
         return wait(menu, 'actual focused Dock popup')
 
@@ -408,8 +421,19 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
         def docking_actions():
             return helpers.read(run/'shell-state.json')['window_actions']
 
-        close_operation = ['close'] if windows()[first['title']].get('can_close') else []
-        assert available_operations() == ['minimize', 'maximize', 'fullscreen'] + close_operation
+        def expected_operations(fill):
+            window = windows()[first['title']]
+            expected = ['minimize', fill, 'fullscreen']
+            if window.get('can_center'):
+                expected.append('center')
+            # This fixture has one visible window and one minimized sibling.
+            if application_actions:
+                expected.extend(['application_overview', 'minimize_application', 'restore_application'])
+            if window.get('can_close'):
+                expected.append('close')
+            return expected
+
+        assert available_operations() == expected_operations('maximize'), available_operations()
         desk.send('key', 'Right', 'key', 'Right')
         wait(lambda: any(item['operation'] == 'maximize' and item['focused'] for item in menu()['state_controls']),
              'the real Fill action has focus')
@@ -421,7 +445,7 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
             wait(lambda: (window := windows()[first['title']])['maximized'] and not window['layout_pending'],
                  'the actual application fills itself while the menu is open')
             wait(lambda: menu() and menu()['opening'] == opening and available_operations() ==
-                 ['minimize', 'unmaximize', 'fullscreen'] + close_operation and docking_actions()['pending'] == 0
+                 expected_operations('unmaximize') and docking_actions()['pending'] == 0
                  and any(item['focused'] and item['window'] == str(first['id']) for item in menu()['items']),
                  'the disabled Fill returns focus to the same window and cancels the held press')
         finally:
@@ -1029,7 +1053,8 @@ def main():
                     else:
                         exercise(base, run, desk, record, result['window_backend'],
                                  args.dual_output, minimized_strip=args.minimized_strip,
-                                 launch_handoff=args.launch_handoff, card_app_icon=args.card_app_icon)
+                                 launch_handoff=args.launch_handoff, card_app_icon=args.card_app_icon,
+                                 application_actions=not manifest or 'minimize_application' in (product/'shell/Shell.qml').read_text())
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

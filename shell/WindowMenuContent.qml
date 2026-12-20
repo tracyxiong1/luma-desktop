@@ -118,34 +118,12 @@ GridLayout {
                     elide: Text.ElideRight
                     Accessible.ignored: true
                 }
-                Rectangle {
-                    id: diagramFrame
-                    visible: action.diagram
+                WindowLayoutDiagram {
                     anchors.centerIn: parent
-                    width: 34
-                    height: 24
-                    radius: 4
-                    color: "transparent"
-                    border.color: action.ink
-                    readonly property var parts: action.operation.split("_").slice(1)
-                    Repeater {
-                        model: action.arranging ? 2 : action.diagram ? 1 : 0
-                        delegate: Rectangle {
-                            required property int index
-                            readonly property var sides: action.arranging
-                                ? [diagramFrame.parts[index]] : diagramFrame.parts
-                            x: sides.includes("right") ? 18 : 3
-                            y: sides.includes("bottom") ? 13 : 3
-                            width: sides.includes("left") || sides.includes("right") ? 13 : 28
-                            height: sides.includes("top") || sides.includes("bottom") ? 8 : 18
-                            radius: 2
-                            color: index === 1 ? "transparent" : action.enabled && !action.down
-                                ? action.colors.accent : action.ink
-                            border.width: index === 1 ? 1 : 0
-                            border.color: action.ink
-                            Accessible.ignored: true
-                        }
-                    }
+                    visible: action.diagram
+                    layoutKey: action.operation
+                    ink: action.ink
+                    fill: action.enabled && !action.down ? action.colors.accent : action.ink
                 }
             }
             Rectangle {

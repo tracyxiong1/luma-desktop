@@ -1348,11 +1348,45 @@ ApplicationWindow {
         readonly property var tileState: menu.windowInfo.window
         readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
         Layout.fillWidth: true
-        Layout.columnSpan: arranging || operation === "move_to_other_display"
+        readonly property bool diagram: arranging || operation.startsWith("tile_")
+        Layout.columnSpan: diagram ? 1 : operation === "move_to_other_display" || operation === "untile"
             || operation === "close" || operation === "application_overview"
-            || applicationWindows || workspaceMove
-            ? 2 : 1
-        Layout.preferredHeight: 30
+            || applicationWindows || workspaceMove ? 4 : 2
+        Layout.minimumWidth: 0
+        Layout.preferredHeight: diagram ? 30 : 26
+        ToolTip.visible: diagram && hovered && !down
+        ToolTip.delay: 500
+        ToolTip.text: text
+        readonly property color ink: !enabled ? colors.disabled : down ? colors.onAccent : colors.text
+        background: Rectangle {
+            radius: 6
+            color: !windowStateButton.enabled ? windowStateButton.colors.panel
+                : windowStateButton.down ? windowStateButton.colors.accentPressed
+                : windowStateButton.hovered ? windowStateButton.colors.selection
+                : windowStateButton.diagram ? windowStateButton.colors.surface : "transparent"
+            border.color: windowStateButton.activeFocus ? windowStateButton.colors.focus : windowStateButton.colors.border
+            border.width: windowStateButton.activeFocus ? 2 : theme.highContrast ? 1 : 0
+        }
+        contentItem: Item {
+            Label {
+                anchors.fill: parent
+                visible: !windowStateButton.diagram
+                text: windowStateButton.text
+                textFormat: Text.PlainText
+                color: windowStateButton.ink
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
+            WindowLayoutDiagram {
+                anchors.centerIn: parent
+                visible: windowStateButton.diagram
+                layoutKey: windowStateButton.operation
+                ink: windowStateButton.ink
+                fill: windowStateButton.enabled && !windowStateButton.down
+                    ? windowStateButton.colors.accent : windowStateButton.ink
+            }
+        }
         text: modelData.label
         focusPolicy: Qt.StrongFocus
         visible: operation === "move_to_other_display"
@@ -4084,7 +4118,13 @@ ApplicationWindow {
                                 // A pair of windows can use the remaining preview space when their labels wrap.
                                 readonly property real preferredWindowListHeight: windowItems.count <= 2
                                     ? windowList.implicitHeight : Math.min(96, windowList.implicitHeight)
-                                readonly property real previewHeight: Math.max(0, Math.min(116,
+                                // Two-window arrangements add a heading and four controls. Trim
+                                // the preview before pushing Close and Pin below the viewport.
+                                readonly property real previewBudget: !windowInfo.companion ? 116 : Math.max(72,
+                                    scrollHeightLimit - footerHeight - preferredWindowListHeight
+                                    - windowActionHeading.implicitHeight - companionHeading.implicitHeight
+                                    - windowStateGrid.implicitHeight - 4 * windowMenuContent.spacing)
+                                readonly property real previewHeight: Math.max(0, Math.min(116, previewBudget,
                                     Math.floor(scrollHeightLimit / 3),
                                     scrollHeightLimit - preferredWindowListHeight - windowMenuContent.spacing))
                                 // Keep the preview and window list together. The outer viewport
@@ -4261,6 +4301,13 @@ ApplicationWindow {
                                     selectedWindowTarget = item ? item.windowTarget : ""
                                 }
                                 function windowItemsChanged(removedTarget) {
+                                    // Closing unloads the row model. Do not queue focus work
+                                    // against delegates whose context is being destroyed.
+                                    if (!visible) {
+                                        selectedWindowTarget = ""
+                                        windowList.currentIndex = -1
+                                        return
+                                    }
                                     if (removedTarget.length && removedTarget === minimizedAnchor?.windowTarget) {
                                         close()
                                         return
@@ -4807,6 +4854,11 @@ ApplicationWindow {
                                                     focusPolicy: Qt.StrongFocus
                                                     hoverEnabled: false
                                                     highlighted: activeFocus || windowList.currentIndex === index
+                                                    background: Rectangle {
+                                                        implicitHeight: 28
+                                                        radius: theme.tokens.radius.medium
+                                                        color: windowItem.highlighted ? windowItem.palette.highlight : "transparent"
+                                                    }
                                                     Accessible.role: Accessible.MenuItem
                                                     Accessible.name: {
                                                         const name = windowWorkspace.text.length
@@ -4945,6 +4997,7 @@ ApplicationWindow {
                                         font.pixelSize: theme.tokens.font.caption
                                     }
                                     Label {
+                                        id: companionHeading
                                         Layout.fillWidth: true
                                         readonly property var companion: windowsMenu.windowInfo.companion
                                         visible: !windowsMenu.showingDesktopActions && !!companion
@@ -4956,9 +5009,10 @@ ApplicationWindow {
                                         id: windowStateGrid
                                         Layout.fillWidth: true
                                         visible: !windowsMenu.showingDesktopActions
-                                        columns: 2
+                                        columns: 4
+                                        uniformCellWidths: true
                                         columnSpacing: theme.tokens.space.xs
-                                        rowSpacing: theme.tokens.space.xs
+                                        rowSpacing: theme.tokens.space.xxs
                                         Repeater {
                                             id: windowStateItems
                                             model: windowsMenu.visible ? [{operation: "minimize", label: "Minimize"},

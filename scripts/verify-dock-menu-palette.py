@@ -95,10 +95,31 @@ def exercise(desk, preference, source, base, result):
             assert all(c['visible'] and c['in_view'] for c in (minimize, close, restore))
             assert minimize['window'] == close['window'] == restore['window'] == selected
             assert minimize['geometry']['enabled'] and close['geometry']['enabled'] and not restore['geometry']['enabled']
+            if 'bundle' not in result:
+                tiles = [c for c in current['state_controls'] if c['operation'].startswith('tile_')]
+                pairs = [c for c in current['state_controls'] if c['operation'].startswith('arrange_')]
+                assert len(tiles) == 8 and len(pairs) == 4
+                for group in (tiles[:4], tiles[4:], pairs):
+                    assert all(c['visible'] and c['in_view'] for c in group)
+                    boxes = [c['geometry'] for c in group]
+                    assert len({box['y'] for box in boxes}) == 1
+                    assert all(a['x'] + a['width'] < b['x'] for a, b in zip(boxes, boxes[1:]))
+                assert current['pin_action']['in_view']
             rows = {row['window']: row['geometry'] for row in current['items']}
             dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['visible'])
             heading = current.get('action_heading') or dict(minimize['geometry'], y=minimize['geometry']['y']-17, height=13)
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if 'bundle' not in result:
+                # The selected pane must carry the accent in each enabled diagram.
+                for control in tiles + pairs:
+                    box = control['geometry']
+                    if not box['enabled']:
+                        continue
+                    x, y = (round(dock[k]-dock['geometry_offset'][k]+box[k]) for k in ('x', 'y'))
+                    icon = image.crop((x, y, x+round(box['width']), y+round(box['height'])))
+                    if sum(n for n, color in icon.convert('RGB').getcolors(icon.width*icon.height)
+                           if color == rgb(colors['accent'])) < 50:
+                        return None
             measurements = dict(
                 heading=sample(image, heading, dock, colors['text']),
                 selected=sample(image, rows[selected], dock, colors['onAccent']),
