@@ -20,7 +20,7 @@ Popup {
     property bool searchOpen: false
     property var searchOrigin: null
     property bool clearingSearch: false
-    property string today: new Date().toDateString()
+    NotificationTime { id: historyClock; running: center.opened }
     signal diagnosticsChanged()
     onSearchOpenChanged: diagnosticsChanged()
     popupType: Popup.Window
@@ -107,18 +107,11 @@ Popup {
     }
     onOpened: {
         Qt.callLater(reposition)
-        today = new Date().toDateString()
         previousQuiet = controller.doNotDisturb
         initialFocusPending = true
         // Let the native window activation settle before publishing child focus.
         Qt.callLater(prepareNativePopup)
         diagnosticsChanged()
-    }
-    Timer {
-        interval: 60000
-        repeat: true
-        running: center.opened
-        onTriggered: center.today = new Date().toDateString()
     }
     onClosed: {
         quietStatus.visible = false
@@ -819,9 +812,8 @@ Popup {
                                     Label {
                                         visible: row.receivedAt > 0
                                         Layout.maximumWidth: center.width / 3
-                                        text: !visible ? "" : row.receivedTime.toDateString() === center.today
-                                            ? Qt.formatTime(row.receivedTime, "HH:mm")
-                                            : Qt.formatDate(row.receivedTime, "yyyy-MM-dd")
+                                        text: visible ? historyClock.label(row.receivedTime) : ""
+                                        font.features: { "tnum": 1 }
                                         elide: Text.ElideRight
                                         color: theme.tokens.colors.muted
                                         font.pixelSize: theme.tokens.font.caption
