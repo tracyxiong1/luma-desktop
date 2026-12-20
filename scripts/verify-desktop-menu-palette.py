@@ -134,11 +134,24 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
             box = target['geometry']
             x = round(dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)
             y = round(dock['y'] - dock['geometry_offset']['y'] + box['y'] + box['height']/2)
-            desk.send('mousemove', x-16, y, 'mousemove', x, y)
-            wait(lambda: workspace_menu()['focused_action'] == 'Window Overview', 'pointer selects Window Overview')
+            first = next(a['geometry'] for a in workspace_menu()['actions'] if a['name'] == 'New Desktop')
+            def selected(name, filename):
+                if workspace_menu()['focused_action'] != name:
+                    return False
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                for label, rect in [('New Desktop', first), ('Window Overview', box)]:
+                    fill = sample(frame, rect, dock, colors['onAccent'])['background']
+                    if (fill == rgb(colors['accent'])) != (label == name):
+                        return False
+                frame.save(base/filename)
+                return True
+
+            # One crossing only. A second move would mask a missed Enter event.
+            desk.send('mousemove', x, y)
+            wait(lambda: selected('Window Overview', 'first-entry.png'), 'first pointer entry selects Window Overview')
             desk.send('key', 'Home')
-            wait(menu, 'keyboard takes focus back from the stationary pointer')
-            result['checks'].append('pointer motion and Home move a single selection')
+            wait(lambda: selected('New Desktop', 'keyboard-return.png'), 'Home takes focus from the stationary pointer')
+            result['checks'].append('one pointer crossing and Home each paint a single selection')
         revision = desk.state()['workspaces']['revision']
         desk.send('keydown', 'Return')
         try:

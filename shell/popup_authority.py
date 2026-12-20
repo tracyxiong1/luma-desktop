@@ -355,13 +355,30 @@ class PopupAuthority(QObject):
         return str(context) if context else ''
 
     def eventFilter(self, window, event):
-        if (event.type() not in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease) or not event.spontaneous()
+        if (event.type() not in (QEvent.Enter, QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease)
+                or not event.spontaneous()
                 or not isinstance(window, QWindow)
                 or (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) and event.button() != Qt.LeftButton)):
             return False
         for entry in list(self.popups.values()):
             popup = entry.popup
             if not shiboken6.isValid(popup) or not popup.property('visible'):
+                continue
+            # Crossing into a Wayland popup can deliver Enter alone. Only
+            # opt-in menus use it for selection, never for button receipts.
+            if event.type() == QEvent.Enter:
+                if not popup.property('trackNativeEnter') or window != popup.property('nativeMenuWindow'):
+                    continue
+                # Qt also sends Enter at the initial, unpositioned geometry
+                # beneath the opener. Preserve keyboard focus until anchored.
+                parent = window.transientParent()
+                anchor = popup.property('parentPosition')
+                if (parent is None or not isinstance(anchor, QPointF)
+                        or window.position() != parent.position() + anchor.toPoint()):
+                    continue
+                position = event.globalPosition()
+                self.pointerMoved.emit(popup, position.x(), position.y(),
+                                       bool(QGuiApplication.mouseButtons() & Qt.LeftButton))
                 continue
             navigation = popup.property('navigationEnabled')
             native_motion = event.type() == QEvent.MouseMove and popup.property('trackNativePointer')

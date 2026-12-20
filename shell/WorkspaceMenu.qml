@@ -10,6 +10,7 @@ Popup {
     property point parentPosition: Qt.point(0, 0)
     property bool dockMenu: false
     readonly property bool trackNativePointer: dockMenu
+    readonly property bool trackNativeEnter: dockMenu
     Connections {
         target: menu.bridge
         enabled: menu.dockMenu && menu.opened
