@@ -231,12 +231,33 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                         return [app['icon_size'] for app in apps]
                     sizes = wait(fitted, f'all nine icons share one row at {width}px')
                     assert min(sizes) >= (25 if width < 432 else 32) and len(set(sizes)) == 1, sizes
+                    expected_height = min(76, 56 + (width-320)//5)
+                    assert desk.state()['dock_bottom_thickness'] == expected_height
+                    area = settled_panel(3)
+                    assert area['height'] == expected_height and area['y'] == height-expected_height-6, area
+                    work = desk.state()['outputs'][0]['work_area']
+                    assert work['y'] + work['height'] == area['y']-16, (work, area)
                     assert sizes[0] >= previous_size, (width, sizes, previous_size)
                     previous_size = sizes[0]
                     if width != output['width']:
                         snapshot(desk, base/f'desktop-{width}.png')
                     if width == 320:
-                        area = settled_panel(3)
+                        # The hit boxes can line up while artwork still uses the
+                        # old vertical padding. Compare bright Files and grid rims.
+                        def centered_artwork():
+                            image = base/'desktop-320.png'
+                            snapshot(desk, image)
+                            with Image.open(image) as frame:
+                                centers = []
+                                for box in (ui()['dock_buttons'][0]['geometry'], ui()['buttons']['launcher']):
+                                    cx = round(area['x'] + box['x'] + box['width']/2)
+                                    ys = [y for y in range(area['y']+4, area['y']+area['height']-4)
+                                          if max(frame.getpixel((cx, y))[:3]) > 200]
+                                    if len(ys) < 12:
+                                        return False
+                                    centers.append((min(ys)+max(ys)+1)/2)
+                                return all(abs(y-area['y']-area['height']/2) <= 2 for y in centers)
+                        wait(centered_artwork, 'compact Files and Applications artwork is centered')
                         for key, name in [('launcher', 'Applications'), ('apps', 'Switch applications')]:
                             box = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
                             desk.send('mousemove', round(area['x'] + box['x'] + box['width']/2),

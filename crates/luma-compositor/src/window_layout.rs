@@ -349,7 +349,8 @@ impl Luma {
             area.loc.y += menu_bar;
             area.size.h = (area.size.h - menu_bar).max(1);
             if !self.dock_auto_hide {
-                area.size.h = (area.size.h - self.bottom_dock_clearance(output_height)).max(1);
+                let clearance = self.bottom_dock_clearance(area.size.w, output_height);
+                area.size.h = (area.size.h - clearance).max(1);
                 area = self.inset_dock_sides(area);
             }
         }

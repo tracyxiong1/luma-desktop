@@ -249,7 +249,7 @@ impl Luma {
         output: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
         let area = self.inset_dock_sides(output);
-        let clearance = self.bottom_dock_clearance(output.size.h);
+        let clearance = self.bottom_dock_clearance(output.size.w, output.size.h);
         let (width, height) = self.screen_keyboard.panel_size(area.size, clearance);
         let x = if self.screen_keyboard.expanded {
             (area.size.w - width) / 2

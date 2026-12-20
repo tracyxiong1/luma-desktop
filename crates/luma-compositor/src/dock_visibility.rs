@@ -136,14 +136,22 @@ impl DockSize {
         }
     }
 
-    fn bottom_metrics(self, output_height: i32) -> (i32, i32) {
+    fn bottom_metrics(self, output_width: i32, output_height: i32) -> (i32, i32) {
         // Preserve room for windows on short outputs while keeping the Dock's
         // controls usable. The stored size remains the preferred size.
         let minimum = MIN_BOTTOM_DOCK_THICKNESS + 2 * BOTTOM_EDGE_INSET;
         let reserve = (output_height - MENU_BAR_HEIGHT - COMPACT_WORK_HEIGHT).max(minimum);
         let margin = ((reserve - MIN_BOTTOM_DOCK_THICKNESS) / 2).min(DOCK_MARGIN);
-        let thickness = self
-            .bottom_thickness()
+        // Tie the glass to the available icon pitch, independent of how many
+        // apps are running. Opening an app must never resize a filled window.
+        let preferred = self.bottom_thickness();
+        let width_limit = if self == Self::Large {
+            preferred
+        } else {
+            56 + (output_width - 320).max(0) / 5
+        };
+        let thickness = preferred
+            .min(width_limit)
             .min((reserve - 2 * DOCK_MARGIN).max(MIN_BOTTOM_DOCK_THICKNESS));
         (thickness, margin)
     }
@@ -154,9 +162,18 @@ impl Luma {
         self.dock_size.dimensions().1 + 2 * DOCK_MARGIN
     }
 
-    pub(crate) fn bottom_dock_clearance(&self, output_height: i32) -> i32 {
+    pub(crate) fn bottom_dock_thickness(&self) -> i32 {
+        self.space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(|output| self.dock_size.bottom_metrics(output.size.w, output.size.h).0)
+            .unwrap_or_else(|| self.dock_size.bottom_thickness())
+    }
+
+    pub(crate) fn bottom_dock_clearance(&self, output_width: i32, output_height: i32) -> i32 {
         if self.dock_edge == DockEdge::Bottom {
-            let (thickness, margin) = self.dock_size.bottom_metrics(output_height);
+            let (thickness, margin) = self.dock_size.bottom_metrics(output_width, output_height);
             thickness + margin + BOTTOM_EDGE_INSET
         } else {
             0
@@ -181,7 +198,7 @@ impl Luma {
         let (length, thickness) = self.dock_size.dimensions();
         let (location, size) = match self.dock_edge {
             DockEdge::Bottom => {
-                let (thickness, _) = self.dock_size.bottom_metrics(output.size.h);
+                let (thickness, _) = self.dock_size.bottom_metrics(output.size.w, output.size.h);
                 let width = self.dock_size.bottom_width(self.dock_items, output.size.w);
                 (
                     (
@@ -585,6 +602,16 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::{DockSize, DOCK_MARGIN};
+
+    #[test]
+    fn narrow_glass_respects_size_and_short_output_limits() {
+        assert_eq!(DockSize::Medium.bottom_metrics(320, 480).0, 56);
+        assert_eq!(DockSize::Medium.bottom_metrics(360, 480).0, 64);
+        assert_eq!(DockSize::Medium.bottom_metrics(420, 480).0, 76);
+        assert_eq!(DockSize::Small.bottom_metrics(400, 480).0, 66);
+        assert_eq!(DockSize::Large.bottom_metrics(320, 480).0, 90);
+        assert_eq!(DockSize::Medium.bottom_metrics(320, 240).0, 48);
+    }
 
     #[test]
     fn bottom_dock_fits_more_entries_without_consuming_the_margins() {

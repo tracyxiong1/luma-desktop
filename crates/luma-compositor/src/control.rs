@@ -2160,7 +2160,7 @@ impl Luma {
             "dock_size":self.dock_size.name(),
             "dock_items":self.dock_items,
             "dock_icon_pitch":self.dock_size.icon_pitch(),
-            "dock_bottom_thickness":self.dock_size.bottom_thickness(),
+            "dock_bottom_thickness":self.bottom_dock_thickness(),
             "dock_bottom_edge_inset":crate::dock_visibility::BOTTOM_EDGE_INSET,
             "switcher_output":self.switcher_output().map(|output| output.name()),
             "dock_position":self.dock_edge.name(),

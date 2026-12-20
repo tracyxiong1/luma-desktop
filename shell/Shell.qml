@@ -178,9 +178,13 @@ ApplicationWindow {
     // Constrained outputs still scale down with their actual surface.
     readonly property int bottomHeight: theme.dockSize === "small" ? 66 : theme.dockSize === "large" ? 90 : 76
     readonly property int bottomTrim: theme.dockSize === "small" ? 5 : theme.dockSize === "large" ? 7 : 6
-    readonly property int insetReduction: !verticalDock && height === bottomHeight ? bottomTrim : 0
+    // Horizontal pitch follows the preferred size even when the compositor
+    // trims excess glass on a narrow output. Keep vertical margins physical.
+    readonly property bool widthTrimmed: !verticalDock && bottomHeight <= 76 && height < bottomHeight
+        && height >= 56 && width < 400 && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
+    readonly property int insetReduction: !verticalDock && (height === bottomHeight || widthTrimmed) ? bottomTrim : 0
     function dockMetric(value) {
-        const thickness = verticalDock ? width : height + 2 * insetReduction
+        const thickness = verticalDock ? width : (widthTrimmed ? bottomHeight : height) + 2 * insetReduction
         return Math.round(value * Math.min(thickness, 104) / 88)
     }
     // Flat center for fractional-scale rounding, zero slope at the outer edge.
@@ -196,11 +200,11 @@ ApplicationWindow {
     }
     // Fit nine 27px targets, eight 2px gaps, two 3px separators and the
     // outer padding. Keep the stacked layout for Large and separate previews.
-    readonly property bool denseStrip: !verticalDock && height === bottomHeight && bottomHeight <= 76
+    readonly property bool denseStrip: !verticalDock && (height === bottomHeight || widthTrimmed) && bottomHeight <= 76
         && width < dockMetric(400) && width >= 9 * 27 + 8 * 2 + 6 + 2 * dockMetric(8)
         && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
     readonly property bool narrowDock: (width < dockMetric(400) && !denseStrip)
-        || (!verticalDock && height + 2 * insetReduction < 76)
+        || (!verticalDock && !widthTrimmed && height + 2 * insetReduction < 76)
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && !theme.highContrast && !switcherState.active
@@ -4495,6 +4499,7 @@ ApplicationWindow {
                                             ? Math.min((parent.height + height * maximumScale) / 2, compactBottom) - height
                                             : applicationButton.iconHeadroom + (shellWindow.fittedCell
                                                 ? Math.round((shellWindow.dockMetric(48) - preferredSize) / 2) : 0)
+                                                - (shellWindow.widthTrimmed ? Math.round((shellWindow.bottomHeight - shellWindow.height) / 2) : 0)
                                         width: Math.min(height, availableWidth)
                                         height: applicationEntry.compactRow
                                             ? Math.max(0, Math.min(preferredSize, compactBottom - focusInset,
