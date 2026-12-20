@@ -320,8 +320,15 @@ def main():
                     if current == index:
                         break
                     desk.send('key', 'Down' if current < index else 'Up')
-                    wait(lambda: ui()['dock_position_highlighted'] != current, 'highlight moves')
-                assert ui()['dock_position_highlighted'] == index
+                    try:
+                        wait(lambda: ui()['dock_position_highlighted'] != current, 'highlight moves', timeout=2)
+                    except AssertionError:
+                        # The pointer can briefly reselect the original row while
+                        # the remote popup opens. Only retry inside the same menu.
+                        shot('position-highlight-'+side)
+                        if not ui()['dock_position_popup']:
+                            raise
+                assert ui()['dock_position_highlighted'] == index, (side, ui()['dock_position_highlighted'])
                 desk.send('key', 'Return')
                 wait(lambda: desk.state()['dock_position'] == side and ui()['dock_position'] == side
                      and helpers.read(run/'shell-state.json')['switcher_ui']['dock_scroll']['vertical'] == (side != 'bottom'),
@@ -335,6 +342,17 @@ def main():
                     if sw >= sh:
                         return None
                     image = shot('shadow-'+side)
+                    # The compositor can paint the shadow before Qt commits
+                    # the vertical layout and finishes painting Notes. Check
+                    # the yellow header spans both sides of the centerline.
+                    if not args.installed_bundle:
+                        center = sx + sw//2
+                        def yellow(x, y):
+                            r, g, b = image.getpixel((x, y))
+                            return r > 225 and g > 155 and b < 145
+                        if not any(yellow(center-14, row) and yellow(center+14, row)
+                                   for row in range(sy+sh//2, sy+sh-60)):
+                            return None
                     edge, step = (sx-1, -1) if side == 'left' else (sx+sw, 1)
                     samples = [image.getpixel((edge+step*i, sy+sh//2))[0] for i in (0, 4, 8, 14)]
                     if samples[0] >= 205:

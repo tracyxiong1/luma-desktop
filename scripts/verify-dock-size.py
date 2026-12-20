@@ -146,7 +146,9 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                     controls = {row['key']: row['geometry'] for row in ui['dock_controls']}
                     tools = [controls[k] for k in ('apps', 'windows', 'desktops', 'top-menus')]
                     stack = [box, *tools, ui['dock_area'], controls['trash']]
-                    return (all(t['height'] == (25 if result['contrast'] else 30) for t in tools)
+                    row_height = 25 if result['contrast'] else 44 if panel['height'] >= 518 else 30
+                    return ((row_height != 44 or ui['dock_scroll']['viewport_height'] >= 3*54 + 2*8)
+                            and all(t['height'] == row_height for t in tools)
                             and all(a['y'] + a['height'] <= b['y'] for a, b in zip(stack, stack[1:])))
                 wait(tools_ready, 'side tools fit between launcher and application viewport')
                 if not result['contrast']:
@@ -172,7 +174,8 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                 return hint
             if not result['contrast']:
                 wait(positioned_hint, 'Applications hint follows the launcher on '+side)
-            capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}.png',
+            suffix = '-compact' if side != 'bottom' and panel['height'] < 518 else ''
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}{suffix}.png',
                     desk.session['host_window'])
         desk.click(panel, box)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),

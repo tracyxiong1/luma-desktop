@@ -121,9 +121,14 @@ ApplicationWindow {
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && height < dockMetric(376)
     readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38 : dockMetric(54)
+    // Spend spare sidebar height on artwork without taking a row away
+    // from the three default pins. Smaller outputs retain compact controls.
+    readonly property bool spaciousSidebar: verticalDock && dockArtwork && height >= dockMetric(518)
+    readonly property int sideIconSize: dockMetric(spaciousSidebar ? 40 : 36)
     // Expand the four side tools only after reserving two full app rows.
     readonly property int dockUtilityRowHeight: shortTools ? Math.floor((dockUtilityHeight - dockMetric(theme.tokens.space.xs)) / 2)
         : iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24
+        : spaciousSidebar ? dockMetric(44)
         : dockArtwork ? Math.min(dockMetric(30), dockMetric(25) + Math.floor((height - dockMetric(376)) / 4))
         : dockMetric(25)
     readonly property int dockGroupHeight: pairedUtilities ? dockUtilityRowHeight
@@ -1304,7 +1309,7 @@ ApplicationWindow {
             id: utilityArtwork
             button: utility
             anchors.centerIn: parent
-            width: Math.min(parent.width, parent.height, shellWindow.stripIconSize)
+            width: Math.min(parent.width, parent.height, shellWindow.spaciousSidebar ? shellWindow.sideIconSize : shellWindow.stripIconSize)
             height: width
             glyph: shellWindow.toolArtworkEnabled ? utility.dockKey : ""
         }
@@ -1906,7 +1911,7 @@ ApplicationWindow {
                         id: launcherButtonArtwork
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: Math.min(parent.height, parent.width, shellWindow.verticalDock ? shellWindow.dockMetric(shellWindow.pairedUtilities ? 46 : 36) : shellWindow.stripIconSize)
+                        width: Math.min(parent.height, parent.width, shellWindow.verticalDock && !shellWindow.pairedUtilities ? shellWindow.sideIconSize : shellWindow.stripIconSize)
                         height: width
                         glyph: shellWindow.toolArtworkEnabled ? "launcher" : ""
                     }
@@ -4001,12 +4006,16 @@ ApplicationWindow {
                                 anchors.leftMargin: shellWindow.compactBottom && pinGrip.visible ? pinGrip.width : 0
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 padding: shellWindow.regularBottom ? shellWindow.dockMetric(2) : shellWindow.dockMetric(4)
-                                leftPadding: shellWindow.iconStrip ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
+                                // Center on the entire row regardless of the optional grip and chooser.
+                                readonly property bool sideArtwork: shellWindow.spaciousSidebar && !applicationEntry.compactRow
+                                leftPadding: shellWindow.iconStrip || sideArtwork ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
                                     : shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
-                                rightPadding: shellWindow.iconStrip && windowChooser.visible ? -windowChooser.width : shellWindow.regularBottom ? 0 : theme.tokens.space.xxs
+                                rightPadding: sideArtwork ? -anchors.rightMargin
+                                    : shellWindow.iconStrip && windowChooser.visible ? -windowChooser.width
+                                    : shellWindow.regularBottom ? 0 : theme.tokens.space.xxs
                                 topPadding: shellWindow.iconStrip || applicationEntry.compactRow ? 0 : shellWindow.verticalDock
-                                    ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
+                                    ? Math.max(0, (height - shellWindow.dockMetric(sideArtwork && !theme.dockMagnification ? 50 : 41) - iconHeadroom) / 2)
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
                                 bottomPadding: applicationEntry.compactRow ? 0 : padding
                                 text: applicationInfo.name
@@ -4098,6 +4107,7 @@ ApplicationWindow {
                                         // Reserve room for the running mark and hover lift even at 48px.
                                         readonly property int preferredSize: shellWindow.shortTools ? 25
                                             : shellWindow.iconStrip ? shellWindow.stripIconSize
+                                            : applicationButton.sideArtwork && !theme.dockMagnification ? shellWindow.sideIconSize
                                             : shellWindow.dockArtwork && !theme.dockMagnification ? shellWindow.dockMetric(30)
                                             : shellWindow.dockMetric(shellWindow.regularBottom && !theme.dockMagnification
                                                 ? (applicationInfo.has_icon ? 38 : 34) : 26)
@@ -4163,7 +4173,8 @@ ApplicationWindow {
                                             id: dockStatus
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: shellWindow.dockMetric(16)
-                                            height: shellWindow.shortTools ? 8 : shellWindow.dockMetric(shellWindow.iconStrip ? 9 : 14)
+                                            height: shellWindow.shortTools ? 8 : shellWindow.dockMetric(shortMark ? 9 : 14)
+                                            readonly property bool shortMark: shellWindow.iconStrip || applicationButton.sideArtwork
                                             readonly property string kind: applicationInfo.recent ? "recent"
                                                 : applicationInfo.launch_state === "running" && applicationInfo.minimized
                                                     ? "minimized" : applicationInfo.launch_state
@@ -4175,7 +4186,7 @@ ApplicationWindow {
                                                 case "starting": return "…"
                                                 case "failed": return "!"
                                                 case "unavailable": return "×"
-                                                case "minimized": return shellWindow.iconStrip ? "" : "↙"
+                                                case "minimized": return shortMark ? "" : "↙"
                                                 case "recent": return "◷"
                                                 default: return ""
                                                 }
@@ -4189,7 +4200,7 @@ ApplicationWindow {
                                                 readonly property int diameter: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
                                                 // A grouped minimized window collapses to a short line.
                                                 // Separate previews already identify the minimized window.
-                                                readonly property bool collapsed: shellWindow.iconStrip
+                                                readonly property bool collapsed: dockStatus.shortMark
                                                     && dockStatus.kind === "minimized" && !theme.dockSeparateMinimized
                                                 readonly property int markWidth: collapsed ? shellWindow.dockMetric(10) : diameter
                                                 readonly property int markHeight: collapsed ? shellWindow.dockMetric(3) : diameter
@@ -4207,7 +4218,7 @@ ApplicationWindow {
                                                     border.width: 1
                                                 }
                                             }
-                                            readonly property bool startingDots: shellWindow.iconStrip && kind === "starting"
+                                            readonly property bool startingDots: shortMark && kind === "starting"
                                             Row {
                                                 visible: dockStatus.startingDots
                                                 anchors.centerIn: parent
@@ -6133,7 +6144,7 @@ ApplicationWindow {
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
                         width: shellWindow.stackedArtwork ? Math.min(parent.width, parent.height)
-                            : shellWindow.verticalDock ? Math.min(parent.height, shellWindow.dockMetric(38)) : shellWindow.dockMetric(53)
+                            : shellWindow.verticalDock ? Math.min(parent.height, shellWindow.dockMetric(shellWindow.spaciousSidebar ? 42 : 38)) : shellWindow.dockMetric(53)
                         height: width
                         glyph: shellWindow.toolArtworkEnabled ? (trashButton.hasItems ? "full" : "trash") : ""
                     }
