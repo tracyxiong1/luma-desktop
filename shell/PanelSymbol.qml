@@ -24,6 +24,42 @@ Canvas {
         pen.lineJoin = "round"
         pen.beginPath()
         switch (glyph) {
+        case "compose":
+            pen.moveTo(9, 3.5); pen.lineTo(4.5, 3.5); pen.quadraticCurveTo(2, 3.5, 2, 6)
+            pen.lineTo(2, 13.5); pen.quadraticCurveTo(2, 16, 4.5, 16)
+            pen.lineTo(12, 16); pen.quadraticCurveTo(14.5, 16, 14.5, 13.5); pen.lineTo(14.5, 9)
+            pen.moveTo(6, 12); pen.lineTo(7, 9); pen.lineTo(14.5, 1.5); pen.lineTo(16.5, 3.5)
+            pen.lineTo(9, 11); pen.closePath()
+            break
+        case "save":
+        case "save_as":
+            pen.moveTo(9, 2); pen.lineTo(9, 11)
+            pen.moveTo(5.5, 7.5); pen.lineTo(9, 11); pen.lineTo(12.5, 7.5)
+            pen.moveTo(3, 10); pen.lineTo(3, 13.5); pen.quadraticCurveTo(3, 15.5, 5, 15.5)
+            pen.lineTo(13, 15.5); pen.quadraticCurveTo(15, 15.5, 15, 13.5); pen.lineTo(15, 10)
+            if (glyph === "save_as") {
+                pen.moveTo(14.5, 1); pen.lineTo(14.5, 5); pen.moveTo(12.5, 3); pen.lineTo(16.5, 3)
+            }
+            break
+        case "undo":
+        case "redo":
+            if (glyph === "redo") {
+                pen.translate(18, 0)
+                pen.scale(-1, 1)
+            }
+            pen.moveTo(7, 2); pen.lineTo(2, 7); pen.lineTo(7, 12)
+            pen.moveTo(2, 7); pen.lineTo(12, 7)
+            pen.bezierCurveTo(17, 7, 17, 15, 12, 15)
+            pen.lineTo(9, 15)
+            break
+        case "select_all":
+            for (let i = 0; i < 4; ++i) {
+                pen.moveTo(2, 6); pen.lineTo(2, 2); pen.lineTo(6, 2)
+                pen.translate(18, 0)
+                pen.rotate(Math.PI / 2)
+            }
+            pen.rect(6, 6, 6, 6)
+            break
         case "new_tab":
             pen.roundedRect(2, 2, 14, 14, 3, 3)
             pen.moveTo(5, 9); pen.lineTo(13, 9)
@@ -125,9 +161,13 @@ Canvas {
             pen.lineTo(15.5, 4)
             pen.lineTo(15.5, 11.5)
             break
+        case "new_window":
         case "activate":
             pen.roundedRect(2, 3, 14, 12, 2, 2)
             pen.moveTo(2, 6.5); pen.lineTo(16, 6.5)
+            if (glyph === "new_window") {
+                pen.moveTo(9, 9); pen.lineTo(9, 13); pen.moveTo(7, 11); pen.lineTo(11, 11)
+            }
             break
         case "move_window_here":
         case "move_application_here":

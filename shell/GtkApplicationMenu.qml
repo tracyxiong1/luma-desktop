@@ -37,12 +37,25 @@ Popup {
     readonly property bool showParent: depth > (directRoot ? 1 : 0)
     readonly property int rowCount: page.rows.length
     readonly property bool indicatorColumn: page.rows.some(row => row.indicator === "radio" || row.indicator === "check")
-    // Files exports stable hints alongside translated labels. They identify
+    // Luma applications export stable hints alongside translated labels. They identify
     // artwork only. The original D-Bus action still determines activation.
-    readonly property bool filesMenu: bridge.menuInfo.app_id === "org.luma.Files"
+    readonly property bool notesMenu: bridge.menuInfo.app_id === "org.luma.Probe"
+    readonly property bool symbolColumn: (notesMenu || bridge.menuInfo.app_id === "org.luma.Files")
         && bridge.menuInfo.window === source.window && !indicatorColumn
-    function filesSymbol(entry) {
-        if (!filesMenu || entry.kind !== "action") return ""
+    function commandSymbol(entry) {
+        if (!symbolColumn || entry.kind !== "action") return ""
+        if (notesMenu) {
+            switch (entry.shortcut) {
+            case "Ctrl+N": return "compose"
+            case "Ctrl+Shift+N": return "new_window"
+            case "Ctrl+O": return "folder"
+            case "Ctrl+S": return "save"
+            case "Ctrl+Shift+S": return "save_as"
+            case "Ctrl+Z": return "undo"
+            case "Ctrl+Shift+Z": return "redo"
+            case "Ctrl+A": return "select_all"
+            }
+        }
         switch (entry.shortcut) {
         case "Ctrl+N": return "activate"
         case "Ctrl+T": return "new_tab"
@@ -450,16 +463,16 @@ Popup {
                 }
                 contentItem: RowLayout {
                     Loader {
-                        id: fileGlyph
+                        id: commandGlyph
                         Layout.preferredWidth: 16
                         Layout.preferredHeight: 18
-                        readonly property string symbol: menu.filesSymbol(row.entry)
+                        readonly property string symbol: menu.commandSymbol(row.entry)
                         active: symbol.length > 0
-                        visible: menu.filesMenu
+                        visible: menu.symbolColumn
                         sourceComponent: Item {
                             PanelSymbol {
                                 anchors.centerIn: parent
-                                glyph: fileGlyph.symbol
+                                glyph: commandGlyph.symbol
                                 ink: row.ink
                             }
                         }

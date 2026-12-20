@@ -10,7 +10,7 @@ Button {
     property int opticalOffset: 0
     readonly property int centerX: Math.floor(width / 2) + opticalOffset
     readonly property color symbolInk: appearance.highContrast ? appearance.tokens.colors.chromeSymbol
-        : symbol === "close" ? "#751714" : symbol === "minimize" ? "#754800" : "#065b1d"
+        : symbol === "close" ? "#641411" : symbol === "minimize" ? "#754800" : "#065b1d"
     property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false

@@ -78,6 +78,11 @@ def exercise(desk, first):
             x, y = box['x'] + 130, box['y'] + 22 + selected*32
             red, _, blue = frame.getpixel((x, y))[:3]
             if selected >= 0 and blue - red > 80:
+                def ink(left, right):
+                    patch = frame.crop((box['x']+left, y-9, box['x']+right, y+9)).convert('RGB')
+                    return sum(n for n, rgb in patch.getcolors(patch.width * patch.height) if min(rgb) >= 195)
+                if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
+                    return None
                 frame.save(desk.run/(title+'.png'))
                 return True
         wait(painted, 'painted '+title+' menu')

@@ -318,47 +318,11 @@ ApplicationWindow {
             border.color: parent.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
         contentItem: Item {
-            Canvas {
+            PanelSymbol {
                 anchors.centerIn: parent
-                width: 20; height: 20
-                property color ink: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                onInkChanged: requestPaint()
-                onPaint: {
-                    const c = getContext("2d")
-                    c.reset()
-                    c.strokeStyle = ink
-                    c.lineWidth = 1.55
-                    c.lineCap = "round"
-                    c.lineJoin = "round"
-                    c.beginPath()
-                    if (symbol === "find") {
-                        c.arc(8.5,8.5,5.8,0,2*Math.PI)
-                        c.moveTo(13,13); c.lineTo(17.5,17.5)
-                    } else if (symbol === "open") {
-                        c.roundedRect(2,6,16,11,2,2)
-                        c.moveTo(2,9); c.lineTo(2,5); c.quadraticCurveTo(2,3,4,3)
-                        c.lineTo(8,3); c.lineTo(11,6)
-                    } else if (symbol === "new") {
-                        c.moveTo(10,4); c.lineTo(5,4); c.quadraticCurveTo(2,4,2,7)
-                        c.lineTo(2,15); c.quadraticCurveTo(2,18,5,18)
-                        c.lineTo(13,18); c.quadraticCurveTo(16,18,16,15); c.lineTo(16,10)
-                        c.moveTo(7,13); c.lineTo(8,10); c.lineTo(16,2); c.lineTo(18,4)
-                        c.lineTo(10,12); c.closePath()
-                    } else if (symbol === "window") {
-                        c.roundedRect(2,3,16,14,2,2)
-                        c.moveTo(2,7); c.lineTo(18,7)
-                        c.moveTo(10,10); c.lineTo(10,14); c.moveTo(8,12); c.lineTo(12,12)
-                    } else {
-                        c.moveTo(10,2); c.lineTo(10,12)
-                        c.moveTo(6,8); c.lineTo(10,12); c.lineTo(14,8)
-                        c.moveTo(3,11); c.lineTo(3,15); c.quadraticCurveTo(3,17,5,17)
-                        c.lineTo(15,17); c.quadraticCurveTo(17,17,17,15); c.lineTo(17,11)
-                        if (symbol === "copy") {
-                            c.moveTo(16,1); c.lineTo(16,5); c.moveTo(14,3); c.lineTo(18,3)
-                        }
-                    }
-                    c.stroke()
-                }
+                glyph: tool.symbol
+                ink: tool.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                scale: 20 / width
             }
         }
     }
@@ -407,18 +371,18 @@ ApplicationWindow {
             spacing: 7
             ToolGroup {
                 visible: root.canEditDocument
-                NoteTool { symbol: "new"; action: newNote }
-                NoteTool { symbol: "open"; action: openNote }
+                NoteTool { symbol: "compose"; action: newNote }
+                NoteTool { symbol: "folder"; action: openNote }
                 NoteTool { symbol: "save"; action: saveNoteAction }
-                NoteTool { id: saveAsNote; symbol: "copy"; action: saveNoteAs }
+                NoteTool { id: saveAsNote; symbol: "save_as"; action: saveNoteAs }
             }
             ToolGroup {
                 visible: notesWindows !== null
-                NoteTool { id: newNoteWindow; symbol: "window"; action: createWindow }
+                NoteTool { id: newNoteWindow; symbol: "new_window"; action: createWindow }
             }
             ToolGroup {
                 visible: root.canEditDocument
-                NoteTool { symbol: "find"; action: findInNote }
+                NoteTool { symbol: "search"; action: findInNote }
             }
         }
     }
