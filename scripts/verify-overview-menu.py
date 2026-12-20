@@ -1189,6 +1189,8 @@ def exercise_header_hints(desk, record, result):
     reds = [before.getpixel((140, y))[0] for y in range(panel()['height'])]
     jump = max(abs(a-b) for a, b in zip(reds, reds[1:]))
     assert jump <= 24, reds
+    # Neither screen padding nor a bright title bar should wash out the edges.
+    assert max(reds[0], reds[-1]) - reds[len(reds)//2] <= 60, reds
     record(f'maximized Notes backdrop has no sharp horizontal bands (largest red step {jump})')
     boxes = result['header_hints'] = {}
     for button, label in [('desktop_button','Desktops menu'), ('window_button','Window menu'),

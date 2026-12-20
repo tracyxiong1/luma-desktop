@@ -64,6 +64,7 @@ void main() {
         }
     }
     vec3 color = vec3(0.0);
+    float total = 0.0;
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
             vec2 tap = vec2(float(x), float(y));
@@ -77,10 +78,18 @@ void main() {
                 w = menu_bar > 0.5 ? 14.0 - abs(5.0 * float(y) - float(x))
                                    : (4.0 - abs(float(x))) * (4.0 - abs(float(y)));
             }
-            color += texture2D(tex, uv + tap * sample_step).rgb * w;
+            vec2 sample_uv = uv + tap * sample_step;
+            if (menu_bar > 0.5) {
+                // Keep a hint of adjacent windows without letting bright
+                // title bars or screen padding dominate the strip edges.
+                float dy = abs(sample_uv.y * texture_size.y - shape.y);
+                w *= mix(1.0, 0.32, smoothstep(shape.w - 0.5, shape.w + 0.5, dy));
+            }
+            total += w;
+            color += texture2D(tex, sample_uv).rgb * w;
         }
     }
-    color /= menu_bar > 0.5 ? 194.0 : (popup > 0.5 ? 196.0 : 256.0);
+    color /= total;
     if (dock_scale > 0.0) {
         // Restore chroma lost to blur and the translucent shell tint.
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
