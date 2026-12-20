@@ -1927,10 +1927,14 @@ ApplicationWindow {
                             frame.height = workspaceHeight
                         Qt.callLater(revealFocus)
                     }
-                    onWorkspaceHeightChanged: if (workspacePage && opened) {
+                    // Several layout signals fire during a page change. Send only
+                    // the final bounds after the new content has been laid out.
+                    function fitWorkspacePage() {
+                        if (!workspacePage || !opened) return
                         desktop.repositionPopup(applicationDirectory, width, workspaceHeight)
-                        Qt.callLater(fitHeight)
+                        fitHeight()
                     }
+                    onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
                     Connections {
                         target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
                         function onHeightChanged() { Qt.callLater(applicationDirectory.fitHeight) }

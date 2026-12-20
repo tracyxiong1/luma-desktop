@@ -279,7 +279,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                             # Reject a previous Home row scaled to the new surface dimensions.
                             return (frame.getpixel((x, y))[:3] == accent
                                     and frame.getpixel((x, y+round(31*scale)))[:3] != accent)
-                        return min(frame.getpixel((x, y))[:3]) > 130 and max(frame.getpixel((x, y+round(55*scale)))[:3]) < 140
+                        # The empty Window menu shows a single bold title, with no
+                        # selected row. A compressed Spaces frame can match its size.
+                        left = round((box['x'] + 19)*scale)
+                        middle = round((box['y'] + box['height']/2)*scale)
+                        title = frame.crop((left, middle-8, left+124, middle+8)).convert('L')
+                        ink_rows = sum(title.crop((0, i, title.width, i+1)).getextrema()[0] < 110
+                                       for i in range(title.height))
+                        return (ink_rows >= 8 and min(frame.getpixel((x, y))[:3]) > 130
+                                and max(frame.getpixel((x, y+round(55*scale)))[:3]) < 140)
                 wait(presented_page, 'the compositor presents the resized '+page+' page')
             desk.send('mousemove', center, 0)
             wait(lambda: switched('go'), 'Window returns to Go under the pointer')
