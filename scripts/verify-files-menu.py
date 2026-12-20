@@ -247,9 +247,21 @@ def exercise(desk, home, startup=False, restart=False):
                 return False
         return True
 
+    def selected_fill(image, token):
+        owner = desk.window(FILES)
+        view = ui()
+        area = view['listing']
+        # Sample a clear band between the Go shadow and the date column,
+        # or left of Control Center. Both layouts here are at scale one.
+        x = 510 if token == 'accent' else 350
+        y = round(owner['y'] - owner['geometry_offset']['y'] + area['y'] + view['rowHeight']/2)
+        expected = tuple(bytes.fromhex(palette[token][1:]))
+        return all(image.getpixel((col, y))[:3] == expected for col in range(x, x+12))
+
     for width, height in ((640, 480), (800, 600)):
         narrow = resize_panel(width, height, groups)
         assert narrow['label'] == 'Files' and SESSION.read(desk.run/'shell-state.json')['top_panel']['search_button']['visible']
+        wait(lambda: ui()['listingFocused'] and ui()['vividSelection'], 'focused file list uses accent')
         desk.click(bar, narrow['headers'][-1])
         wait(lambda: menu()['opened'] and menu()['title'] == 'Go' and menu()['focused'], f'{width}px Go menu')
         session = desk.session
@@ -268,7 +280,7 @@ def exercise(desk, home, startup=False, restart=False):
                 r, _, b = image.getpixel((x+110, y+offset))
                 if (b-r > 80) != selected:
                     return False
-            if not lights(image, True) or not menu()['focused']:
+            if not lights(image, True) or not selected_fill(image, 'accent') or not menu()['focused']:
                 return False
             image.save(desk.run/('narrow-go.png' if width == 800 else 'compact-go.png'))
             return True
@@ -281,7 +293,7 @@ def exercise(desk, home, startup=False, restart=False):
         if not SESSION.read(desk.run/'shell-state.json')['top_panel']['control_center']['native_focused']:
             return False
         image = capture(session['display'], session['xauthority'], None, session['host_window'])
-        if not lights(image, False):
+        if not lights(image, False) or not selected_fill(image, 'selection'):
             return False
         image.save(desk.run/'control-center-inactive.png')
         return True

@@ -6638,6 +6638,7 @@ ApplicationWindow {
                     keyNavigationEnabled: false
                     readonly property bool iconView: fileWindows.iconView
                     readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
+                    readonly property bool roundedRows: !iconView && (detailedColumns || !theme.highContrast)
                     readonly property int columnPadding: 8
                     readonly property int columnGap: 10
                     // Keep the list canvas continuous with the dark status bar.
@@ -6646,7 +6647,10 @@ ApplicationWindow {
                         ? theme.tokens.colors.window : theme.tokens.colors.surface
                     readonly property color alternateRow: theme.scheme === "dark"
                         ? Qt.tint(listBase, "#08ffffff") : theme.tokens.colors.window
-                    readonly property bool vividSelection: detailedColumns && !theme.highContrast && activeFocus && root.active
+                    // The exported menu borrows keyboard focus while operating on
+                    // this selection. Keep the highlight only for the focused pane.
+                    readonly property bool vividSelection: !iconView && !theme.highContrast
+                        && ((root.active && activeFocus) || (chrome.presentedMenu !== null && focus))
                     readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 18 : 25
                     Rectangle {
                         parent: listing
@@ -7080,7 +7084,7 @@ ApplicationWindow {
                         }
                         background: Rectangle {
                             anchors.fill: parent
-                            anchors.leftMargin: listing.detailedColumns ? 3 : 0
+                            anchors.leftMargin: listing.roundedRows ? 3 : 0
                             anchors.rightMargin: anchors.leftMargin
                             color: row.accented ? theme.tokens.colors.accent : row.highlighted ? theme.tokens.colors.selection
                                 : row.hovered ? theme.tokens.colors.sidebar
@@ -7089,7 +7093,7 @@ ApplicationWindow {
                             border.width: row.dropTarget || (!row.accented && (row.visualFocus
                                 || (listing.activeFocus && browser.selectedRow === row.index))) ? 2 : 0
                             border.color: theme.tokens.colors.focus
-                            radius: listing.iconView ? 8 : listing.detailedColumns ? 6 : 0
+                            radius: listing.iconView ? 8 : listing.roundedRows ? 6 : 0
                         }
                         contentItem: GridLayout {
                             id: rowColumns
@@ -7204,7 +7208,7 @@ ApplicationWindow {
                                 visible: row.moveTarget && !listing.detailedColumns
                                 text: "Move"
                                 font: row.font
-                                color: theme.tokens.colors.text
+                                color: row.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 Accessible.ignored: true
                             }
                             Text {
