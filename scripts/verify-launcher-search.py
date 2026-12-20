@@ -272,6 +272,11 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             (home/'Downloads').rename(home/'Moved')
             check_places(['NewWindow', 'OpenDocuments', 'OpenFilesystem', 'OpenTrash'])
             (home/'Moved').rename(home/'Downloads')
+            desktop_folder = home/'Desktop'
+            if desk.remote:
+                desktop_folder = home/'我的桌面'
+                (run/'config/user-dirs.dirs').write_text('XDG_DESKTOP_DIR="$HOME/我的桌面"\n')
+            desktop_folder.mkdir(mode=0o700)
             record('Go refreshes after folder creation and rename and ignores a same-name file')
             if desk.remote:
                 desk.click(bar, go)
@@ -281,15 +286,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 desk.send('key', 'Left', 'Down')
             wait(lambda: system_ready('org.luma.Files.desktop')
                  and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'Go opens on Home')
-            assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
-                'NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash']
-            go_size = (menu_width, 12 + 5 * row_height)
-            root_y = first_y + 3 * row_height
+            places = ['NewWindow', 'OpenDesktop', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash']
+            assert [row['desktop_action'] for row in shell()['filtered_catalog']] == places
+            go_size = (menu_width, 12 + len(places) * row_height)
+            root_index = places.index('OpenFilesystem')
+            root_y = first_y + root_index * row_height
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
                           and (b['width'], b['height']) == go_size and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
-            desk.send('key', 'Down', 'Down', 'Down')
+            desk.send('key', *(['Down'] * root_index))
             wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem',
-                 'three consecutive Down keys select Filesystem')
+                 'consecutive Down keys select Filesystem')
             def painted_go():
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
                 if image.getpixel((bounds['x']+204, bounds['y']+root_y))[:3] != selected_rgb:
@@ -318,7 +324,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     return False
                 image.save(run/'desktop-go-material.png')
                 return True
-            wait(reflected_go, 'five-row Go keeps selection and reflects light only outside high contrast')
+            wait(reflected_go, 'six-row Go keeps selection and reflects light only outside high contrast')
             popup_material(False)
             if desk.remote:
                 desk.send('mousemove', bounds['x']+90, bounds['y']+root_y, 'click', 1)
@@ -359,7 +365,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                                 and state['top_panel']['selected_menu'] == name and actions['opening'] == original
                                 and actions['focused'] == 'NewWindow')
                     wait(moved, 'the same popup resizes and reanchors to '+name)
-                record('File grows to five Go locations and returns to three File actions without reopening')
+                record('File grows to six Go locations and returns to three File actions without reopening')
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
@@ -411,7 +417,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 desk.send('key', 'Escape', 'key', 'ctrl+q')
                 wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Trash to desktop')
 
-            for index, action in enumerate(('NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash')):
+            for index, action in enumerate(places):
                 if action == 'OpenFilesystem':
                     continue  # Already exercised above.
                 center = first_y + index * row_height
@@ -423,7 +429,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                                and b['height'] == go_size[1] and abs(b['x'] - go['x']) <= 1 else None, 'Go is placed')
                     desk.send('mousemove', box['x']+90, box['y']+center, 'click', 1)
                 else:
-                    if action in ('OpenDocuments', 'OpenDownloads'):
+                    if action in ('OpenDesktop', 'OpenDocuments', 'OpenDownloads'):
                         for _ in range(index):
                             desk.send('key', 'Down')
                         wait(lambda: focused_file_action() == action, 'Go selects '+action)
@@ -437,14 +443,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     close_trash()
                 else:
                     destination = run.parent/'home'
-                    if action != 'NewWindow':
+                    if action == 'OpenDesktop':
+                        destination = desktop_folder
+                    elif action != 'NewWindow':
                         destination /= action.removeprefix('Open')
                     wait(lambda: (w := desk.window('org.luma.Files')) and w['active'] and not w.get('showing_trash')
                          and helpers.read(run/'files-state.json').get('path') == str(destination),
                          'Go opens '+str(destination))
                     desk.send('key', 'ctrl+w')
                     wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Home')
-            record('Go opens Home, Documents, Downloads and browses Trash without a delete prompt')
+            record('Go opens Home, Desktop, Documents, Downloads and browses Trash without a delete prompt')
             wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'empty private Trash')
             open_files_menu()
             desk.send('key', 'End')
@@ -597,7 +605,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 8 + [EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 9 + [EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')
@@ -1087,7 +1095,7 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'files/Files.qml',
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output

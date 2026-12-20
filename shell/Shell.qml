@@ -843,6 +843,10 @@ ApplicationWindow {
                     pen.roundedRect(1.5, y-1.5, 3, 3, 1, 1)
                     pen.moveTo(8, y); pen.lineTo(16, y)
                 }
+            } else if (action === "OpenDesktop") {
+                pen.roundedRect(1, 2.5, 16, 11, 1.75, 1.75)
+                pen.moveTo(9, 13.5); pen.lineTo(9, 16)
+                pen.moveTo(5.5, 16); pen.lineTo(12.5, 16)
             } else if (action === "OpenDocuments") {
                 pen.moveTo(4, 1.5); pen.lineTo(10, 1.5); pen.lineTo(14.5, 6)
                 pen.lineTo(14.5, 16.5); pen.lineTo(4, 16.5); pen.closePath()
@@ -4381,7 +4385,7 @@ ApplicationWindow {
                                     if (dockActionDesktop !== "org.luma.Files.desktop") return actions
                                     const operations = windowItems.count ? windowInfo.enabled_operations || [] : []
                                     return Array.from(actions).filter(action =>
-                                        !["OpenFilesystem", "OpenDocuments", "OpenDownloads"].includes(action.desktop_action)
+                                        !["OpenFilesystem", "OpenDesktop", "OpenDocuments", "OpenDownloads"].includes(action.desktop_action)
                                         && !(action.desktop_action === "NewWindow" && operations.includes("new_files_window"))
                                         && !(action.desktop_action === "OpenTrash" && operations.includes("open_files_trash")))
                                 }

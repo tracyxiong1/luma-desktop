@@ -2323,6 +2323,7 @@ def main():
     parser.add_argument('--directory')
     parser.add_argument('--reveal-selection')
     startup_view = parser.add_mutually_exclusive_group()
+    startup_view.add_argument('--desktop-folder', action='store_true')
     startup_view.add_argument('--trash', action='store_true')
     startup_view.add_argument('--review-empty-trash', action='store_true', help='open Trash and review its current contents for deletion')
     startup_view.add_argument('--new-window', action='store_true', help='open a fresh Files window in Home')
@@ -2331,6 +2332,13 @@ def main():
     if args.directory is not None and args.folders:
         parser.error('Use either --directory or positional folders')
     folders = [args.directory] if args.directory is not None else args.folders
+    if args.desktop_folder:
+        if folders or args.reveal_selection is not None:
+            parser.error('Desktop cannot be combined with a folder or selection')
+        location = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
+        if not os.path.isabs(location) or Path(location) == Path.home():
+            parser.error('No separate desktop folder configured')
+        folders = [location]
     if len(folders) > MAX_TABS:
         parser.error(f'Choose at most {MAX_TABS} folders')
     opens_trash = args.trash or args.review_empty_trash

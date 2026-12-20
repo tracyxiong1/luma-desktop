@@ -23,7 +23,7 @@ from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
@@ -433,6 +433,9 @@ class ApplicationDirectory(QObject):
             home = Path.home()
             self.unavailable_places = {'Open' + name for name in ('Documents', 'Downloads')
                                        if not os.path.isdir(home / name)}
+            location = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
+            if not os.path.isabs(location) or Path(location) == home or not os.path.isdir(location):
+                self.unavailable_places.add('OpenDesktop')
         self.files_menu = files_menu
         self.action_desktop_id = desktop_id
         self.filter()
@@ -524,7 +527,7 @@ class ApplicationDirectory(QObject):
             actions = [action for action in entry.get('actions', [])
                        if action['desktop_action'] not in self.unavailable_places]
             if self.files_menu:
-                order = (('NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash') if self.files_menu == 'go'
+                order = (('NewWindow', 'OpenDesktop', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash') if self.files_menu == 'go'
                          else ('NewWindow', 'OpenTrash', 'ReviewEmptyTrash'))
                 by_id = {action['desktop_action']: action for action in actions}
                 actions = [by_id[key] for key in order if key in by_id]
