@@ -161,6 +161,16 @@ def exercise(desk, a11y, power, record):
     icon = wait(lambda: b if (b := panel()['battery'])['visible'] and b['percentage'] == 50 else None,
                 'live battery stays visible outside Controls')
     scale = desk.state()['outputs'][0]['scale']
+    def painted_power(charging):
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        center = icon['x'] + icon['width']/2
+        box = frame.crop(tuple(round(v*scale) for v in (center-11, 10, center+8, 18))).convert('RGB')
+        colors = box.getcolors(box.width * box.height)
+        colored = sum(n for n, (r, g, b) in colors
+                      if (g > r+60 and g > b+35 if charging else r > g+60 and r > b+60))
+        if colored >= 6*scale*scale:
+            return frame
+
     send('mousemove', round((icon['x'] + icon['width']/2)*scale), round(14*scale), 'click', 1)
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'battery opens Controls')
     record('menu bar shows the live battery and opens Controls')
@@ -170,7 +180,7 @@ def exercise(desk, a11y, power, record):
     power.change(battery, status='Charging', energy_now=26880000, capacity=64)
     a11y.node('Battery 64% · Charging', 'label')
     assert power.property('Percentage') == 64 and power.property('State') == 1
-    capture(desk.session['display'], desk.session['xauthority'], run/'power-charging.png', desk.session['host_window'])
+    wait(lambda: painted_power(True), 'painted charging gauge').save(run/'power-charging.png')
     record('a live AC and battery update shows the daemon’s new percentage and charging state')
 
     power.change(ac, online=0)
@@ -178,7 +188,7 @@ def exercise(desk, a11y, power, record):
     a11y.node('Battery 18% · Low · Discharging', 'label')
     assert power.property('WarningLevel') == 3
     wait(lambda: panel()['battery']['percentage'] == 18, 'low battery in menu bar')
-    capture(desk.session['display'], desk.session['xauthority'], run/'power-low.png', desk.session['host_window'])
+    wait(lambda: painted_power(False), 'painted low gauge').save(run/'power-low.png')
     record('a real UPower low-battery warning is presented in text')
 
     power.daemon.send_signal(signal.SIGSTOP)
@@ -328,6 +338,8 @@ def main():
     parser.add_argument('--settings', action='store_true', help='exercise System Settings Battery instead of Controls')
     args = parser.parse_args()
     preload = str(args.upower_root.resolve()/'usr/lib/x86_64-linux-gnu/libumockdev-preload.so.0')
+    if not Path(preload).is_file():
+        parser.error("extract the umockdev package alongside libumockdev0 in --upower-root")
     if os.environ.get('LUMA_POWER_TEST_PRELOAD') != preload:
         # libumockdev's uevent sender resolves its own devices through libudev.
         # Preload in the sender as well as in the daemon, as in upstream tests.

@@ -799,6 +799,8 @@ Window {
                 height: 28
                 scale: 0.5
                 readonly property var level: batteryButton.supply
+                readonly property bool contrast: theme.highContrast
+                onContrastChanged: requestPaint()
                 readonly property color ink: panel.foreground
                 onLevelChanged: requestPaint()
                 onInkChanged: requestPaint()
@@ -809,7 +811,7 @@ Window {
                     pen.scale(2, 2)
                     pen.strokeStyle = ink
                     pen.fillStyle = ink
-                    pen.globalAlpha = theme.highContrast ? 1 : 0.75
+                    pen.globalAlpha = contrast ? 1 : 0.75
                     pen.beginPath()
                     pen.roundedRect(1, 1.5, 21, 11, 3, 3)
                     pen.stroke()
@@ -819,7 +821,8 @@ Window {
                     pen.globalAlpha = 1
                     const fill = 18 * (level.percentage ?? 0) / 100
                     if (fill > 0) {
-                        if (level.warning && !theme.highContrast) pen.fillStyle = "#ff453a"
+                        if (!contrast && level.state === 1) pen.fillStyle = "#30d158"
+                        else if (!contrast && level.warning) pen.fillStyle = "#ff453a"
                         pen.beginPath()
                         pen.roundedRect(2.5, 3, fill, 8, Math.min(1.5, fill/2), 1.5)
                         pen.fill()
@@ -839,6 +842,14 @@ Window {
                         pen.globalCompositeOperation = "source-over"
                         pen.fillStyle = ink
                         pen.fill()
+                    } else if (level.warning) {
+                        // Keep a legible warning even with an empty gauge.
+                        pen.globalCompositeOperation = "destination-out"
+                        pen.fillRect(9.5, 2.5, 4, 9)
+                        pen.globalCompositeOperation = "source-over"
+                        pen.fillStyle = ink
+                        pen.fillRect(10.5, 3, 2, 5)
+                        pen.fillRect(10.5, 9, 2, 2)
                     }
                 }
             }
