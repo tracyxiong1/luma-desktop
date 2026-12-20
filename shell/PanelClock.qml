@@ -6,15 +6,20 @@ Timer {
     property date instant: new Date()
     readonly property string fullDate: instant.toLocaleDateString(region, Locale.LongFormat)
     readonly property string datePrefix: compact ? "" : calendarDate(instant, region) + "  "
-    readonly property string text: datePrefix + (compact ? Qt.formatTime(instant, "HH:mm")
+    // Narrow panels drop the date first. Only force a numeric clock if
+    // the localized time would push a menu target out of the status strip.
+    property int compactBudget: 0
+    readonly property bool numericOnly: compact && localizedWidth > compactBudget
+    readonly property string text: datePrefix + (numericOnly ? Qt.formatTime(instant, "HH:mm")
         : instant.toLocaleTimeString(region, Locale.ShortFormat))
 
     // Keep adjacent status targets stationary through 9:59 → 10:00 and noon.
     // Measure both localized day periods with the same font as the visible clock.
     property font displayFont
     readonly property FontMetrics metrics: FontMetrics { font: displayFont }
-    readonly property int reservedWidth: {
-        if (compact) return Math.ceil(metrics.advanceWidth("00:00")) + 1
+    readonly property int reservedWidth: numericOnly
+        ? Math.ceil(metrics.advanceWidth("00:00")) + 1 : localizedWidth
+    readonly property int localizedWidth: {
         const widthAt = hour => metrics.advanceWidth(datePrefix
             + new Date(2026, 0, 1, hour, 0).toLocaleTimeString(region, Locale.ShortFormat))
         return Math.ceil(Math.max(widthAt(10), widthAt(22))) + 1

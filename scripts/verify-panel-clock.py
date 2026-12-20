@@ -56,6 +56,19 @@ def main():
         clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(9, 59)))
         assert clock.property('text') == '09:59' and clock.property('reservedWidth') == compact_width
         clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(15, 7)))
+        clock.setProperty('compactBudget', 96)
+        localized_width = clock.property('reservedWidth')
+        for hour in range(24):
+            time = QTime(hour, 59)
+            clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), time))
+            label = clock.property('text')
+            assert label == region.toString(time, QLocale.ShortFormat), (name, label)
+            assert metrics.horizontalAdvance(label) <= localized_width <= 96
+            assert clock.property('reservedWidth') == localized_width
+        clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(15, 7)))
+        clock.setProperty('compactBudget', localized_width - 1)
+        assert clock.property('text') == '15:07'
+        clock.setProperty('compactBudget', 0)
         clock.setProperty('compact', False)
         assert ' '.join(clock.property('text').split()) == expected
         width = clock.property('reservedWidth')

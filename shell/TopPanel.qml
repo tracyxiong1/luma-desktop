@@ -157,6 +157,7 @@ Window {
         id: clock
         displayFont: clockFace.font
         compact: panel.width < 720
+        compactBudget: panel.compactHeaders ? 0 : 96
         running: panel.visible
     }
     function statusPopupPosition(popupWidth) {
