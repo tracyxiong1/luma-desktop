@@ -84,9 +84,12 @@ def exercise(desk, first, *, contrast_save=None):
             x, y = box['x'] + 130, box['y'] + 22 + selected*32
             red, _, blue = frame.getpixel((x, y))[:3]
             if selected >= 0 and blue - red > 80:
+                # Dark mode uses dark lettering over a light blue selection.
+                def foreground(rgb):
+                    return max(rgb) <= 100 if red > 90 else min(rgb) >= 195
                 def ink(left, right):
                     patch = frame.crop((box['x']+left, y-9, box['x']+right, y+9)).convert('RGB')
-                    return sum(n for n, rgb in patch.getcolors(patch.width * patch.height) if min(rgb) >= 195)
+                    return sum(n for n, rgb in patch.getcolors(patch.width * patch.height) if foreground(rgb))
                 if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                     return None
                 frame.save(desk.run/(title+'.png'))
@@ -103,6 +106,26 @@ def exercise(desk, first, *, contrast_save=None):
         check_close('hover-cross', True, hovered=True)
         desk.send('mousemove', x+100, y+60)
         check_close('after-hover', True)
+        def panel():
+            return SESSION.read(desk.run/'shell-state.json')['top_panel']
+        desk.click(bar, panel()['control_button'])
+        def inactive_mark():
+            if not panel()['control_center']['native_focused'] or desk.window(NOTES['APP'])['active']:
+                return False
+            session = desk.session
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            center = frame.getpixel((x, y))[:3]
+            disc = frame.getpixel((x+4, y))[:3]
+            if max(disc) - min(disc) > 40 or max(center) - min(center) > 12:
+                return False
+            if (min(center) - max(disc) if max(disc) < 120 else min(disc) - max(center)) < 110:
+                return False
+            frame.save(desk.run/'inactive-unsaved.png')
+            return True
+        wait(inactive_mark, 'unsaved dot contrasts with the inactive gray disc')
+        desk.send('key', 'Escape')
+        wait(lambda: desk.window(NOTES['APP'])['active'], 'Notes regains focus after Control Center')
+        check_close('reactivated', True)
         if contrast_save is not None:
             desk.send('key', 'ctrl+s')
             NOTES['save_dialog'](desk, contrast_save)
@@ -176,18 +199,19 @@ def main():
             assert not (run/'appmenu-registrar.log').exists()
         print(name, 'passed', flush=True)
     assert json.loads((base/'profile/config/luma/qt-appmenu.json').read_text())['enabled'] is True
-    profile = base/'contrast-profile'
-    SessionProfile(profile).close()
-    config = profile/'config/luma'
-    config.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_private_json(config/'qt-appmenu.json', dict(version=1, enabled=True))
-    write_private_json(config/'appearance.json', dict(version=1, scheme='dark', high_contrast=True))
-    run = base/'contrast'
-    with SESSION.launch(run, home, profile, demo=False, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'},
-                        extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
-        exercise(SESSION.Desktop(run, session, control), True, contrast_save=home/'Saved.txt')
-    print('contrast passed', flush=True)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['fresh', 'relogin', 'local', 'legacy', 'contrast']))+'\n')
+    for name in ('dark', 'contrast'):
+        profile = base/(name+'-profile')
+        SessionProfile(profile).close()
+        config = profile/'config/luma'
+        config.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private_json(config/'qt-appmenu.json', dict(version=1, enabled=True))
+        write_private_json(config/'appearance.json', dict(version=1, scheme='dark', high_contrast=name == 'contrast'))
+        run = base/name
+        with SESSION.launch(run, home, profile, demo=False, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'},
+                            extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            exercise(SESSION.Desktop(run, session, control), True, contrast_save=home/'Saved.txt' if name == 'contrast' else None)
+        print(name, 'passed', flush=True)
+    (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['fresh', 'relogin', 'local', 'legacy', 'dark', 'contrast']))+'\n')
 
 
 if __name__ == '__main__':

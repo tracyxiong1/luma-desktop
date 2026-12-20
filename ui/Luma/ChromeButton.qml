@@ -14,7 +14,8 @@ Button {
     property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false
-    readonly property color fill: enabled && (windowActive || groupHovered || visualFocus || down)
+    readonly property bool colored: enabled && (windowActive || groupHovered || visualFocus || down)
+    readonly property color fill: colored
         ? indicatorColor : appearance.tokens.colors.chromeInactive
     readonly property alias symbolMotion: symbolReveal
     implicitWidth: 21
@@ -40,7 +41,9 @@ Button {
             width: 4; height: 4; radius: 2
             visible: button.documentModified && button.enabled
             opacity: 1 - symbolReveal.value
-            color: button.symbolInk
+            // The inactive disc turns gray even when the document is still dirty.
+            color: button.colored || button.appearance.highContrast ? button.symbolInk
+                : button.appearance.scheme === "dark" ? "#f4f4f6" : "#45454a"
         }
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
