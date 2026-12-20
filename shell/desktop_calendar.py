@@ -25,7 +25,7 @@ class DesktopCalendar(QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.preference = DesktopVisibilityPreference(self, 'calendar')
+        self.preference = DesktopVisibilityPreference(self, 'calendar', editable=True)
         self.preference.changed.connect(self.refresh)
         self.view = {}
         self.clock = QTimer(self, singleShot=True)

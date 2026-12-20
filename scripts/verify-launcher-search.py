@@ -283,7 +283,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'desktop',
                      'Right opens the Desktop menu even while confirmation is held')
                 assert [row['desktop_id'] for row in shell()['filtered_catalog']] == [
-                    'system:desktop.show', 'org.luma.Settings.desktop']
+                    'system:desktop.show', 'system:desktop_items.show', 'system:desktop_calendar.show',
+                    'org.luma.Settings.desktop']
                 desk.send('key', 'Right')
                 wait(lambda: system_ready('org.luma.Files.desktop')
                      and shell()['top_panel']['selected_menu'] == 'file', 'Right moves from Desktop to File')
@@ -381,14 +382,14 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             def painted_desktop():
                 box = desk.control.request('metrics').get('shell_popup_geometry')
                 if (not box or abs(box['x'] - title['x']) > 1 or box['y'] != 28
-                        or (box['width'], box['height']) != (menu_width, 21 + 2 * row_height)):
+                        or (box['width'], box['height']) != (menu_width, 21 + 4 * row_height)):
                     return None
                 frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
                 x = box['x'] + 155
                 if (frame.getpixel((x, box['y'] + first_y))[:3] == selected_rgb
                         and frame.getpixel((x, box['y'] + box['height'] - first_y))[:3] == panel_rgb):
                     return frame
-            wait(painted_desktop, 'Desktop paints both actions below its title').save(run/'desktop-title.png')
+            wait(painted_desktop, 'Desktop paints four actions below its title').save(run/'desktop-title.png')
             desk.send('key', 'Return')
             wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
                  'Desktop displays the workspace')
@@ -397,7 +398,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             desk.send('key', 'Return')
             wait(lambda: not desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
                  'Desktop restores the workspace')
-            record('the Desktop title toggles Show Desktop and Restore Windows from its own two-command menu')
+            record('the Desktop title toggles Show Desktop and Restore Windows from its own menu')
             desk.click(bar, title)
             wait(lambda: system_ready('system:desktop.show'), 'Desktop reopens after restoring windows')
             desk.send('key', 'End')

@@ -18,6 +18,7 @@ class Choice:
     quiet_revision: str = ''
     quiet_until_ms: int = 0
     workspace_name: str = ''
+    visibility: bool | None = None
 
     def row(self, revision):
         return dict(desktop_id=self.key, system_action=self.key, name=self.name,
@@ -38,6 +39,7 @@ class SystemActions(WorkspaceActions):
     def __init__(self, registration, notifications):
         super().__init__(registration)
         self.notifications = notifications
+        self.desktop_preferences = {}
         self.owners = {}
         self.plans = {}
         self.notification_pending = None
@@ -85,7 +87,19 @@ class SystemActions(WorkspaceActions):
         revision = str(int(state['revision']) + 1)
         return revision, Choice(UNDO, 'Undo ' + choice.name, operation, destination, ('撤销',))
 
+    def visibility_choices(self):
+        for kind, preference in self.desktop_preferences.items():
+            label = 'Desktop Items' if kind == 'desktop_items' else 'Calendar Widget'
+            verb = 'Hide' if preference.shown else 'Show'
+            yield Choice(f'system:{kind}.{verb.lower()}', f'{verb} {label}', kind,
+                         visibility=not preference.shown)
+
     def service_operation(self, choice):
+        if choice.visibility is not None:
+            preference = self.desktop_preferences.get(choice.operation)
+            if not preference or preference.shown == choice.visibility:
+                raise ActionError('desktop_visibility_changed')
+            return (('type', choice.operation), ('enabled', choice.visibility))
         if choice.operation == LOCK.operation:
             return (('type', 'lock_session'), ('source', 'launcher'))
         if choice.quiet is not None:
@@ -100,7 +114,7 @@ class SystemActions(WorkspaceActions):
         return self.begin(state, choice.operation, choice.destination, '', receipt)
 
     def finish_choice(self, handle, state, choice, receipt):
-        if choice.quiet is not None or choice.operation == LOCK.operation:
+        if choice.visibility is not None or choice.quiet is not None or choice.operation == LOCK.operation:
             action = self.take_press(handle)
             if action.operation != self.service_operation(choice):
                 raise ActionError('desktop_action_unavailable')
@@ -134,6 +148,17 @@ class SystemActions(WorkspaceActions):
             return None
         choice, inverse = self.plans.pop(action.action_id)
         accepted = message.get('status') == 'accepted' and message.get('consumed') is True
+        if choice.visibility is not None:
+            preference = self.desktop_preferences[choice.operation]
+            if not accepted or message.get('action_state') != 'submitted' or message.get('replayed') is True:
+                self.feedback = 'Desktop preference was not authorized.'
+                return action.action_id, False
+            preference.reload()
+            if not preference.message and preference.shown != choice.visibility:
+                preference.setShown(choice.visibility)
+            applied = not preference.message and preference.shown == choice.visibility
+            self.feedback = preference.message or ('Completed: ' + choice.name if applied else 'Desktop preference changed.')
+            return action.action_id, applied
         if choice.quiet is not None:
             if accepted and message.get('action_state') == 'submitted' and message.get('replayed') is not True:
                 self.feedback = 'Applying Do Not Disturb…'

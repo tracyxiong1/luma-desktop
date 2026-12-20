@@ -32,7 +32,7 @@ def snapshot(desk, image):
         capture(session['display'], session['xauthority'], image, session['host_window'])
 
 
-def exercise(desk, phase, path, base, record, system_chrome, *, installed=False):
+def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -307,10 +307,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                         and selected['result_focused'] and selected['result_desktop_id'] == action)
             wait(lambda: title_row('system:desktop.show'), 'Desktop opens at the top edge')
             page = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                        and b['height'] == 73 and abs(b['x']-title['x']) <= 1 else None, 'Desktop popup position')
-            desk.send('mousemove', round((page['x']+54)*scale), round((page['y']+54)*scale))
+                        and b['height'] == 125 and abs(b['x']-title['x']) <= 1 else None, 'Desktop popup position')
+            desk.send('mousemove', round((page['x']+54)*scale), round((page['y']+106)*scale))
             wait(lambda: title_row('org.luma.Settings.desktop'), 'pointer selects Settings in Desktop')
-            desk.send('key', 'Up')
+            desk.send('key', 'Up', 'Up', 'Up')
             wait(lambda: title_row('system:desktop.show'), 'Up takes over from the stationary pointer')
             def desktop_painted():
                 image = base/'desktop-title.png'
@@ -322,6 +322,49 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             desk.send('key', 'Escape')
             wait(lambda: not shell()['catalog_popup_visible'], 'Escape closes Desktop')
             record('Desktop opens from the top edge and shares selection between pointer and keyboard')
+            sample = home/'Desktop'/'Sample folder'
+            sample.mkdir(parents=True)
+            def presented(kind):
+                state = shell()
+                if kind == 'calendar':
+                    return bool(state.get('desktop_calendar_ui', {}).get('shown'))
+                return any(row['name'] == sample.name for row in state.get('desktop_items_ui', {}).get('rows', []))
+            for verb, value in [('show', '1'), ('hide', '0')]:
+                for kind, steps in [('items', 1), ('calendar', 2)]:
+                    preference = Path(desk.session['session_profile'])/'config'/('show-desktop-'+kind)
+                    desk.send('mousemove', round((title['x']+title['width']/2)*scale), 0, 'click', 1)
+                    wait(lambda: shell()['catalog_popup_visible']
+                         and ui()['catalog_popup_native_focused']
+                         and desk.control.request('metrics').get('shell_popup_geometry'),
+                         'Desktop popup is mapped for '+verb+' '+kind)
+                    if verb == 'show':
+                        desk.send('key', 'Home', *(['Down'] * steps))
+                    else:
+                        desk.send('mousemove', round((page['x']+60)*scale),
+                                  round((page['y']+19+26*steps)*scale))
+                    wait(lambda: title_row(f'system:desktop_{kind}.{verb}'), verb+' '+kind)
+                    if verb == 'show':
+                        desk.send('key', 'Return')
+                    else:
+                        desk.send('click', 1)
+                    wait(lambda: not shell()['catalog_popup_visible'] and preference.is_file()
+                         and preference.read_text().strip() == value
+                         and not desk.control.request('metrics').get('shell_popup_geometry'),
+                         'saved and dismissed '+verb+' '+kind)
+                    wait(lambda: presented(kind) == (verb == 'show'), 'live desktop follows '+verb+' '+kind)
+                    if kind == 'items':
+                        wait(lambda: any(w['shell_panel'] == 'desktop_items' and w['visible'] and w['buffer']
+                                         for w in desk.state()['windows']) == (verb == 'show'),
+                             'compositor presents desktop items visibility')
+                    last = shell()['system_actions']['last']
+                    assert last['consumed'] and not last['replayed'] and last['action'] == {
+                        'type': 'desktop_'+kind, 'enabled': verb == 'show'}, last
+                if verb == 'show':
+                    assert presented('items') and presented('calendar')
+                    snapshot(desk, base/'desktop-content.png')
+                record('Desktop can '+verb+' items and calendar through the shared Settings preferences')
+            sample.rmdir()
+            sample.parent.rmdir()
             strip = [top[key] for key in ('search_button', 'control_button', 'notification_button', 'clock_geometry')]
             assert all(a['x'] + a['width'] == b['x'] for a,b in zip(strip, strip[1:])), strip
             assert all(box['width'] == 32 for box in strip[:-1]), strip
@@ -906,7 +949,7 @@ def main():
                         remote = RemoteInput(session, run, control) if args.headless else None
                         try:
                             exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record,
-                                     args.system_chrome, installed=bool(args.installed_bundle))
+                                     args.system_chrome, home=home, installed=bool(args.installed_bundle))
                         finally:
                             if remote:
                                 remote.close(control)

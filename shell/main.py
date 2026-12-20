@@ -552,6 +552,9 @@ class ApplicationDirectory(QObject):
                     if self.desktop_menu:
                         entries = [row for row in entries if row['system_action'] in
                                    ('system:desktop.show', 'system:desktop.restore')]
+                        if state.get('revision'):
+                            entries.extend(choice.row(state['revision'])
+                                           for choice in desktop._system_actions.visibility_choices())
                     entries.extend(entry for entry in self.entries
                                    if entry['desktop_id'] == 'org.luma.Settings.desktop')
         elif self.action_desktop_id:
@@ -2394,8 +2397,13 @@ class Desktop(QObject):
         context = self._launch_owners.context(owner)
         if not context:
             raise ActionError('popup_context_required')
-        choice = (self.automation_choice() if self._directory.automationMode else
-                  next((choice for choice in self.system_choices() if choice.key == target), None))
+        if self._directory.automationMode:
+            choice = self.automation_choice()
+        else:
+            choices = self.system_choices()
+            if self._directory.desktop_menu:
+                choices.extend(self._system_actions.visibility_choices())
+            choice = next((entry for entry in choices if entry.key == target), None)
         if choice is None or choice.key != target:
             raise ActionError('desktop_action_unavailable')
         return owner, context, choice
@@ -3211,6 +3219,10 @@ def main():
             desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
         desktop_items = DesktopItems(desktop, appearance)
         desktop_calendar = DesktopCalendar(desktop)
+        desktop._system_actions.desktop_preferences = dict(desktop_items=desktop_items.preference,
+                                                            desktop_calendar=desktop_calendar.preference)
+        for preference in desktop._system_actions.desktop_preferences.values():
+            preference.changed.connect(desktop.refresh_system_results)
         notifications = desktop.notifications
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)

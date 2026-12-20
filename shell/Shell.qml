@@ -1187,6 +1187,19 @@ ApplicationWindow {
                 pen.lineTo(6, 5)
                 pen.arc(9, 5, 3, Math.PI, 2*Math.PI)
                 pen.lineTo(12, 8)
+            } else if (action.startsWith("system:desktop_items.")) {
+                for (const x of [2, 10]) {
+                    for (const y of [2, 10]) pen.roundedRect(x, y, 6, 6, 1.3, 1.3)
+                }
+            } else if (action.startsWith("system:desktop_calendar.")) {
+                pen.roundedRect(2, 3, 14, 13, 2, 2)
+                pen.moveTo(2, 7)
+                pen.lineTo(16, 7)
+                for (const x of [6, 12]) {
+                    pen.moveTo(x, 1.5)
+                    pen.lineTo(x, 4.5)
+                }
+                pen.roundedRect(5, 10, 2, 2, 0.5, 0.5)
             } else if (action === "system:desktop.show") {
                 pen.roundedRect(1.5, 3, 15, 10, 2, 2)
                 pen.moveTo(9, 13)

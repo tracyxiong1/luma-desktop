@@ -24,7 +24,7 @@ class DesktopItems(QObject):
         self.appearance = appearance
         self.order = appearance.desktopItemOrder
         self.scan_retired = False
-        self.preference = DesktopVisibilityPreference(self, 'items')
+        self.preference = DesktopVisibilityPreference(self, 'items', editable=True)
         self.preference.changed.connect(self.preference_changed)
         self.path = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
         self.items = {}

@@ -71,6 +71,10 @@ enum Action {
     ArmPointerMenu,
     LockSession(LockEntry),
     NotificationQuiet(bool),
+    DesktopVisibility {
+        calendar: bool,
+        enabled: bool,
+    },
     ActivateApplication(u64),
     RestoreMinimizedWindow(u64),
     OpenDockTrash(u64),
@@ -332,6 +336,15 @@ impl Request {
                 };
                 Action::LockSession(entry)
             }
+            Some(kind @ ("desktop_items" | "desktop_calendar")) => {
+                fields(&value["action"], &["type", "enabled"])?;
+                Action::DesktopVisibility {
+                    calendar: kind == "desktop_calendar",
+                    enabled: value["action"]["enabled"]
+                        .as_bool()
+                        .ok_or("invalid_desktop_visibility")?,
+                }
+            }
             Some("notification_quiet") => {
                 fields(&value["action"], &["type", "enabled"])?;
                 Action::NotificationQuiet(
@@ -578,7 +591,9 @@ impl Request {
         }
         if matches!(
             action,
-            Action::LockSession(_) | Action::NotificationQuiet(_)
+            Action::LockSession(_)
+                | Action::NotificationQuiet(_)
+                | Action::DesktopVisibility { .. }
         ) && !matches!(
             actor,
             Actor::Input {
@@ -595,6 +610,7 @@ impl Request {
             action,
             Action::LockSession(_)
                 | Action::NotificationQuiet(_)
+                | Action::DesktopVisibility { .. }
                 | Action::OpenApplication(_)
                 | Action::Workspace {
                     operation: crate::workspaces::WorkspaceOperation::Create
@@ -1053,7 +1069,8 @@ impl Luma {
             Action::Workspace { .. }
             | Action::ArmPointerMenu
             | Action::LockSession(_)
-            | Action::NotificationQuiet(_) => None,
+            | Action::NotificationQuiet(_)
+            | Action::DesktopVisibility { .. } => None,
             Action::OpenApplication(target) => {
                 self.check_content_plan_source(target, request.content_source.as_ref())?;
                 self.launch_intents
@@ -1163,6 +1180,7 @@ impl Luma {
                         | Action::Workspace { .. }
                         | Action::LockSession(_)
                         | Action::NotificationQuiet(_)
+                        | Action::DesktopVisibility { .. }
                 ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
@@ -1211,7 +1229,9 @@ impl Luma {
                         return Err("popup_context_required");
                     }
                 } else if let (
-                    Action::Workspace { .. } | Action::NotificationQuiet(_),
+                    Action::Workspace { .. }
+                    | Action::NotificationQuiet(_)
+                    | Action::DesktopVisibility { .. },
                     Some(context),
                 ) = (&request.action, popup_context)
                 {
@@ -1272,6 +1292,7 @@ impl Luma {
                     | Action::Workspace { .. }
                     | Action::LockSession(_)
                     | Action::NotificationQuiet(_)
+                    | Action::DesktopVisibility { .. }
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
@@ -1299,8 +1320,11 @@ impl Luma {
         if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
         }
-        if matches!(request.action, Action::NotificationQuiet(_)) {
-            // The private notification service applies and confirms the preference.
+        if matches!(
+            request.action,
+            Action::NotificationQuiet(_) | Action::DesktopVisibility { .. }
+        ) {
+            // The Shell applies the preference after this one-shot authorization.
             let id = request.id.clone();
             self.shell_actions.results.push_back(ResultEntry {
                 request,
@@ -1322,7 +1346,10 @@ impl Luma {
             return Ok((id, ActionState::Applied, false));
         }
         if let Action::Overview { operation, .. } = &request.action {
-            if !matches!(operation, OverviewAction::Activate | OverviewAction::CloseWindow(_)) {
+            if !matches!(
+                operation,
+                OverviewAction::Activate | OverviewAction::CloseWindow(_)
+            ) {
                 if matches!(
                     operation,
                     OverviewAction::SwitchWorkspace(_)
@@ -1774,6 +1801,25 @@ mod tests {
         value["action"] = json!({"type":"lock_session","source":"unknown"});
         assert_eq!(Request::parse(&value), Err("unsupported_lock_source"));
     }
+    #[test]
+    fn desktop_visibility_requires_a_popup_and_an_exact_boolean() {
+        for kind in ["desktop_items", "desktop_calendar"] {
+            let mut value = request();
+            value["action"] = json!({"type": kind, "enabled": true});
+            assert_eq!(Request::parse(&value), Err("popup_context_required"));
+            value["popup_context"] = json!("2");
+            assert_eq!(
+                Request::parse(&value).unwrap().action,
+                Action::DesktopVisibility {
+                    calendar: kind == "desktop_calendar",
+                    enabled: true,
+                }
+            );
+            value["action"]["enabled"] = json!("false");
+            assert_eq!(Request::parse(&value), Err("invalid_desktop_visibility"));
+        }
+    }
+
     #[test]
     fn notification_preference_requires_a_popup_and_an_exact_boolean() {
         let mut value = request();

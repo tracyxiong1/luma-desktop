@@ -388,7 +388,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 按 Delete 或点击 **Remove Selected** 可以删除选中的历史条目。若当前剪贴板是从该条目恢复的，删除时会一并撤回其粘贴来源。[单条删除验证](docs/verification/2026-12-06-m3-clipboard-remove.md)
 
-在桌面上看到 **File** 菜单时，可点击它左侧加粗的 **Desktop**，选择显示桌面、恢复窗口或打开系统设置。按 **Super+F2** 进入菜单栏后，也可以用左右方向键移到 **Desktop**，按下方向键展开。[桌面标题菜单验证](docs/verification/2026-12-21-desktop-title.md)
+在桌面上看到 **File** 菜单时，可点击它左侧加粗的 **Desktop**，选择显示桌面、恢复窗口或打开系统设置。用 **Show Desktop Items** 和 **Show Calendar Widget** 分别显示桌面文件和日历。打开后，对应命令变为 **Hide**。隐藏文件不会删除它们，排序仍在系统设置的 Wallpaper 页调整。[桌面内容验证](docs/verification/2026-12-21-desktop-content.md) 按 **Super+F2** 进入菜单栏后，也可以用左右方向键移到 **Desktop**，按下方向键展开。[桌面标题菜单验证](docs/verification/2026-12-21-desktop-title.md)
 
 启用 Qt 全局菜单后，在 **System Settings** 中打开 **View** 可查看当前页的勾选标记、直接跳转到其他设置页，或选择 **Find a Setting** 开始搜索。**File → Close Window** 走窗口原有的保存检查。未启用全局菜单时仍可使用侧栏和 Ctrl+F。[系统设置菜单验证](docs/verification/2026-12-21-settings-menu.md)
 
