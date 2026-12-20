@@ -8,6 +8,8 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
 from validation import wait
 from validation_remote import RemoteInput
 
@@ -155,41 +157,71 @@ def exercise(desk, home):
     wait(lambda: row('File', 'Close Window').get('enabled'), 'single-tab menu update')
     choose('File', 'Reopen Closed Tab')
     expect(home, folder, active=1)
+    check_tabs(desk, home, ui, expect)
+    assert desk.window(FILES)['id'] == window['id']
+
+
+def check_tabs(desk, home, ui, expect, mode='light'):
+    folder = home/'Documents'
+    dark = mode.startswith('dark')
+    contrast = mode.endswith('contrast')
+
     def pair():
         targets = ui()['tabTargets']
         if len(targets) == 2 and targets[0]['geometry']['width'] == targets[1]['geometry']['width']:
             return targets
 
     first, second = wait(pair, 'two equal-width folder tabs')
-    box = first['geometry']
     current = desk.window(FILES)
     scale = desk.state()['outputs'][0]['scale']
-    desk.send('mousemove', *(round((current[k] - current['geometry_offset'][k] + box[k] + box[size]/2)*scale)
-                             for k, size in [('x', 'width'), ('y', 'height')]))
-    close = wait(lambda: ui()['tabTargets'][0]['close'], 'hover reveals the background tab close button')
-    assert pair()[0]['geometry'] == box and not pair()[1]['close']
-    def painted_close():
+    def center(rect):
+        return tuple(round((current[k] - current['geometry_offset'][k] + rect[k] + rect[size]/2)*scale)
+                     for k, size in [('x', 'width'), ('y', 'height')])
+
+    def hover(index, target):
+        desk.send('mousemove', *center(target['geometry']))
+        close = wait(lambda: ui()['tabTargets'][index]['close'], 'hover reveals the tab close button')
+        assert pair()[index]['geometry'] == target['geometry'] and not pair()[1-index]['close']
+        return close
+
+    def painted_close(rect, light_ink):
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-        x, y = (round((current[k] - current['geometry_offset'][k] + close[k] + close[size]/2)*scale)
-                for k, size in [('x', 'width'), ('y', 'height')])
-        tile = frame.crop((x-6, y-6, x+6, y+6)).convert('L')
-        if sum(tile.histogram()[:120]) < 12:
-            return False
-        frame.save(desk.run/'tab-hover.png')
-        return True
-    wait(painted_close, 'background tab close glyph is painted before clicking')
+        x, y = center(rect)
+        radius = round(6*scale)
+        tile = frame.crop((x-radius, y-radius, x+radius, y+radius)).convert('L')
+        bins = tile.histogram()
+        if sum(bins[160:] if light_ink else bins[:120]) < 12*scale*scale:
+            return None
+        return frame
+
+    active = hover(1, second)
+    wait(lambda: painted_close(active, dark != contrast), 'selected tab close glyph').save(desk.run/'tab-active.png')
+    close = hover(0, first)
+    frame = wait(lambda: painted_close(close, dark), 'background tab close glyph')
+    _, y = center(close)
+    # Sample clear space beside each title, away from the close glyph and border.
+    def fill(tab):
+        rect = tab['geometry']
+        right = current['x'] - current['geometry_offset']['x'] + rect['x'] + rect['width']
+        cx = round((right-16)*scale)
+        return frame.crop((cx-2, y-2, cx+2, y+2)).convert('L').getextrema()[0]
+    background, selected = fill(first), fill(second)
+    frame.save(desk.run/'tab-hover.png')
+    print('tab fills', background, selected, flush=True)
+    difference = background - selected if contrast and not dark else selected - background
+    assert difference >= (120 if contrast else 14), (background, selected)
     desk.click(current, close)
     expect(folder)
     wait(lambda: len(ui()['tabTargets']) == 1 and not ui()['tabTargets'][0]['close'], 'single title has no close button')
     desk.send('key', 'ctrl+shift+t')
     expect(home, folder, active=0)
     print('Close and reopen the background folder tab', flush=True)
-    assert desk.window(FILES)['id'] == window['id']
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--tab-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-menu-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -197,15 +229,40 @@ def main():
     (home/'Documents').mkdir(parents=True)
     for name in ('Archive', 'Invoices', 'Projects'):
         (home/'Documents'/name).mkdir()
-    with SESSION.launch(run, home, base/'profile', demo=False, remote=args.remote_input,
+    profile = base/'profile'
+    mode = args.tab_appearance
+    if mode:
+        SessionProfile(profile).close()
+        preference = profile/'config/luma/appearance.json'
+        preference.parent.mkdir(mode=0o700)
+        write_private_json(preference, dict(version=1, scheme=mode.split('-')[0],
+                                            high_contrast=mode.endswith('contrast')))
+    with SESSION.launch(run, home, profile, demo=False, remote=args.remote_input,
                         extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
         remote = RemoteInput(session, run, control) if args.remote_input else None
         try:
-            exercise(SESSION.Desktop(run, session, control, remote), home)
+            desk = SESSION.Desktop(run, session, control, remote)
+            if mode:
+                if remote:
+                    remote.configure_output(1120, 760, 1.5)
+                    wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'scaled output')
+                desk.open_app('Files', FILES)
+                def ui():
+                    return APP['files_state'](run).get('ui', {})
+                def expect(*paths, active=0):
+                    APP['expect_tabs'](run, paths, active)
+                expect(home)
+                desk.send('key', 'ctrl+t')
+                expect(home, home, active=1)
+                APP['navigate'](desk, home/'Documents')
+                expect(home, home/'Documents', active=1)
+                check_tabs(desk, home, ui, expect, mode)
+            else:
+                exercise(desk, home)
         finally:
             if remote:
                 remote.close(control)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input))+'\n')
+    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input, appearance=mode))+'\n')
 
 
 if __name__ == '__main__':

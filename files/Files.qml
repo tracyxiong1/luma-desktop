@@ -460,6 +460,7 @@ ApplicationWindow {
         padding: 0
         hoverEnabled: true
         Accessible.name: text
+        property color glyphInk: chrome.unified && !hovered ? chrome.captionInk : theme.tokens.colors.text
         property string hintText: Accessible.name
         property bool hintEnabled: !actionsMenu.visible
         Luma.WindowHint {
@@ -480,7 +481,7 @@ ApplicationWindow {
                 width: 20
                 height: 20
                 property color ink: !control.enabled ? theme.tokens.colors.disabled
-                    : chrome.unified && !control.hovered ? chrome.captionInk : theme.tokens.colors.text
+                    : control.glyphInk
                 property string symbol: control.glyph
                 onInkChanged: requestPaint()
                 onSymbolChanged: requestPaint()
@@ -5278,7 +5279,7 @@ ApplicationWindow {
                         width: tabRow.width
                         height: tabRow.height - 4
                         radius: height / 2
-                        color: theme.scheme === "dark" ? "#40000000" : "#140c1931"
+                        color: theme.scheme === "dark" ? "#40000000" : "#220c1931"
                         border.color: theme.scheme === "dark" ? "#18ffffff" : "#0c0c1931"
                     }
                     Row {
@@ -5296,6 +5297,8 @@ ApplicationWindow {
                                 readonly property bool selected: tabs.selectedIdentity === tabEntry.id
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
                                 readonly property bool grouped: chrome.unified && tabButtons.count > 1
+                                readonly property bool accented: grouped && selected && theme.highContrast
+                                readonly property color tabInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 readonly property alias closeControl: tabClose
                                 width: grouped
                                     ? Math.min(tabs.width, 220, Math.max(112,
@@ -5312,12 +5315,16 @@ ApplicationWindow {
                                     radius: tabTrack.visible ? height / 2 : theme.tokens.radius.medium
                                     Luma.ToolbarSurface {
                                         visible: tabTrack.visible && tabButton.selected && !tabButton.visualFocus
+                                        // Lift the current tab above the darker recessed track.
+                                        color: dark ? "#636777" : "#180c1931"
                                         anchors.fill: parent
                                         appearance: theme
                                         windowActive: root.active
                                     }
-                                    color: tabTrack.visible && !tabButton.visualFocus
-                                        ? (!tabButton.selected && tabHover.hovered ? "#30ffffff" : "transparent")
+                                    color: tabButton.accented ? theme.tokens.colors.accent
+                                        : tabTrack.visible && !tabButton.visualFocus
+                                        ? (!tabButton.selected && tabHover.hovered
+                                            ? (theme.scheme === "dark" ? "#12ffffff" : "#30ffffff") : "transparent")
                                         : chrome.unified && tabButtons.count === 1 && !tabButton.hovered ? "transparent"
                                         : tabButton.selected ? theme.tokens.colors.surface
                                         : tabButton.hovered ? theme.tokens.colors.sidebar : "transparent"
@@ -5387,7 +5394,7 @@ ApplicationWindow {
                                     font.pixelSize: folderTitle ? 15 : tabButton.font.pixelSize
                                     verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
-                                    color: folderTitle ? chrome.captionInk : theme.tokens.colors.text
+                                    color: folderTitle ? chrome.captionInk : tabButton.tabInk
                                     horizontalAlignment: folderTitle ? Text.AlignLeft : Text.AlignHCenter
                                     elide: Text.ElideMiddle
                                 }
@@ -5404,13 +5411,14 @@ ApplicationWindow {
                                     width: 20
                                     height: 20
                                     glyph: "closeTab"
+                                    glyphInk: tabButton.tabInk
                                     text: qsTr("Close %1").arg(tabEntry.home ? qsTr("Home") : tabEntry.title)
                                     focusPolicy: Qt.NoFocus
                                     visible: tabButton.grouped && (tabHover.hovered || pressed)
                                         && tabs.canReorder && !tabs.Drag.active && !tabContext.visible && !tabMenu.visible
                                     background: Rectangle {
                                         radius: 6
-                                        color: theme.tokens.colors.text
+                                        color: tabButton.tabInk
                                         opacity: tabClose.down ? 0.22 : tabClose.hovered ? 0.12 : 0
                                     }
                                     onClicked: tabButton.closeThisTab()
