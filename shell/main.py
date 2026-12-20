@@ -802,9 +802,10 @@ class Desktop(QObject):
         QGuiApplication.instance().aboutToQuit.connect(self.stop_dock_entry_observation)
         self.token = os.environ.pop("LUMA_CONTROL_TOKEN")
         self._file_search = FileSearch(self)
+        # Registrar discovery can read menuInfo synchronously during construction.
+        self._directory = ApplicationDirectory(self.token, self)
         self._gtk_menu = ApplicationMenu(self)
         QGuiApplication.instance().aboutToQuit.connect(self._gtk_menu.shutdown)
-        self._directory = ApplicationDirectory(self.token, self)
         self._content_open = ContentOpen(self)
         self._dock_trash = DockTrash(self)
         self._file_search.changed.connect(self._directory.search_changed)
