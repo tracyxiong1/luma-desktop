@@ -100,10 +100,16 @@ impl Luma {
         let Some(parent) = popup.get_parent() else {
             return;
         };
+        // Launcher text input belongs to a nested xdg popup. Its cursor
+        // rectangle is relative to that surface, not the Shell toplevel.
+        let shell = self
+            .active_shell_popup()
+            .filter(|(_, active)| *active == &parent.surface);
+        let root = shell.map_or(&parent.surface, |(root, _)| root);
         let Some(window) = self
             .space
             .elements()
-            .find(|window| window.wl_surface().as_deref() == Some(&parent.surface))
+            .find(|window| window.wl_surface().as_deref() == Some(root))
         else {
             return;
         };
@@ -116,7 +122,16 @@ impl Luma {
         // Text-input rectangles use parent surface coordinates (including CSD),
         // whereas Space locations refer to the window geometry, excluding CSD.
         let geometry = window.geometry();
-        let origin = location - geometry.loc;
+        let origin = if let Some((_, active)) = shell {
+            let Some((panel, offset)) = PopupManager::popups_for_surface(root)
+                .find(|(panel, _)| panel.wl_surface() == active)
+            else {
+                return;
+            };
+            location + offset - panel.geometry().loc
+        } else {
+            location - geometry.loc
+        };
         let cursor = popup.text_input_rectangle();
         let caret = origin + cursor.loc;
         let bounds = if let Some(fit) = self.presentation_fit(window) {
@@ -389,7 +404,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
             ) {
                 state.cancel_pending_protected_paste();
             }
-            if state.remote_input.enabled() {
+            {
                 match &request {
                     zwp_input_method_v2::Request::SetPreeditString { text, .. } => {
                         state.remote_text_input.native_edit(Some(!text.is_empty()));

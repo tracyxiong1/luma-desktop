@@ -375,7 +375,15 @@ impl Luma {
             if current_ime.is_some() || !keyboard.is_grabbed() {
                 let serial = popup.serial();
                 let grab = smithay::desktop::PopupKeyboardGrab::new(popup);
-                keyboard.set_grab(self, grab, serial);
+                if self.has_shell_popup_grab() {
+                    keyboard.set_grab(
+                        self,
+                        crate::ime_gate::ShellTextGrab(grab, Default::default()),
+                        serial,
+                    );
+                } else {
+                    keyboard.set_grab(self, grab, serial);
+                }
             }
         } else if !keyboard.is_grabbed() {
             if let Some(ime) = self.ime_keyboard_grab.clone() {

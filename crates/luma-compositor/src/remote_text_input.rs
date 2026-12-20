@@ -40,6 +40,9 @@ pub(crate) struct RemoteTextInput {
 }
 
 impl RemoteTextInput {
+    pub(crate) fn composing(&self) -> bool {
+        self.native_preedit || self.native_transaction
+    }
     pub(crate) fn retire_source(&mut self) {
         self.reset();
         self.last_commit = None;
@@ -177,7 +180,7 @@ impl Luma {
             }
             return Ok(json!({}));
         }
-        if self.remote_text_input.native_preedit || self.remote_text_input.native_transaction {
+        if self.remote_text_input.composing() {
             return Err("text_input_busy");
         }
         let focused = self

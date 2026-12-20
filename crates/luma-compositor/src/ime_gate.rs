@@ -12,9 +12,12 @@ use std::{
 use serde::Serialize;
 use smithay::{
     backend::input::{KeyState, Keycode},
-    input::keyboard::FilterResult,
+    desktop::PopupKeyboardGrab,
+    input::keyboard::{
+        FilterResult, GrabStartData, KeyboardGrab, KeyboardInnerHandle, ModifiersState,
+    },
     reexports::wayland_server::backend::ObjectId,
-    utils::{IsAlive, SERIAL_COUNTER},
+    utils::{IsAlive, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         input_method::{InputMethodKeyboardGrab, InputMethodSeat},
@@ -129,6 +132,68 @@ impl ImeGate {
     }
 }
 
+// Keep the popup's focus policy and serial while the Shell edits text.
+// Only a fresh IME grab for this exact popup may process its key events.
+pub(crate) struct ShellTextGrab(pub PopupKeyboardGrab<Luma>, pub HashSet<Keycode>);
+
+impl KeyboardGrab<Luma> for ShellTextGrab {
+    fn input(
+        &mut self,
+        data: &mut Luma,
+        handle: &mut KeyboardInnerHandle<'_, Luma>,
+        keycode: Keycode,
+        state: KeyState,
+        modifiers: Option<ModifiersState>,
+        serial: Serial,
+        time: u32,
+    ) {
+        // Outside composition, deliver popup commands with the physical
+        // serial. A virtual Return cannot authorize a Shell launch. Keep
+        // releases on the same route even if candidate selection ends.
+        let command = matches!(keycode.raw(), 9 | 23 | 36 | 104 | 110..=117);
+        let direct = command
+            && match state {
+                KeyState::Pressed => {
+                    if !data.remote_text_input.composing() {
+                        self.1.insert(keycode);
+                    }
+                    self.1.contains(&keycode)
+                }
+                KeyState::Released => self.1.remove(&keycode),
+            };
+        if !direct
+            && handle
+                .current_focus()
+                .is_some_and(|focus| data.popup_ime_target(focus) && data.ime_active_for(focus))
+        {
+            if let Some(mut ime) = data.ime_keyboard_grab.clone() {
+                ime.input(data, handle, keycode, state, modifiers, serial, time);
+                return;
+            }
+        }
+        self.0
+            .input(data, handle, keycode, state, modifiers, serial, time);
+    }
+
+    fn set_focus(
+        &mut self,
+        data: &mut Luma,
+        handle: &mut KeyboardInnerHandle<'_, Luma>,
+        focus: Option<KeyboardFocus>,
+        serial: Serial,
+    ) {
+        self.0.set_focus(data, handle, focus, serial);
+    }
+
+    fn start_data(&self) -> &GrabStartData<Luma> {
+        self.0.start_data()
+    }
+
+    fn unset(&mut self, data: &mut Luma) {
+        self.0.unset(data);
+    }
+}
+
 impl Luma {
     pub(crate) fn ime_owns_focused_keyboard(&self) -> bool {
         self.seat
@@ -189,7 +254,18 @@ impl Luma {
         }
     }
 
-    fn ime_ready_for(&self, focus: &KeyboardFocus) -> bool {
+    fn popup_ime_target(&self, focus: &KeyboardFocus) -> bool {
+        self.input_method_connected
+            && !self.session_locked()
+            && self.remote_input.allows_input()
+            && self.ime_keyboard_grab.is_some()
+            && self.has_shell_popup_grab()
+            && self.popup_grab.as_ref().is_some_and(|popup| {
+                !popup.has_ended() && popup.current_grab().as_ref() == Some(focus)
+            })
+    }
+
+    fn ime_active_for(&self, focus: &KeyboardFocus) -> bool {
         let mut active = false;
         if let Some(input) = self.seat.user_data().get::<TextInputHandle>() {
             input.with_active_text_input(|_, surface| active = surface == focus.surface());
@@ -198,11 +274,19 @@ impl Luma {
             && self.ime_gate.grab_generation > self.ime_gate.focus_grab_generation
             && self.ime_gate.grab_generation >= self.ime_gate.required_grab_generation
             && self.seat.input_method().keyboard_grabbed()
+    }
+
+    fn ime_ready_for(&self, focus: &KeyboardFocus) -> bool {
+        self.ime_active_for(focus)
             && self
                 .seat
                 .get_keyboard()
                 .unwrap()
-                .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
+                .with_grab(|_, grab| {
+                    grab.downcast_ref::<InputMethodKeyboardGrab>().is_some()
+                        || (grab.downcast_ref::<ShellTextGrab>().is_some()
+                            && self.popup_ime_target(focus))
+                })
                 .unwrap_or(false)
     }
 

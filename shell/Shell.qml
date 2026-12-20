@@ -2373,6 +2373,8 @@ ApplicationWindow {
                             } : null,
                             opening: openingKey,
                             search_focused: applicationSearch.activeFocus,
+                            search_composing: applicationSearch.composing,
+                            preedit_length: applicationSearch.preeditText.length,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
                             pin_button: Object.assign(shellWindow.buttonGeometry(catalogPinButton, opened),
                                 {text: catalogPinButton.text, focused: catalogPinButton.activeFocus, down: catalogPinButton.down}),
@@ -2630,6 +2632,8 @@ ApplicationWindow {
                             }
                             TextField {
                                 id: applicationSearch
+                                readonly property bool composing: preeditText.length > 0
+                                onPreeditTextChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 Layout.row: applicationDirectory.inlineSearch ? 0 : 1
                                 Layout.column: 0
                                 Layout.columnSpan: applicationDirectory.inlineSearch ? 1 : 2
@@ -2644,7 +2648,7 @@ ApplicationWindow {
                                     readonly property string prefix: applicationSearch.text.trim()
                                     text: prefix.length && prefix.length <= 2
                                         ? scopes.options.find(option => option.prefix === prefix)?.hint ?? "" : ""
-                                    visible: text.length > 0 && !applicationSearch.inputMethodComposing
+                                    visible: text.length > 0 && !applicationSearch.composing
                                         && applicationSearch.cursorPosition === applicationSearch.length
                                         && !applicationSearch.selectedText.length && width > 80
                                     x: applicationSearch.leftPadding + applicationSearch.contentWidth + 6
@@ -2666,7 +2670,7 @@ ApplicationWindow {
                                     width: 32
                                     height: 32
                                     visible: applicationSearch.wide && applicationSearch.length > 0
-                                        && !applicationSearch.inputMethodComposing && !applicationSearch.readOnly
+                                        && !applicationSearch.composing && !applicationSearch.readOnly
                                     focusPolicy: Qt.NoFocus
                                     hoverEnabled: true
                                     Accessible.name: qsTr("Clear search")
@@ -3504,6 +3508,7 @@ ApplicationWindow {
                                 implicitHeight: catalogFeedback.visible ? catalogFeedback.implicitHeight : catalogStatus.implicitHeight
                                 Label {
                                     id: catalogStatus
+                                    opacity: text === applicationDirectory.emptyMessage ? 0 : 1
                                     width: parent.width
                                     visible: !catalogFeedback.visible
                                     text: applicationDirectory.shortPlanLayout && applicationDirectory.automation.status === "ready"
@@ -3533,6 +3538,8 @@ ApplicationWindow {
                                 }
                                 Label {
                                     id: catalogFeedback
+                                    // The results area already displays the empty message. Keep its announcement.
+                                    opacity: text === applicationDirectory.emptyMessage ? 0 : 1
                                     width: parent.width
                                     visible: text.length > 0
                                     text: applicationDirectory.actionError || (applicationDirectory.unavailableItem ? applicationDirectory.unavailableItem.launchErrorMessage

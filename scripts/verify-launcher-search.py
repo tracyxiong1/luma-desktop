@@ -36,6 +36,60 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
+def exercise_ime(desk, record):
+    def shell():
+        return helpers.read(desk.run/'shell-state.json')
+
+    def ready(query, composing=False):
+        state = shell()
+        ui = state.get('switcher_ui', {}).get('catalog_actions', {})
+        if (state.get('catalog_query') == query and ui.get('search_focused')
+                and ui.get('search_composing') == composing
+                and (ui.get('clear_search') or {}).get('visible') == (bool(query) and not composing)):
+            return ui
+
+    def shot(name):
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/(name+'.png'), desk.session['host_window'])
+
+    wait(lambda: shell().get('application_service_ready'), 'application directory ready')
+    desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+    wait(lambda: shell()['switcher_ui'].get('dock_focus') == 'launcher', 'Dock Launcher focus')
+    desk.send('key', 'space')
+    wait(lambda: ready(''), 'empty Launcher search field')
+    desk.send('type', '--', 'ab')
+    wait(lambda: ready('ab'), 'committed prefix shows Clear')
+    wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'Launcher IME grab', 4)
+    desk.send('key', 'ctrl+space')
+    desk.send('type', '--', 'nihao')
+    try:
+        wait(lambda: (ready('ab', True) or {}).get('preedit_length', 0) >= 5, 'Pinyin composition hides Clear without changing the prefix', 5)
+    finally:
+        shot('composing')
+    desk.send('key', 'space')
+    try:
+        ui = wait(lambda: ready('ab你好'), 'candidate commits once and Clear returns', 4)
+    finally:
+        shot('committed')
+    clear = ui['clear_search']
+    popup = desk.control.request('metrics')['shell_popup_geometry']
+    desk.send('mousemove', *(round(popup[k]+clear[k]+clear[size]/2)
+                             for k, size in (('x', 'width'), ('y', 'height'))), 'click', 1)
+    wait(lambda: ready(''), 'Clear restores the empty focused search')
+    record('Pinyin composition protects the committed prefix and Clear removes the mixed query')
+    desk.send('type', '--', 'ni')
+    wait(lambda: (ready('', True) or {}).get('preedit_length') == 2, 'second composition')
+    desk.send('key', 'Escape')
+    wait(lambda: shell()['catalog_popup_visible'] and ready(''), 'Escape cancels only Pinyin')
+    record('Escape cancels composition and leaves the search field focused')
+    desk.send('key', 'ctrl+space')
+    desk.send('type', '--', 'shezhi')
+    wait(lambda: ready('shezhi'), 'English input after Chinese composition')
+    desk.send('key', 'Return')
+    wait(lambda: not shell()['catalog_popup_visible'] and desk.window('org.luma.Settings'),
+         'Return opens Settings after switching input methods')
+    record('English search and Return launch Settings after switching out of Pinyin')
+
+
 def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark=False):
     run = desk.run
 
@@ -1243,6 +1297,7 @@ def main():
     parser.add_argument('--dark', action='store_true', help='test dark desktop menus')
     parser.add_argument('--contrast', action='store_true', help='test high-contrast desktop menus')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--ime', action='store_true', help='compose Chinese in the Dock search field')
     modes.add_argument('--panel-placement', action='store_true', help='check same-name apps beside both side Docks')
     modes.add_argument('--menu-bar', action='store_true', help='launch via menu bar Search then reopen via Dock')
     modes.add_argument('--compact', action='store_true', help='keep the focused Launcher through a mixed-scale dual-output resize')
@@ -1286,6 +1341,8 @@ def main():
             product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         flags = ('--profile', bundle['profile'] if bundle else args.profile)
+        if args.ime:
+            flags += ('--with-ime',)
         if args.compact:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         with launch(run, home, None, remote=args.remote_input, demo=False, extra_env=locale,
@@ -1300,7 +1357,9 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
-                    if args.panel_placement:
+                    if args.ime:
+                        exercise_ime(desk, record)
+                    elif args.panel_placement:
                         exercise_panel_placement(desk, record)
                     elif args.compact or live_resize:
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
