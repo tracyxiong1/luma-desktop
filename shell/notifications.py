@@ -19,6 +19,7 @@ class Notifications(QObject):
     quietChanged = Signal()
     quietResult = Signal(str, str, dict)
     trashUndo = Signal(str)
+    hasNoticesChanged = Signal()
     historyChanging = Signal()
     historyChanged = Signal()
     filterChanged = Signal()
@@ -88,6 +89,7 @@ class Notifications(QObject):
         if notice != self.current:
             self.current = notice
             self.changed.emit()
+        had_notices = bool(self.notice_rows)
         self.notice_rows = snapshot.get('history', [])
         self.expanded_bodies.intersection_update(row['id'] for row in self.notice_rows)
         history_changed = self.update_history()
@@ -101,6 +103,9 @@ class Notifications(QObject):
             self.centerChanged.emit()
         if quiet_changed:
             self.quietChanged.emit()
+        # The last notice can disappear while a search hides all rows.
+        if had_notices != bool(self.notice_rows):
+            self.hasNoticesChanged.emit()
         if history_changed:
             self.historyChanged.emit()
 
@@ -140,7 +145,7 @@ class Notifications(QObject):
         self.history.update(rows)
         return True
 
-    @Property(bool, notify=historyChanged)
+    @Property(bool, notify=hasNoticesChanged)
     def hasNotices(self):
         # Includes live notices, unlike hasHistory (clearable records only).
         return bool(self.notice_rows)

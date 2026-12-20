@@ -405,6 +405,7 @@ Window {
             visible: header.showIcon
             glyph: header.compactIcon
             quiet: glyph === "notifications" && notifications.doNotDisturb
+            filledBell: glyph === "notifications" && notifications.hasNotices
             ink: panel.foreground
         }
     }
@@ -939,7 +940,8 @@ Window {
             text: showIcon ? "" : panel.compactHeaders ? qsTr("Alerts") : qsTr("Notifications")
             hoverEnabled: true
             Accessible.name: qsTr("Notifications")
-            Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""
+            Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on")
+                : notifications.hasNotices ? qsTr("Notifications available") : qsTr("No notifications")
             PopupTrigger { id: notificationPress; bridge: panel.bridge }
             Accessible.pressed: notificationPress.handle.length > 0
             function ensurePopup() {

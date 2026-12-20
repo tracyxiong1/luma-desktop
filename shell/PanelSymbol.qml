@@ -4,6 +4,8 @@ Canvas {
     required property string glyph
     required property color ink
     property bool quiet: false
+    property bool filledBell: false
+    onFilledBellChanged: requestPaint()
     onGlyphChanged: requestPaint()
     // A fixed backing size survives output changes without a new Qt screen.
     readonly property int density: 2
@@ -297,6 +299,10 @@ Canvas {
             pen.bezierCurveTo(4.5, 1, 13.5, 1, 13.5, 8)
             pen.quadraticCurveTo(13.5, 11, 15, 13)
             pen.closePath()
+            if (filledBell) {
+                pen.fillStyle = ink
+                pen.fill()
+            }
             pen.moveTo(9, 2.5)
             pen.lineTo(9, 1.5)
             pen.moveTo(7.5, 15.5)

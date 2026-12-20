@@ -1225,7 +1225,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         scale = state()['outputs'][0]['scale']
         return round((box['x']+box['width']/2)*scale), round((box['y']+box['height']/2)*scale)
 
-    def verify_symbol(quiet, name):
+    def verify_symbol(quiet, name, *, filled=False):
         if not check_symbols:
             return
         x, y = header_point()
@@ -1233,12 +1233,13 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         left, top, width, height = a11y.node('Do Not Disturb', 'check box')['rect']
         def painted():
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-            # The crescent fills the lower-left interior of the hollow bell.
+            # A crescent fills only the lower left. A full bell also covers the upper right.
             def ink(left, top, right, bottom):
                 box = (x+round(left*scale), y+round(top*scale), x+round(right*scale), y+round(bottom*scale))
                 patch = image.crop(box).convert('L')
                 return sum(patch.histogram()[185:]) / (patch.width * patch.height)
             interior = ink(-3, 0, 0, 3)
+            upper = ink(0, -3, 3, 0)
             whole = ink(-9, -9, 9, 9)
             # The switch thumb must reach the selected end, including after
             # the toggle animation. Sample the centers clear of its outline.
@@ -1246,11 +1247,13 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
                      for dx in (29, 17)]
             if (level[1] - level[0]) * (1 if quiet else -1) < 60:
                 return None
-            if whole > 0.10 and (interior > 0.70 if quiet else interior < 0.30):
+            if not (upper > 0.70 if filled else upper < 0.30):
+                return None
+            if whole > 0.10 and (interior > 0.70 if quiet or filled else interior < 0.30):
                 if name == 'bar-bell':
                     image.save(desk.run/'empty-center.png')
                 image.crop((0, 0, image.width, round(28*scale))).save(desk.run/(name+'.png'))
-                return dict(interior=interior, whole=whole, switch_green=level)
+                return dict(interior=interior, upper=upper, whole=whole, switch_green=level)
         return wait(painted, name)
 
     def wait_mouse_opening():
@@ -1372,6 +1375,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     open_mouse()
     wait(lambda: banner() is None, 'center never sits underneath a banner')
     a11y.node('Present before quiet', 'label')
+    populated = verify_symbol(False, 'bar-populated', filled=True)
     leave_center()
     shown('Present before quiet')
     record('opening the center removes the overlapping banner and closing it restores the still-live banner')
@@ -1586,7 +1590,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         a11y.press('Do Not Disturb', 'check box')
     wait(lambda: checked(False), 'Quiet ends via the allowed input channel')
     if check_symbols:
-        restored = verify_symbol(False, 'bar-restored')
+        restored = verify_symbol(False, 'bar-restored', filled=True)
         record('the menu bar switches from bell to moon and back', bell=bell, moon=moon, restored=restored)
     assert banner() is None
     assert await notify('Suppressed ID replacement', replaces=visible) == visible
@@ -1667,6 +1671,9 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     assert a11y.node('Updated while held', 'label')
     click('Clear history')
     a11y.node('No notifications', 'label')
+    if check_symbols:
+        cleared = verify_symbol(False, 'bar-cleared')
+        record('the bell fills for available notices and empties after clearing', populated=populated, cleared=cleared)
     leave_center()
     record('history clear preserves live IDs, removal closes its ID, and a held action cannot dismiss a replacement')
 
