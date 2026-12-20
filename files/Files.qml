@@ -6627,6 +6627,12 @@ ApplicationWindow {
                     readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
                     readonly property int columnPadding: 8
                     readonly property int columnGap: 10
+                    // Keep the list canvas continuous with the dark status bar.
+                    // Real rows and the unoccupied area share the same two fills.
+                    readonly property color listBase: theme.scheme === "dark"
+                        ? theme.tokens.colors.window : theme.tokens.colors.surface
+                    readonly property color alternateRow: theme.scheme === "dark"
+                        ? Qt.tint(listBase, "#08ffffff") : theme.tokens.colors.window
                     readonly property bool vividSelection: detailedColumns && !theme.highContrast && activeFocus && root.active
                     readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 18 : 25
                     Rectangle {
@@ -6634,7 +6640,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         z: -1
                         visible: listing.detailedColumns && !theme.highContrast
-                        color: theme.tokens.colors.surface
+                        color: listing.listBase
                         // Continue odd rows below the model without adding selectable items.
                         readonly property int firstOddRow: listing.count % 2 ? listing.count : listing.count + 1
                         readonly property real firstBand: firstOddRow * listing.rowHeight
@@ -6650,7 +6656,7 @@ ApplicationWindow {
                                 width: Math.max(0, parent.width - 6)
                                 height: listing.rowHeight
                                 radius: 6
-                                color: theme.tokens.colors.window
+                                color: listing.alternateRow
                             }
                         }
                     }
@@ -7066,7 +7072,7 @@ ApplicationWindow {
                             color: row.accented ? theme.tokens.colors.accent : row.highlighted ? theme.tokens.colors.selection
                                 : row.hovered ? theme.tokens.colors.sidebar
                                 : !listing.detailedColumns || theme.highContrast ? "transparent"
-                                : row.index % 2 ? theme.tokens.colors.window : theme.tokens.colors.surface
+                                : row.index % 2 ? listing.alternateRow : listing.listBase
                             border.width: row.dropTarget || (!row.accented && (row.visualFocus
                                 || (listing.activeFocus && browser.selectedRow === row.index))) ? 2 : 0
                             border.color: theme.tokens.colors.focus
@@ -7751,7 +7757,7 @@ ApplicationWindow {
             up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: box(hidden),
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            sortColumns: sortColumns, emptyBands: emptyBands.count,
+            sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             favoriteReorder: {active: favoriteList.dragging, insertion: favoriteList.insertionIndex,

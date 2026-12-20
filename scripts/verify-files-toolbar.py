@@ -140,18 +140,24 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
                 x = window['x'] - window['geometry_offset']['x'] + wide['listing']['x']
                 y = window['y'] - window['geometry_offset']['y'] + wide['listing']['y']
                 tokens = json.loads((ROOT/'ui/tokens.json').read_text())['colors'][scheme]
-                fills = [(13, 'accent'), (39, 'window'), (65, 'surface')]
+                def rgb(key):
+                    return tuple(bytes.fromhex(tokens[key][1:]))
+                base_color, alternate = rgb('surface'), rgb('window')
+                if dark and 'listBase' in wide:
+                    base_color = rgb('window')
+                    alternate = tuple(round(c + (255-c)*8/255) for c in base_color)
+                fills = [(13, rgb('accent')), (39, alternate), (65, base_color)]
                 if 'emptyBands' in wide:
                     assert wide['emptyBands'] >= 2
-                    fills.extend([(91, 'window'), (117, 'surface'), (143, 'window')])
+                    fills.extend([(91, alternate), (117, base_color), (143, alternate)])
                     kind = wide['sortColumns'][1]['geometry']
                     divider = round(window['x'] - window['geometry_offset']['x'] + kind['x'] - 5)
-                    assert frame.getpixel((divider, round(y-14)))[:3] == tuple(bytes.fromhex(tokens['border'][1:]))
+                    assert frame.getpixel((divider, round(y-14)))[:3] == rgb('border')
                 else:
-                    fills.append((91, 'surface'))
-                for offset, color_key in fills:
+                    fills.append((91, base_color))
+                for offset, expected in fills:
                     actual = frame.getpixel((round(x+210), round(y+offset)))[:3]
-                    assert actual == tuple(bytes.fromhex(tokens[color_key][1:])), (offset, actual)
+                    assert actual == expected, (offset, actual, expected)
                 record('the 26px active row uses the accent above alternating rows')
                 if check_hints:
                     left = round(window['x'] - window['geometry_offset']['x'])
