@@ -188,6 +188,7 @@ Rectangle {
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
+            layoutHeading: layoutPopup.opened && moveHeading.visible ? moveHeading.text : "",
             tileActions: layoutPopup.opened && tileGrid.visible ? Array.from({length: tileButtons.count}, (_, index) => {
                 const button = tileButtons.itemAt(index)
                 const point = button.mapToItem(targetWindow.contentItem, 0, 0)
@@ -510,7 +511,13 @@ Rectangle {
                 height: 22
                 leftPadding: 9
                 verticalAlignment: Text.AlignVCenter
-                text: qsTr("Move & Resize")
+                text: {
+                    for (let i = 0; i < tileButtons.count; ++i) {
+                        const tile = tileButtons.itemAt(i)
+                        if (tile?.visible && tile.enabled && tile.hovered) return tile.modelData
+                    }
+                    return qsTr("Move & Resize")
+                }
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: chrome.appearance.tokens.colors.muted
@@ -545,7 +552,7 @@ Rectangle {
                         focusPolicy: Qt.NoFocus
                         Accessible.name: modelData
                         ToolTip.text: modelData
-                        ToolTip.visible: hovered
+                        ToolTip.visible: hovered && (!moveHeading.visible || moveHeading.truncated)
                         ToolTip.delay: 600
                         onClicked: layoutPopup.apply(choice)
                         readonly property color ink: hovered ? chrome.appearance.tokens.colors.onAccent
@@ -563,13 +570,23 @@ Rectangle {
                                 radius: 4
                                 border.color: tile.ink
                                 color: "transparent"
-                                Rectangle {
-                                    x: [1, 5, 7].includes(tile.index) ? 16 : 3
-                                    y: [3, 6, 7].includes(tile.index) ? 12 : 3
-                                    width: tile.index === 2 || tile.index === 3 ? 24 : 11
-                                    height: tile.index < 2 ? 16 : 7
-                                    radius: 2
-                                    color: tile.ink
+                                // Keep every pane in the same position as the
+                                // target work area, including the unoccupied ones.
+                                Repeater {
+                                    model: tile.index < 4 ? 2 : 4
+                                    Rectangle {
+                                        required property int index
+                                        readonly property bool selected: index === (tile.index < 4
+                                            ? tile.index % 2 : tile.index - 4)
+                                        readonly property bool horizontalSplit: tile.index === 2 || tile.index === 3
+                                        x: horizontalSplit || index % 2 === 0 ? 3 : 16
+                                        y: (horizontalSplit ? index : Math.floor(index / 2)) === 0 ? 3 : 12
+                                        width: horizontalSplit ? 24 : 11
+                                        height: tile.index < 2 ? 16 : 7
+                                        radius: 2
+                                        color: tile.ink
+                                        opacity: selected ? 1 : chrome.appearance.highContrast ? 0 : 0.16
+                                    }
                                 }
                             }
                         }

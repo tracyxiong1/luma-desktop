@@ -313,7 +313,14 @@ def main():
                 open_layout(floating_actions)
                 tile = chrome()['chrome']['tileActions'][index]
                 assert tile['enabled'], (direction, tile, note()['tile_refusals'])
-                ev('mousemove', *position(tile), 'sleep', .32, 'click', 1)
+                ev('mousemove', *position(tile))
+                if not args.installed_bundle:
+                    label = 'Tile ' + direction.replace('_', ' ')
+                    wait(lambda: chrome()['chrome']['layoutHeading'] == label, label + ' replaces the group heading')
+                    if index in (0, 7):
+                        capture(session['display'], session['xauthority'], run/f'green-{direction}.png',
+                                session['host_window'])
+                ev('sleep', .32, 'click', 1)
                 tiled = wait(lambda: w if (w := note())['tile'] == direction and not w['layout_pending']
                              else None, 'green button tiles ' + direction)
                 assert tiled['id'] == original['id']
