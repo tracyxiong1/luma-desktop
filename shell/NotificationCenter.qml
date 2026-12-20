@@ -7,6 +7,7 @@ Popup {
     id: center
     required property var bridge
     required property var controller
+    property var clockSource: null
     readonly property bool explicitPosition: true
     required property point parentPosition
     required property int bottomLimit
@@ -585,9 +586,67 @@ Popup {
             Label {
                 id: emptyState
                 readonly property bool illustrated: !center.scrollHeader && height >= 76
-                topPadding: illustrated ? 50 : 0
+                readonly property bool showWeek: illustrated && center.clockSource !== null
+                    && center.controller.centerAvailable && !center.searchOpen && height >= 94
+                topPadding: showWeek ? 70 : illustrated ? 50 : 0
+                Loader {
+                    active: emptyState.visible && emptyState.showWeek
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.round((parent.height - height) / 2) - 14
+                    width: parent.width
+                    height: 60
+                    sourceComponent: Rectangle {
+                        id: week
+                        radius: theme.tokens.radius.large
+                        color: theme.highContrast ? theme.tokens.colors.surface
+                            : theme.scheme === "dark" ? "#30000000" : "#aaffffff"
+                        border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
+                        readonly property var region: center.clockSource?.region ?? Qt.locale()
+                        readonly property int current: center.clockSource?.weekIndex ?? -1
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: center.clockSource?.fullDate ?? ""
+                        Row {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            Repeater {
+                                model: 7
+                                Item {
+                                    id: weekCell
+                                    required property int index
+                                    width: parent.width / 7
+                                    height: parent.height
+                                    readonly property bool current: index === week.current
+                                    readonly property date day: center.clockSource?.weekDay(index) ?? new Date()
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 2
+                                        text: parent.day.toLocaleDateString(week.region, "ddd")
+                                        font.pixelSize: theme.tokens.font.caption
+                                        font.bold: parent.current
+                                        color: theme.tokens.colors.muted
+                                        Accessible.ignored: true
+                                    }
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 20
+                                        width: 28; height: 28; radius: 14
+                                        color: parent.current ? theme.tokens.colors.accent : "transparent"
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: weekCell.day.toLocaleDateString(week.region, "d")
+                                            font.pixelSize: theme.tokens.font.control
+                                            font.bold: weekCell.current
+                                            color: weekCell.current ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                                            Accessible.ignored: true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Rectangle {
-                    visible: emptyState.illustrated
+                    visible: emptyState.illustrated && !emptyState.showWeek
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: Math.round((parent.height - height) / 2) - 12
                     width: 44

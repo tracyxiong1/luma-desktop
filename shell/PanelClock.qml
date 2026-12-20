@@ -4,6 +4,11 @@ Timer {
     required property bool compact
     property var region: Qt.locale()
     property date instant: new Date()
+    readonly property int weekIndex: (instant.getDay() + 7 - region.firstDayOfWeek) % 7
+    function weekDay(index: int): date {
+        // Calendar arithmetic at local noon also works for 23- and 25-hour days.
+        return new Date(instant.getFullYear(), instant.getMonth(), instant.getDate() + index - weekIndex, 12)
+    }
     readonly property string fullDate: instant.toLocaleDateString(region, Locale.LongFormat)
     readonly property string datePrefix: compact ? "" : calendarDate(instant, region) + "  "
     // Narrow panels drop the date first. Only force a numeric clock if

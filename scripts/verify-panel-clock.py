@@ -44,6 +44,13 @@ def main():
         older = reference.addDays(-2)
         assert history.label(older) == region.toString(older.date(), QLocale.ShortFormat)
         assert clock.setProperty('region', region)
+        for today in (QDate(2027, 1, 1), QDate(2028, 2, 29), QDate(2026, 3, 8), QDate(2026, 11, 1)):
+            clock.setProperty('instant', QDateTime(today, QTime(0, 5)))
+            current = (today.dayOfWeek() - region.firstDayOfWeek().value) % 7
+            assert clock.property('weekIndex') == current
+            for index in range(7):
+                day = clock.weekDay(index)
+                assert day.date() == today.addDays(index-current), (name, today, index, day)
         assert clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(15, 7)))
         assert ' '.join(clock.property('text').split()) == expected, clock.property('text')
         date = QLocale(name).toString(QDate(2026, 12, 20), QLocale.LongFormat)

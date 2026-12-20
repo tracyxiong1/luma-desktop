@@ -1355,6 +1355,21 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     if check_symbols:
         assert keyboard_popup == popup, (keyboard_popup, popup)
         record('keyboard and clock open the same right-aligned center', geometry=popup)
+        if popup['height'] == 204:
+            a11y.node(panel()['clock_date'], 'label')
+            def week_frame():
+                frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                desk.session['host_window'])
+                for day in range(7):
+                    cx = popup['x'] + 14 + (day + .5) * (popup['width']-28)/7
+                    cy = popup['y'] + 128
+                    patch = frame.crop(tuple(round(v*scale) for v in (cx-12, cy-10, cx+12, cy+10)))
+                    low, high = patch.convert('L').getextrema()
+                    if high-low < 55:
+                        return None
+                return frame
+            wait(week_frame, 'all seven day numbers are painted').save(desk.run/'clock-week.png')
+            record('clock opens a localized week alongside the empty notification status')
     assert abs(popup['x'] + popup['width'] - clock['x'] - clock['width']) <= 1
     leave_center()
     record('clicking the clock opens the center at the right edge and Escape restores Notes')

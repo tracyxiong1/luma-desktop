@@ -1004,6 +1004,7 @@ Window {
                 sourceComponent: Component {
                     NotificationCenter {
                         parent: notificationButton
+                        clockSource: notificationButton.fromClock ? clock : null
                         bridge: panel.bridge
                         controller: notifications
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
