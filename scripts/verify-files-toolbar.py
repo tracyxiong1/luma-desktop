@@ -237,7 +237,18 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     return image if abs(pixels(image)-expected) <= 3 else None
                 background = wait(lambda: toolbar_frame(False), 'History and folder icons soften behind Notes')
                 background.save(desk.run/'files-background.png')
+                row_sample = (round(x+210), round(y+wide['rowHeight']/2))
+                passive = background.getpixel(row_sample)[:3]
+                if not contrast:
+                    assert max(passive) - min(passive) <= 6 and passive != rgb('window'), passive
+                    places = wide['places']
+                    home_sample = (round(left + places['x'] + places['width'] * 0.7),
+                                   round(window['y'] - window['geometry_offset']['y'] + places['y'] + 14))
+                    assert frame.getpixel(home_sample)[:3] == rgb('selection'), (home_sample, frame.getpixel(home_sample))
+                    assert background.getpixel(home_sample)[:3] != rgb('selection')
+                    record('inactive Files keeps the selected row neutral and dims the active location')
                 if contrast:
+                    assert passive == rgb('selection'), passive
                     for image in (frame, background):
                         for control in ('close', 'minimize', 'fullscreen'):
                             box = wide['chrome'][control]
@@ -247,7 +258,10 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     record('all three title symbols remain visible without hover in both focus states')
                 record(f'folder title blue changes from {active_blue} to {folder_blue(background)}')
                 desk.click(desk.window(notes), dict(x=11, y=8, width=21, height=28))
-                wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History and folder icons regain their original ink')
+                restored = wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History and folder icons regain their original ink')
+                assert restored.getpixel(row_sample) == frame.getpixel(row_sample)
+                if not contrast:
+                    assert restored.getpixel(home_sample) == frame.getpixel(home_sample)
                 record('History and folder title follow the theme on focus changes')
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',

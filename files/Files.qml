@@ -9,6 +9,13 @@ import "../ui/Luma" as Luma
 ApplicationWindow {
     id: root
 
+    // Keep selection visible behind another window without advertising keyboard focus.
+    readonly property bool subdued: !chrome.decoratedActive && !theme.highContrast
+    readonly property color sidebarSelection: !subdued ? theme.tokens.colors.selection
+        : theme.scheme === "dark" ? "#32ffffff" : "#22000000"
+    readonly property color passiveSelection: !subdued ? theme.tokens.colors.selection
+        : theme.scheme === "dark" ? "#48484d" : "#dcdce0"
+
     component PlaceSymbol: Canvas {
         required property string location
         required property color ink
@@ -6066,7 +6073,7 @@ ApplicationWindow {
                                 PlaceSymbol {
                                     anchors.centerIn: parent
                                     location: browser.currentFavorite ? "StarFilled" : "Star"
-                                    ink: browser.currentFavorite || favoriteToggle.hovered ? theme.tokens.colors.accent : theme.tokens.colors.muted
+                                    ink: !root.subdued && (browser.currentFavorite || favoriteToggle.hovered) ? theme.tokens.colors.accent : theme.tokens.colors.muted
                                 }
                             }
                             enabled: browser.canToggleFavorite
@@ -6310,7 +6317,7 @@ ApplicationWindow {
                                     }
                                     background: Rectangle {
                                         radius: theme.tokens.radius.medium
-                                        color: openFavorite.highlighted ? theme.tokens.colors.selection
+                                        color: openFavorite.highlighted ? root.sidebarSelection
                                             : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                         border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
                                         border.color: theme.tokens.colors.focus
@@ -6495,7 +6502,8 @@ ApplicationWindow {
                                     visible: parent.leftPadding > 0
                                     anchors.verticalCenter: parent.verticalCenter
                                     location: placeRow.modelData.label
-                                    ink: placeRow.enabled ? theme.tokens.colors.accent : theme.tokens.colors.disabled
+                                    ink: !placeRow.enabled ? theme.tokens.colors.disabled
+                                        : root.subdued ? theme.tokens.colors.muted : theme.tokens.colors.accent
                                 }
                                 rightPadding: placeRow.readOnlyLocation ? (width < 120 ? 15 : 18) : 0
                                 Item {
@@ -6522,7 +6530,7 @@ ApplicationWindow {
                             }
                             background: Rectangle {
                                 radius: theme.tokens.radius.medium
-                                color: placeRow.highlighted ? theme.tokens.colors.selection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                                color: placeRow.highlighted ? root.sidebarSelection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                 border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
                                 border.color: theme.tokens.colors.focus
                             }
@@ -7138,7 +7146,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             anchors.leftMargin: listing.roundedRows ? 3 : 0
                             anchors.rightMargin: anchors.leftMargin
-                            color: row.accented ? theme.tokens.colors.accent : row.highlighted ? theme.tokens.colors.selection
+                            color: row.accented ? theme.tokens.colors.accent : row.highlighted ? root.passiveSelection
                                 : row.hovered ? theme.tokens.colors.sidebar
                                 : !listing.detailedColumns || theme.highContrast ? "transparent"
                                 : row.index % 2 ? listing.alternateRow : listing.listBase
