@@ -108,6 +108,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         assert ui()['dock_magnification']
         record('a new desktop enables translucent surfaces and Dock magnification')
         if not installed:
+            assert dock['height'] == 76 and dock['buffer']['height'] == round(76*scale)
+            output = desk.state()['outputs'][0]
+            assert dock['y'] == output['height'] - 92
+            assert output['work_area']['height'] == output['height'] - 136
+            record('76px Dock preserves both 16px margins and gives 12px back to windows')
             buttons = ui()['dock_buttons']
             assert all(b['icon_size'] == 48 and b['geometry']['width'] >= 60 for b in buttons), buttons
             controls = ui()['dock_controls']

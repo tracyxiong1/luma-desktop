@@ -441,7 +441,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                        env=desk.env, check=True, timeout=5)
         wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height,
              'the private output resizes')
-        size = (104, min(616, height - 60)) if sidebar else (bottom_dock_width(desk.state(), width), 88)
+        size = (104, min(616, height - 60)) if sidebar else (bottom_dock_width(desk.state(), width), desk.state().get("dock_bottom_thickness", 88))
         return wait(lambda: dock if (dock := dock_frame()) and (dock['width'], dock['height']) == size
                     and (dock['buffer']['width'], dock['buffer']['height']) == size else None,
                     'the Dock presents at the new dimensions')

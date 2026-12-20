@@ -62,6 +62,8 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             panel = dock()
             out_width, out_height = out['width'], out['height']
             length, thickness = SIZES[size]
+            if side == 'bottom' and 'dock_bottom_thickness' in state:
+                thickness = {'small': 66, 'medium': 76, 'large': 90}[size]
             reserved = 0 if auto_hide else thickness+32
             if side == 'bottom':
                 length = bottom_dock_width(state, out_width, size)
@@ -187,7 +189,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             panel = next((w for w in state['windows'] if w['shell_panel'] == 'screen_keyboard'
                           and w['visible'] and w['buffer']), None)
             if (panel and model['expanded'] is expanded and [panel['width'],panel['height']] == model['size']
-                    and panel['y']+panel['height'] == out['height']-104-32):
+                    and panel['y']+panel['height'] == out['height']-state.get('dock_bottom_thickness', 104)-32):
                 return panel, model
         return wait(positioned, 'screen keyboard fits above the actual Large Dock')
 
@@ -524,7 +526,7 @@ def exercise_compact_bottom(desk, record, result):
         return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['buffer']), None)
 
     def resize(width, height=480):
-        thickness = 48 if height == 240 else SIZES['large'][1]
+        thickness = 48 if height == 240 else desk.state().get('dock_bottom_thickness', SIZES['large'][1])
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
                         str(width*2), str(height)], env=desk.env, check=True, timeout=5)
         def applied():
@@ -552,7 +554,11 @@ def exercise_compact_bottom(desk, record, result):
                     else None, 'keyboard focus reaches the visible '+key)
 
     def targets(identity):
-        view = ui()
+        snapshot = SESSION['read'](desk.run/'shell-state.json')
+        published = next((w for w in snapshot['state']['windows'] if w['id'] == panel['id']), None)
+        if not published or any(published[k] != panel[k] for k in RECT):
+            return None
+        view = snapshot['switcher_ui']
         # The new surface buffer can arrive before the matching Shell layout.
         area = view['dock_area']
         if area['x'] + area['width'] > panel['width']:
@@ -666,9 +672,9 @@ def exercise_compact_bottom(desk, record, result):
     record('a short bottom Dock reclaims window space and its actual button opens Launcher above the Dock')
 
     restored=resize(320)
-    assert (restored['id'], restored['pid'], restored['y']) == (panel['id'], panel['pid'], 360)
+    assert (restored['id'], restored['pid'], restored['y']) == (panel['id'], panel['pid'], 480-16-panel['height'])
     full_area = desk.state()['outputs'][0]['work_area']
-    assert full_area == dict(x=0,y=28,width=320,height=316)
+    assert full_area == dict(x=0,y=28,width=320,height=480-60-panel['height'])
     wait(lambda: (w := desk.window(NOTES)) and w['id'] == notes['id'] and w['maximized']
          and not w['layout_pending'] and {key:w[key] for key in RECT} == full_area,
          'the same maximized Notes expands after the preferred Dock size returns')

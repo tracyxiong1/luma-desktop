@@ -127,6 +127,15 @@ impl DockSize {
             .max(1)
     }
 
+    // Keep the icon pitch independent of the glass above and below it.
+    pub(crate) fn bottom_thickness(self) -> i32 {
+        match self {
+            Self::Small => 66,
+            Self::Medium => 76,
+            Self::Large => 90,
+        }
+    }
+
     fn bottom_metrics(self, output_height: i32) -> (i32, i32) {
         // Preserve room for windows on short outputs while keeping the Dock's
         // controls usable. The stored size remains the preferred size.
@@ -134,8 +143,7 @@ impl DockSize {
         let reserve = (output_height - MENU_BAR_HEIGHT - COMPACT_WORK_HEIGHT).max(minimum);
         let margin = ((reserve - MIN_BOTTOM_DOCK_THICKNESS) / 2).min(DOCK_MARGIN);
         let thickness = self
-            .dimensions()
-            .1
+            .bottom_thickness()
             .min((reserve - 2 * DOCK_MARGIN).max(MIN_BOTTOM_DOCK_THICKNESS));
         (thickness, margin)
     }

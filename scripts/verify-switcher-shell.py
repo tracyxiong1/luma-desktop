@@ -336,7 +336,7 @@ def main():
                 response = control.request('configure_output', width=640, height=480, scale=scale)
                 assert response['status']=='accepted', response
                 wait(lambda: state()['outputs'][0]['configuration_id']==response['configuration_id'], 'scaled output applied')
-                wait(lambda: shell()['buffer']['width']==round(520*scale) and shell()['buffer']['height']==round(88*scale), 'native scaled Dock buffer')
+                wait(lambda: shell()['buffer']['width']==round(520*scale) and shell()['buffer']['height']==round(state().get('dock_bottom_thickness', 88)*scale), 'native scaled Dock buffer')
                 start('applications')
                 choose(lambda entry: entry['application']==application)
                 shot = capture_dock(f'switcher-{scale}x.png')

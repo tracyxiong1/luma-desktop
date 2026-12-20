@@ -55,13 +55,17 @@ ApplicationWindow {
     }
     visible: desktop.ready
     width: 520
-    height: 88
+    height: 76
     title: "Luma"
     color: theme.tokens.colors.transparent
     readonly property bool verticalDock: desktop.dockPosition !== "bottom"
-    // Use the configured thickness for both orientations of the same surface.
+    // Bottom glass is shallower than a sidebar, with the same icon scale.
+    // Constrained outputs still scale down with their actual surface.
+    readonly property int bottomHeight: theme.dockSize === "small" ? 66 : theme.dockSize === "large" ? 90 : 76
+    readonly property int bottomTrim: theme.dockSize === "small" ? 5 : theme.dockSize === "large" ? 7 : 6
+    readonly property int insetReduction: !verticalDock && height === bottomHeight ? bottomTrim : 0
     function dockMetric(value) {
-        const thickness = verticalDock ? width : height
+        const thickness = verticalDock ? width : height + 2 * insetReduction
         return Math.round(value * Math.min(thickness, 104) / 88)
     }
     // Flat center for fractional-scale rounding, zero slope at the outer edge.
@@ -75,7 +79,7 @@ ApplicationWindow {
     function offersDockFiles(drag) {
         return drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
     }
-    readonly property bool narrowDock: width < dockMetric(400) || (!verticalDock && height < 76)
+    readonly property bool narrowDock: width < dockMetric(400) || (!verticalDock && height + 2 * insetReduction < 76)
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && width >= dockMetric(496) && !theme.highContrast && !switcherState.active
@@ -1684,9 +1688,13 @@ ApplicationWindow {
             columns: 5
             anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.dockSpacing
             anchors.rightMargin: anchors.leftMargin
-            anchors.topMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.pairedUtilities ? theme.tokens.space.sm
-                : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
-            anchors.bottomMargin: anchors.topMargin
+            // Keep a separate hit target below overflowing icons. Move the
+            // row up into the inset so the magnified artwork still fits.
+            readonly property bool scrollingStrip: shellWindow.iconStrip && dockScrollBar.visible
+            anchors.topMargin: scrollingStrip ? 0 : (shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.pairedUtilities ? theme.tokens.space.sm
+                : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section))
+                - shellWindow.insetReduction
+            anchors.bottomMargin: scrollingStrip ? 6 : anchors.topMargin
             rowSpacing: shellWindow.dockSpacing
             columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap
                 : shellWindow.regularBottom && !shellWindow.switcherState.active

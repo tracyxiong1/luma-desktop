@@ -81,8 +81,10 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
 
     def dock_geometry(out):
         if position == 'bottom':
-            width = bottom_dock_width(desk.state(), out['width'])
-            return (out['x']+(out['width']-width)//2, out['y']+out['height']-104, width, 88)
+            snapshot = desk.state()
+            width = bottom_dock_width(snapshot, out['width'])
+            thickness = snapshot.get('dock_bottom_thickness', 88)
+            return (out['x']+(out['width']-width)//2, out['y']+out['height']-16-thickness, width, thickness)
         height = min(520, out['height']-60)
         inset = 16 if position == 'left' else out['width']-104
         return (out['x']+inset, out['y']+28+(out['height']-28-height)//2, 88, height)
@@ -126,6 +128,8 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
                 return None
             area = out['work_area']
             reserve = 0 if auto_hide else 120
+            if not auto_hide and position == 'bottom':
+                reserve = 32 + state().get('dock_bottom_thickness', 88)
             expected = dict(x=out['x']+(reserve if position == 'left' else 0), y=out['y']+28,
                             width=out['width']-(0 if position == 'bottom' else reserve),
                             height=out['height']-28-(reserve if position == 'bottom' else 0))

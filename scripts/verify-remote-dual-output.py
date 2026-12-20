@@ -319,7 +319,8 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
             if set(panels) != {'dock', 'menu_bar'}:
                 return None
             dock, bar = panels['dock'], panels['menu_bar']
-            if (dual.rect(dock) != [(left['width'] - dock['width']) // 2, left['height'] - 104, dock['width'], 88]
+            thickness = snapshot.get('dock_bottom_thickness', 88)
+            if (dual.rect(dock) != [(left['width'] - dock['width']) // 2, left['height'] - 16 - thickness, dock['width'], thickness]
                     or dual.rect(bar) != [0, 0, left['width'], 28]):
                 return None
             return note, dual.rect(dock), dual.rect(bar)

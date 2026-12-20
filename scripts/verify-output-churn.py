@@ -53,9 +53,10 @@ def geometry(window):
 
 
 def physical_buffer(window, scale):
+    # Qt rounds 755 logical pixels at 1.5x to 1133, not Python's even 1132.
     buffer = window['buffer']
     return buffer and (buffer['width'], buffer['height']) == (
-        round(window['width'] * scale), round(window['height'] * scale))
+        int(window['width'] * scale + 0.5), int(window['height'] * scale + 0.5))
 
 
 def framebuffer_matches(log, offset, physical):
@@ -156,7 +157,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
     wait(lambda: display.read(0, 0) is not None, 'initial RFB framebuffer')
     exporter = run / 'remote-exporter-1.log'
     accent = json.loads((ROOT / 'ui/tokens.json').read_text())['colors']['light']['accent']
-    rgb = tuple(bytes.fromhex(accent.lstrip('#')))
+    accent_rgb = tuple(bytes.fromhex(accent.lstrip('#')))
     seen_modes = set()
 
     def selected(identity):
@@ -180,9 +181,16 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         expected_work = None
         if short_bottom:
             mode, expected_dock, expected_work = SHORT_BOTTOM_MODES[index % len(SHORT_BOTTOM_MODES)]
+            if expected_dock[3] == 104 and 'dock_bottom_thickness' in state():
+                x, y, w, _ = expected_dock
+                expected_dock = [x, y+14, w, 90]
+                expected_work = [*expected_work[:3], expected_work[3]+14]
         else:
             mode = MODES[index % len(MODES)]
         width, height, scale = mode
+        if short_bottom and "dock_icon_pitch" in state():
+            dock_width = bottom_dock_width(state(), width, "large")
+            expected_dock = [(width-dock_width)//2, expected_dock[1], dock_width, expected_dock[3]]
         physical = [round(width * scale), round(height * scale)]
         before = state()['outputs'][0]
         log_offset = exporter.stat().st_size
@@ -220,8 +228,9 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             check['resize_source'] = 'rfb'
         check['configuration_id'] = serial
         if not short_bottom and position == 'bottom':
+            dock_height = state().get('dock_bottom_thickness', 88)
             dock_width = bottom_dock_width(state(), width)
-            expected_dock = [(width - dock_width) // 2, height - 104, dock_width, 88]
+            expected_dock = [(width - dock_width) // 2, height - 16 - dock_height, dock_width, dock_height]
         elif not short_bottom:
             dock_height = min(520, height - 60)
             expected_dock = [16 if position == 'left' else width - 104,
@@ -316,8 +325,14 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             check['edge_reveal'] = edge
         point = [round((dock['x'] + launcher['x'] + launcher['width'] / 2) * scale),
                  round((dock['y'] + launcher['y'] + launcher['height'] / 2) * scale)]
-        sample_x = dock['x'] + launcher['x'] + launcher['width'] / 5
+        sample_x = dock['x'] + launcher['x'] + launcher['width'] / 10
         sample = (round(sample_x * scale) if short_bottom else round(point[0] - 18 * scale), point[1])
+        rgb = accent_rgb
+        # The wide bottom launcher uses a nine-colour tile. Sample its
+        # solid blue centre below the gloss, not the old accent backdrop.
+        if position == 'bottom' and dock['width'] >= (586 if short_bottom else 496) and 'dock_bottom_thickness' in state():
+            sample = (point[0], point[1] + round(2*scale))
+            rgb = (38, 129, 251)
         wait(lambda: display.read(*sample) == rgb and display.size == physical,
              'exact visible Launcher pixel and size through the live RFB connection', 8)
         check['rfb_sample'] = dict(point=sample, pixel=rgb, physical=display.size)
