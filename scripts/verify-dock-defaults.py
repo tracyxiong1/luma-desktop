@@ -474,11 +474,19 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     dark = sum(n for n, rgb in patch.convert('RGB').getcolors(patch.width*patch.height)
                                if max(rgb) < 100)
                     assert dark >= 18*scale*scale, dark
+                    # The selected menu row extends above and below its white label.
+                    stripe = frame.crop((round(x-12*scale), round(y-14*scale),
+                                         round(x-8*scale), round(y-1*scale))).convert('RGB')
+                    warm = sum(n for n, (r, g, b) in stripe.getcolors(stripe.width*stripe.height)
+                               if r > 220 and g < 160 and b < 110)
+                    assert warm >= stripe.width * stripe.height / 2, warm
         record('tool names appear above the Dock without obscuring their icons')
         desk.click(dock, ui()['buttons']['launcher'])
         wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')
         desk.send('key', 'Escape')
-        wait(lambda: not shell().get('catalog_popup_visible'), 'Applications closes')
+        wait(lambda: not shell().get('catalog_popup_visible')
+             and not desk.control.request('metrics')['shell_popup_geometry'],
+             'Applications closes and releases its native popup')
         desk.send('key', 'Super_L+F6')
         wait(lambda: ui().get('dock_focus') == 'launcher', 'Dock keyboard entry')
         selected = 'launcher'

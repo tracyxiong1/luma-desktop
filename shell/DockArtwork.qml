@@ -161,22 +161,19 @@ Item {
                 p.restore()
                 break
             case "top-menus":
-                tile("#ff9e33", "#ed203b")
-                // A highlighted menu-bar item opens a sheet under the pointer.
-                rect(8,12,48,10,5,"#40902a09")
-                rect(8,10,48,10,5,gradient("#ffffff","#ffe1bf",10,20))
-                rect(13,11,18,8,4,gradient("#ff8442","#ed3926",11,19))
-                line(36,15,40,15,"#ed7532",2.5)
-                line(46,15,50,15,"#ed7532",2.5)
-                rect(12,24,38,31,7,"#57902a09")
-                rect(12,22,38,30,7,gradient("#ffffff","#ffe5d8",22,52),"#cfffffff")
-                rect(14,33,34,8,4,gradient("#ff7d36","#f13828",33,41))
-                for (let i=0; i<3; ++i) {
-                    const y = 28 + 9*i
-                    line(19,y,i === 2 ? 28 : 35,y,i === 1 ? "#ffffff" : "#ec652e",2.8)
-                }
+                tile("#ffae37", "#e7174c")
+                // A single frosted menu keeps the selected row readable at small sizes.
+                rect(10,15,44,40,10,"#298c1032")
+                rect(11,14,42,39,9,"#558c1032")
+                rect(11,12,42,39,9,gradient("#ffffff","#ffd5cb",12,51),"#f0ffffff",1.2)
+                line(19,20,38,20,"#da4a28",3.6)
+                line(19,43,28,43,"#ce3041",3.6)
+                rect(7,26,50,14,7,"#558f1630")
+                rect(7,24,50,14,7,gradient("#ff9642","#f52a39",24,38),"#fff5ef",1.3)
+                line(17,31,31,31,"#ffffff",3.6)
                 p.save()
-                p.translate(37,35)
+                p.translate(36,31)
+                p.scale(1.1,1.1)
                 p.rotate(-0.32)
                 p.beginPath()
                 p.moveTo(0,0)
