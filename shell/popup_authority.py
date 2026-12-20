@@ -367,6 +367,15 @@ class PopupAuthority(QObject):
             # Crossing into a Wayland popup can deliver Enter alone. Only
             # opt-in menus use it for selection, never for button receipts.
             if event.type() == QEvent.Enter:
+                # A direct crossing back to the menu bar may have no MouseMove.
+                # Forward only hover to the bar that owns this open popup.
+                if popup.property('navigationEnabled') and popup.property('opened'):
+                    owner = popup.property('parent')
+                    if isinstance(owner, QQuickItem) and shiboken6.isValid(owner) and owner.window() == window:
+                        position = event.globalPosition()
+                        self.pointerMoved.emit(popup, position.x(), position.y(),
+                                               bool(QGuiApplication.mouseButtons() & Qt.LeftButton))
+                        continue
                 if not popup.property('trackNativeEnter') or window != popup.property('nativeMenuWindow'):
                     continue
                 # Qt also sends Enter at the initial, unpositioned geometry

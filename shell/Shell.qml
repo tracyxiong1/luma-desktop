@@ -1950,6 +1950,8 @@ ApplicationWindow {
                     parent: openingHeader ?? (fromPanel ? topPanel.searchAnchor : launcherButton)
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
+                    readonly property int settingsGap: systemMenu && !filesMenu
+                        && desktop.directory.model.settingsSection ? 9 : 0
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
@@ -1967,7 +1969,7 @@ ApplicationWindow {
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
                     height: workspacePage ? workspaceHeight : systemMenu ? Math.min(shellWindow.launcherPopupHeight,
-                        12 + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
+                        12 + settingsGap + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
@@ -2800,13 +2802,26 @@ ApplicationWindow {
                                 readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
-                                height: applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight : applicationDirectory.compactResultRows ? implicitHeight
+                                readonly property int sectionGap: index === applicationList.count - 1
+                                    ? applicationDirectory.settingsGap : 0
+                                topInset: sectionGap
+                                containmentMask: sectionGap ? background : null
+                                Rectangle {
+                                    visible: applicationResult.sectionGap > 0
+                                    x: 8
+                                    y: 4
+                                    width: Math.max(0, parent.width - 16)
+                                    height: 1
+                                    color: theme.tokens.colors.border
+                                    Accessible.ignored: true
+                                }
+                                height: applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight + sectionGap : applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight)
                                     : applicationDirectory.wideSearch && applicationDirectory.searchMode === "app"
                                     ? applicationList.appRowHeight : 62
-                                topPadding: applicationDirectory.shortFileResults ? theme.tokens.space.hairline
+                                bottomPadding: applicationDirectory.shortFileResults ? theme.tokens.space.hairline
                                     : applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
-                                bottomPadding: topPadding
+                                topPadding: bottomPadding + sectionGap
                                 readonly property bool trashReview: applicationDirectory.filesMenu
                                     && launchDesktopAction === "ReviewEmptyTrash"
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready

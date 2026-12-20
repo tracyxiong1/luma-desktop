@@ -133,7 +133,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             if installed:
                 if box['width'] not in (240, 276) or box['height'] < 64:
                     return None
-            elif (box['width'], box['height']) != menu_size:
+            elif (box['width'], box['height']) != (menu_width, menu_size[1]+9):
                 return None
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             sample = frame.getpixel((box['x']+220, box['y']+second_y))[:3]
@@ -145,6 +145,9 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     hint = frame.crop((right-46, center-8, right, center+8)).convert('L')
                     low, high = hint.getextrema()
                     if high-low < 75:
+                        return None
+                    divider = (box['x']+menu_width//2, box['y']+6+2*row_height+4)
+                    if frame.getpixel(divider)[:3] != tuple(bytes.fromhex(colors[scheme]['border'][1:])):
                         return None
                     # The final row is Settings. Require ink on both sides of
                     # the gear so a cropped or blank Canvas cannot pass.
@@ -164,6 +167,13 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         assert quiet_choices() == ['system:dnd.on']
         if not installed:
             opening = shell()['switcher_ui']['catalog_actions']['opening']
+            desk.send('mousemove', popup['x']+menu_width//2, popup['y']+6+2*row_height+4, 'click', 1)
+            desk.send('key', 'End')
+            wait(lambda: system_ready('org.luma.Settings.desktop'), 'End skips the inactive divider')
+            desk.send('key', 'Home')
+            wait(lambda: system_ready('system:desktop.show'), 'Home returns to Show Desktop')
+            assert shell()['switcher_ui']['catalog_actions']['opening'] == opening
+            record('the Settings divider leaves the menu open and keyboard order intact')
             desk.send('keydown', 'Return')
             try:
                 desk.send('key', 'Right')
@@ -1169,7 +1179,7 @@ def main():
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'scripts/desktop_catalog.py',
+    sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/popup_authority.py', ROOT/'shell/Shell.qml', ROOT/'scripts/desktop_catalog.py',
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
