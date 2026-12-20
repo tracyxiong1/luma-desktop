@@ -9,3 +9,4 @@ NameJump 1.0 NameJump.qml
 PlatformIcon 1.0 PlatformIcon.qml
 PowerStatusLabel 1.0 PowerStatusLabel.qml
 internal ChromeButton ChromeButton.qml
+WindowHint 1.0 WindowHint.qml

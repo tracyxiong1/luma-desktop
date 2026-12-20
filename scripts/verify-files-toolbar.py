@@ -22,7 +22,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, record, screenshot):
+def exercise(desk, home, record, screenshot, check_hints):
     (home/'Archive').mkdir()
     (home/'Meeting Notes.txt').write_text('Files toolbar verification\n')
     (home/'Project Brief.txt').write_text('Desktop delivery\n')
@@ -139,6 +139,29 @@ def exercise(desk, home, record, screenshot):
         toggle = wide['sidebarButton']
         assert toggle['x'] >= wide['chrome']['fullscreen']['x'] + wide['chrome']['fullscreen']['width']
         assert toggle['x'] + toggle['width'] <= wide['back']['x']
+        if screenshot and check_hints:
+            window = desk.window(FILES)
+            colors = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+            panel = tuple(bytes.fromhex(colors['panel'][1:]))
+            for name, target in [('minimize', wide['chrome']['minimize']), ('sidebar', toggle)]:
+                x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
+                        for k, size in [('x', 'width'), ('y', 'height')])
+
+                def hint_frame(visible):
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    strip = frame.crop((x-25, y+20, x+85, y+43)).convert('RGB')
+                    count = sum(n for n, rgb in strip.getcolors(strip.width * strip.height) if rgb == panel)
+                    if not visible:
+                        return count < 150
+                    if count > 700 and sum(strip.convert('L').histogram()[:120]) > 30:
+                        return frame
+
+                desk.send('mousemove', x, y)
+                wait(lambda: hint_frame(True), name + ' hint appears').save(desk.run/(name+'-hint.png'))
+                desk.send('mousemove', 100, 100)
+                wait(lambda: hint_frame(False), name + ' hint disappears on leave')
+            record('title controls and toolbar show readable hints below the pointer')
         click(toggle)
         collapsed = wait(lambda: ui if (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == 0 else None,
                          'Hide Sidebar expands the listing')
@@ -390,6 +413,8 @@ def main():
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
+    if not bundle:
+        sources += (product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,
@@ -406,7 +431,7 @@ def main():
                 product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, not bundle)
             finally:
                 if remote:
                     remote.close(control)

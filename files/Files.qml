@@ -397,9 +397,13 @@ ApplicationWindow {
         padding: 0
         hoverEnabled: true
         Accessible.name: text
-        ToolTip.visible: hovered && !down && !actionsMenu.visible
-        ToolTip.delay: 500
-        ToolTip.text: Accessible.name
+        property string hintText: Accessible.name
+        property bool hintEnabled: !actionsMenu.visible
+        Luma.WindowHint {
+            appearance: theme
+            visible: control.hovered && !control.down && control.hintEnabled
+            text: visible || control.hovered ? control.hintText : ""
+        }
         background: Rectangle {
             radius: chrome.packed ? height / 2 : 7
             color: control.down ? theme.tokens.colors.sidebar
@@ -584,9 +588,11 @@ ApplicationWindow {
         hoverEnabled: true
         leftPadding: chrome.packed ? 0 : 9
         rightPadding: chrome.packed ? 0 : 24
-        ToolTip.visible: hovered && !down
-        ToolTip.delay: 500
-        ToolTip.text: Accessible.name + " · " + displayText
+        Luma.WindowHint {
+            appearance: theme
+            visible: picker.hovered && !picker.down
+            text: visible || picker.hovered ? picker.Accessible.name + " · " + picker.displayText : ""
+        }
         background: Rectangle {
             radius: 8
             color: picker.down ? theme.tokens.colors.sidebar
@@ -665,9 +671,8 @@ ApplicationWindow {
         enabled: backwards ? browser.canBack : browser.canForward
         text: backwards ? "‹" : "›"
         Accessible.name: backwards ? qsTr("Back") : qsTr("Forward")
-        ToolTip.visible: hovered && !navigationHistory.visible
-        ToolTip.delay: 500
-        ToolTip.text: backwards ? qsTr("Back · Hold for history") : qsTr("Forward · Hold for history")
+        hintEnabled: !navigationHistory.visible
+        hintText: backwards ? qsTr("Back · Hold for history") : qsTr("Forward · Hold for history")
         onPressed: pressRevision = browser.navigationRevision
         onClicked: {
             const current = !pressRevision || pressRevision === browser.navigationRevision
@@ -4891,7 +4896,7 @@ ApplicationWindow {
                             glyph: chrome.collapsed ? "sidebarClosed" : "sidebar"
                             text: toggleSidebar.text
                             enabled: toggleSidebar.enabled
-                            ToolTip.text: text + " (Ctrl+Alt+S)"
+                            hintText: text + " (Ctrl+Alt+S)"
                             onClicked: toggleSidebar.trigger()
                         }
                         HistoryButton { id: back; backwards: true; width: chrome.unified ? 28 : implicitWidth }
@@ -5349,27 +5354,11 @@ ApplicationWindow {
                                     enabled: tabs.canReorder && !tabClose.pressed
                                     onActiveChanged: if (active) tabs.startReorder(tabButton)
                                 }
-                                ToolTip {
-                                    id: tabTip
+                                Luma.WindowHint {
+                                    appearance: theme
                                     visible: tabButton.hovered && !tabClose.hovered && !tabs.Drag.active
                                     delay: 650
-                                    padding: 7
-                                    width: Math.min(root.width - 24, 340, implicitWidth)
                                     text: tabEntry.location + (tabButtons.count > 1 ? "\nDrag to reorder · Ctrl+Shift+←/→" : "")
-                                    contentItem: Label {
-                                        text: tabTip.text
-                                        textFormat: Text.PlainText
-                                        font.pixelSize: theme.tokens.font.small
-                                        wrapMode: Text.WrapAnywhere
-                                        maximumLineCount: 3
-                                        elide: Text.ElideRight
-                                        color: theme.tokens.colors.text
-                                    }
-                                    background: Rectangle {
-                                        radius: 8
-                                        color: theme.tokens.colors.panel
-                                        border.color: theme.tokens.colors.border
-                                    }
                                 }
                             }
                         }
@@ -5401,7 +5390,7 @@ ApplicationWindow {
                         visible: browser.hasClosedTabs
                         enabled: root.canReopenTab
                         Accessible.name: "Reopen closed tab"
-                        ToolTip.text: "Reopen Closed Tab (Ctrl+Shift+T)"
+                        hintText: "Reopen Closed Tab (Ctrl+Shift+T)"
                         onClicked: root.reopenTab(true)
                     }
                 }
@@ -6370,7 +6359,7 @@ ApplicationWindow {
                         checkable: true
                         checked: browser.descending
                         Accessible.name: qsTr("Descending order")
-                        ToolTip.text: checked ? qsTr("Sort ascending") : qsTr("Sort descending")
+                        hintText: checked ? qsTr("Sort ascending") : qsTr("Sort descending")
                         onClicked: browser.setDescending(checked)
                     }
                     Item { Layout.fillWidth: true }
@@ -6380,7 +6369,7 @@ ApplicationWindow {
                         checkable: true
                         checked: browser.showHidden
                         text: qsTr("Hidden files")
-                        ToolTip.text: checked ? qsTr("Hide hidden files (Ctrl+H)") : qsTr("Show hidden files (Ctrl+H)")
+                        hintText: checked ? qsTr("Hide hidden files (Ctrl+H)") : qsTr("Show hidden files (Ctrl+H)")
                         onToggled: browser.setHidden(checked)
                     }
                     ToolbarPicker {
