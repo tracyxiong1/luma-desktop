@@ -334,6 +334,45 @@ ApplicationWindow {
         }
     }
 
+    component NoteActionRow: MenuItem {
+        id: command
+        required property string symbol
+        readonly property bool selected: enabled && (highlighted || down)
+        readonly property color ink: !enabled ? theme.tokens.colors.disabled
+            : selected ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+        visible: enabled
+        implicitHeight: root.height < 190 ? 24 : 28
+        height: visible ? implicitHeight : 0
+        padding: 0
+        hoverEnabled: true
+        background: Rectangle {
+            radius: 7
+            color: command.selected ? theme.tokens.colors.accent : "transparent"
+            border.width: theme.highContrast && command.selected ? 2 : 0
+            border.color: theme.tokens.colors.onAccent
+        }
+        contentItem: Item {
+            PanelSymbol {
+                x: 17 - width / 2
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: command.symbol
+                ink: command.ink
+                scale: 16 / width
+            }
+            Label {
+                x: 32
+                width: Math.max(0, parent.width - x - 6)
+                anchors.verticalCenter: parent.verticalCenter
+                text: command.text
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: theme.tokens.font.body
+                color: command.ink
+                Accessible.ignored: true
+            }
+        }
+    }
+
     component ToolGroup: Item {
         default property alias buttons: groupRow.data
         width: groupRow.width + 4
@@ -427,21 +466,19 @@ ApplicationWindow {
                         id: noteActions
                         x: actionsButton.width - width
                         y: actionsButton.height
-                        width: Math.min(200, root.width - 2 * root.bodyInset)
-                        height: Math.min(implicitHeight, root.height - 2 * root.bodyInset)
-                        MenuItem { action: newNote; visible: newNote.enabled; height: visible ? implicitHeight : 0 }
-                        MenuItem { action: openNote; visible: openNote.enabled; height: visible ? implicitHeight : 0 }
-                        MenuItem {
-                            id: menuSave
-                            action: saveNoteAction
-                            visible: saveNoteAction.enabled
-                            height: visible ? implicitHeight : 0
-                        }
-                        MenuItem { action: saveNoteAs; visible: saveNoteAs.enabled; height: visible ? implicitHeight : 0 }
-                        MenuItem { id: menuNewWindow; action: createWindow }
-                        MenuItem { action: reopenWindows; visible: reopenWindows.enabled; height: visible ? implicitHeight : 0 }
-                        MenuItem { action: recoverDraft; visible: recoverDraft.enabled; height: visible ? implicitHeight : 0 }
-                        MenuItem { action: discardDraft; visible: discardDraft.enabled; height: visible ? implicitHeight : 0 }
+                        width: Math.min(220, root.width - 12)
+                        height: Math.min(implicitHeight, root.height - 12)
+                        margins: 6
+                        padding: 5
+                        background: Luma.MenuSurface { appearance: theme }
+                        NoteActionRow { symbol: "compose"; action: newNote }
+                        NoteActionRow { symbol: "folder"; action: openNote }
+                        NoteActionRow { id: menuSave; symbol: "save"; action: saveNoteAction }
+                        NoteActionRow { symbol: "save_as"; action: saveNoteAs }
+                        NoteActionRow { id: menuNewWindow; symbol: "new_window"; action: createWindow; visible: true }
+                        NoteActionRow { symbol: "restore_application"; action: reopenWindows }
+                        NoteActionRow { symbol: "undo"; action: recoverDraft }
+                        NoteActionRow { symbol: "trash"; action: discardDraft }
                     }
                 }
             }

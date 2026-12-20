@@ -503,36 +503,6 @@ Rectangle {
             font.pixelSize: chrome.appearance.tokens.font.body
         }
     }
-    component MenuSurface: Item {
-        // Keep the shadow inside the client surface on software renderers.
-        Repeater {
-            model: chrome.appearance.highContrast ? 0 : 9
-            delegate: Rectangle {
-                required property int index
-                anchors.fill: parent
-                anchors.margins: -index - 1
-                transform: Translate { y: 2 + index / 3 }
-                radius: 15 + index
-                color: "#071225"
-                opacity: (10 - index) * 0.004
-            }
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: 14
-            color: chrome.appearance.tokens.colors.panel
-            border.color: chrome.appearance.highContrast ? chrome.appearance.tokens.colors.border : "#310b1526"
-            border.width: chrome.appearance.highContrast ? 2 : 1
-            Rectangle {
-                visible: !chrome.appearance.highContrast
-                anchors.fill: parent
-                anchors.margins: 1
-                radius: 13
-                color: "transparent"
-                border.color: chrome.appearance.scheme === "dark" ? "#38ffffff" : "#b0ffffff"
-            }
-        }
-    }
     Popup {
         id: layoutPopup
         property int choices: 0
@@ -548,7 +518,7 @@ Rectangle {
         focus: false
         modal: false
         closePolicy: Popup.CloseOnPressOutside
-        background: MenuSurface {}
+        background: MenuSurface { appearance: chrome.appearance }
         contentItem: Column {
             Accessible.name: qsTr("Window layout")
             Accessible.role: Accessible.Grouping
@@ -765,7 +735,7 @@ Rectangle {
             width: Math.min(220, chrome.targetWindow.width - 12)
             padding: 5
             margins: 6
-            background: MenuSurface {}
+            background: MenuSurface { appearance: chrome.appearance }
             property bool keyboardOpening: false
             property bool waitingForOpeningAltRelease: false
             property bool pointerNavigation: true

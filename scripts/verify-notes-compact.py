@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from PIL import Image
+
 from appearance_preferences import Preferences, palette_colors
 from capture import capture
 from control_client import ControlClient
@@ -198,6 +200,22 @@ def exercise(desk, result, record, directory, accent):
 
     click(resized,'compactActions')
     wait(lambda: geometry(resized,'compactNewWindow'), 'the real compact menu is presented')
+    if 'bundle' not in result:
+        # The popup starts without a selection on pointer opening.
+        desk.send('key', 'Down', 'Down', 'Down')
+        save = geometry(resized, 'compactSave')
+        x, y = painted_selection({'menuSelectionRect': save}, 'Save', 'notes-compact-save.png')
+        with Image.open(directory/'notes-compact-save.png') as frame:
+            left = round(x - save['width'] + 8)
+            icon = frame.crop((left+9, y-8, left+25, y+8)).convert('L')
+            hist = icon.histogram()
+            contrasting = sum(hist[:100]) if result['scheme'] == 'dark' else sum(hist[210:])
+            assert contrasting >= 12, 'selected Save symbol lacks contrast'
+        desk.send('key', 'Escape')
+        wait(lambda: not geometry(resized, 'compactNewWindow'), 'Escape dismisses note actions')
+        click(resized,'compactActions')
+        wait(lambda: geometry(resized,'compactNewWindow'), 'the action menu reopens without a command')
+        record('arrow keys select Save with a contrasting glyph and Escape dismisses the action menu')
     shot('notes-compact-actions.png')
     result['new_window_menu_item'] = click(resized,'compactNewWindow')
     second = wait(lambda: next((w for w in desk.state()['windows'] if w['app_id'] == NOTES['APP']
@@ -345,6 +363,8 @@ def exercise(desk, result, record, directory, accent):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input',action='store_true')
+    parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
+    parser.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--installed-bundle',nargs=2,metavar=('STORE','NAME'))
     args = parser.parse_args()
     directory = Path(tempfile.mkdtemp(prefix='notes-compact-',dir=ROOT/'.local/verification'))
@@ -354,11 +374,13 @@ def main():
     SessionProfile(profile).close()
     config = profile/'config/luma'
     config.mkdir(mode=0o700)
-    write_private_json(config/'appearance.json',dict(version=1,scheme='light',dock_size='large',
+    write_private_json(config/'appearance.json',dict(version=1,scheme=args.scheme,dock_size='large',
+                                                    high_contrast=args.high_contrast,
                                                     dock_position='right' if args.remote_input else 'left'))
     refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
-    result = dict(passed=False,remote_input=args.remote_input,checks=[])
+    result = dict(passed=False,remote_input=args.remote_input,scheme=args.scheme,
+                  high_contrast=args.high_contrast,checks=[])
 
     def record(name):
         result['checks'].append(name)
@@ -373,6 +395,8 @@ def main():
             launcher = [sys.executable,'-B',str(ROOT/'scripts/releasectl.py'),'--store',str(release.store),
                         'launch','--bundle',name,'--']
         files = ('shell/Probe.qml','ui/Luma/WindowTitleBar.qml','shell/main.py','scripts/output_observer.py')
+        if not args.installed_bundle:
+            files += ('ui/Luma/MenuSurface.qml', 'ui/Luma/qmldir', 'shell/PanelSymbol.qml')
         result['sources'] = {file: hashlib.sha256((product/file).read_bytes()).hexdigest() for file in files}
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         with SESSION.launch(run,home,profile,demo=False,remote=args.remote_input,
@@ -388,7 +412,7 @@ def main():
                 remote = RemoteInput(session,run,control) if args.remote_input else None
                 try:
                     tokens = json.loads((product/'ui/tokens.json').read_text())
-                    colors = palette_colors(tokens, Preferences(), 'light')
+                    colors = palette_colors(tokens, Preferences(high_contrast=args.high_contrast), args.scheme)
                     accent = tuple(bytes.fromhex(colors['accent'].removeprefix('#')))
                     exercise(SESSION.Desktop(run,session,control,remote),result,record,directory,accent)
                 finally:
