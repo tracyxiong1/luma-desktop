@@ -24,6 +24,18 @@ Canvas {
         pen.lineJoin = "round"
         pen.beginPath()
         switch (glyph) {
+        case "luma":
+            // Four identical curved rays, independent of the text fallback font.
+            pen.translate(9, 9)
+            pen.moveTo(0, -8)
+            for (let i = 0; i < 4; ++i) {
+                pen.bezierCurveTo(1.35, -2.9, 2.9, -1.35, 8, 0)
+                pen.rotate(Math.PI / 2)
+            }
+            pen.closePath()
+            pen.fillStyle = ink
+            pen.fill()
+            return
         case "wifi":
             pen.lineWidth = 2
             for (const radius of [11, 7.5, 4]) {

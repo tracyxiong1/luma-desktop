@@ -141,6 +141,22 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             sample = frame.getpixel((box['x']+220, box['y']+second_y))[:3]
             if (min(sample) > 140 if installed else sample == panel_rgb):
                 if not installed:
+                    # Only the open header is highlighted, including after
+                    # the pointer crosses Go on the way to the system menu.
+                    go = shell()['top_panel']['go_button']
+                    if frame.getpixel((round(go['x'])+4, 14)) != frame.getpixel((500, 14)):
+                        return None
+                    cx = round(star['x'] + star['width']/2)
+                    mark = frame.crop((cx-8, 6, cx+8, 22)).convert('L')
+                    # Include the antialiased tips at one third of the
+                    # measured contrast between the fill and the center.
+                    bg, ink = mark.getpixel((0, 0)), mark.getpixel((8, 8))
+                    if abs(bg-ink) < 120:
+                        return None
+                    mask = mark.point(lambda v: 255 if 3*abs(v-bg) >= abs(ink-bg) else 0)
+                    bounds = mask.getbbox()
+                    if not bounds or min(bounds[2]-bounds[0], bounds[3]-bounds[1]) < 14:
+                        return None
                     if not shortcut_ready('Super+D'):
                         return None
                     right, center = box['x']+menu_width-15, box['y']+first_y
@@ -1193,7 +1209,7 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output

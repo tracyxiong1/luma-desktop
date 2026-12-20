@@ -33,7 +33,8 @@ Window {
     readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
     // A white overlay defeats the compositor brightness cap on pale scenes.
     // Use a midtone that lifts dark skies but stays readable under white ink.
-    readonly property color hoverTint: glass ? "#6050545b" : theme.tokens.colors.panel
+    // A popup grab can leave a sibling's last hover latched.
+    readonly property color hoverTint: headerMenuOpen ? "transparent" : glass ? "#6050545b" : theme.tokens.colors.panel
     readonly property color selectedTint: glass ? "#c850545b" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
@@ -432,9 +433,13 @@ Window {
             id: systemButton
             menuIndex: panel.systemIndex
             visible: !panel.compactHeaders
-            text: "✦"
-            font.pixelSize: 20
-            font.bold: true
+            contentItem: Item {
+                PanelSymbol {
+                    anchors.centerIn: parent
+                    glyph: "luma"
+                    ink: panel.foreground
+                }
+            }
             padding: 0
             Layout.preferredWidth: 24 + 2 * extension
             Accessible.name: qsTr("Luma desktop actions")
