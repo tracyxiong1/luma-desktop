@@ -160,8 +160,9 @@ ApplicationWindow {
         readonly property bool single: unified && browser.tabs.length === 1
         property bool pathOpen: false
         readonly property bool packed: single && !pathOpen
-        readonly property bool toggleAddress: single || mediumHeader
-        readonly property bool navigationOnly: mediumHeader && !pathOpen
+        readonly property bool tabbedNavigation: unified && !single
+        readonly property bool toggleAddress: unified || mediumHeader
+        readonly property bool navigationOnly: (mediumHeader || tabbedNavigation) && !pathOpen
         // Keep the task group anchored while the size picker appears.
         // Grouping history in the sidebar frees 62px before the 940px split.
         // Reserve the same 96px drag region and command sizes at both thresholds.
@@ -4998,7 +4999,7 @@ ApplicationWindow {
             color: chrome.unified ? theme.tokens.colors.window : theme.tokens.colors.header
             HeaderGroup {
                 visible: chrome.navigationOnly && !theme.highContrast
-                x: addressToolbar.x + historySlot.x - 3
+                x: addressToolbar.x + (historySlot.visible ? historySlot.x : up.x) - 3
                 width: addressToolbar.x + nameFilterButton.x + nameFilterButton.width + 3 - x
             }
             HeaderGroup {
@@ -5114,8 +5115,13 @@ ApplicationWindow {
                     onClicked: root.nameFilterOpen ? root.closeNameFilter(true) : root.openNameFilter()
                 }
                 Item {
+                    id: inlineTrail
                     visible: chrome.navigationOnly
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.leftMargin: 6
+                    Layout.rightMargin: 6
+                    implicitHeight: 30
                 }
                 Item {
                     id: viewToolsSlot
@@ -7280,13 +7286,19 @@ ApplicationWindow {
                         color: theme.tokens.colors.muted
                     }
                 }
+                Item {
+                    id: bottomTrail
+                    Layout.fillWidth: true
+                    visible: !root.shortBrowser && !chrome.tabbedNavigation
+                    implicitHeight: 30
+                }
                 Flickable {
                     id: breadcrumbs
-                    Layout.fillWidth: true
-                    visible: !root.shortBrowser
-                    implicitHeight: 30
+                    parent: chrome.tabbedNavigation ? inlineTrail : bottomTrail
+                    anchors.fill: parent
                     Rectangle {
                         parent: breadcrumbs
+                        visible: !chrome.tabbedNavigation
                         width: parent.width
                         height: 1
                         color: theme.tokens.colors.border
@@ -7352,7 +7364,7 @@ ApplicationWindow {
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
                                 text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
                                 // Use the actual path bar width, including space reclaimed by hiding the sidebar.
-                                readonly property bool showPlace: breadcrumbs.width >= 400
+                                readonly property bool showPlace: breadcrumbs.width >= (chrome.tabbedNavigation ? 180 : 400)
                                 leftPadding: crumbEntry.depth ? (showPlace ? 20 : 16) : 8
                                 width: Math.min(implicitWidth, breadcrumbs.width)
                                 Label {
@@ -7831,7 +7843,7 @@ ApplicationWindow {
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
             up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: box(hidden),
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
-            breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
+            trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),

@@ -436,6 +436,28 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     return ui
             expanded = wait(two_tabs, 'two tabs and their commands fit after layout')
             assert expanded['chrome']['drag']['width'] >= 96
+            if 'trailBox' in expanded:
+                def inline_path():
+                    ui = view()
+                    trail, search, sort = ui['trailBox'], ui['nameFilterButton'], ui['sort']
+                    return (not ui['addressVisible'] and search['x'] + search['width'] <= trail['x']
+                            and trail['x'] + trail['width'] <= sort['x'] and trail['width'] >= 180
+                            and abs(search['y'] - trail['y']) <= 2
+                            and trail['y'] + trail['height'] <= ui['listing']['y'])
+                wait(inline_path, 'tabbed path fits between search and view tools')
+                desk.send('mousemove', 100, 100)
+                APP['navigate'](desk, home/'Archive')
+                APP['expect_tabs'](desk.run, [home, home/'Archive'], 1)
+                wait(inline_path, 'submitted path restores the inline trail')
+                wait(lambda: abs(crumb(depth)['x'] - view()['trailBox']['x']) < 1,
+                     'Home remains accessible in the inline path')
+                if screenshot:
+                    capture(desk.session['display'], desk.session['xauthority'], desk.run/'inline-path.png',
+                            desk.session['host_window'])
+                click(crumb(depth))
+                APP['expect_tabs'](desk.run, [home, home], 1)
+                expanded = wait(two_tabs, 'clicking Home navigates only the selected tab')
+                record('the inline tab path opens a child and returns to Home')
             def capture_symbol(ui, name):
                 if not screenshot:
                     return
