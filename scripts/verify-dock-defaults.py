@@ -32,7 +32,7 @@ def snapshot(desk, image):
         capture(session['display'], session['xauthority'], image, session['host_window'])
 
 
-def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False):
+def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False, chinese=False):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -297,6 +297,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             top = shell()['top_panel']
             title = top['desktop_title']
+            if chinese:
+                assert top['name'] == '桌面', top['name']
             assert title['visible'] and title['width'] > 0 and not top['truncated'], title
             desk.send('mousemove', round((title['x'] + title['width']/2)*scale), 0, 'click', 1)
             def title_row(action):
@@ -306,6 +308,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 return (view['catalog_popup_native_focused'] and state['top_panel']['selected_menu'] == 'desktop'
                         and selected['result_focused'] and selected['result_desktop_id'] == action)
             wait(lambda: title_row('system:desktop.show'), 'Desktop opens at the top edge')
+            if chinese:
+                assert ui()['catalog_actions']['result_display_name'] == '显示桌面'
             page = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
                         and b['height'] == 125 and abs(b['x']-title['x']) <= 1 else None, 'Desktop popup position')
             desk.send('mousemove', round((page['x']+54)*scale), round((page['y']+106)*scale))
@@ -909,7 +913,9 @@ def main():
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
     parser.add_argument('--system-chrome', action='store_true', help='launch the installed Chrome as the fourth app')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--chinese', action='store_true', help='exercise Simplified Chinese menu labels')
     args = parser.parse_args()
+    locale_options = {'extra_env': {'LC_ALL': 'zh_CN.UTF-8'}} if args.chinese else {}
     base = Path(tempfile.mkdtemp(prefix='dock-defaults-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], headless=args.headless)
@@ -940,7 +946,7 @@ def main():
                     path.unlink()  # Model an existing profile predating the initial layout.
                 run = base/phase
                 browser = ['--chromium-executable', str(CHROME)] if args.system_chrome and phase == 'create' else []
-                with launch(run, home, profile, demo=False, remote=args.headless, extra_args=flags+browser) as (_, session):
+                with launch(run, home, profile, demo=False, remote=args.headless, extra_args=flags+browser, **locale_options) as (_, session):
                     if args.installed_bundle:
                         assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
                         assert Path('/proc', str(session['compositor_pid']), 'exe').resolve().is_relative_to(product)
@@ -949,7 +955,7 @@ def main():
                         remote = RemoteInput(session, run, control) if args.headless else None
                         try:
                             exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record,
-                                     args.system_chrome, home=home, installed=bool(args.installed_bundle))
+                                     args.system_chrome, home=home, chinese=args.chinese, installed=bool(args.installed_bundle))
                         finally:
                             if remote:
                                 remote.close(control)

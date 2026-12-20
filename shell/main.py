@@ -24,7 +24,7 @@ from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
@@ -3177,6 +3177,11 @@ def main():
         trace_startup('gui')
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
+    locale = QLocale.system()
+    if not args.demo and locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
+        from panel_translations import PanelTranslator
+        translator = PanelTranslator(app)
+        app.installTranslator(translator)
     verified_fonts = None
     if health_channel is not None and font_profile_value is not None:
         try:

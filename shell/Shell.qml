@@ -2523,6 +2523,7 @@ ApplicationWindow {
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
+                            result_display_name: item ? item.displayName : "",
                             result_desktop_id: item ? item.launchTarget : "",
                             result_title: item ? item.titleSnapshot() : null,
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
@@ -3374,8 +3375,9 @@ ApplicationWindow {
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
                                 Accessible.role: applicationDirectory.systemMenu ? Accessible.MenuItem : Accessible.ListItem
                                 readonly property string displayName: applicationDirectory.goMenu && launchDesktopAction === "NewWindow"
-                                    ? qsTr("Home") : applicationDirectory.goMenu && launchDesktopAction === "OpenTrash"
-                                    ? qsTr("Trash") : catalogInfo.name
+                                    ? qsTranslate("DesktopCommand", "Home") : applicationDirectory.goMenu && launchDesktopAction === "OpenTrash"
+                                    ? qsTranslate("DesktopCommand", "Trash") : applicationDirectory.systemMenu
+                                    ? qsTranslate("DesktopCommand", catalogInfo.name) : catalogInfo.name
                                 Accessible.name: fileResult && detailText ? displayName + ", in " + detailText : displayName
                                 Accessible.description: fileResult ? "Open With" : actionDescription + (menuShortcut ? " " + menuShortcut : "")
                                 Accessible.focusable: enabled

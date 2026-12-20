@@ -537,12 +537,12 @@ Window {
             Layout.fillWidth: panel.compactHeaders && !fileButton.visible
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
-            text: panel.bridge.tileMessage || panel.bridge.menuInfo.name
+            text: panel.bridge.tileMessage || (panel.bridge.menuInfo.window ? panel.bridge.menuInfo.name : qsTr("Desktop"))
             textFormat: Text.PlainText
             elide: Text.ElideRight
             font.bold: true
             color: panel.foreground
-            Accessible.name: panel.bridge.tileMessage || ("Current application: " + text)
+            Accessible.name: panel.bridge.tileMessage || qsTr("Current application: %1").arg(text)
         }
         CatalogHeader {
             id: desktopTitle
@@ -714,7 +714,7 @@ Window {
             compactIcon: "desktops"
             text: showIcon ? "" : qsTr("Spaces")
             hoverEnabled: true
-            Accessible.name: "Desktops menu"
+            Accessible.name: qsTr("Desktops menu")
             PopupTrigger { id: desktopPress; bridge: panel.bridge }
             onPressed: panel.pressMenu(0, desktopButton, desktopPress)
             onClicked: panel.clickMenu(desktopPress)
@@ -738,7 +738,7 @@ Window {
             compactIcon: "windows"
             text: showIcon ? "" : qsTr("Window")
             hoverEnabled: true
-            Accessible.name: "Window menu"
+            Accessible.name: qsTr("Window menu")
             PopupTrigger { id: windowPress; bridge: panel.bridge }
             onPressed: panel.pressMenu(1, windowButton, windowPress)
             onClicked: panel.clickMenu(windowPress)
