@@ -299,9 +299,22 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                         return frame
 
                 desk.send('mousemove', x, y)
-                wait(lambda: hint_frame(True), name + ' hint appears').save(desk.run/(name+'-hint.png'))
+                shown = wait(lambda: hint_frame(True), name + ' hint appears')
+                shown.save(desk.run/(name+'-hint.png'))
+                if name == 'sidebar' and not contrast:
+                    # Inside the button, above its glyph and below the surface rim.
+                    point = (x, y-11)
+                    idle = frame.getpixel(point)[0]
+                    hovered = shown.getpixel(point)[0]
+                    delta = hovered - idle if dark else idle - hovered
+                    assert 12 <= delta <= 40, (idle, hovered)
+                    record(f'sidebar hover changes the red channel from {idle} to {hovered}')
                 desk.send('mousemove', 100, 100)
                 wait(lambda: hint_frame(False), name + ' hint disappears on leave')
+                if name == 'sidebar' and not contrast:
+                    wait(lambda: capture(desk.session['display'], desk.session['xauthority'], None,
+                                         desk.session['host_window']).getpixel(point) == frame.getpixel(point),
+                         'sidebar button returns to its idle fill')
             record('window hints appear and leave without residue')
         click(toggle)
         collapsed = wait(lambda: ui if (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == 0 else None,

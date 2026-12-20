@@ -144,10 +144,10 @@ ApplicationWindow {
             visible: taskToolbar.inlineActions && !theme.highContrast
             x: tabToolbar.x + (chrome.packed && restoreSlot.visible ? restoreSlot.x : inlineTaskSlot.x) - 3
             width: tabToolbar.x + inlineTaskSlot.x
-                + (chrome.splitTasks ? fileActionsSlot.x + fileActionsSlot.width : inlineTaskSlot.width) + 3 - x
+                + fileActionsSlot.x + fileActionsSlot.width + 3 - x
         }
         HeaderGroup {
-            visible: chrome.splitTasks && !theme.highContrast
+            visible: taskToolbar.inlineActions && !theme.highContrast
             x: tabToolbar.x + inlineTaskSlot.x + undoTask.x - 3
             width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
         }
@@ -176,7 +176,6 @@ ApplicationWindow {
         // Reserve the same 96px drag region and command sizes at both thresholds.
         readonly property int extraWidth: packed ? root.width - (splitNavigation ? 940 : 880)
             + (browser.hasClosedTabs ? 0 : 30) : 0
-        readonly property bool splitTasks: packed && taskWidth >= 32
         readonly property int taskCount: browser.hasClosedTabs ? 6 : 5
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
         // Keep the right gap fixed too, so the view switch stays under the pointer.
@@ -532,7 +531,7 @@ ApplicationWindow {
         padding: 0
         hoverEnabled: true
         Accessible.name: text
-        property color glyphInk: chrome.unified && !hovered ? chrome.captionInk : theme.tokens.colors.text
+        property color glyphInk: chrome.headerTabs && !hovered ? chrome.captionInk : theme.tokens.colors.text
         property string hintText: Accessible.name
         property bool hintEnabled: !actionsMenu.visible
         Luma.WindowHint {
@@ -541,9 +540,20 @@ ApplicationWindow {
             text: visible || control.hovered ? control.hintText : ""
         }
         background: Rectangle {
-            radius: chrome.packed ? height / 2 : 7
-            color: control.down ? theme.tokens.colors.sidebar
+            readonly property bool capsule: chrome.headerTabs && !theme.highContrast
+            readonly property bool dark: theme.scheme === "dark"
+            radius: capsule ? height / 2 : 7
+            // Animate the wash independently of the keyboard focus ring.
+            readonly property color wash: dark ? "white" : "#172135"
+            property real strength: control.down ? (dark ? 0.23 : 0.17)
+                : control.hovered ? (dark ? 0.13 : 0.09) : 0
+            color: capsule ? Qt.rgba(wash.r, wash.g, wash.b, strength)
+                : control.down ? theme.tokens.colors.sidebar
                 : control.hovered ? theme.tokens.colors.surface : "transparent"
+            Behavior on strength {
+                enabled: capsule && !theme.reduceMotion && !control.down
+                NumberAnimation { duration: 85; easing.type: Easing.OutQuad }
+            }
             border.width: control.visualFocus ? 2 : 0
             border.color: theme.tokens.colors.focus
         }
@@ -5977,7 +5987,7 @@ ApplicationWindow {
             anchors.leftMargin: root.compactWidth || inlineActions ? 0 : 8
             anchors.rightMargin: anchors.leftMargin
             // Pool the five two-pixel gaps between file actions and task controls.
-            spacing: chrome.splitTasks ? 0 : 2
+            spacing: inlineActions ? 0 : 2
             visible: !root.shortBrowser
             Item {
                 id: placesSlot
@@ -6145,7 +6155,7 @@ ApplicationWindow {
             }
             Item {
                 Layout.fillWidth: true
-                implicitWidth: chrome.splitTasks ? 10 : 0
+                implicitWidth: taskToolbar.inlineActions ? 10 : 0
             }
             ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth; action: undoAction }
             ToolbarSymbol {

@@ -289,7 +289,12 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
             return None
         commands = [view[k] for k in ('reopenTab', 'newTab', 'closeTab', 'tabPicker', 'newWindowButton') if view[k]]
         if width >= 640:
-            commands += [view[k] for k in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+            actions = [view[k] for k in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+            commands += actions
+            if all(actions):
+                gaps = [b['x'] - a['x'] - a['width'] for a, b in zip(actions, actions[1:])]
+                if gaps != [0, 10, 0, 0]:
+                    return None
         if (not commands or any(b['width'] < 26 or b['y'] + b['height']/2 != 22 for b in commands)
                 or any(a['x'] + a['width'] > b['x'] for a, b in zip(commands, commands[1:]))
                 or commands[-1]['x'] + commands[-1]['width'] > width - 6):
