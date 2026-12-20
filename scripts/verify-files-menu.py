@@ -168,7 +168,16 @@ def exercise(desk, home):
                              for k, size in [('x', 'width'), ('y', 'height')]))
     close = wait(lambda: ui()['tabTargets'][0]['close'], 'hover reveals the background tab close button')
     assert pair()[0]['geometry'] == box and not pair()[1]['close']
-    capture(desk.session['display'], desk.session['xauthority'], desk.run/'tab-hover.png', desk.session['host_window'])
+    def painted_close():
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        x, y = (round((current[k] - current['geometry_offset'][k] + close[k] + close[size]/2)*scale)
+                for k, size in [('x', 'width'), ('y', 'height')])
+        tile = frame.crop((x-6, y-6, x+6, y+6)).convert('L')
+        if sum(tile.histogram()[:120]) < 12:
+            return False
+        frame.save(desk.run/'tab-hover.png')
+        return True
+    wait(painted_close, 'background tab close glyph is painted before clicking')
     desk.click(current, close)
     expect(folder)
     wait(lambda: len(ui()['tabTargets']) == 1 and not ui()['tabTargets'][0]['close'], 'single title has no close button')

@@ -5271,6 +5271,16 @@ ApplicationWindow {
                             }
                         }
                     }
+                    Rectangle {
+                        id: tabTrack
+                        visible: chrome.unified && tabButtons.count > 1 && !theme.highContrast
+                        anchors.verticalCenter: tabRow.verticalCenter
+                        width: tabRow.width
+                        height: tabRow.height - 4
+                        radius: height / 2
+                        color: theme.scheme === "dark" ? "#40000000" : "#140c1931"
+                        border.color: theme.scheme === "dark" ? "#18ffffff" : "#0c0c1931"
+                    }
                     Row {
                         id: tabRow
                         spacing: 4
@@ -5296,9 +5306,19 @@ ApplicationWindow {
                                 checked: selected
                                 background: Rectangle {
                                     anchors.fill: parent
-                                    anchors.margins: 2
-                                    radius: theme.tokens.radius.medium
-                                    color: chrome.unified && tabButtons.count === 1 && !tabButton.hovered ? "transparent"
+                                    anchors.margins: tabTrack.visible ? 3 : 2
+                                    anchors.topMargin: tabTrack.visible ? 4 : 2
+                                    anchors.bottomMargin: anchors.topMargin
+                                    radius: tabTrack.visible ? height / 2 : theme.tokens.radius.medium
+                                    Luma.ToolbarSurface {
+                                        visible: tabTrack.visible && tabButton.selected && !tabButton.visualFocus
+                                        anchors.fill: parent
+                                        appearance: theme
+                                        windowActive: root.active
+                                    }
+                                    color: tabTrack.visible && !tabButton.visualFocus
+                                        ? (!tabButton.selected && tabHover.hovered ? "#30ffffff" : "transparent")
+                                        : chrome.unified && tabButtons.count === 1 && !tabButton.hovered ? "transparent"
                                         : tabButton.selected ? theme.tokens.colors.surface
                                         : tabButton.hovered ? theme.tokens.colors.sidebar : "transparent"
                                     border.width: tabButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
