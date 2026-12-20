@@ -740,6 +740,8 @@ class Desktop(QObject):
         self._popup_material = None
         self._application_blur = None
         self._control_services = None
+        from panel_network import PanelNetwork
+        self._panel_network = PanelNetwork(self)
         from power_status import PowerStatus
         self._panel_power = PowerStatus(self)
         self._panel_power.watchPanel(False)
@@ -944,6 +946,10 @@ class Desktop(QObject):
     @Slot(QObject, result=bool)
     def panelRootFocused(self, window):
         return self.is_panel_root(window) and QGuiApplication.focusWindow() == window
+
+    @Property(QObject, constant=True)
+    def panelNetwork(self):
+        return self._panel_network
 
     @Property(QObject, constant=True)
     def panelPower(self):

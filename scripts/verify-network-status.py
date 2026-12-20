@@ -195,7 +195,7 @@ def exercise(desk, a11y, network, record):
     def open_controls():
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'menu bar focus')
-        send('key', 'Right', 'Right')
+        send('key', 'End', 'Left')
         wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
         send('key', 'Down')
         wait(lambda: panel().get('control_center', {}).get('native_focused'), 'real Controls popup focus')
@@ -209,9 +209,14 @@ def exercise(desk, a11y, network, record):
 
     def show(status, profile=None):
         a11y.node(status, 'label')
+        if desk.state()['outputs'][0]['width'] >= 800 and status != 'Network service unavailable':
+            expected = 'ethernet' if profile else ''
+            wait(lambda: panel().get('network', {}).get('kind') == expected and
+                 panel()['network']['visible'] == bool(expected), 'menu bar link type '+expected)
         if profile:
             return a11y.node(f'Ethernet · {profile}', 'label')
-        assert not any(a11y.find(f'Ethernet · {name}') for name in (PROFILE_A, PROFILE_B))
+        assert not any(node.get('name') in (f'Ethernet · {PROFILE_A}', f'Ethernet · {PROFILE_B}')
+                       and 'showing' in node.get('states', []) for node in a11y.last)
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'real Notes window')
     activate_window_menu(desk.control, run, notes['id'], send)
@@ -232,6 +237,16 @@ def exercise(desk, a11y, network, record):
     network.assert_primary(PROFILE_A)
     show('Internet available', PROFILE_A)
     record('real NetworkManager reports its activated Ethernet profile and a successful private gateway check')
+
+    close_controls()
+    icon = panel()['network']
+    assert icon['visible']
+    scale = desk.state()['outputs'][0]['scale']
+    capture(desk.session['display'], desk.session['xauthority'], run/'panel-link.png', desk.session['host_window'])
+    send('mousemove', round((icon['x'] + icon['width']/2)*scale), round(14*scale), 'click', 1)
+    wait(lambda: panel().get('control_center', {}).get('native_focused'), 'link opens Controls')
+    show('Internet available', PROFILE_A)
+    record('the active Ethernet link survives closing Controls and opens it on click')
 
     assert network.property('RadioFlags') == 0
     assert not a11y.find('Wi-Fi', 'check box')
@@ -288,7 +303,14 @@ def exercise(desk, a11y, network, record):
     network.nm.send_signal(signal.SIGSTOP)
     try:
         show('Network service unavailable')
-        close_controls()
+        wait(lambda: not panel()['network']['visible'], 'stalled service clears link')
+        send('key', 'Escape')
+        wait(lambda: not panel()['control_center']['visible'] and
+             (panel()['native_focused'] or helpers.read(run/'qt-ime.json').get('focused')),
+             'pointer-opened Controls releases popup focus')
+        if panel()['native_focused']:
+            send('key', 'Escape')
+        wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'Notes regains editing focus')
         open_controls()
     finally:
         network.nm.send_signal(signal.SIGCONT)
@@ -297,6 +319,7 @@ def exercise(desk, a11y, network, record):
 
     network.stop_network()
     show('Network service unavailable')
+    wait(lambda: not panel()['network']['visible'], 'menu bar drops lost service')
     network.start_network()
     show('Disconnected')
     network.call('connection', 'up', 'id', PROFILE_B)
@@ -308,6 +331,7 @@ def exercise(desk, a11y, network, record):
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: desk.state()['outputs'][0]['width'] == 640 and desk.state()['outputs'][0]['scale'] == 1.5,
              'real fractional output')
+        wait(lambda: not panel()['network']['visible'], 'compact panel hides the link')
     open_controls()
     x, y, width, height = show('Internet available', PROFILE_B)['rect']
     output = desk.state()['outputs'][0]
@@ -338,7 +362,7 @@ def main():
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('network_status.py', 'system_service_status.py',
-             'bluetooth_status.py',
+             'bluetooth_status.py', 'panel_network.py', 'PanelSymbol.qml',
              'power_status.py', 'audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'main.py',
              'PopupTrigger.qml', 'popup_authority.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',

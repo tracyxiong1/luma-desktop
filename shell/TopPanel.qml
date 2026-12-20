@@ -220,6 +220,8 @@ Window {
             window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, clock_date: clock.fullDate, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: title.width},
+            network: {visible: networkButton.visible, kind: networkButton.kind,
+                x: networkButton.x + networkButton.parent.x, width: networkButton.width},
             battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
                 x: batteryButton.x + batteryButton.parent.x, width: batteryButton.width},
             clock_geometry: {x: clockPoint.x, y: clockPoint.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
@@ -747,6 +749,42 @@ Window {
                         pen.fill()
                     }
                 }
+            }
+        }
+        ToolButton {
+            id: networkButton
+            readonly property bool unavailable: panel.controlCenter?.visible === true
+                && panel.controlCenter.connection.status === "unavailable"
+            readonly property string kind: unavailable ? "" : panel.bridge.panelNetwork.view.kind ?? ""
+            visible: panel.width >= 800 && kind !== ""
+            Layout.preferredWidth: 32
+            Layout.rightMargin: -parent.spacing
+            Layout.fillHeight: true
+            focusPolicy: Qt.NoFocus
+            hoverEnabled: true
+            padding: 0
+            Accessible.name: kind === "wifi" ? qsTr("Wi-Fi connected") : qsTr("Ethernet connected")
+            Accessible.description: qsTr("Open Control Center")
+            ToolTip.visible: hovered && !down && !panel.controlCenter?.visible
+            ToolTip.delay: 500
+            ToolTip.text: Accessible.name
+            PopupTrigger { id: networkPress; bridge: panel.bridge }
+            onPressed: networkPress.begin()
+            onCanceled: networkPress.cancel()
+            onClicked: controlButton.openControls(networkPress)
+            Accessible.onPressAction: { networkPress.cancel(); controlButton.ensurePopup()?.openAccessible() }
+            onKindChanged: Qt.callLater(panel.record)
+            onVisibleChanged: {
+                if (!visible) networkPress.cancel()
+                Qt.callLater(panel.record)
+            }
+            background: HeaderHighlight {
+                color: networkButton.down ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
+            }
+            PanelSymbol {
+                anchors.centerIn: parent
+                glyph: networkButton.kind
+                ink: panel.foreground
             }
         }
         MenuHeader {

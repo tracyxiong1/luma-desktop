@@ -24,6 +24,22 @@ Canvas {
         pen.lineJoin = "round"
         pen.beginPath()
         switch (glyph) {
+        case "wifi":
+            pen.lineWidth = 2
+            for (const radius of [11, 7.5, 4]) {
+                pen.moveTo(9 - radius * Math.SQRT1_2, 14 - radius * Math.SQRT1_2)
+                pen.arc(9, 14, radius, 1.25 * Math.PI, 1.75 * Math.PI)
+            }
+            pen.moveTo(8.9, 14); pen.lineTo(9.1, 14)
+            break
+        case "ethernet":
+            pen.lineWidth = 1.8
+            pen.moveTo(5, 4.5); pen.lineTo(1, 9); pen.lineTo(5, 13.5)
+            pen.moveTo(13, 4.5); pen.lineTo(17, 9); pen.lineTo(13, 13.5)
+            for (const x of [6, 9, 12]) {
+                pen.moveTo(x, 9); pen.lineTo(x + 0.1, 9)
+            }
+            break
         case "compose":
             pen.moveTo(9, 3.5); pen.lineTo(4.5, 3.5); pen.quadraticCurveTo(2, 3.5, 2, 6)
             pen.lineTo(2, 13.5); pen.quadraticCurveTo(2, 16, 4.5, 16)
