@@ -13,6 +13,7 @@ from PIL import Image, ImageColor
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import read_private_json, write_private_json
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -97,6 +98,10 @@ common = month_view(QDate(2100, 2, 28), QLocale("en_GB"))
 assert uk["weekdays"][0] == "Mon" and uk["days"].index(1) == 3
 assert us["weekdays"][0] == "Sun" and us["days"].index(1) == 4
 assert uk["days"].count(29) == us["days"].count(29) == 1
+assert uk['heading'] == 'February 2024'
+for name in ('zh_CN', 'zh_TW', 'yue_HK', 'ja_JP', 'ko_KR'):
+    title = month_view(QDate(2026, 3, 1), QLocale(name))['heading']
+    assert title == ('2026년 3월' if name == 'ko_KR' else '2026年3月'), (name, title)
 assert uk['restColumns'] == [False]*5 + [True, True]
 assert us['restColumns'] == [True] + [False]*5 + [True]
 assert us['initials'][0] == 'S' and uk['initials'][0] == 'M'
@@ -193,6 +198,40 @@ def main():
                         samples.append((background, ratio))
                 assert samples[0][0] != samples[1][0], samples
                 record('date ink contrasts with the tinted panel over white and navy', samples=samples)
+                preference = config/'luma/appearance.json'
+                original = read_private_json(preference, 4096)
+                palette = json.loads((ROOT/'ui/tokens.json').read_text())
+                def inspect_theme(scheme, contrast):
+                    colors = palette['highContrastColors' if contrast else 'colors'][scheme]
+                    label = scheme + ('-contrast' if contrast else '-normal')
+                    write_private_json(preference, dict(original, scheme=scheme, high_contrast=contrast))
+                    def painted():
+                        frame = screen(desk, 'calendar-'+label)
+                        bg = frame.getpixel((x+201, y+88))
+                        if contrast:
+                            if bg != ImageColor.getrgb(colors['panel']):
+                                return None
+                        elif (max(bg) < 100) != (scheme == 'dark') or bg == ImageColor.getrgb(
+                                palette['highContrastColors'][scheme]['panel']):
+                            return None
+                        ink = ImageColor.getrgb(colors['text'])
+                        grid = frame.crop((x+14, y+60, x+196, y+130))
+                        if ink not in grid.get_flattened_data():
+                            return None
+                        lo, hi = sorted((luminance(ink), luminance(bg)))
+                        return (hi+.05)/(lo+.05)
+                    ratio = wait(painted, 'calendar switches to '+label)
+                    assert ratio >= (7 if contrast else 4.5), ratio
+                    mark = highlight(desk, 'calendar-'+label)
+                    if contrast:
+                        assert mark['color'] == ImageColor.getrgb(colors['accent'])
+                    assert wallpaper.background(desk)['id'] == panel_id
+                    record('calendar repaints '+label+' on the same desktop', ratio=ratio, marker=mark)
+                try:
+                    for scheme, contrast in [('dark', False), ('dark', True), ('light', True), ('light', False)]:
+                        inspect_theme(scheme, contrast)
+                finally:
+                    write_private_json(preference, original)
                 items.toggled(desk, True)
                 icon = wait(lambda: items.row(desk, 'One folder'), 'real icon with calendar enabled')
                 assert current(desk)['x'] + current(desk)['width'] <= icon['x']
@@ -227,13 +266,16 @@ def main():
                 record('clearing the wallpaper keeps the same calendar and its enabled preference')
 
         run = base/'remote'
-        with helpers.launch(run, home, profile, remote=True, demo=False) as (_, session):
+        with helpers.launch(run, home, profile, remote=True, demo=False,
+                            extra_env={'LC_ALL': 'zh_CN.UTF-8'}) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control)
                 try:
                     desk = helpers.Desktop(run, session, control, client)
                     wait(lambda: current(desk), 'calendar survives a same-profile session reopen')
+                    today = datetime.fromisoformat(current(desk)['date'])
+                    assert current(desk)['heading'] == f'{today.year}年{today.month}月', current(desk)
                     request = client.configure_output(640, 480, 1.25)
                     assert request['status'] == 'accepted'
                     panel = wait(lambda: w if (w := wallpaper.background(desk))

@@ -13,8 +13,15 @@ def month_view(today, locale):
     days = [day for week in weeks for day in week]
     working = {day.value for day in locale.weekdays()}
     days.extend([0] * (42 - len(days)))
-    return dict(month=locale.standaloneMonthName(today.month(), QLocale.LongFormat),
-                year=locale.toString(today, 'yyyy'), day=today.day(),
+    month = locale.standaloneMonthName(today.month(), QLocale.LongFormat)
+    year = locale.toString(today, 'yyyy')
+    if locale.language() in (QLocale.Chinese, QLocale.Cantonese, QLocale.Japanese):
+        heading = locale.toString(today, 'yyyy年M月')
+    elif locale.language() == QLocale.Korean:
+        heading = locale.toString(today, 'yyyy년 M월')
+    else:
+        heading = f'{month} {year}'
+    return dict(month=month, year=year, heading=heading, day=today.day(),
                 today=locale.toString(today, QLocale.LongFormat),
                 iso=today.toString('yyyy-MM-dd'), days=days, weeks=len(weeks),
                 weekdays=[locale.standaloneDayName(day, QLocale.ShortFormat) for day in columns],

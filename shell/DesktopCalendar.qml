@@ -55,7 +55,7 @@ Rectangle {
         if (!visible || !page.days) return {shown: false}
         const index = page.days.indexOf(page.day)
         const cell = grid.mapToItem(parent, (index % 7) * cellWidth, Math.floor(index / 7) * cellHeight)
-        return {shown: true, date: page.iso, month: page.month, weekdays: page.weekdays, days: page.days,
+        return {shown: true, date: page.iso, month: page.month, heading: headingLabel.text, weekdays: page.weekdays, days: page.days,
                 x: x, y: y, width: width, height: height,
                 weeks: page.weeks, today: {x: cell.x + 2, y: cell.y + 1, width: 22, height: 22},
                 highlight: marker.toString()}
@@ -67,8 +67,9 @@ Rectangle {
         y: root.inset
         spacing: 3
         Label {
+            id: headingLabel
             width: 7 * root.cellWidth
-            text: root.visible ? root.page.month + " " + root.page.year : ""
+            text: root.visible ? root.page.heading ?? "" : ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
             leftPadding: 5
