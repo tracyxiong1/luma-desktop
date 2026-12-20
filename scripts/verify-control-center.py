@@ -339,6 +339,30 @@ def exercise(desk, a11y, audio, record, configured):
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
+def verify_status_tiles(desk, a11y, record):
+    names = ('Displays', 'Power', 'Network', 'Bluetooth')
+
+    def aligned():
+        headings = [a11y.find(name, 'heading') for name in names]
+        if not all(headings):
+            return None
+        boxes = [node['rect'] for node in headings]
+        left, right, lower, last = boxes
+        if (left[0] == lower[0] < right[0] == last[0]
+                and left[1] == right[1] < lower[1] == last[1]
+                and max(left[0]+left[2], lower[0]+lower[2]) < right[0]):
+            return boxes
+
+    boxes = wait(aligned, 'two aligned pairs of status headings')
+    popup = desk.control.request('metrics')['shell_popup_geometry']
+    for x, y, width, height in boxes:
+        assert popup['x'] <= x < x+width <= popup['x']+popup['width'], (boxes, popup)
+        assert popup['y'] <= y < y+height <= popup['y']+popup['height'], (boxes, popup)
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'status-panel.png',
+            desk.session['host_window'])
+    record('status headings form two rows inside the native popup', headings=boxes, popup=popup)
+
+
 def exercise_settings(desk, a11y, audio, record, configured):
     app_id = 'org.luma.Settings'
     if desk.remote:
@@ -647,6 +671,8 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
                 panel = helpers.read(desk.run/'shell-state.json')['top_panel']
                 button = panel['control_button']
                 view = panel['control_center']
+                result.setdefault('resize_observed', {})[label] = dict(popup=box, width=panel['width'],
+                    focused=view.get('native_focused'), same_opening=view.get('opening') == opening)
                 if (not box or panel['width'] != width or box['width'] != min(360, width-24)
                         or not view['native_focused'] or view['opening'] != opening):
                     return None
@@ -742,6 +768,7 @@ def main():
     parser.add_argument('--pulse-root', type=Path, required=True)
     parser.add_argument('--remote-input', action='store_true')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--status-panel', action='store_true', help='check the two-column status layout without audio')
     modes.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
     modes.add_argument('--compact-settings', action='store_true', help='exercise focused Sound controls while the layout shrinks and grows')
     modes.add_argument('--compact-panel', action='store_true', help='exercise an expanded popup on a compact dual output')
@@ -770,7 +797,7 @@ def main():
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if settings_mode:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
-    result = dict(passed=False, remote=args.remote_input, compact_panel=args.compact_panel,
+    result = dict(passed=False, remote=args.remote_input, status_panel=args.status_panel, compact_panel=args.compact_panel,
                   compact_settings=args.compact_settings, panel_height=panel_height, live_panel_resize=args.live_panel_resize,
                   checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
@@ -795,7 +822,8 @@ def main():
                     for index in range(1, 5):
                         audio.call('load-module', 'module-null-sink', f'sink_name=luma_extra{index}',
                                    f'sink_properties=device.description=Luma_Display_{index}')
-                for configured in ((True,) if compact_mode else (True, False)):
+                configurations = (False,) if args.status_panel else (True,) if compact_mode else (True, False)
+                for configured in configurations:
                     run = base/('session' if configured else 'unconfigured')
                     extra = ('--profile', bundle['profile'] if bundle else args.profile)
                     if configured:
@@ -832,6 +860,8 @@ def main():
                                 else:
                                     scenario = exercise_settings if args.settings else exercise
                                     scenario(desk, a11y, audio, record, configured)
+                                if args.status_panel:
+                                    verify_status_tiles(desk, a11y, record)
                                 if args.expect_deferred_services:
                                     wait(lambda: services_initialized(not settings_mode),
                                          'Control Center services initialize only if its popup was used')

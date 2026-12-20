@@ -235,6 +235,7 @@ Popup {
 
     component ReceiptButton: Button {
         id: button
+        property bool capsule: false
         property string targetRevision: ""
         property string revision: ""
         property string opening: ""
@@ -260,7 +261,7 @@ Popup {
             if (enabled) submit(true, "")
         }
         background: Rectangle {
-            radius: theme.tokens.radius.small
+            radius: button.capsule ? height / 2 : theme.tokens.radius.small
             color: button.down || button.visualFocus || button.hovered || button.checked
                 ? theme.tokens.colors.selection : theme.tokens.colors.header
             border.color: button.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
@@ -1733,6 +1734,10 @@ Popup {
     }
     component ControlGroup: Rectangle {
         id: group
+        property bool paired: false
+        Layout.columnSpan: paired ? 1 : controlPage.columns
+        Layout.preferredWidth: paired ? 160 : -1
+        Layout.fillHeight: paired
         default property alias items: column.data
         readonly property int inset: controls.width < 330 ? 6 : 10
         readonly property color surface: theme.tokens.colors.surface
@@ -1807,14 +1812,22 @@ Popup {
         }
     }
 
-    ColumnLayout {
+    GridLayout {
         id: controlPage
+        columns: pairDisplay || pairRadios ? 2 : 1
+        columnSpacing: theme.tokens.space.sm
+        rowSpacing: theme.tokens.space.sm
+        readonly property bool tiles: width >= 336 && !theme.highContrast
+        readonly property bool pairDisplay: tiles && controls.bridge.panelDisplays.length === 1
+            && !controls.mode.active && !controls.mode.configured
+        readonly property bool pairRadios: tiles && !controls.wifi.available
+            && !controls.connection.name && !bluetoothButton.visible && !controls.radio.count
         parent: viewport.contentItem
         width: viewport.width
         visible: !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
             && !controls.savedNetworksOpen
-        spacing: theme.tokens.space.sm
         Label {
+            Layout.columnSpan: controlPage.columns
             text: qsTr("Control Center")
             color: theme.tokens.colors.text
             font.pixelSize: theme.tokens.font.subtitle
@@ -1822,6 +1835,7 @@ Popup {
             Accessible.role: Accessible.Heading
         }
         ReceiptButton {
+            Layout.columnSpan: controlPage.columns
             visible: targetRevision.length > 0
             Layout.fillWidth: true
             text: qsTr("Stop sharing")
@@ -1835,6 +1849,7 @@ Popup {
             }
         }
         ReceiptButton {
+            Layout.columnSpan: controlPage.columns
             id: lockButton
             visible: controls.bridge.sessionLockAvailable
             enabled: !controls.lockRequest.length
@@ -1848,6 +1863,7 @@ Popup {
             }
         }
         Label {
+            Layout.columnSpan: controlPage.columns
             Layout.fillWidth: true
             visible: controls.lockRejected
             text: qsTr("Couldn’t lock the screen. Try again.")
@@ -1978,6 +1994,7 @@ Popup {
             }
         }
         ControlGroup {
+            paired: controlPage.pairDisplay
             RowLayout {
                 StatusSymbol { kind: "display" }
                 Label {
@@ -1993,18 +2010,24 @@ Popup {
                     required property int index
                     required property var modelData
                     Layout.fillWidth: true
-                    text: qsTr("Display %1 · %2 × %3 · %4×")
+                    readonly property string details: qsTr("Display %1 · %2 × %3 · %4×")
                         .arg(index + 1).arg(modelData.width).arg(modelData.height).arg(modelData.scale)
+                    Accessible.name: details
+                    text: controlPage.pairDisplay ? qsTr("%1 × %2 · %3×")
+                        .arg(modelData.width).arg(modelData.height).arg(modelData.scale) : details
                     color: theme.tokens.colors.muted
                     wrapMode: Text.WordWrap
                 }
             }
         }
         ControlGroup {
-            RowLayout {
+            paired: controlPage.pairDisplay
+            GridLayout {
+                columns: controlPage.pairDisplay ? 2 : 3
                 StatusSymbol { kind: "power" }
                 Layout.fillWidth: true
                 Label {
+                    Layout.fillWidth: controlPage.pairDisplay
                     text: qsTr("Power")
                     color: theme.tokens.colors.text
                     font.bold: true
@@ -2012,7 +2035,9 @@ Popup {
                 }
                 Luma.PowerStatusLabel {
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignRight
+                    Layout.minimumWidth: parent.columns === 2 ? 142 : 0
+                    Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                    horizontalAlignment: parent.columns === 2 ? Text.AlignLeft : Text.AlignRight
                     supply: controls.supply
                     color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
                 }
@@ -2062,10 +2087,13 @@ Popup {
             }
         }
         ControlGroup {
-            RowLayout {
+            paired: controlPage.pairRadios
+            GridLayout {
+                columns: controlPage.pairRadios ? 2 : 3
                 StatusSymbol { kind: "network" }
                 Layout.fillWidth: true
                 Label {
+                    Layout.fillWidth: controlPage.pairRadios
                     text: qsTr("Network")
                     color: theme.tokens.colors.text
                     font.bold: true
@@ -2073,7 +2101,9 @@ Popup {
                 }
                 Label {
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignRight
+                    Layout.minimumWidth: parent.columns === 2 ? 142 : 0
+                    Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                    horizontalAlignment: parent.columns === 2 ? Text.AlignLeft : Text.AlignRight
                     wrapMode: Text.WordWrap
                     text: {
                         const summaries = {
@@ -2152,9 +2182,11 @@ Popup {
             }
             ReceiptButton {
                 id: savedNetworksEntry
+                capsule: true
                 Layout.fillWidth: true
                 visible: controls.network.canManageSavedWifi
-                text: qsTr("Saved Wi-Fi Networks…")
+                text: controlPage.pairRadios ? qsTr("Saved Networks…") : qsTr("Saved Wi-Fi Networks…")
+                Accessible.name: qsTr("Saved Wi-Fi Networks…")
                 onSubmit: {
                     controls.savedNetworksOpen = true
                     controls.network.networks.watchSaved(true)
@@ -2163,11 +2195,14 @@ Popup {
             }
         }
         ControlGroup {
-            RowLayout {
+            paired: controlPage.pairRadios
+            GridLayout {
+                columns: controlPage.pairRadios ? 2 : 3
                 StatusSymbol { kind: "bluetooth" }
                 Layout.fillWidth: true
                 Label {
                     visible: !bluetoothButton.visible
+                    Layout.fillWidth: controlPage.pairRadios
                     text: qsTr("Bluetooth")
                     color: theme.tokens.colors.text
                     font.bold: true
@@ -2185,7 +2220,9 @@ Popup {
                 }
                 Label {
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignRight
+                    Layout.minimumWidth: parent.columns === 2 ? 142 : 0
+                    Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                    horizontalAlignment: parent.columns === 2 ? Text.AlignLeft : Text.AlignRight
                     wrapMode: Text.WordWrap
                     text: {
                         const radio = controls.radio
@@ -2216,7 +2253,9 @@ Popup {
             }
         }
         ReceiptButton {
+            Layout.columnSpan: controlPage.columns
             id: clipboardButton
+            capsule: true
             Layout.fillWidth: true
             text: qsTr("Clipboard History")
             onYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
