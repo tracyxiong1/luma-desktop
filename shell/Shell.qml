@@ -801,6 +801,8 @@ ApplicationWindow {
         required property string action
         onInkChanged: requestPaint()
         onActionChanged: requestPaint()
+        readonly property bool verticalMove: action.startsWith("shift") && shellWindow.verticalDock
+        onVerticalMoveChanged: requestPaint()
         Accessible.ignored: true
         onPaint: {
             const pen = getContext("2d")
@@ -844,6 +846,26 @@ ApplicationWindow {
                 pen.roundedRect(1.5, 3, 15, 12, 2, 2)
                 pen.moveTo(2, 10); pen.lineTo(16, 10)
                 pen.moveTo(12, 12.5); pen.lineTo(14, 12.5)
+            } else if (action === "openApp") {
+                pen.moveTo(8, 3); pen.lineTo(4, 3)
+                pen.quadraticCurveTo(2, 3, 2, 5); pen.lineTo(2, 14)
+                pen.quadraticCurveTo(2, 16, 4, 16); pen.lineTo(13, 16)
+                pen.quadraticCurveTo(15, 16, 15, 14); pen.lineTo(15, 10)
+                pen.moveTo(8, 10); pen.lineTo(16, 2)
+                pen.moveTo(10.5, 2); pen.lineTo(16, 2); pen.lineTo(16, 7.5)
+            } else if (action === "pin" || action === "unpin") {
+                pen.arc(9, 9, 7, 0, 2*Math.PI)
+                pen.moveTo(5.5, 9); pen.lineTo(12.5, 9)
+                if (action === "pin") { pen.moveTo(9, 5.5); pen.lineTo(9, 12.5) }
+            } else if (action.startsWith("shift")) {
+                pen.translate(9, 9)
+                if (verticalMove) pen.rotate(Math.PI/2)
+                if (action.endsWith("Back")) pen.rotate(Math.PI)
+                pen.moveTo(-6, 0); pen.lineTo(5, 0)
+                pen.moveTo(0, -5); pen.lineTo(5, 0); pen.lineTo(0, 5)
+                if (action.startsWith("shiftEdge")) {
+                    pen.moveTo(7, -6); pen.lineTo(7, 6)
+                }
             } else if (action === "NewWindow") {
                 pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
                 pen.moveTo(2, 6)
@@ -1226,6 +1248,30 @@ ApplicationWindow {
         }
         DockFocusRing {}
     }
+    component DockActionLabel: Label {
+        id: actionLabel
+        required property string symbol
+        leftPadding: glyph.active ? 26 : 0
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
+        Accessible.ignored: true
+        Loader {
+            id: glyph
+            active: actionLabel.symbol.length > 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: 18
+            height: 18
+            sourceComponent: Item {
+                SystemMenuSymbol {
+                    anchors.centerIn: parent
+                    action: actionLabel.symbol
+                    ink: actionLabel.color
+                }
+            }
+        }
+    }
+
     component DockMenuLaunchItem: ItemDelegate {
         id: menuLaunch
         required property var menu
@@ -1239,16 +1285,23 @@ ApplicationWindow {
         property string launchHandle: ""
         property int launchKey: 0
         enabled: desktop.directory.ready
-        highlighted: activeFocus
+        hoverEnabled: true
+        highlighted: activeFocus || hovered || down
         Accessible.role: Accessible.MenuItem
         Accessible.name: text
-        contentItem: Label {
+        background: Rectangle {
+            implicitHeight: 28
+            radius: theme.tokens.radius.medium
+            color: menuLaunch.highlighted && menuLaunch.enabled ? theme.menuSelection.fill : "transparent"
+        }
+        property string symbol: launchDesktopAction === "new-window" ? "NewWindow"
+            : ["NewWindow", "OpenTrash", "ReviewEmptyTrash"].includes(launchDesktopAction)
+            ? launchDesktopAction : ""
+        contentItem: DockActionLabel {
             text: menuLaunch.text
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            verticalAlignment: Text.AlignVCenter
+            symbol: menuLaunch.symbol
             color: !menuLaunch.enabled ? theme.tokens.colors.disabled
-                : menuLaunch.highlighted ? menuLaunch.palette.highlightedText : menuLaunch.palette.text
+                : menuLaunch.highlighted ? theme.menuSelection.ink : theme.tokens.colors.text
         }
         function cancelActivation() {
             if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
@@ -1475,7 +1528,20 @@ ApplicationWindow {
     }
 
     component DockPreferenceButton: DockMenuButton {
+        id: preference
         required property var menu
+        readonly property bool selected: enabled && (activeFocus || hovered || down)
+        background: Rectangle {
+            implicitHeight: 28
+            radius: theme.tokens.radius.medium
+            color: preference.selected ? theme.menuSelection.fill : "transparent"
+        }
+        required property string symbol
+        contentItem: DockActionLabel {
+            text: preference.text
+            symbol: preference.symbol
+            color: preference.selected ? theme.menuSelection.ink : preference.colors.text
+        }
         required property var submit
         property var confirmation: null
         down: pressed || confirmation !== null
@@ -4097,7 +4163,9 @@ ApplicationWindow {
                                 property point openingPosition: Qt.point(0, 0)
                                 // Keep the menu's right edge by the Dock as its width changes.
                                 readonly property point parentPosition: desktop.dockPosition === "right"
-                                    ? Qt.point(-width - theme.tokens.space.md, openingPosition.y) : openingPosition
+                                    ? Qt.point(-width - theme.tokens.space.md, openingPosition.y)
+                                    : shellWindow.verticalDock ? openingPosition
+                                    : Qt.point(openingPosition.x, -Math.ceil(height) - theme.tokens.space.md)
                                 function reposition() {
                                     if (opened) desktop.repositionPopup(windowsMenu)
                                 }
@@ -4380,8 +4448,15 @@ ApplicationWindow {
                                     // Pointer scrolling may have moved the keyboard opener out of view.
                                     if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
                                     // On the side, let Wayland constrain the top using the actual size.
-                                    openingPosition = shellWindow.popupAlongDockButton(anchor || applicationEntry,
-                                        shellWindow.dockWindowMenuWidth, shellWindow.verticalDock ? 0 : heightLimit)
+                                    const target = anchor || applicationEntry
+                                    if (shellWindow.verticalDock) {
+                                        openingPosition = shellWindow.popupAlongDockButton(target, width, 0)
+                                    } else {
+                                        const center = target.mapToItem(shellWindow.contentItem, target.width / 2, 0)
+                                        const dock = desktop.dockGeometry
+                                        openingPosition = shellWindow.dockPopupPosition(
+                                            Math.round(dock.x + center.x - width / 2), dock.y, width)
+                                    }
                                     open()
                                 }
                                 function openKey(opener, anchor = null) {
@@ -4987,7 +5062,7 @@ ApplicationWindow {
                                     Label {
                                         id: windowActionHeading
                                         Layout.fillWidth: true
-                                        visible: !windowsMenu.showingDesktopActions
+                                        visible: windowStateGrid.visible
                                         text: {
                                             if (!windowsMenu.selectedWindowTarget.length) return "Window actions"
                                             const item = windowItems.itemAt(windowList.currentIndex)
@@ -5000,7 +5075,7 @@ ApplicationWindow {
                                         id: companionHeading
                                         Layout.fillWidth: true
                                         readonly property var companion: windowsMenu.windowInfo.companion
-                                        visible: !windowsMenu.showingDesktopActions && !!companion
+                                        visible: windowStateGrid.visible && !!companion
                                         text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
                                         elide: Text.ElideRight
                                         font.pixelSize: theme.tokens.font.caption
@@ -5008,7 +5083,7 @@ ApplicationWindow {
                                     GridLayout {
                                         id: windowStateGrid
                                         Layout.fillWidth: true
-                                        visible: !windowsMenu.showingDesktopActions
+                                        visible: !windowsMenu.showingDesktopActions && windowItems.count > 0
                                         columns: 4
                                         uniformCellWidths: true
                                         columnSpacing: theme.tokens.space.xs
@@ -5124,6 +5199,17 @@ ApplicationWindow {
                                     }
                                     DockPreferenceButton {
                                         id: dockPinButton
+                                        Layout.topMargin: desktopActionFlick.visible ? 6 : 0
+                                        Rectangle {
+                                            visible: desktopActionFlick.visible
+                                            y: -5
+                                            x: 6
+                                            width: parent.width - 12
+                                            height: 1
+                                            color: theme.tokens.colors.text
+                                            opacity: theme.highContrast ? 1 : 0.18
+                                        }
+                                        symbol: windowsMenu.dockPinWasPinned ? "unpin" : "pin"
                                         menu: windowsMenu
                                         Layout.fillWidth: true
                                         visible: applicationInfo.can_pin && windowsMenu.dockPinId.length > 0
@@ -5143,6 +5229,7 @@ ApplicationWindow {
                                         visible: windowsMenu.dockPinLeft.length > 0 || windowsMenu.dockPinRight.length > 0
                                         DockPreferenceButton {
                                             id: dockPinLeftButton
+                                            symbol: "shiftBack"
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinLeft.length > 0
@@ -5154,6 +5241,7 @@ ApplicationWindow {
                                         }
                                         DockPreferenceButton {
                                             id: dockPinRightButton
+                                            symbol: "shiftForward"
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinRight.length > 0
@@ -5171,6 +5259,7 @@ ApplicationWindow {
                                         visible: windowsMenu.dockPinStart.length > 0 || windowsMenu.dockPinEnd.length > 0
                                         DockPreferenceButton {
                                             id: dockPinStartButton
+                                            symbol: "shiftEdgeBack"
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinStart.length > 0
@@ -5182,6 +5271,7 @@ ApplicationWindow {
                                         }
                                         DockPreferenceButton {
                                             id: dockPinEndButton
+                                            symbol: "shiftEdgeForward"
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinEnd.length > 0
@@ -5194,6 +5284,7 @@ ApplicationWindow {
                                     }
                                     DockMenuLaunchItem {
                                         id: dockOpen
+                                        symbol: "openApp"
                                         menu: windowsMenu
                                         Layout.fillWidth: true
                                         visible: (windowsMenu.samePinnedApplication || windowsMenu.sameRecentApplication)

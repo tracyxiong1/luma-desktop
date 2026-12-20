@@ -381,7 +381,39 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     point.append(round((popup[axis] + (start + end)/2)*scale))
                 return point
 
-            desk.send('mousemove', *wait(pin_center, 'pin action inside mapped popup and output'), 'click', 1)
+            point = wait(pin_center, 'pin action inside mapped popup and output')
+            if not installed:
+                # dock_controls excludes the pin drag handle. The artwork is
+                # centered across the whole entry, including that handle.
+                cell = next(b['geometry'] for b in ui()['dock_buttons'] if b['desktop_id'] == entry)
+                def painted_pin_menu():
+                    current = menu()
+                    popup = desk.control.request('metrics').get('shell_popup_geometry')
+                    if not popup or not current.get('native_focused'):
+                        return False
+                    if (abs(popup['x'] + popup['width']/2 - (dock['x'] + cell['x'] + cell['width']/2)) > 1
+                            or dock['y'] - popup['y'] - popup['height'] != 8):
+                        return False
+                    if any(c['visible'] for c in current['state_controls']):
+                        return False
+                    items = [*current['desktop_actions'], current['pin_action'], current['open_action']]
+                    path = base/(entry+'.png')
+                    snapshot(desk, path)
+                    with Image.open(path) as image:
+                        for item in items:
+                            rect = item['popup_geometry']
+                            if not item['in_view'] or not rect['visible']:
+                                return False
+                            x = round(popup['x'] + rect['x'] + 6)
+                            y = round(popup['y'] + rect['y'] + rect['height']/2)
+                            icon = image.crop((x, y-9, x+18, y+9)).convert('L')
+                            low, high = icon.getextrema()
+                            if high-low < 80:
+                                return False
+                    return True
+                wait(painted_pin_menu, 'stopped app menu fits its commands above the Dock with visible icons')
+                point = wait(pin_center, 'settled pin action inside mapped popup')
+            desk.send('mousemove', *point, 'click', 1)
         else:
             desk.click(dock, action)
         wait(lambda: not menu(), 'closed pin menu')
