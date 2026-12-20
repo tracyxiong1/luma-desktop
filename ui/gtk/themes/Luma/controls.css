@@ -58,11 +58,21 @@ window.csd:backdrop headerbar windowcontrols button.minimize image,
 window.csd:backdrop headerbar windowcontrols button.maximize image {
   background-image: url("inactive.svg");
 }
+/* GTK 3 targets the hovered button. GTK 4 exposes the whole control group.
+   Keep the toolkit icon transparent so its full-size glyph cannot spill out. */
 window.csd headerbar button.titlebutton.close:hover image,
+window.csd headerbar windowcontrols:hover button.close image {
+  background-image: url("close-mark.svg"), url("close.svg");
+}
 window.csd headerbar button.titlebutton.minimize:hover image,
+window.csd headerbar windowcontrols:hover button.minimize image {
+  background-image: url("minimize-mark.svg"), url("minimize.svg");
+}
 window.csd headerbar button.titlebutton.maximize:hover image,
-window.csd headerbar windowcontrols button.close:hover image,
-window.csd headerbar windowcontrols button.minimize:hover image,
-window.csd headerbar windowcontrols button.maximize:hover image {
-  color: #382a27;
+window.csd headerbar windowcontrols:hover button.maximize image {
+  background-image: url("maximize-mark.svg"), url("maximize.svg");
+}
+window.csd.maximized headerbar button.titlebutton.maximize:hover image,
+window.csd.maximized headerbar windowcontrols:hover button.maximize image {
+  background-image: url("restore-mark.svg"), url("maximize.svg");
 }

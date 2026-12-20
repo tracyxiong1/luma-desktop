@@ -38,7 +38,7 @@ def exercise(base, version):
                 x, y = w['x'], w['y']
                 pixels = frame.crop((x, y, x + 110, y + 48)).convert('RGB').load()
                 centers = []
-                for rgb in [(255, 96, 89), (255, 189, 68), (40, 200, 64)]:
+                for rgb in [(255, 95, 87), (254, 188, 46), (40, 200, 64)]:
                     points = [(i, j) for j in range(48) for i in range(110) if pixels[i, j] == rgb]
                     if len(points) < 40:
                         return None
@@ -52,7 +52,27 @@ def exercise(base, version):
                 frame, centers = wait(controls, 'left-aligned native controls')
                 if not (run / 'controls.png').exists():
                     frame.save(run / 'controls.png')
-                desk.send('mousemove', *centers[index], 'click', 1)
+                # Leave the entire disc visible above the cursor hotspot.
+                desk.send('mousemove', centers[index][0], centers[index][1] + 7)
+                restore = window()['maximized']
+
+                def revealed():
+                    shot = capture(live['display'], live['xauthority'], None, live['host_window'])
+                    for i, (cx, cy) in enumerate(centers):
+                        patch = shot.crop((cx - 4, cy - 4, cx + 5, cy + 5)).convert('L')
+                        ink = sum(patch.histogram()[:(85, 135, 90)[i]])
+                        # GTK 4 reveals the whole windowcontrols group.
+                        if (ink >= 4) != (version == 'gtk4' or i == index):
+                            return None
+                        # Inward-pointing restore triangles cover less area.
+                        if i == index == 2 and (ink < 13) != restore:
+                            return None
+                    x, y = centers[0]
+                    return shot.crop((x - 14, y - 14, centers[-1][0] + 14, y + 14))
+
+                strip = wait(revealed, 'native hover symbols')
+                strip.save(run / ('restore.png' if restore else f'hover-{index}.png'))
+                desk.send('click', 1)
 
             for maximized in (True, False):
                 click(2)

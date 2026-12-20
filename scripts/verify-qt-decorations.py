@@ -54,7 +54,7 @@ def exercise(desk, portal, dark):
             x = w['x'] + (24 + 36 * index if portal else w['width'] - (17, 63, 40)[index])
             y = w['y'] + (20 if portal else 15)
             if portal:
-                expected = ((255, 96, 89), (255, 189, 68), (40, 200, 64))
+                expected = ((255, 95, 87), (254, 188, 46), (40, 200, 64))
                 for offset, color in enumerate(expected):
                     cx = w['x'] + 24 + 36 * offset
                     patch = frame.crop((cx - 8, y - 8, cx + 8, y + 8)).convert('RGB')
