@@ -240,6 +240,10 @@ impl Luma {
     }
 
     pub fn refresh_modal_pointer(&mut self) {
+        self.refresh_layout_pointer(None);
+    }
+
+    pub(crate) fn refresh_layout_pointer(&mut self, relocated: Option<&Window>) {
         self.discard_inactive_fullscreen_dock_reveal();
         self.discard_inactive_menu_bar_reveal();
         if !self.remote_input.allows_input() {
@@ -259,7 +263,17 @@ impl Luma {
         }
         let location = pointer.current_location();
         let under = self.surface_under(location);
-        if pointer.current_focus() != under.as_ref().map(|(surface, _)| surface.clone()) {
+        // Staying on the same surface can still change its local coordinates.
+        let moved_under_pointer = relocated.is_some_and(|window| {
+            window.wl_surface().is_some_and(|root| {
+                under
+                    .as_ref()
+                    .is_some_and(|(focus, _)| focus.surface == *root)
+            })
+        });
+        if moved_under_pointer
+            || pointer.current_focus() != under.as_ref().map(|(surface, _)| surface.clone())
+        {
             pointer.motion(
                 self,
                 under,

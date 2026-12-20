@@ -350,8 +350,20 @@ ApplicationWindow {
         }
     }
 
+    readonly property bool immersive: !documentMode && visibility === Window.FullScreen
+    // Observe the edge without grabbing editor input. Keep the header in the
+    // window for shortcuts, and slide it out of hit testing while reading.
+    Item {
+        parent: chrome.parent
+        width: parent.width
+        height: chrome.height
+        z: chrome.z + 1
+        visible: root.immersive
+        HoverHandler { id: edgeHover }
+    }
     header: Luma.WindowTitleBar {
         id: chrome
+        transform: Translate { y: root.immersive && !edgeHover.hovered ? -chrome.height : 0 }
         targetWindow: root
         appearance: theme
         documentModified: root.documentMode && noteDocument.dirty
@@ -442,11 +454,12 @@ ApplicationWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: chrome.integrated ? 1 : root.bodyInset
+        anchors.margins: root.immersive ? 0 : chrome.integrated ? 1 : root.bodyInset
+        anchors.topMargin: root.immersive ? -chrome.height : anchors.margins
         spacing: root.compact ? theme.tokens.space.sm : theme.tokens.space.xl
         // Keep auxiliary rows clear of the frame while the editor fills the body.
         RowLayout {
-            visible: !chrome.integrated && !root.findOpen
+            visible: !root.immersive && !chrome.integrated && !root.findOpen
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
@@ -491,7 +504,7 @@ ApplicationWindow {
                 }
             }
         }
-        Label { visible: !root.documentMode && !root.compact; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
+        Label { visible: !root.immersive && !root.documentMode && !root.compact; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
         Button {
             Layout.leftMargin: theme.tokens.space.md
             id: recoverNoteWindows
@@ -587,7 +600,8 @@ ApplicationWindow {
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
                 font: theme.editorFont
-                padding: chrome.integrated ? 20 : 6
+                padding: root.immersive ? 24 : chrome.integrated ? 20 : 6
+                topPadding: root.immersive ? chrome.height + 8 : padding
                 background: Rectangle {
                     color: theme.tokens.colors.surface
                     radius: root.visibility === Window.Windowed ? theme.tokens.radius.window : 0

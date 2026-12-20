@@ -1713,6 +1713,7 @@ impl Luma {
                 self.clamp_window_location(window, rect.loc)
             })
         };
+        let old_origin = self.space.element_location(window);
         if let Some(location) = location {
             if let Some(retained) = self
                 .minimized_windows
@@ -1768,7 +1769,8 @@ impl Luma {
             self.update_window_scale(window);
         }
         self.layout_shell();
-        self.refresh_modal_pointer();
+        let moved = old_origin != self.space.element_location(window);
+        self.refresh_layout_pointer(moved.then_some(window));
         self.needs_redraw = true;
     }
 

@@ -10,6 +10,9 @@ import sys
 import tempfile
 import time
 
+from PIL import ImageChops
+
+from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from validation import path_identity, wait
@@ -64,10 +67,29 @@ def exercise(desk, dual_output, record):
     full = fullscreen(True)
     bar_id = panel()['id']
     shown(False)
+    def check_chrome(revealed, name):
+        if desk.remote or dual_output:
+            return
+        def painted():
+            session = desk.session
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            corner = frame.crop((0, 0, 86, 42)).convert('RGB')
+            if revealed:
+                red, green, _ = corner.split()
+                if ImageChops.subtract(red, green).getextrema()[1] < 100:
+                    return None
+            elif corner.convert('L').getextrema()[0] < 245:
+                return None
+            return frame
+        wait(painted, 'fullscreen title buttons follow the pointer').save(desk.run / name)
+
+    check_chrome(False, 'immersive.png')
     move(14)
+    check_chrome(True, 'revealed.png')
     wait(lambda: metrics()['pointer_window'] == note_id, 'the fullscreen client handles the hidden panel band')
     shown(False)
     move(96)
+    check_chrome(False, 'retracted.png')
     desk.send('mousedown', 1)
     try:
         move(1)
@@ -168,6 +190,16 @@ def exercise(desk, dual_output, record):
     move(1, 10)
     shown(True)
     record('re-entering fullscreen with a stationary pointer needs a new edge motion')
+
+    if not desk.remote and not dual_output:
+        move(96)
+        shown(False)
+        desk.send('mousemove', 62, 22)
+        check_chrome(True, 'green-hover.png')
+        desk.send('click', 1)
+        wait(lambda: not window()['fullscreen'] and not window()['layout_pending'],
+             'revealed green button leaves fullscreen')
+        record('stationary pointer hides chrome, hovering reveals working window buttons')
 
     if desk.remote:
         desk.remote.close(desk.control)
