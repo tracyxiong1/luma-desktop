@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import time
 
@@ -131,6 +132,122 @@ def exercise_file_types(desk, orca, record):
     checkpoint = orca.checkpoint()
     results('zzzz-no-luma-file-type', populated=False)
     record('Orca speaks when no file types match', speech=orca.hear(checkpoint, 'No matching types.'))
+
+
+def exercise_menu(desk, args, record):
+    app = desk.open_app('System Settings', APP_ID)
+    bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+
+    def menu():
+        return SESSION['read'](desk.run/'shell-state.json')['top_panel']['application_menu']
+
+    def ui():
+        return SESSION['read'](desk.run/'display-settings.json').get('ui', {})
+
+    def exported():
+        current = menu()
+        if current.get('window') == str(app['id']) and [h['label'] for h in current['headers']] == ['File', 'View']:
+            return current
+
+    def select(title, label, current):
+        wait(lambda: ui().get('native_focused') and not menu()['opened'], 'Settings regains native focus')
+        # A section change and its exported check mark arrive over different
+        # channels. Do not press a menu whose previous revision is still live.
+        def current_page():
+            page = exported()
+            if page and len(page['entries']) == 2:
+                checked = [r['label'] for r in page['entries'][1]['children'] if r.get('checked')]
+                if checked == ([current] if current else []):
+                    return page
+        page = wait(current_page, 'Settings exports the current section before opening '+title)
+        desk.click(bar, next(h for h in page['headers'] if h['label'] == title))
+        try:
+            page = wait(lambda: m if (m := menu())['opened'] and m['title'] == title and m['focused']
+                        and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0 else None,
+                        title+' opens with native focus')
+        except AssertionError:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'settings-menu-failed.png',
+                    desk.session['host_window'])
+            (desk.run/'failed-menu.json').write_text(json.dumps(menu(), indent=2))
+            raise
+        rows = next(group['children'] for group in page['entries'] if group['label'] == title)
+        index = next(i for i, row in enumerate(rows) if row['label'] == label)
+        desk.send('key', 'Home', *(['Down'] * sum(r['enabled'] for r in rows[:index])))
+        wait(lambda: menu()['selection'] == index, label+' receives selection')
+        return rows
+
+    rows = select('View', 'Appearance', 'Displays')
+    assert rows[0]['shortcut'] == 'Ctrl+F', rows
+    assert [r['label'] for r in rows if r.get('checked')] == ['Displays'], rows
+    assert ('Desktop Widgets' in [r['label'] for r in rows]) == args.optionals, rows
+    assert ('Usage Time' in [r['label'] for r in rows]) == args.optionals, rows
+    def painted():
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        if not box or box['height'] != len(rows)*28 + 12:
+            return None
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        x, y = box['x'], box['y']
+        r, _, b = frame.getpixel((x+160, y+76))[:3]
+        if b-r < 100:
+            return None
+        # The magnifier and the current page's check share a column.
+        for top in (y+6, y+34):
+            icon = frame.crop((x+9, top+4, x+31, top+24)).convert('L')
+            if sum(icon.histogram()[:140]) < 6:
+                return None
+        return frame
+
+    wait(painted, 'all sections fit with current check, search icon and selection').save(desk.run/'settings-view.png')
+    desk.send('key', 'Return')
+    wait(lambda: ui().get('section') == 'appearance' and not menu()['opened'], 'View opens Appearance')
+    rows = select('View', 'Appearance', 'Appearance')
+    assert [r['label'] for r in rows if r.get('checked')] == ['Appearance'], rows
+    desk.send('key', 'Return')
+    wait(lambda: not menu()['opened'], 'reselecting the current page closes View')
+    rows = select('View', 'Find a Setting', 'Appearance')
+    assert [r['label'] for r in rows if r.get('checked')] == ['Appearance'], rows
+    desk.send('key', 'Return')
+    wait(lambda: ui()['finder']['field']['focused'], 'View focuses the native Settings search field')
+    desk.send('type', '--clearmodifiers', '--', 'wallpaper')
+    wait(lambda: ui()['finder']['query'] == 'wallpaper', 'search accepts real keyboard input')
+    rows = select('View', 'Wallpaper', None)
+    assert not any(r.get('checked') for r in rows), rows
+    desk.send('key', 'Return')
+    wait(lambda: ui()['section'] == 'wallpaper' and not ui()['finder']['query'], 'switching pages clears search')
+    record('View follows available sections, preserves the selected page and switches from live search')
+    if desk.remote:
+        width, height = 640, 480
+        desk.remote.configure_output(width, height, 1)
+    else:
+        width, height = 960, 360
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width), str(height)], env=desk.env, check=True, timeout=5)
+    def presented():
+        out = desk.state()['outputs'][0]
+        return ((out['width'], out['height']) == (width, height)
+                and out['configuration_id'] == out['presented_configuration_id']
+                and SESSION['read'](desk.run/'shell-state.json')['top_panel']['width'] == width)
+    wait(presented, 'short desktop settles')
+    rows = select('View', 'Battery', 'Wallpaper')
+    assert rows[-1]['label'] == 'Battery'
+    def scrolled():
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        if not box or box['y']+box['height'] > height or (not desk.remote and box['height'] >= len(rows)*28 + 12):
+            return None
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        x, y = box['x']+156, box['y']+box['height']-20
+        if all(frame.getpixel((x, y+dy))[2] - frame.getpixel((x, y+dy))[0] > 100 for dy in (-8, 0, 8)):
+            frame.save(desk.run/'settings-short.png')
+            return x, y
+    point = wait(scrolled, 'the full selected Battery row scrolls into the short popup')
+    desk.send('mousemove', *point, 'click', 1)
+    wait(lambda: ui()['section'] == 'battery' and not menu()['opened'], 'pointer opens the scrolled Battery page')
+    record('the final View command fits the short desktop and opens with the pointer', size=[width, height])
+    rows = select('File', 'Close Window', 'Battery')
+    assert rows[0]['shortcut'] == 'Ctrl+W'
+    desk.send('key', 'Return')
+    wait(lambda: not desk.window(APP_ID) and not menu()['opened'], 'File closes the Settings window')
+    record('File closes Settings through its window close handler')
 
 
 def exercise(desk, args, record, orca, qt_libraries=None):
@@ -433,6 +550,7 @@ def exercise(desk, args, record, orca, qt_libraries=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--menu-bar', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
     parser.add_argument('--orca-runtime', type=Path, help='verify actual Orca speech in the isolated session')
@@ -445,13 +563,13 @@ def main():
     home.mkdir(mode=0o700)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in refs]
-    sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.qml')),
+    sources = [Path(__file__), ROOT/'shell/GtkApplicationMenu.qml', *sorted((ROOT/'settings').glob('*.qml')),
                ROOT/'settings/default_applications.py', ROOT/'settings/main.py',
                ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
                ROOT/'scripts/validation_orca.py', ROOT/'scripts/verify-shell-accessibility.py',
                ROOT/'scripts/atspi_announcements.py', ROOT/'scripts/validation.py', ROOT/'scripts/run-session.py',
                ROOT/'tests/clients/atspi_probe.py']
-    result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],
+    result = dict(passed=False, remote_input=args.remote_input, menu_bar=args.menu_bar, optionals=args.optionals, checks=[],
                   orca=bool(args.orca_runtime),
                   source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
     product, bundle, launch = ROOT, None, SESSION['launch']
@@ -471,6 +589,8 @@ def main():
         print(name, flush=True)
 
     flags = ['--profile', bundle['profile'] if bundle else args.profile]
+    if args.menu_bar:
+        flags.append('--with-qt-appmenu')
     if not args.remote_input:
         flags += ['--max-output-size', '3200x2400']
     if args.optionals:
@@ -486,7 +606,11 @@ def main():
                     stack.callback(remote.close, control)
                 orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), args, record, orca, qt_libraries)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.menu_bar:
+                        exercise_menu(desk, args, record)
+                    else:
+                        exercise(desk, args, record, orca, qt_libraries)
                 finally:
                     if orca:
                         result['orca_cleanup'] = orca.close()

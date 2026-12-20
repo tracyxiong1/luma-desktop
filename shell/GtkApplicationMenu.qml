@@ -39,9 +39,11 @@ Popup {
     readonly property bool indicatorColumn: page.rows.some(row => row.indicator === "radio" || row.indicator === "check")
     // Luma applications export stable hints alongside translated labels. They identify
     // artwork only. The original D-Bus action still determines activation.
+    readonly property bool settingsMenu: bridge.menuInfo.window === source.window
+        && bridge.menuInfo.app_id === "org.luma.Settings"
     readonly property bool notesMenu: bridge.menuInfo.app_id === "org.luma.Probe"
     readonly property bool symbolColumn: bridge.menuInfo.window === source.window
-        && (bridge.menuInfo.app_id === "org.luma.Files" || (notesMenu && !indicatorColumn))
+        && (bridge.menuInfo.app_id === "org.luma.Files" || ((notesMenu || settingsMenu) && !indicatorColumn))
     function commandSymbol(entry) {
         if (!symbolColumn || entry.kind !== "action") return ""
         if (notesMenu) {
@@ -82,7 +84,7 @@ Popup {
         default: return entry.label === qsTr("Open Trash…") ? "trash" : ""
         }
     }
-    readonly property int rowHeight: 32
+    readonly property int rowHeight: settingsMenu && !theme.highContrast ? 28 : 32
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -90,7 +92,7 @@ Popup {
     FontMetrics { id: metrics; font: menu.font }
     readonly property int widthLimit: {
         let preferred = 350
-        if (page.rows.some(row => row.divider_before)) {
+        if (settingsMenu || page.rows.some(row => row.divider_before)) {
             preferred = 248
             for (const row of page.rows) {
                 const text = metrics.advanceWidth(row.label) + metrics.advanceWidth(row.shortcut || "")
@@ -102,7 +104,7 @@ Popup {
     }
     readonly property real heightLimit: Math.max(1, Math.min(
         rowCount * rowHeight + (showParent ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
-        330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
+        settingsMenu ? bridge.outputHeight : 330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
     readonly property var nativeMenuWindow: contentItem.Window.window
     width: widthLimit
     height: heightLimit
@@ -525,11 +527,14 @@ Popup {
                         visible: menu.indicatorColumn
                         Layout.preferredWidth: 16
                         Layout.preferredHeight: 18
-                        active: visible && row.hasIndicator && row.checked
+                        id: indicatorGlyph
+                        readonly property bool search: menu.settingsMenu && row.shortcut === "Ctrl+F"
+                        active: visible && ((row.hasIndicator && row.checked) || search)
                         sourceComponent: Item {
                             PanelSymbol {
                                 anchors.centerIn: parent
-                                glyph: row.radio ? "menu_radio" : "menu_check"
+                                glyph: indicatorGlyph.search ? "search"
+                                    : row.radio ? "menu_radio" : "menu_check"
                                 ink: row.ink
                             }
                         }

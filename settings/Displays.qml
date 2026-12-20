@@ -1,3 +1,4 @@
+import Qt.labs.platform as Platform
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -27,6 +28,64 @@ ApplicationWindow {
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
     Connections { target: screenReaderSettings; function onChanged() { window.record() } }
     Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
+    Shortcut { sequence: "Ctrl+W"; enabled: !sectionsDrawer.visible; onActivated: window.close() }
+
+    // The sidebar is inside a closed drawer on narrow screens. Keep menu
+    // availability tied to the service, not the drawer's inherited visibility.
+    component SectionCommand: Platform.MenuItem {
+        required property Item navigation
+        readonly property bool current: window.sidebarSection === navigation.sectionKey
+        text: navigation.Accessible.name || navigation.text
+        checkable: true
+        Component.onCompleted: checked = current
+        onCurrentChanged: checked = current
+        onTriggered: {
+            if (visible && enabled) window.openSearchResult({section: navigation.sectionKey, navigation: navigation})
+            // A platform toggle also fires for the already selected page.
+            checked = current
+        }
+    }
+    Platform.MenuBar {
+        window: chrome.targetWindow
+        Platform.Menu {
+            id: fileMenu
+            title: qsTr("File")
+            onAboutToShow: chrome.presentedMenu = fileMenu
+            onAboutToHide: if (chrome.presentedMenu === fileMenu) chrome.presentedMenu = null
+            Platform.MenuItem {
+                text: qsTr("Close Window") + "\tCtrl+W"
+                enabled: !sectionsDrawer.visible && !keyboardSettings.model.saving && !preferences.closing
+                onTriggered: window.close()
+            }
+        }
+        Platform.Menu {
+            id: viewMenu
+            title: qsTr("View")
+            onAboutToShow: chrome.presentedMenu = viewMenu
+            onAboutToHide: if (chrome.presentedMenu === viewMenu) chrome.presentedMenu = null
+            Platform.MenuItem {
+                text: qsTr("Find a Setting") + "\tCtrl+F"
+                enabled: !sectionsDrawer.visible
+                onTriggered: finder.focusSearch()
+            }
+            Platform.MenuSeparator {}
+            SectionCommand { navigation: displayNavigation }
+            SectionCommand { navigation: appearanceNavigation }
+            SectionCommand { navigation: wallpaperNavigation }
+            SectionCommand { navigation: widgetsNavigation; visible: widgetSettings.available }
+            Platform.MenuSeparator {}
+            SectionCommand { navigation: applicationsNavigation }
+            SectionCommand { navigation: recoveryNavigation }
+            SectionCommand { navigation: searchNavigation }
+            SectionCommand { navigation: usageNavigation; visible: usageTime.available }
+            Platform.MenuSeparator {}
+            SectionCommand { navigation: soundNavigation }
+            SectionCommand { navigation: mouseNavigation }
+            SectionCommand { navigation: keyboardNavigation }
+            SectionCommand { navigation: accessibilityNavigation; visible: screenReaderSettings.model.available }
+            SectionCommand { navigation: batteryNavigation }
+        }
+    }
     Component.onCompleted: updateNavigationLayout()
     onCompactWidthChanged: Qt.callLater(updateNavigationLayout)
     onActiveChanged: if (!active) sectionsDrawer.close()
