@@ -65,6 +65,13 @@ def exercise(desk, home):
             x, y = box['x']+40, box['y']+22+32*index
             pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
             if sum(pixels[i, 0][2] - pixels[i, 0][0] > 80 for i in range(150)) > 90:
+                if group in ('File', 'Edit', 'Go'):
+                    # The selected symbol is white, with a clear gap before its label.
+                    def ink(left, right):
+                        region = frame.crop((box['x']+left, y-9, box['x']+right, y+9))
+                        return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
+                    if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
+                        return None
                 frame.save(desk.run/(group+'.png'))
                 return True
         wait(painted, 'painted selection for '+label)

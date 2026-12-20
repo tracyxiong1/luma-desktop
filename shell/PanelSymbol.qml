@@ -24,6 +24,74 @@ Canvas {
         pen.lineJoin = "round"
         pen.beginPath()
         switch (glyph) {
+        case "new_tab":
+            pen.roundedRect(2, 2, 14, 14, 3, 3)
+            pen.moveTo(5, 9); pen.lineTo(13, 9)
+            pen.moveTo(9, 5); pen.lineTo(9, 13)
+            break
+        case "new_folder":
+        case "folder":
+            pen.moveTo(1.5, 4); pen.lineTo(7, 4); pen.lineTo(9, 6)
+            pen.lineTo(16.5, 6); pen.lineTo(16.5, 15); pen.lineTo(1.5, 15)
+            pen.closePath()
+            if (glyph === "new_folder") {
+                pen.moveTo(6.5, 10.5); pen.lineTo(11.5, 10.5)
+                pen.moveTo(9, 8); pen.lineTo(9, 13)
+            }
+            break
+        case "open_with":
+            pen.moveTo(7, 4); pen.lineTo(3, 4); pen.lineTo(3, 15)
+            pen.lineTo(14, 15); pen.lineTo(14, 11)
+            pen.moveTo(8, 10); pen.lineTo(15, 3)
+            pen.moveTo(10, 3); pen.lineTo(15, 3); pen.lineTo(15, 8)
+            break
+        case "info":
+            pen.arc(9, 9, 7, 0, 2 * Math.PI)
+            pen.moveTo(9, 5); pen.lineTo(9, 5.5)
+            pen.moveTo(8, 8); pen.lineTo(9, 8); pen.lineTo(9, 13)
+            pen.moveTo(8, 13); pen.lineTo(10, 13)
+            break
+        case "reopen":
+            pen.moveTo(2, 3); pen.lineTo(2, 8); pen.lineTo(7, 8)
+            pen.moveTo(2, 8); pen.bezierCurveTo(5, 0, 16, 1, 16, 9)
+            pen.bezierCurveTo(16, 16, 8, 18, 4, 13)
+            break
+        case "cut":
+            for (const y of [5, 13]) {
+                pen.moveTo(7, y); pen.arc(4.5, y, 2.5, 0, Math.PI * 2)
+            }
+            pen.moveTo(6.5, 6.5); pen.lineTo(16, 15)
+            pen.moveTo(6.5, 11.5); pen.lineTo(16, 3)
+            break
+        case "copy":
+        case "duplicate":
+            pen.roundedRect(2, 6, 10, 10, 2, 2)
+            pen.moveTo(6, 4); pen.lineTo(6, 2); pen.lineTo(16, 2)
+            pen.lineTo(16, 12); pen.lineTo(14, 12)
+            if (glyph === "duplicate") {
+                pen.moveTo(4.5, 11); pen.lineTo(9.5, 11)
+                pen.moveTo(7, 8.5); pen.lineTo(7, 13.5)
+            }
+            break
+        case "rename":
+            pen.moveTo(2, 16); pen.lineTo(3, 12); pen.lineTo(13, 2)
+            pen.lineTo(16, 5); pen.lineTo(6, 15); pen.closePath()
+            pen.moveTo(11, 4); pen.lineTo(14, 7)
+            break
+        case "back":
+            pen.moveTo(11, 5); pen.lineTo(7, 9); pen.lineTo(11, 13)
+            break
+        case "up":
+            pen.moveTo(3, 9); pen.lineTo(9, 3); pen.lineTo(15, 9)
+            pen.moveTo(9, 3); pen.lineTo(9, 16)
+            break
+        case "trash":
+            pen.moveTo(2, 5); pen.lineTo(16, 5)
+            pen.moveTo(7, 2); pen.lineTo(11, 2)
+            pen.moveTo(4, 5); pen.lineTo(5, 16); pen.lineTo(13, 16); pen.lineTo(14, 5)
+            pen.moveTo(7, 8); pen.lineTo(7.5, 13)
+            pen.moveTo(11, 8); pen.lineTo(10.5, 13)
+            break
         case "clipboard":
             pen.moveTo(6, 3.5)
             pen.lineTo(3, 3.5)

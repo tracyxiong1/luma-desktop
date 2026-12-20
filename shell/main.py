@@ -1138,6 +1138,7 @@ class Desktop(QObject):
         application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
         owner = window.get('x11_owner') if window else None
         return dict(name=menu_label(window, application, self._directory.launches),
+                    app_id=window.get("app_id") if window else "",
                     window=str(window['id']) if window else '',
                     pid=window.get('pid') if window else None,
                     x11_owner=owner,

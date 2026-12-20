@@ -37,6 +37,33 @@ Popup {
     readonly property bool showParent: depth > (directRoot ? 1 : 0)
     readonly property int rowCount: page.rows.length
     readonly property bool indicatorColumn: page.rows.some(row => row.indicator === "radio" || row.indicator === "check")
+    // Files exports stable hints alongside translated labels. They identify
+    // artwork only. The original D-Bus action still determines activation.
+    readonly property bool filesMenu: bridge.menuInfo.app_id === "org.luma.Files"
+        && bridge.menuInfo.window === source.window && !indicatorColumn
+    function filesSymbol(entry) {
+        if (!filesMenu || entry.kind !== "action") return ""
+        switch (entry.shortcut) {
+        case "Ctrl+N": return "activate"
+        case "Ctrl+T": return "new_tab"
+        case "Ctrl+Shift+N": return "new_folder"
+        case "Ctrl+O": return "open_with"
+        case "Alt+Enter": return "info"
+        case "Ctrl+Shift+T": return "reopen"
+        case "Ctrl+W": return "close"
+        case "Ctrl+X": return "cut"
+        case "Ctrl+C": return "copy"
+        case "Ctrl+V": return "clipboard"
+        case "Ctrl+Shift+D": return "duplicate"
+        case "F2": return "rename"
+        case "Ctrl+F": return "search"
+        case "Alt+Left": return "back"
+        case "Alt+Right": return "disclosure"
+        case "Alt+Up": return "up"
+        case "Ctrl+L": return "folder"
+        default: return entry.label === qsTr("Open Trash…") ? "trash" : ""
+        }
+    }
     readonly property int rowHeight: 32
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
@@ -422,6 +449,21 @@ Popup {
                         submit()
                 }
                 contentItem: RowLayout {
+                    Loader {
+                        id: fileGlyph
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 18
+                        readonly property string symbol: menu.filesSymbol(row.entry)
+                        active: symbol.length > 0
+                        visible: menu.filesMenu
+                        sourceComponent: Item {
+                            PanelSymbol {
+                                anchors.centerIn: parent
+                                glyph: fileGlyph.symbol
+                                ink: row.ink
+                            }
+                        }
+                    }
                     Label {
                         color: row.ink
                         visible: menu.indicatorColumn
