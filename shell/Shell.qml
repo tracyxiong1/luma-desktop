@@ -903,6 +903,11 @@ ApplicationWindow {
                     pen.lineTo(7.5, 13)
                     pen.moveTo(10.5, 7.5)
                     pen.lineTo(10.5, 13)
+                } else {
+                    pen.moveTo(7, 8)
+                    pen.lineTo(11, 12)
+                    pen.moveTo(11, 8)
+                    pen.lineTo(7, 12)
                 }
             } else if (!action) {
                 pen.translate(9, 9)
@@ -1950,8 +1955,8 @@ ApplicationWindow {
                     parent: openingHeader ?? (fromPanel ? topPanel.searchAnchor : launcherButton)
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
-                    readonly property int settingsGap: systemMenu && !filesMenu
-                        && desktop.directory.model.settingsSection ? 9 : 0
+                    readonly property int lastActionGap: systemMenu
+                        && desktop.directory.model.separateLastAction ? 9 : 0
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
@@ -1969,7 +1974,7 @@ ApplicationWindow {
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
                     height: workspacePage ? workspaceHeight : systemMenu ? Math.min(shellWindow.launcherPopupHeight,
-                        12 + settingsGap + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
+                        12 + lastActionGap + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
@@ -2803,7 +2808,7 @@ ApplicationWindow {
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
                                 readonly property int sectionGap: index === applicationList.count - 1
-                                    ? applicationDirectory.settingsGap : 0
+                                    ? applicationDirectory.lastActionGap : 0
                                 topInset: sectionGap
                                 containmentMask: sectionGap ? background : null
                                 Rectangle {

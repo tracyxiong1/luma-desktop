@@ -85,8 +85,10 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                  'Shell applies the requested menu appearance')
         row_height = 32 if contrast else 26
         menu_width = 276 if contrast else 240
-        menu_size = (menu_width, 12 + 3 * row_height)
+        menu_size = (menu_width, 12 + 3 * row_height + 9)
+        divider_y = 6 + 2 * row_height + 4
         first_y, second_y, third_y = [6 + row_height*i + row_height//2 for i in range(3)]
+        third_y += 9
         button = wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search')
         assert button['visible']
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
@@ -133,7 +135,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             if installed:
                 if box['width'] not in (240, 276) or box['height'] < 64:
                     return None
-            elif (box['width'], box['height']) != (menu_width, menu_size[1]+9):
+            elif (box['width'], box['height']) != menu_size:
                 return None
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             sample = frame.getpixel((box['x']+220, box['y']+second_y))[:3]
@@ -146,7 +148,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     low, high = hint.getextrema()
                     if high-low < 75:
                         return None
-                    divider = (box['x']+menu_width//2, box['y']+6+2*row_height+4)
+                    divider = (box['x']+menu_width//2, box['y']+divider_y)
                     if frame.getpixel(divider)[:3] != tuple(bytes.fromhex(colors[scheme]['border'][1:])):
                         return None
                     # The final row is Settings. Require ink on both sides of
@@ -167,7 +169,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         assert quiet_choices() == ['system:dnd.on']
         if not installed:
             opening = shell()['switcher_ui']['catalog_actions']['opening']
-            desk.send('mousemove', popup['x']+menu_width//2, popup['y']+6+2*row_height+4, 'click', 1)
+            desk.send('mousemove', popup['x']+menu_width//2, popup['y']+divider_y, 'click', 1)
             desk.send('key', 'End')
             wait(lambda: system_ready('org.luma.Settings.desktop'), 'End skips the inactive divider')
             desk.send('key', 'Home')
@@ -389,9 +391,11 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 x, y = bounds['x'], bounds['y']
                 if image.getpixel((x+204, y+first_y))[:3] != selected_rgb:
                     return False
-                # The two unfocused rows share an uninterrupted surface, including their boundary.
-                if any(image.getpixel((x+204, y+dy))[:3] != panel_rgb for dy in range(second_y, third_y+1)):
-                    return False
+                border = tuple(bytes.fromhex(colors[scheme]['border'][1:]))
+                for dy in range(second_y, third_y+1):
+                    expected = border if dy == divider_y else panel_rgb
+                    if image.getpixel((x+204, y+dy))[:3] != expected:
+                        return False
                 for center in (second_y, third_y):
                     symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
                     histogram = symbol.histogram()
@@ -499,6 +503,12 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             wait(lambda: shell()['dock_trash']['contents'] == 'full', 'private Trash is populated')
             desk.send('key', 'End')
             wait(lambda: focused_file_action() == 'ReviewEmptyTrash', 'live menu enables Empty Trash')
+            desk.send('mousemove', bounds['x']+90, bounds['y']+divider_y, 'click', 1)
+            desk.send('key', 'Home')
+            wait(lambda: focused_file_action() == 'NewWindow', 'divider click leaves the live menu open')
+            desk.send('key', 'End')
+            wait(lambda: focused_file_action() == 'ReviewEmptyTrash', 'End crosses the divider')
+            record('the divider above an enabled Empty Trash cannot start a review')
             parked = run/'menu-test-parked.txt'
             item.rename(parked)
             wait(lambda: shell()['dock_trash']['contents'] == 'empty' and focused_file_action() == 'OpenTrash',

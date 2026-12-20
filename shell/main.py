@@ -207,18 +207,22 @@ class ApplicationModel(WindowModel):
 
 class CatalogModel(WindowModel):
     sort_by_identity = False
-    settingsSectionChanged = Signal()
+    separateLastActionChanged = Signal()
 
-    @Property(bool, notify=settingsSectionChanged)
-    def settingsSection(self):
-        return (len(self.rows) > 1 and bool(self.rows[0].get('system_action'))
-                and self.rows[-1]['desktop_id'] == 'org.luma.Settings.desktop')
+    @Property(bool, notify=separateLastActionChanged)
+    def separateLastAction(self):
+        if len(self.rows) < 2:
+            return False
+        last = self.rows[-1]
+        return (last.get('desktop_action') == 'ReviewEmptyTrash'
+                or (bool(self.rows[0].get('system_action'))
+                    and last['desktop_id'] == 'org.luma.Settings.desktop'))
 
     def update(self, windows):
-        previous = self.settingsSection
+        previous = self.separateLastAction
         super().update(windows)
-        if previous != self.settingsSection:
-            self.settingsSectionChanged.emit()
+        if previous != self.separateLastAction:
+            self.separateLastActionChanged.emit()
 
     def roleNames(self):
         return {self.WindowRole: b"catalogInfo"}
