@@ -169,6 +169,19 @@ class WorkspaceModel(WindowModel):
 
 
 class ApplicationModel(WindowModel):
+    pinsChanged = Signal()
+
+    @Property(bool, notify=pinsChanged)
+    def hasPins(self):
+        # arrange_dock_pins always puts pinned rows before running apps.
+        return bool(self.rows and self.rows[0]['pinned'])
+
+    def update(self, windows):
+        had_pins = self.hasPins
+        super().update(windows)
+        if had_pins != self.hasPins:
+            self.pinsChanged.emit()
+
     DesktopActionsRole = int(Qt.UserRole) + 3
     target_key = 'application_id'
     sort_by_identity = False

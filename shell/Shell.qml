@@ -88,6 +88,8 @@ ApplicationWindow {
         && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
     readonly property bool dockArtwork: iconStrip || (verticalDock && !pairedUtilities
         && !theme.highContrast && !switcherState.active)
+    // Without pins the first running app must not take the launcher hit target.
+    readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
     readonly property int stripIconSize: dockMetric(48)
     readonly property int stripGap: dockMetric(theme.dockMagnification ? 4 : 6)
     readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
@@ -344,9 +346,9 @@ ApplicationWindow {
         return entries
     }
     function dockControls() {
-        const controls = iconStrip ? [] : [...toolStrip]
+        const controls = !iconStrip ? [...toolStrip] : launcherFirst ? [launcherButton] : []
         for (const entry of dockEntries()) controls.push(entry.activationButton, entry.chooserButton)
-        if (iconStrip) controls.push(...toolStrip)
+        if (iconStrip) controls.push(...toolStrip.slice(launcherFirst ? 1 : 0))
         controls.push(trashButton)
         return controls.filter(control => control && control.visible && control.enabled)
     }
@@ -1662,7 +1664,7 @@ ApplicationWindow {
             }
         }
         Repeater {
-            model: shellWindow.iconStrip ? [launcherButton, trashButton] : []
+            model: shellWindow.iconStrip ? [shellWindow.launcherFirst ? switchApps.parent : launcherButton, trashButton] : []
             delegate: Rectangle {
                 required property Item modelData
                 visible: modelData === trashButton || dockApplications.contentWidth > 0
@@ -1705,7 +1707,7 @@ ApplicationWindow {
             DockButton {
                 id: launcherButton
                 readonly property real toolScale: launcherButtonArtwork.scale
-                Layout.column: shellWindow.iconStrip ? 1 : 0
+                Layout.column: shellWindow.iconStrip && !shellWindow.launcherFirst ? 1 : 0
                 Layout.row: 0
                 dockKey: "launcher"
                 cancelDockPress: function() { cancelPopupPress() }
@@ -3282,7 +3284,7 @@ ApplicationWindow {
             }
             Flickable {
                 id: dockApplications
-                Layout.column: shellWindow.verticalDock || shellWindow.iconStrip ? 0 : 3
+                Layout.column: shellWindow.launcherFirst ? 1 : shellWindow.verticalDock || shellWindow.iconStrip ? 0 : 3
                 Layout.row: shellWindow.verticalDock ? 3 : 0
                 // Keep the whole lower margin interactive without covering
                 // any application, menu or drag handle in the clipped strip.
