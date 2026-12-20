@@ -2015,6 +2015,12 @@ ApplicationWindow {
     }
     Rectangle {
         id: dockSurface
+        // Keep the controls laid out for pointer entry and accessible actions.
+        HoverHandler { id: switcherHover }
+        readonly property bool previewOnly: keyboardPreview.requested && !!keyboardPreview.item?.painted
+            && !switcherHover.hovered && !desktop.rootFocused && !theme.highContrast
+        opacity: previewOnly ? 0 : 1
+        onPreviewOnlyChanged: desktop.setDockPreviewOnly(previewOnly)
         anchors.fill: parent
         radius: theme.tokens.radius.dock
         readonly property bool glass: theme.translucentDock && !theme.highContrast

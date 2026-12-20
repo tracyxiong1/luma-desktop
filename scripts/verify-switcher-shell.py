@@ -226,18 +226,28 @@ def main():
                 ev('key', 'a')
                 wait(lambda: client()['windows'][index]['keys']==before+1, 'native keyboard event after switch')
 
-            def capture_dock(name):
+            def capture_dock(name, *, hover=False):
                 wait(synced_ui, 'presented Shell layout before capture')
                 before = control.request('metrics')['rendered_frames']
                 # Move the isolated host pointer out of the Dock to request a
                 # redraw even when the damage-driven renderer is otherwise idle.
-                ev('mousemove', 0, 0)
+                if hover:
+                    dock = shell()
+                    scale = state()['outputs'][0]['scale']
+                    ev('mousemove', round((dock['x']+22)*scale), round((dock['y']+24)*scale))
+                else:
+                    ev('mousemove', 0, 0)
                 wait(lambda: control.request('metrics')['rendered_frames']>before,
                      'compositor presents Shell buffer before capture')
-                image = capture(session['display'], session['xauthority'], run/name, session['host_window'])
                 dock, scale = shell(), state()['outputs'][0]['scale']
-                color = image.getpixel((round((dock['x']+10)*scale), round((dock['y']+44)*scale)))
-                assert all(abs(actual-expected)<=8 for actual, expected in zip(color, (232,237,244))), color
+                sample = (round((dock['x']+10)*scale), round((dock['y']+44)*scale))
+                def presented():
+                    image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    if all(abs(a-b)<=8 for a,b in zip(image.getpixel(sample), (232,237,244))):
+                        return image
+                image = wait(presented, 'Dock controls painted after pointer motion')
+                image.save(run/name)
+                color = image.getpixel(sample)
                 tile = ui()['buttons']['launcher']
                 x = round((dock['x'] + tile['x'] + tile['width']/2)*scale)
                 y = round((dock['y'] + tile['y'] + tile['height']/2)*scale)
@@ -327,6 +337,8 @@ def main():
             focus_notes()
             ev('key', 'F11')
             wait(lambda: note()['fullscreen'] and note()['active'] and not shell()['visible'], 'fullscreen hides ordinary Dock')
+            ev('mousemove', 0, 0)
+            baseline = capture(session['display'], session['xauthority'], None, session['host_window'])
             # The hidden fullscreen Dock cannot be clicked. A real held Super
             # prefix opens the preview; its buttons receive real pointer input.
             ev('keydown', 'Super_L', 'key', 'Tab')
@@ -343,7 +355,15 @@ def main():
                     return preview
             overlay = wait(centered_preview, 'centered keyboard preview over fullscreen Notes')
             assert note()['active'] and not overlay['active']
-            shot = capture_dock('fullscreen.png')
+            ev('mousemove', 0, 0)
+            def clean_preview():
+                image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                dock = shell()
+                area = (dock['x']-8, dock['y']-8, dock['x']+dock['width']+8, image.height)
+                if image.crop(area).tobytes() == baseline.crop(area).tobytes():
+                    return image
+            wait(clean_preview, 'keyboard preview leaves fullscreen content clear').save(run/'fullscreen.png')
+            shot = capture_dock('fullscreen-hover.png', hover=True)
             initial = switcher()
             entries = initial['entries']
             assert len(entries) == 3
@@ -451,7 +471,7 @@ def main():
                     assert active() == original and view['name'] == entries[index]['name']
                     seen.append(index)
                     if index in (0, 4, 8):
-                        capture_dock(f'overflow-{index}.png')
+                        capture_dock(f'overflow-{index}.png', hover=True)
                     if step < len(entries):
                         ev('key', 'Tab')
                         wait(lambda: switcher()['selected'] == entries[(index+1)%len(entries)]['id'],

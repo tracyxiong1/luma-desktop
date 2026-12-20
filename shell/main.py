@@ -743,6 +743,7 @@ class Desktop(QObject):
         self._title_bar_double_click = None
         self._tile_margins = None
         self._drag_layout = None
+        self._dock_preview_only = False
         self._dock_material = None
         self._dock_layout = None
         self._dock_items = None
@@ -1314,6 +1315,11 @@ class Desktop(QObject):
     def clipboardHistory(self):
         return self._clipboard_history
 
+    @Slot(bool)
+    def setDockPreviewOnly(self, enabled):
+        self._dock_preview_only = enabled
+        self.sync_preferences()
+
     def sync_preferences(self):
         if not self.ready:
             return
@@ -1358,7 +1364,7 @@ class Desktop(QObject):
             self._menu_bar_material = enabled
             self.command("set_menu_bar_material", enabled=enabled)
         radius = self._appearance.tokens['radius']['dock'] if (
-            self._appearance.translucentDock and not self._appearance.highContrast) else None
+            self._appearance.translucentDock and not self._dock_preview_only and not self._appearance.highContrast) else None
         if radius != self._dock_material:
             self._dock_material = radius
             self.command("set_dock_material", radius=radius)
