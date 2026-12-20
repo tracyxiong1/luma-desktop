@@ -5380,6 +5380,7 @@ ApplicationWindow {
                                     rightPadding: tabButton.grouped ? 18 : 0
                                     Image {
                                         visible: parent.folderTitle
+                                        opacity: root.active || theme.highContrast ? 1 : 0.52
                                         anchors.left: parent.left
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 20

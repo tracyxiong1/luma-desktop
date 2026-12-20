@@ -186,25 +186,47 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
                 other = desk.open_app('Notes', notes, desktop_id='org.luma.Notes.desktop')
                 ox = other['x'] - other['geometry_offset']['x']
                 oy = other['y'] - other['geometry_offset']['y']
-                desk.send('mousemove', ox+125, oy+16, 'mousedown', 1, 'sleep', .08,
-                          'mousemove', ox+125, oy+48, 'sleep', .08,
-                          'mousemove', ox+125, oy+156, 'mouseup', 1)
+                desk.send('mousemove', ox+96, oy+16)
+                wait(lambda: desk.control.request('metrics')['pointer_window'] == other['id'],
+                     'Notes receives the pointer')
+                desk.send('mousedown', 1, 'mousemove', ox+118, oy+21)
+                try:
+                    wait(lambda: desk.control.request('metrics')['pointer_move_window'] == other['id'],
+                         'Notes title obtains a move grab', 4)
+                    desk.send('mousemove', ox+96, oy+190)
+                    wait(lambda: desk.window(notes)['y'] > center + 48, 'Files title is uncovered', 4)
+                finally:
+                    desk.send('mouseup', 1)
                 history = wide['taskHistory']
                 hx = round(left + history['x'] + history['width']/2)
                 hy = round(window['y'] - window['geometry_offset']['y'] + history['y'] + history['height']/2)
                 def pixels(image):
                     return image.crop((hx-10, hy-10, hx+10, hy+10)).getextrema()[0][int(dark)]
+                title_box = wide['tabTargets'][0]['geometry']
+                tx = round(left + title_box['x'] + 4)
+                ty = round(window['y'] - window['geometry_offset']['y'] + title_box['y'])
+                def folder_blue(image):
+                    icon = image.crop((tx, ty, tx+20, ty+round(title_box['height'])))
+                    return max(b-r for count, (r, g, b) in icon.convert('RGB').getcolors(icon.width*icon.height))
+                active_blue = folder_blue(frame)
+                assert active_blue > 120
                 def toolbar_frame(active):
                     if desk.window(FILES)['active'] != active:
                         return None
                     image = capture(desk.session['display'], desk.session['xauthority'], None,
                                     desk.session['host_window'])
+                    blue = folder_blue(image)
+                    if active and abs(blue-active_blue) > 3:
+                        return None
+                    if not active and not 0.4 < blue/active_blue < 0.7:
+                        return None
                     expected = pixels(frame) if active else int(tokens['muted'][1:3], 16)
                     return image if abs(pixels(image)-expected) <= 3 else None
-                background = wait(lambda: toolbar_frame(False), 'History icon softens behind Notes')
+                background = wait(lambda: toolbar_frame(False), 'History and folder icons soften behind Notes')
                 background.save(desk.run/'files-background.png')
+                record(f'folder title blue softens from {active_blue} to {folder_blue(background)}')
                 desk.click(desk.window(notes), dict(x=11, y=8, width=21, height=28))
-                wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History regains its original ink')
+                wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History and folder icons regain their original ink')
                 record('History softens in the background and recovers on return')
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
