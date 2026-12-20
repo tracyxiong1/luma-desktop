@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Luma's Wayland terminal window using the distribution's VTE widget."""
 import argparse
+import ctypes
 import json
 from configparser import ConfigParser
 import os
@@ -54,11 +55,165 @@ def titlebar_css(colors):
         headerbar.luma-terminal box.lights.revealed button label,
         headerbar.luma-terminal button:focus label {{ color: {colors['chromeSymbol']}; }}
         headerbar.luma-terminal button:active label {{ box-shadow: inset 0 0 0 6px rgba(0,0,0,0.18); }}
+        .terminal-layout {{
+            background: {colors['panel']}; color: {colors['text']};
+            border-radius: 12px; border: 1px solid {colors['border']};
+        }}
+        .terminal-layout button {{
+            min-width: 0; min-height: 0; padding: 0; background: none; border: none;
+            color: {colors['text']}; box-shadow: none; text-shadow: none; border-radius: 7px;
+        }}
+        .terminal-layout .diagram {{ border: 1px solid {colors['text']}; border-radius: 4px; }}
+        .terminal-layout .pane {{ background: {colors['accent']}; border-radius: 2px; }}
+        .terminal-layout button:hover .diagram {{ border-color: {colors['onAccent']}; }}
+        .terminal-layout button:hover .pane {{ background: {colors['onAccent']}; }}
+        .terminal-layout button:disabled .diagram {{ opacity: 0.35; }}
+        .terminal-layout button:hover {{ background: {colors['accent']}; color: {colors['onAccent']}; }}
+        .terminal-layout button:disabled {{ color: {colors['disabled']}; }}
         window.maximized headerbar.luma-terminal {{ border-radius: 0; }}
     """.encode()
 
 
-def install_titlebar(window):
+def layout_request(window):
+    """Resolve the GTK Wayland surface afresh on every query or command."""
+    try:
+        gdk = ctypes.CDLL('libgdk-3.so.0')
+        helper = TOKENS_PATH.parents[1]/'.local/files-placement/libfiles-placement.so'
+        request = ctypes.CDLL(str(helper)).luma_window_layout
+        display = gdk.gdk_wayland_display_get_wl_display
+        surface = gdk.gdk_wayland_window_get_wl_surface
+    except (OSError, AttributeError):
+        return lambda choice: 0
+    pointer = ctypes.pythonapi['PyCapsule_GetPointer']
+    pointer.argtypes = (ctypes.py_object, ctypes.c_char_p)
+    pointer.restype = ctypes.c_void_p
+    for function in (display, surface):
+        function.argtypes = (ctypes.c_void_p,)
+        function.restype = ctypes.c_void_p
+    request.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+    request.restype = ctypes.c_uint32
+
+    def apply(choice):
+        if not window.is_active() or not window.get_mapped() or window.get_display().__gtype__.name != 'GdkWaylandDisplay':
+            return 0
+        connection = display(pointer(window.get_display().__gpointer__, None))
+        target = surface(pointer(window.get_window().__gpointer__, None))
+        return request(connection, target, choice) if connection and target else 0
+
+    return apply
+
+
+def install_layout_menu(window, overlay, green):
+    request = layout_request(window)
+    panel = Gtk.EventBox(halign=Gtk.Align.START, valign=Gtk.Align.START, margin_start=8)
+    panel.set_no_show_all(True)
+    panel.get_style_context().add_class('terminal-layout')
+    overlay.add_overlay(panel)
+    grid = Gtk.Grid(column_homogeneous=True, column_spacing=2, row_spacing=2, margin=6)
+    panel.add(grid)
+    title = Gtk.Label(label='Move & Resize', xalign=0, margin_start=6)
+    grid.attach(title, 0, 0, 4, 1)
+    timer = None
+
+    def cancel_timer():
+        nonlocal timer
+        if timer is not None:
+            GLib.source_remove(timer)
+            timer = None
+
+    def dismiss(*_args):
+        cancel_timer()
+        panel.hide()
+        return False
+
+    def command(label, name, callback, x, y, span=1):
+        button = Gtk.Button(can_focus=False, focus_on_click=False)
+        if isinstance(label, str):
+            button.set_label(label)
+        else:
+            button.add(label)
+        button.get_accessible().set_name(name)
+        button.set_tooltip_text(name)
+        button.set_size_request(40, 30)
+
+        def activate(_button):
+            dismiss()
+            callback()
+
+        button.connect('clicked', activate)
+        grid.attach(button, x, y, span, 1)
+        return button
+
+    tiles = {}
+    positions = ('left', 'right', 'top', 'bottom', 'top left', 'top right', 'bottom left', 'bottom right')
+    for index, position in enumerate(positions):
+        # Bit 4 restores the pre-tile rectangle.
+        choice = 1 << (index if index < 4 else index + 1)
+        diagram = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        diagram.get_style_context().add_class('diagram')
+        pane = Gtk.Box(margin_start=12 if 'right' in position else 2,
+                       margin_end=12 if 'left' in position else 2,
+                       margin_top=9 if 'bottom' in position else 2,
+                       margin_bottom=9 if 'top' in position else 2)
+        pane.get_style_context().add_class('pane')
+        diagram.set_size_request(26, 18)
+        diagram.pack_start(pane, True, True, 0)
+        tiles[choice] = command(diagram, 'Tile '+position, lambda bit=choice: request(bit), index % 4, 1+index//4)
+    restore = command('Restore', 'Restore from Tile', lambda: request(16), 0, 3, 4)
+    fill = command('Fill', 'Fill', lambda: window.unmaximize() if window.is_maximized() else window.maximize(), 0, 4, 4)
+    command('Full Screen', 'Enter Full Screen', window.fullscreen, 0, 5, 4)
+    grid.show_all()
+
+    def show():
+        nonlocal timer
+        timer = None
+        state = green.get_state_flags()
+        if not window.is_active() or not state & Gtk.StateFlags.PRELIGHT or state & Gtk.StateFlags.ACTIVE:
+            return False
+        choices = request(0)
+        has_tiles = any(choices & bit for bit in tiles)
+        for bit, button in tiles.items():
+            button.set_visible(has_tiles)
+            button.set_sensitive(bool(choices & bit))
+        title.set_visible(has_tiles and overlay.get_allocated_height() >= 190)
+        restore.set_visible(bool(choices & 16))
+        fill.set_label('Restore from Fill' if window.is_maximized() else 'Fill')
+        panel.show()
+        return False
+
+    def crossing(widget, event):
+        nonlocal timer
+        if event.detail == Gdk.NotifyType.INFERIOR:
+            return False
+        cancel_timer()
+        if event.type == Gdk.EventType.ENTER_NOTIFY:
+            if widget is green and not panel.get_visible():
+                timer = GLib.timeout_add(500, show)
+        elif panel.get_visible():
+            def hide():
+                nonlocal timer
+                timer = None
+                return dismiss()
+            timer = GLib.timeout_add(220, hide)
+        return False
+
+    for widget in (green, panel):
+        widget.connect('enter-notify-event', crossing)
+        widget.connect('leave-notify-event', crossing)
+    green.connect('pressed', dismiss)
+    window.connect('focus-out-event', dismiss)
+    window.connect('window-state-event', dismiss)
+
+    def escape(_widget, event):
+        if event.keyval != Gdk.KEY_Escape or not panel.get_visible():
+            return False
+        dismiss()
+        return True
+
+    window.connect('key-press-event', escape)
+
+
+def install_titlebar(window, overlay):
     """Use GTK's native titlebar drag and resize handling around Luma controls."""
     tokens = json.loads(TOKENS_PATH.read_text())
     header = Gtk.HeaderBar(title=window.get_title(), has_subtitle=False, show_close_button=False)
@@ -109,7 +264,10 @@ def install_titlebar(window):
             ('Enter Full Screen (F11 to exit)', 'full-dot', '⤢', window.fullscreen)):
         button = Gtk.Button()
         button.set_focus_on_click(False)
-        button.set_tooltip_text(name)
+        if style == 'full-dot':
+            install_layout_menu(window, overlay, button)
+        else:
+            button.set_tooltip_text(name)
         button.get_accessible().set_name(name)
         button.get_style_context().add_class(style)
         button.add(Gtk.Label(label=symbol, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
@@ -164,10 +322,12 @@ def main():
     settings.read(config, encoding='utf-8')
 
     window = Gtk.Window(title=args.title)
-    install_titlebar(window)
+    overlay = Gtk.Overlay()
+    install_titlebar(window, overlay)
     terminal = Vte.Terminal()
     columns, rows = configure(terminal, settings)
-    window.add(terminal)
+    overlay.add(terminal)
+    window.add(overlay)
     window.realize()
     terminal.show()
     terminal.realize()

@@ -115,6 +115,49 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                     'highContrastColors' if contrast else 'colors', 'dark')
         preference.unlink()
         palette('terminal-light', 'colors', 'light')
+        def layout_closed():
+            return screen().getpixel((window['x']+20, window['y']+80)) == idle.getpixel(
+                (window['x']+20, window['y']+80))
+
+        def open_layout(w, name):
+            send('mousemove', w['x']+62, w['y']+22)
+            def painted():
+                image = screen()
+                x, y = w['x']+8, w['y']+44
+                patch = image.crop((x+8, y+22, x+170, y+89))
+                accent = tuple(bytes.fromhex(colors['accent'][1:]))
+                if sum(n for n, rgb in patch.getcolors(patch.width*patch.height) if rgb == accent) < 400:
+                    return None
+                return image
+            wait(painted, 'green hover shows the tile diagrams').save(run/(name+'.png'))
+
+        open_layout(window, 'terminal-layout')
+        send('key', 'Escape')
+        wait(layout_closed, 'Escape dismisses the layout menu over the shell')
+        send('mousemove', window['x']+210, window['y']+100)
+        open_layout(window, 'terminal-layout')
+        send('mousemove', window['x']+210, window['y']+100)
+        wait(layout_closed, 'moving away dismisses the layout menu')
+        assert dimensions('after-dismiss.txt') == initial_size
+        area = desk.state()['outputs'][0]['work_area']
+        def rectangle(w):
+            return tuple(w[k] for k in ('x', 'y', 'width', 'height'))
+        x0, y0, width, height = rectangle(area)
+        directions = ('left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right')
+        for index, direction in enumerate(directions):
+            open_layout(window, 'terminal-layout')
+            send('mousemove', window['x']+33+42*(index%4), window['y']+86+32*(index//4), 'sleep', .32, 'click', 1)
+            tiled = wait(lambda: w if (w := active()) and w['tile'] == direction and not w['layout_pending']
+                         else None, 'terminal tiles '+direction)
+            x = width//2 if 'right' in direction else 0
+            y = height//2 if 'bottom' in direction else 0
+            assert rectangle(tiled) == (x0+x, y0+y, width//2 if 'left' in direction else width-x,
+                                        height//2 if 'top' in direction else height-y), rectangle(tiled)
+            open_layout(tiled, 'terminal-tiled')
+            send('mousemove', tiled['x']+88, tiled['y']+149, 'sleep', .32, 'click', 1)
+            wait(lambda: (w := active()) and not w['tile'] and not w['layout_pending']
+                 and rectangle(w) == rectangle(window), 'restore terminal after '+direction)
+        record('all eight terminal tiles use the work area and restore the original floating rectangle')
         send('mousemove', *centers[2], 'click', 1)
         wait(lambda: (w := active()) and w['fullscreen'], 'green button enters fullscreen')
         send('key', 'F11')
