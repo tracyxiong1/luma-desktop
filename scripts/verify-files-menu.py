@@ -232,33 +232,36 @@ def exercise(desk, home, startup=False, restart=False):
             print('All four Files menus retain their positions during startup', flush=True)
         finally:
             x11.close()
-    resize_panel(640, 480, [])
-    narrow = resize_panel(800, 600, groups)
-    desk.click(bar, narrow['headers'][-1])
-    wait(lambda: menu()['opened'] and menu()['title'] == 'Go' and menu()['focused'], '800px Go menu')
-    session = desk.session
-    desk.send('key', 'Home')
-    def go_painted():
-        popup = desk.control.request('metrics').get('shell_popup_geometry')
-        index = menu()['selection']
-        if not popup or popup['width'] < 200 or index < 0:
-            return False
-        image = capture(session['display'], session['xauthority'], None, session['host_window'])
-        x, y = popup['x'] + 40, popup['y'] + 22 + 32*index
-        if sum(image.getpixel((i, y))[2] - image.getpixel((i, y))[0] > 80 for i in range(x, x+150)) < 90:
-            return False
-        # The blue selection is inset above and below its 32px hit area.
-        for offset, selected in ((-15, False), (-13, True), (12, True), (14, False)):
-            r, _, b = image.getpixel((x+110, y+offset))
-            if (b-r > 80) != selected:
+    if not desk.remote:
+        resize_panel(528, 480, [])
+    for width, height in ((640, 480), (800, 600)):
+        narrow = resize_panel(width, height, groups)
+        assert narrow['label'] == 'Files' and SESSION.read(desk.run/'shell-state.json')['top_panel']['search_button']['visible']
+        desk.click(bar, narrow['headers'][-1])
+        wait(lambda: menu()['opened'] and menu()['title'] == 'Go' and menu()['focused'], f'{width}px Go menu')
+        session = desk.session
+        desk.send('key', 'Home')
+        def go_painted():
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            index = menu()['selection']
+            if not popup or popup['width'] < 200 or index < 0:
                 return False
-        image.save(desk.run/'narrow-go.png')
-        return True
-    wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
-    desk.send('key', 'Escape')
-    wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus after resize')
+            image = capture(session['display'], session['xauthority'], None, session['host_window'])
+            x, y = popup['x'] + 40, popup['y'] + 22 + 32*index
+            if sum(image.getpixel((i, y))[2] - image.getpixel((i, y))[0] > 80 for i in range(x, x+150)) < 90:
+                return False
+            # The blue selection is inset above and below its 32px hit area.
+            for offset, selected in ((-15, False), (-13, True), (12, True), (14, False)):
+                r, _, b = image.getpixel((x+110, y+offset))
+                if (b-r > 80) != selected:
+                    return False
+            image.save(desk.run/('narrow-go.png' if width == 800 else 'compact-go.png'))
+            return True
+        wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
+        desk.send('key', 'Escape')
+        wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus after resize')
     resize_panel(original['width'], original['height'], groups)
-    print('Files menus fit at 800px, fold at 640px and restore after resize', flush=True)
+    print('Files menus fit at 800px and 640px and restore after resize', flush=True)
     assert not row('Go', 'Back')['enabled']
     selected = bool(APP['files_state'](desk.run)['selected_rows'])
     wait(lambda: row('Edit', 'Copy Files').get('enabled') is selected, 'Copy reflects selection')
@@ -309,7 +312,12 @@ def check_tabs(desk, home, ui, expect, mode='light'):
 
     def pair():
         targets = ui()['tabTargets']
-        if len(targets) == 2 and targets[0]['geometry']['width'] == targets[1]['geometry']['width']:
+        if len(targets) != 2:
+            return None
+        # The new delegate can report the right width before Row positions it.
+        left, right = [t['geometry'] for t in targets]
+        if (0 < left['width'] == right['width'] and left['y'] == right['y']
+                and left['x'] + left['width'] <= right['x']):
             return targets
 
     first, second = wait(pair, 'two equal-width folder tabs')

@@ -157,7 +157,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         record('three installed pins on the first desktop, no application windows')
         if not installed:
             if not desk.remote:
-                for width in (432, 480, 528, output['width']):
+                for width in (432, 480, 528, 600, output['width']):
                     height = output['height'] if width == output['width'] else 480
                     desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
                     def fitted():
@@ -183,6 +183,21 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     assert min(sizes) >= 32 and len(set(sizes)) == 1, sizes
                     if width != output['width']:
                         snapshot(desk, base/f'desktop-{width}.png')
+                    if width == 600:
+                        top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
+                                   and t['go_button']['visible'] else None, 'compact desktop menus')
+                        targets = [top[key] for key in ('system_button', 'file_button', 'go_button',
+                                   'desktop_button', 'window_button', 'search_button', 'control_button',
+                                   'notification_button', 'clock_geometry')]
+                        assert all(b.get('visible', True) and b['width'] > 0 for b in targets)
+                        assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(targets, targets[1:]))
+                        search = top['search_button']
+                        desk.send('mousemove', round(search['x'] + search['width']/2), 0, 'click', 1)
+                        wait(lambda: ui()['catalog_popup_native_focused'] and ui()['catalog_actions']['search_focused'],
+                             'compact desktop search receives input')
+                        desk.send('key', 'Escape')
+                        wait(lambda: not shell()['catalog_popup_visible'], 'compact desktop search closes')
+                        record('File, Go and Search fit alongside the time-only clock at 600px')
                     if width == 480:
                         box = ui()['dock_buttons'][0]['geometry']
                         area = panel()

@@ -38,6 +38,8 @@ Window {
     readonly property color selectedTint: glass ? "#c850545b" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
+    // Keep room for the status strip while the clock uses its time-only form.
+    readonly property bool inlineMenus: width >= 600
     Rectangle {
         anchors.fill: parent
         z: -1
@@ -522,7 +524,7 @@ Window {
                     Qt.callLater(panel.restoreAvailableHeader)
                 }
             }
-            readonly property bool namedHeader: visible && panel.width >= 720
+            readonly property bool namedHeader: visible && panel.inlineMenus
                 && !panel.bridge.tileMessage && !!panel.bridge.menuInfo.name
             text: namedHeader ? panel.bridge.menuInfo.name : panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
             Layout.maximumWidth: namedHeader ? Math.min(300, panel.width * 0.32) : Infinity
@@ -649,7 +651,7 @@ Window {
             id: fileButton
             menuIndex: panel.fileIndex
             text: qsTr("File")
-            visible: panel.width >= 720 && !panel.bridge.menuInfo.window && !appMenuButton.visible
+            visible: panel.inlineMenus && !panel.bridge.menuInfo.window && !appMenuButton.visible
                 && panel.bridge.directory.filesMenuAvailable
             Accessible.name: qsTr("File")
         }
@@ -657,7 +659,7 @@ Window {
             id: goButton
             menuIndex: panel.goIndex
             text: qsTr("Go")
-            visible: fileButton.visible && panel.width >= 800
+            visible: fileButton.visible
             Accessible.name: qsTr("Go")
         }
         MenuHeader {
@@ -852,7 +854,7 @@ Window {
         MenuHeader {
             id: searchButton
             compactIcon: "search"
-            visible: panel.width >= 720
+            visible: panel.inlineMenus
             onVisibleChanged: if (!visible) {
                 searchPress.cancel()
                 if (panel.selectedMenu === 5 && panel.bridge.panelRootFocused(panel))
