@@ -313,7 +313,7 @@ Rectangle {
             opticalOffset: 1
             documentModified: chrome.documentModified
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
-            text: "Close " + chrome.caption; symbol: "close"
+            text: qsTr("Close %1").arg(chrome.caption); symbol: "close"
             windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canClose && !chrome.modalBlocked
             onClicked: chrome.targetWindow.close()
@@ -321,7 +321,7 @@ Rectangle {
         ChromeButton {
             id: minimizeControl
             x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
-            text: "Minimize " + chrome.caption; symbol: "minimize"
+            text: qsTr("Minimize %1").arg(chrome.caption); symbol: "minimize"
             windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
             onClicked: chrome.targetWindow.showMinimized()
@@ -773,15 +773,15 @@ Rectangle {
                 chrome.windowMenu = null
                 popup.destroy()
             }
-            WindowMenuItem { kind: "fill"; text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
-            WindowMenuItem { kind: "fullscreen"; text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
-            WindowMenuItem { kind: "minimize"; text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
+            WindowMenuItem { kind: "fill"; text: chrome.targetWindow.visibility === Window.Maximized ? qsTr("Restore size") : qsTr("Fill work area"); enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
+            WindowMenuItem { kind: "fullscreen"; text: chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen"); enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
+            WindowMenuItem { kind: "minimize"; text: qsTr("Minimize"); enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
             MenuSeparator {
                 enabled: false
                 padding: 3
                 contentItem: Rectangle { implicitHeight: 1; color: chrome.appearance.tokens.colors.border }
             }
-            WindowMenuItem { kind: "close"; text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
+            WindowMenuItem { kind: "close"; text: qsTr("Close"); enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
         }
     }
 }

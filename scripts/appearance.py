@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from PySide6.QtCore import QEvent, QObject, Property, Signal, Slot, Qt, QTimer
+from PySide6.QtCore import QEvent, QLocale, QObject, Property, Signal, Slot, Qt, QTimer, QTranslator
 from PySide6.QtGui import QNativeInterface, QWindow, QColor, QPalette, QFont
 
 from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
@@ -20,6 +20,30 @@ from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SI
 from preference_watch import PreferenceWatch
 from typography import configure
 from window_material import WindowMaterial
+
+
+class WindowTranslator(QTranslator):
+    """Shared Qt Quick window controls for Simplified Chinese sessions."""
+    labels = {
+        'WindowTitleBar': {
+            'Close %1': '关闭“%1”', 'Minimize %1': '最小化“%1”',
+            'Close': '关闭', 'Minimize': '最小化', 'Window actions': '窗口操作',
+            'Window layout': '窗口布局', 'Move & Resize': '移动与调整大小',
+            'Fill work area': '填充', 'Restore size': '恢复原大小',
+            'Enter fullscreen': '进入全屏幕', 'Exit fullscreen': '退出全屏幕',
+            'Tile left': '靠左平铺', 'Tile right': '靠右平铺',
+            'Tile top': '靠上平铺', 'Tile bottom': '靠下平铺',
+            'Tile top left': '左上角平铺', 'Tile top right': '右上角平铺',
+            'Tile bottom left': '左下角平铺', 'Tile bottom right': '右下角平铺',
+        },
+        'ChromeButton': {'Unsaved changes': '有未存储的更改'},
+    }
+
+    def isEmpty(self):
+        return False
+
+    def translate(self, context, sourceText, disambiguation=None, n=-1):
+        return self.labels.get(context, {}).get(sourceText)
 
 
 class Appearance(QObject):
@@ -47,6 +71,10 @@ class Appearance(QObject):
     def __init__(self, app, *, verified_fonts=None):
         super().__init__(app)
         self.app = app
+        locale = QLocale.system()
+        if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
+            self._window_translator = WindowTranslator(app)
+            app.installTranslator(self._window_translator)
         self._window_material = None
         raw = TOKENS_PATH.read_bytes()
         self.source = json.loads(raw)

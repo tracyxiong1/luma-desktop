@@ -201,6 +201,48 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
     expect(home)
     ready_menu(window)
     if chinese:
+        def hover_control(box):
+            owner = desk.window(FILES)
+            desk.send('mousemove', *(round(owner[k] - owner['geometry_offset'][k] + box[k] + box[size]/2)
+                                     for k, size in [('x', 'width'), ('y', 'height')]))
+
+        controls = ui()['chrome']
+        for key, verb in [('close', '关闭'), ('minimize', '最小化')]:
+            assert controls[key]['name'] == verb + '“' + controls['caption'] + '”'
+        hover_control(controls['fullscreen'])
+        layout = wait(lambda: c if (c := ui()['chrome'])['layoutHeading'] == '移动与调整大小' else None,
+                      'green button opens the Chinese layout menu')
+        assert [r['name'] for r in layout['layoutActions']] == ['填充', '进入全屏幕']
+        tile = layout['tileActions'][0]
+        assert tile['enabled']
+        hover_control(tile)
+        wait(lambda: ui()['chrome']['layoutHeading'] == '靠左平铺', 'tile preview identifies the left half')
+        session = desk.session
+        original = desk.window(FILES)
+        def painted_tile():
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            x, y = (round(original[k] - original['geometry_offset'][k] + tile[k]) for k in ('x', 'y'))
+            # Diagnostics may precede the frame with the blue hover fill.
+            stripe = frame.crop((x+3, y+7, x+7, y+24)).convert('RGB')
+            if sum(n for n, (r, g, b) in stripe.getcolors(68) if b-r > 100) > 48:
+                return frame
+        wait(painted_tile, 'left tile highlight is visible').save(desk.run/'green-menu.png')
+        desk.send('click', 1)
+        tiled = wait(lambda: w if (w := desk.window(FILES))['tile'] == 'left' and not w['layout_pending']
+                     else None, 'left tile applied')
+        assert tiled['id'] == original['id']
+        hover_control(ui()['chrome']['fullscreen'])
+        restore = wait(lambda: rows[0] if (rows := ui()['chrome']['layoutActions'])
+                       and rows[0]['name'] == '恢复原大小' else None, 'restore replaces fill')
+        hover_control(restore)
+        desk.send('click', 1)
+        wait(lambda: (w := desk.window(FILES))['tile'] is None and not w['layout_pending']
+             and all(w[k] == original[k] for k in ('id', 'x', 'y', 'width', 'height')),
+             'restore the original Files rectangle')
+        hover_control(ui()['chrome']['fullscreen'])
+        wait(lambda: ui()['chrome']['layoutHeading'] == '移动与调整大小', 'layout menu returns')
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['chrome']['layoutActions'], 'Escape dismisses the layout menu')
         choose('文件', '新建标签页')
         expect(home, home, active=1)
         choose('显示', '为图标')
