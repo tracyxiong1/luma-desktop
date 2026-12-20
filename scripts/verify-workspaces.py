@@ -3,6 +3,7 @@
 import argparse, hashlib, importlib.util, json, os, signal, socket, subprocess, time, traceback
 from pathlib import Path
 from capture import capture
+from profile_record import write_private_json
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
@@ -16,6 +17,56 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 TILE_LABELS = {'left': 'Tile Left', 'right': 'Tile Right', 'top': 'Tile Top', 'bottom': 'Tile Bottom',
                'top_left': 'Tile Top Left', 'top_right': 'Tile Top Right',
                'bottom_left': 'Tile Bottom Left', 'bottom_right': 'Tile Bottom Right'}
+
+
+def verify_menu_palette(run, session, menu, scale, page, command):
+    """Repaint the same open popup without losing keyboard selection."""
+    tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+    preference = run/'config/luma/appearance.json'
+    assert not preference.exists()
+    opening = menu()['opening']
+    samples = {}
+    try:
+        for scheme, high in [('dark', False), ('dark', True), ('light', True), ('light', False)]:
+            name = scheme + ('-contrast' if high else '')
+            colors = tokens['highContrastColors' if high else 'colors']
+            selection = colors[scheme if high else 'light']
+            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=high))
+
+            def painted():
+                ui = menu()
+                assert ui['opening'] == opening and ui['focused_action'] == command
+                box = next(row['geometry'] for row in ui['actions'] if row['name'] == command)
+                frame = capture(session['display'], session['xauthority'], run/f'{page}-{name}.png', session['host_window'])
+                x = round((box['x'] + box['width'] - 24)*scale)
+                y = round(box['y']*scale)
+                def pixel(offset):
+                    return '#%02x%02x%02x' % frame.getpixel((x, y + round(offset*scale)))[:3]
+                fill, ring, background = pixel(12), pixel(2 if page == 'window' else 1), pixel(32)
+                samples[name] = dict(fill=fill, ring=ring, background=background)
+                if (fill != selection['accent'] or background != colors[scheme]['panel']
+                        or ring != (selection['focusContrast'] if high else fill)):
+                    return False
+                rows = {row['name']: row for row in ui['actions'] if row['visible']}
+                if page == 'spaces':
+                    # Sample the gap immediately above Show Desktop.
+                    top = round(rows['Show Desktop']['geometry']['y']*scale)
+                    gap = [frame.getpixel((x, top-round(i*scale)))[0] for i in range(1, 7)]
+                    delta = max(gap)-min(gap)
+                    samples[name]['separator_delta'] = delta
+                    return delta >= (150 if high else 25)
+                if rows.get('Tile Left', {}).get('enabled'):
+                    tile = rows['Tile Left']['geometry']
+                    tx = round((tile['x'] + tile['width']/2 - 8)*scale)
+                    ty = round((tile['y'] + tile['height']/2)*scale)
+                    pane = '#%02x%02x%02x' % frame.getpixel((tx, ty))[:3]
+                    samples[name]['pane'] = pane
+                    return pane == colors[scheme]['accent']
+                return True
+            wait(painted, page+' menu palette and keyboard outline '+name, 5)
+    finally:
+        preference.unlink(missing_ok=True)
+    return samples
 
 
 def main():
@@ -443,6 +494,9 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                                 y = round((row['y'] - 6)*scale)
                                 line = [frame.getpixel((x,y+offset))[0] for offset in range(-2,3)]
                                 assert max(line)-min(line) >= 25, (name, line)
+                            if not args.remote_input and not result.get('window_palette'):
+                                result['window_palette'] = verify_menu_palette(
+                                    run, session, lambda: menu_ui('bar'), scale, 'window', 'Activate Window')
                         result.setdefault('bar_focus_pixels',[]).append(dict(point=samples[-1]['point'],expected=expected,samples=samples))
                     def window_reply(operation):
                         reply=wait(lambda:(v if(v:=(read('shell-state.json')['window_actions'].get('last')or{})).get('event')=='reply'and v.get('operation')==operation else None),'original window menu reply '+operation)
@@ -615,6 +669,9 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         return_note()
                         record('floating-window Restore and Exit Full Screen are disabled, real clicks and explicit AT send no action, keyboard focus skips them')
                     opened=open_top('bar');opening=opened['ui']['opening']
+                    if not args.remote_input:
+                        result['spaces_palette'] = verify_menu_palette(
+                            run, session, lambda: menu_ui('bar'), state()['outputs'][0]['scale'], 'spaces', 'New Desktop')
                     for key,page in [('Right','window'),('Left','desktops'),('Right','window')]:
                         ev('key',key);wait(lambda:menu_ui('bar')['page']==page and bool(menu_ui('bar')['focused_action']),'actual open-menu '+key+' selects '+page)
                         assert menu_ui('bar')['opening']==opening and menu_ui('bar')['native_focused']and menu_ui('bar')['window']==str(nid)

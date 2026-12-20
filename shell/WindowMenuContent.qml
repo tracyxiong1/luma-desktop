@@ -177,7 +177,7 @@ GridLayout {
                 radius: theme.tokens.radius.small
                 color: theme.tokens.colors.transparent
                 border.width: 2
-                border.color: theme.tokens.colors.focus
+                border.color: theme.tokens.colors.focusContrast
                 visible: action.activeFocus && theme.highContrast
             }
             Accessible.name: text

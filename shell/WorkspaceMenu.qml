@@ -338,6 +338,14 @@ Popup {
             else menu.actionError = reason || "Desktop change did not finish."
         }
     }
+    component GroupSeparator: MenuSeparator {
+        Layout.fillWidth: true
+        contentItem: Rectangle {
+            implicitHeight: 1
+            color: theme.tokens.colors.text
+            opacity: theme.highContrast ? 1 : 0.2
+        }
+    }
     component DesktopAction: MenuActionButton {
         id: desktopAction
         appearance: theme
@@ -389,7 +397,7 @@ Popup {
                 : desktopAction.selected ? theme.menuSelection.fill
                 : !desktopAction.enabled && menu.dockMenu ? desktopAction.colors.panel : "transparent"
             border.width: desktopAction.activeFocus && theme.highContrast ? 2 : 0
-            border.color: desktopAction.colors.focus
+            border.color: desktopAction.colors.focusContrast
         }
         Canvas {
             anchors.left: parent.left
@@ -609,7 +617,7 @@ Popup {
                         }
                     }
                 }
-                MenuSeparator { Layout.fillWidth: true }
+                GroupSeparator {}
                 DesktopAction {
                     text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
                     shortcut: menu.bridge.shortcutLabels.show_desktop
@@ -631,7 +639,7 @@ Popup {
                         && menu.openingOverviewRevision === menu.bridge.workspaces.overview_revision
                         && menu.bridge.menuInfo.window === windowTarget
                 }
-                MenuSeparator { Layout.fillWidth: true }
+                GroupSeparator {}
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 8
@@ -696,7 +704,7 @@ Popup {
                         }
                     }
                 }
-                MenuSeparator { Layout.fillWidth: true }
+                GroupSeparator {}
                 DesktopAction {
                     text: "Close current Desktop"; operation: "close"
                     destination: menu.bridge.workspaces.active || ""
