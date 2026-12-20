@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import runpy
 import subprocess
@@ -95,7 +96,9 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     # Keep a compact-row pointer clear of the icon and the separate menu button.
     hover_x = panel['x'] - offset['x'] + activation['x'] + activation['width'] - 4 if compact else x + box['width']/2
     hover = (hover_x, y + box['height'] - 5)
-    crop = tuple(round(value*scale) for value in (x, y, x+box['width'], y+box['height']))
+    # Include both physical pixels touched by a fractional logical edge.
+    crop = (math.floor(x*scale), math.floor(y*scale),
+            math.ceil((x+box['width'])*scale), math.ceil((y+box['height'])*scale))
 
     def capture_frame():
         return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])

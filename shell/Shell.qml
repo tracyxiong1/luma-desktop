@@ -1157,10 +1157,12 @@ ApplicationWindow {
             id: hoverMotion
             duration: theme.tokens.motion.control
             animated: theme.dockMagnification && !theme.reduceMotion
-            // Tools have closer centers than pinned entries. Limit expansion
-            // to their gutter and leave the pointer target stationary.
-            // The rounded artwork leaves one logical pixel clear on each side.
-            readonly property real growth: Math.min(0.18,
+            // Match pinned applications across the divider. Reserve the
+            // upper inset even for the taller Trash artwork and scrolling rows.
+            readonly property real headroom: (shellWindow.height - toolArtwork.height) / 2
+                - (dockLayout.scrollingStrip ? 3 : 0) - shellWindow.dockMetric(2)
+            readonly property real growth: Math.min(0.25,
+                headroom / Math.max(1, toolArtwork.height),
                 (shellWindow.stripCell + shellWindow.stripGap) / shellWindow.dockMetric(46) - 1)
             targetValue: 1 + Math.max(0, growth) * toolArtwork.wave
         }

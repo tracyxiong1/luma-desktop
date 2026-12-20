@@ -327,9 +327,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             grid = boxes['launcher']
             divider = (settings['x'] + settings['width'] + grid['x']) / 2
             for dx, app_min, app_max, grid_min, grid_max in (
-                    (-16, 1.22, 1.26, 1.08, 1.115),
-                    (0, 1.17, 1.22, 1.13, 1.155),
-                    (16, 1.10, 1.17, 1.16, 1.19)):
+                    (-16, 1.22, 1.26, 1.10, 1.17),
+                    (0, 1.17, 1.22, 1.17, 1.22),
+                    (16, 1.10, 1.17, 1.22, 1.26)):
                 desk.send('mousemove', round((dock['x'] + divider + dx)*scale),
                           round((dock['y'] + dock['height']/2)*scale))
 
@@ -339,7 +339,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     launcher = next(c for c in view['dock_controls'] if c['key'] == 'launcher')
                     assert app['geometry'] == settings and launcher['geometry'] == grid
                     return (app_min < app['icon_scale'] < app_max
-                            and grid_min < launcher['tool_scale'] < grid_max)
+                            and grid_min < launcher['tool_scale'] < grid_max
+                            and (dx or abs(app['icon_scale'] - launcher['tool_scale']) < .01))
 
                 wait(crossover, f'continuous Settings and Applications magnification at offset {dx}', 4)
                 if dx == 0:
@@ -354,7 +355,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     current = {c['key']: c for c in ui()['dock_controls'] if c['key'] in tools}
                     assert {k: c['geometry'] for k, c in current.items()} == boxes
                     a, b = (current[k]['tool_scale'] for k in (left, right))
-                    return min(a, b) > 1.08 and abs(a-b) < 0.01 and all(
+                    if right == 'trash':
+                        # The taller can has less vertical headroom.
+                        return a > 1.17 and 1.12 < b < a and all(
+                            c['tool_scale'] == 1 for k, c in current.items() if k not in (left, right))
+                    return min(a, b) > 1.17 and abs(a-b) < 0.01 and all(
                         c['tool_scale'] == 1 for k, c in current.items() if k not in (left, right))
 
                 wait(shared_tools, f'{left} and {right} share the peak without moving their buttons')
@@ -369,6 +374,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             wait(lambda: named(label, 'pointer'), 'untruncated tool name for '+key)
             hint = ui()['dock_name_hint']
             assert hint['y'] + hint['height'] <= dock['y'], hint
+            if not installed:
+                assert next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key) >= 1.24
             if key == 'top-menus' and not installed:
                 snapshot(desk, base/'menu-tool.png')
                 with Image.open(base/'menu-tool.png') as frame:
