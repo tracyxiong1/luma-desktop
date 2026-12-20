@@ -257,12 +257,22 @@ impl Luma {
             area.size.w - width - DOCK_MARGIN
         };
         let mut y = area.size.h - height - clearance;
-        // Keep the collapsed button outside maximized windows when the
-        // bottom Dock leaves room for it and a full gap on the right.
-        if !self.screen_keyboard.expanded && clearance > 0 {
+        // Use the reserved strip only when the button clears the Dock and
+        // the screen edge. Side Docks can start on either side of the inset.
+        if !self.screen_keyboard.expanded {
             let dock = self.dock_bounds(output);
-            if area.loc.x + x >= dock.loc.x + dock.size.w + DOCK_MARGIN {
-                y = dock.loc.y - area.loc.y + (dock.size.h - height) / 2;
+            if clearance > 0 {
+                if area.loc.x + x >= dock.loc.x + dock.size.w + DOCK_MARGIN {
+                    y = dock.loc.y - area.loc.y + (dock.size.h - height) / 2;
+                }
+            } else {
+                let bottom = output.loc.y + output.size.h - DOCK_MARGIN - height;
+                if bottom >= dock.loc.y + dock.size.h + DOCK_MARGIN && dock.size.w >= width {
+                    return Rectangle::new(
+                        (dock.loc.x + (dock.size.w - width) / 2, bottom).into(),
+                        (width, height).into(),
+                    );
+                }
             }
         }
         Rectangle::new(

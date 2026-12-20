@@ -197,16 +197,36 @@ def exercise(desk, profile, phase, record, result, *, position=False):
         desk.send('key', 'Escape')
         wait(lambda: not shell().get('catalog_popup_visible'), 'the new Launcher closes normally')
 
-    def keyboard_panel(expanded):
+    def keyboard_panel(expanded, sidebar):
         def positioned():
             state = desk.state()
             model, out = state['screen_keyboard'], state['outputs'][0]
             panel = next((w for w in state['windows'] if w['shell_panel'] == 'screen_keyboard'
                           and w['visible'] and w['buffer']), None)
+            if sidebar and panel and not expanded:
+                if (not model['expanded'] and panel['width'] == panel['height'] == 40
+                        and panel['x'] == sidebar['x'] + (sidebar['width'] - 40)//2
+                        and panel['y'] == out['height'] - 56
+                        and panel['y'] >= sidebar['y'] + sidebar['height'] + 16):
+                    return panel, model
+                return None
+            clearance = 0 if sidebar else state.get('dock_bottom_thickness', 104) + 32
             if (panel and model['expanded'] is expanded and [panel['width'],panel['height']] == model['size']
-                    and panel['y']+panel['height'] == out['height']-state.get('dock_bottom_thickness', 104)-32):
+                    and panel['y']+panel['height'] == out['height']-clearance):
                 return panel, model
-        return wait(positioned, 'screen keyboard fits above the actual Large Dock')
+        return wait(positioned, 'screen keyboard fits the current Dock layout')
+
+    def keyboard_roundtrip(sidebar=None):
+        pill, _ = keyboard_panel(False, sidebar)
+        desk.click(pill, dict(x=0, y=0, width=pill['width'], height=pill['height']))
+        keyboard, model = keyboard_panel(True, sidebar)
+        hide = next(key for key in model['keys'] if key['label'] == 'Hide')
+        cell = dict(x=hide['x']*keyboard['width']/model['columns'],
+                    y=hide['row']*keyboard['height']/model['rows'],
+                    width=hide['span']*keyboard['width']/model['columns'],
+                    height=keyboard['height']/model['rows'])
+        desk.click(keyboard, cell)
+        keyboard_panel(False, sidebar)
 
     def settings_hit(name):
         for _ in range(18):
@@ -430,6 +450,9 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             choose('dock_position', POSITIONS, side)
             panel = layout('medium', side=side, note=note)
             assert (panel['id'], panel['pid']) == (original['id'], original['pid'])
+            if side != 'bottom' and desk.remote and not result.get('bundle'):
+                keyboard_roundtrip(panel)
+                record(f'keyboard opens and closes below the {side} Dock outside the work area')
             real_launcher(panel, 'medium', side)
             if side != 'bottom':
                 desk.click(panel, shell()['switcher_ui']['buttons']['desktops'])
@@ -508,16 +531,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
     real_launcher(clipped, 'large')
     record('the narrow output limits width while preserving the chosen height and real pointer target')
 
-    pill, _ = keyboard_panel(False)
-    desk.click(pill, dict(x=0, y=0, width=pill['width'], height=pill['height']))
-    keyboard, model = keyboard_panel(True)
-    hide = next(key for key in model['keys'] if key['label'] == 'Hide')
-    cell = dict(x=hide['x']*keyboard['width']/model['columns'],
-                y=hide['row']*keyboard['height']/model['rows'],
-                width=hide['span']*keyboard['width']/model['columns'],
-                height=keyboard['height']/model['rows'])
-    desk.click(keyboard, cell)
-    keyboard_panel(False)
+    keyboard_roundtrip()
     record('the screen keyboard opens and closes at its new hitboxes above the Large Dock')
 
     settings_hit('dock_auto_hide_control')
