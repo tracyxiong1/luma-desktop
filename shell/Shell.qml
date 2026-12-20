@@ -97,10 +97,17 @@ ApplicationWindow {
     // Fit the first three pins beside the six fixed controls before
     // scrolling. Keep their pitch stable when additional applications open.
     readonly property int fittedCell: {
-        if (!iconStrip || minimizedRepeater.count) return 0
-        const slots = 6 + Math.min(3, dockRepeater.count)
+        if (!iconStrip) return 0
+        // A separate preview needs roughly two pitches. Leave room for
+        // one whole card beside an app, then scroll additional entries.
+        const previews = minimizedRepeater.count
+        const slots = 6 + Math.min(3, dockRepeater.count + 2 * previews)
         const usable = width - 2 * (dockMetric(8) + stripDividerGap)
-        const cell = Math.floor((usable + stripGap) / slots) - stripGap
+        let cell = Math.floor((usable + stripGap) / slots) - stripGap
+        if (previews) {
+            const reserved = previewWidth + 2 * stripGap + theme.tokens.space.hairline
+            cell = Math.min(cell, Math.floor((usable + stripGap - reserved) / 7) - stripGap)
+        }
         return cell < dockMetric(theme.dockMagnification ? 56 : 48) ? cell : 0
     }
     readonly property int stripIconSize: fittedCell

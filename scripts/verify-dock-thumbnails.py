@@ -324,7 +324,7 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
         def preview(w):
             return next((row for row in state()['minimized_dock_previews'] if row['window'] == str(w['id'])), None)
 
-        def pixels_in_strip(w, palette, label):
+        def pixels_in_strip(w, palette, label, *, suffix=""):
             def painted():
                 row = preview(w)
                 if not row:
@@ -354,7 +354,7 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                         return None
                     frame['app_icon'] = dict(color=APP_ICON_COLOR, point=icon_points[len(icon_points)//2],
                                              painted_width=len(icon_points))
-                image.save(run/f'strip-{palette}.png')
+                image.save(run/f'strip-{palette}{suffix}.png')
                 return frame
 
             try:
@@ -440,6 +440,40 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
              and all(c['key'] != 'minimized:' + str(first['id']) for c in ui()['dock_controls']),
              'withdrawing the minimized window removes its thumbnail and card')
         record('the withdrawn window leaves no thumbnail or restore target')
+        if large_previews and not desk.remote and not dual_output:
+            desk.send('key', 'Escape', 'windowsize', '--sync', desk.session['host_window'], 432, 480)
+            wait(lambda: state()['outputs'][0]['width'] == 432 and
+                 any(w.get('shell_panel') == 'dock' and w['width'] == 400 for w in state()['windows']),
+                 'the narrow Dock is presented')
+            focus(second)
+            frame = pixels_in_strip(second, 1, 'the remaining card is legible on the narrow Dock', suffix='-narrow')
+            view = ui()
+            sizes = [row['icon_size'] for row in view['dock_buttons']]
+            scroll = view['dock_scroll']
+            card = next(c for c in view['dock_controls'] if c['key'] == 'minimized:' + str(second['id']))
+            assert card['in_view'] and card['geometry']['width'] == 76, card
+            assert sizes and 32 <= min(sizes) <= max(sizes) < 48, sizes
+            if len(sizes) == 1:
+                assert scroll['content_width'] <= scroll['viewport_width'] and not scroll['track']['visible'], scroll
+                record('narrow Dock shows the app and entire card without scrolling')
+            else:
+                assert backend == 'x11' and scroll['track']['visible'], scroll
+                def focused(key):
+                    return any(c['key'] == key and c['focused'] and c['in_view'] for c in ui()['dock_controls'])
+                for entry in reversed(view['dock_buttons']):
+                    desk.send('key', 'Left')
+                    wait(lambda: focused(entry['key']), 'keyboard reveals each preceding app')
+                desk.send('key', 'End')
+                wait(lambda: focused(card['key']), 'keyboard returns to the full preview')
+                pixels_in_strip(second, 1, 'the original preview is visible again', suffix='-return')
+                record('all XWayland app entries and the preview are reachable across the overflow')
+            record('narrow Dock preserves the full separate preview',
+                   sizes=sizes, area=view['dock_area'], card=card['geometry'], **frame)
+            desk.send('key', 'space')
+            wait(lambda: (live := windows().get(second['title'])) and live['id'] == second['id']
+                 and live['active'] and not live['minimized'] and not preview(second),
+                 'the narrow Dock restores the remaining client')
+            record('restoring the final narrow card keeps its original window')
         return
 
     activate_window_menu(desk.control, run, second['id'], desk.send, operation='minimize')
