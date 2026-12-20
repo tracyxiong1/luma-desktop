@@ -710,18 +710,28 @@ class Browser(QAbstractListModel):
         tab = self.current
         count, total = len(tab.selection), len(tab.rows)
         selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < total else None
+        def label(source):
+            return QGuiApplication.translate('Files', source).format(count=count, total=total)
+
         if summary and count:
-            text = f'{count} of {total} selected'
+            text = label('{count} of {total} selected')
         elif count > 1:
-            text = f'{count} selected · {total} items'
+            text = label('{count} selected · {total} items')
         elif summary or selected is None:
-            text = '1 item' if total == 1 else f'{total} items'
+            text = label('1 item' if total == 1 else '{total} items')
         else:
-            text = ' · '.join((selected['name'], selected.get('type_label', selected['kind']), selected['size_label']))
+            kind = QGuiApplication.translate('FilesKind', selected.get('type_label', selected['kind']))
+            text = ' · '.join((selected['name'], kind, selected['size_label']))
         if selected is not None and count == 1:
-            text += ' · Not accessible' if not selected['readable'] else (' · Read-only' if selected['read_only'] else '')
-        return text + (' · Read-only folder' if tab.read_only else '') + (
-            ' · Refresh to check for changes' if not tab.watching and not tab.loading and not tab.error else '')
+            if not selected['readable']:
+                text += ' · ' + label('Not accessible')
+            elif selected['read_only']:
+                text += ' · ' + label('Read-only')
+        if tab.read_only:
+            text += ' · ' + label('Read-only folder')
+        if not tab.watching and not tab.loading and not tab.error:
+            text += ' · ' + label('Refresh to check for changes')
+        return text
 
     def publish(self, path=False, tabs=False, *, save=True):
         self.events = self.events[-32:]

@@ -3180,7 +3180,7 @@ ApplicationWindow {
                             : detail.writable ? qsTr("Write only") : qsTr("No access")
                         const rows = [
                             [qsTr("Name"), detail.name],
-                            [qsTr("Kind"), detail.type_label],
+                            [qsTr("Kind"), qsTranslate("FilesKind", detail.type_label || "")],
                             [qsTr("Location"), detail.location],
                             [qsTr("Modified"), detail.modified],
                             [qsTr("Permissions"), detail.permissions],
@@ -7230,7 +7230,7 @@ ApplicationWindow {
                         property alias typeLabel: fileType
                         property alias thumbnailImage: thumbnail
                         readonly property var detailCells: [fileName, fileType, fileModified, fileSize]
-                        readonly property string kind: entryInfo.type_label || entryInfo.kind
+                        readonly property string kind: qsTranslate("FilesKind", entryInfo.type_label || entryInfo.kind || "")
                         readonly property string accessLabel: !entryInfo.readable ? qsTr("Not accessible")
                             : entryInfo.read_only ? qsTr("Read-only") : ""
                         readonly property bool iconSelection: listing.iconView && highlighted && !theme.highContrast

@@ -201,6 +201,10 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
     expect(home)
     ready_menu(window)
     if chinese:
+        wait(lambda: ui().get('listingStatus') == '已选择 1 项，共 1 项', 'localized selection count')
+        wait(lambda: any(row['name'] == 'Documents' and row['typeLabel'] == '文件夹'
+                         for row in ui().get('visibleRows', [])), 'localized folder kind preserves the file name')
+
         def hover_control(box):
             owner = desk.window(FILES)
             desk.send('mousemove', *(round(owner[k] - owner['geometry_offset'][k] + box[k] + box[size]/2)
