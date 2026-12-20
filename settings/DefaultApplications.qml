@@ -84,6 +84,8 @@ ScrollView {
         Label {
             Layout.leftMargin: theme.tokens.space.page
             text: "Default Applications"; textFormat: Text.PlainText
+            visible: settingsWindow.compactNavigation
+            Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page; font.bold: true
         }
         Label {

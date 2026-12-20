@@ -215,6 +215,20 @@ def exercise_menu(desk, args, record):
     desk.send('key', 'Return')
     wait(lambda: ui()['section'] == 'wallpaper' and not ui()['finder']['query'], 'switching pages clears search')
     record('View follows available sections, preserves the selected page and switches from live search')
+    wait(lambda: ui()['chrome']['displayCaption'] == 'Wallpaper' and ui()['native_focused'],
+         'Wallpaper heading replaces the search caption')
+    def wallpaper_frame():
+        # The exported caption can change before the first frame reaches the host.
+        box = ui()['wallpaper']['preview']
+        window = desk.window(APP_ID)
+        x = round(window['x'] + box['x'])
+        y = round(window['y'] + box['y'])
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        preview = frame.crop((x, y, x + round(box['width']), y + round(box['height']))).convert('L')
+        if sum(preview.histogram()[:150]) > preview.width * preview.height / 4:
+            return frame
+
+    wait(wallpaper_frame, 'Wallpaper preview replaces search results').save(desk.run/'settings-heading.png')
     if desk.remote:
         width, height = 640, 480
         desk.remote.configure_output(width, height, 1)
@@ -497,6 +511,8 @@ def exercise(desk, args, record, orca, qt_libraries=None):
     actor = accessible(session, run)
     try:
         wait(lambda: actor.request('retarget', pid=window['pid']), 'accessible Settings process')
+        actor.node('Default Applications', 'heading')
+        record('AT-SPI exposes the full page name as a heading above Default Apps')
         exercise_file_type_actions(desk, actor, record)
         if not desk.remote:
             desk.send('key', 'ctrl+f')

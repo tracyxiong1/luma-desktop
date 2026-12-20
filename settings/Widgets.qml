@@ -67,6 +67,8 @@ ScrollView {
         Label {
             Layout.leftMargin: theme.tokens.space.page
             text: "Desktop Widgets"
+            visible: settingsWindow.compactNavigation
+            Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
             font.bold: true
         }

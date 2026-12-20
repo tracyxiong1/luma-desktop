@@ -748,8 +748,10 @@ ApplicationWindow {
         appearance: theme
         modalBlocked: sectionsDrawer.visible
         sectionHeading: !window.compactNavigation
+        blendIntoContent: sectionHeading
+        readonly property var selectedPage: window.selectedNavigation()
         displayCaption: !sectionHeading ? caption : finder.searching ? qsTr("Search Results")
-            : window.selectedNavigation()?.text || caption
+            : selectedPage?.Accessible.name || selectedPage?.text || caption
         sidebarSize: window.compactNavigation ? Qt.size(0, 0) : Qt.size(sidebarSlot.width, sidebarSlot.height)
         implicitHeight: window.height < 180 ? 28 : 40
     }
@@ -1055,6 +1057,7 @@ ApplicationWindow {
         }
         SessionRecovery {
             id: recoveryPage
+            settingsWindow: window
             visible: !finder.searching && window.section === "recovery"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
@@ -1642,7 +1645,14 @@ ApplicationWindow {
                 width: page.availableWidth
                 spacing: window.compactWidth ? theme.tokens.space.md : theme.tokens.space.control
                 Item { Layout.preferredHeight: 4 }
-                Label { text: "Displays"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
+                Label {
+                    visible: window.compactNavigation
+                    text: "Displays"
+                    Accessible.role: Accessible.Heading
+                    font.pixelSize: theme.tokens.font.page
+                    font.bold: true
+                    Layout.leftMargin: theme.tokens.space.page
+                }
                 Rectangle {
                     visible: !window.displayState.multiple_outputs
                     Layout.fillWidth: true

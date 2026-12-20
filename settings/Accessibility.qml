@@ -22,6 +22,7 @@ ScrollView {
         spacing: theme.tokens.space.panel
         Label {
             text: qsTr("Accessibility")
+            visible: settingsWindow.compactNavigation
             font.pixelSize: theme.tokens.font.page
             font.bold: true
             Accessible.role: Accessible.Heading

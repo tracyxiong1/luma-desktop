@@ -672,6 +672,7 @@ Rectangle {
     }
     Label {
         id: captionLabel
+        Accessible.role: chrome.sectionHeading ? Accessible.Heading : Accessible.StaticText
         x: chrome.stackedCaption ? 10 : chrome.sectionHeading ? chrome.sidebarSize.width + 24
             : chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
         anchors.verticalCenter: parent.verticalCenter

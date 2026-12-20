@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 ScrollView {
     id: root
+    required property var settingsWindow
     readonly property var report: sessionRecovery.report
     readonly property bool ready: report.profile !== undefined
     contentWidth: availableWidth
@@ -64,6 +65,8 @@ ScrollView {
         Label {
             Layout.leftMargin: theme.tokens.space.page
             text: "Session Recovery"
+            visible: settingsWindow.compactNavigation
+            Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
             font.bold: true
         }

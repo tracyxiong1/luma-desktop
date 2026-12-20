@@ -57,6 +57,7 @@ ScrollView {
         Label {
             Layout.leftMargin: theme.tokens.space.page
             text: qsTr("Sound")
+            visible: settingsWindow.compactNavigation
             font.pixelSize: theme.tokens.font.page
             font.bold: true
             Accessible.role: Accessible.Heading
