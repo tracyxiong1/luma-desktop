@@ -526,10 +526,26 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             sample = trash/'pin-menu-test'
             sample.write_bytes(b'isolated pin menu fixture')
             wait(lambda: review_state(True, 'OpenTrash'), 'a new item enables review without moving focus')
+            # The menu state can reach the client before the next Dock frame.
+            def painted_trash(filled):
+                image = base/('trash-filled.png' if filled else 'trash-cleared.png')
+                snapshot(desk, image)
+                box = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == 'trash')
+                x = dock['x'] + box['x'] + box['width']/2
+                y = dock['y'] + box['y'] + box['height']/2
+                # The top of the 53px basket has a recessed, shaded opening.
+                with Image.open(image) as frame:
+                    band = frame.crop(tuple(round(v*scale) for v in (x-8, y-22, x+8, y-18))).convert('L')
+                    brightness = sum(band.getdata()) / (band.width * band.height)
+                return brightness > 190 if filled else brightness < 160
+
+            wait(lambda: painted_trash(True), 'paper appears above the rim')
             desk.send('key', 'End')
             wait(lambda: review_state(True, 'ReviewEmptyTrash'), 'End reaches the enabled review')
             sample.rename(desk.run/'parked-pin-menu-test')
             wait(lambda: review_state(False, 'OpenTrash'), 'focus leaves the disabled review')
+            wait(lambda: painted_trash(False), 'the recessed opening reappears after clearing Trash')
+            record('Trash paints the paper and restores the empty opening')
             desk.send('key', 'Down')
             wait(lambda: menu()['pin_action']['focused'], 'Down skips disabled review to the pin action')
             desk.send('key', 'Up')

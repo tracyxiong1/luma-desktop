@@ -342,7 +342,7 @@ Item {
                 p.bezierCurveTo(49, 61, 15, 61, 14, 56)
                 p.closePath()
                 p.clip()
-                p.fillStyle = gradient("#536579", "#a0afc0", 14, 59)
+                p.fillStyle = gradient("#a47f95ac", "#dfc7d4e0", 14, 59)
                 p.fillRect(8, 12, 48, 48)
                 if (filled) {
                     for (let i = 0; i < 5; ++i) {
@@ -353,15 +353,23 @@ Item {
                         p.restore()
                     }
                 }
-                const metal = p.createLinearGradient(9,0,55,0)
-                ;["#ac586878","#96e7f5ff","#258292a5","#62e5f1ff","#ae475769"].forEach((c,i)=>metal.addColorStop(i/4,c))
-                p.fillStyle = metal
-                p.fillRect(8,12,48,48)
+                // Soft wire behind the specular bands keeps the curved sides
+                // readable even when the mesh is only a few pixels across.
                 for (let i=-9; i<=9; ++i) {
-                    const x = 32 + 5*i
-                    line(x-18,14,32 + (x-14)*0.78,59,"#d9ffffff",1.2)
-                    line(x+18,14,32 + (x-50)*0.78,59,"#abffffff",1.1)
+                    const x = 32 + 6*i
+                    line(x-18,14,32 + (x-14)*0.78,59,"#65ffffff",1.1)
+                    line(x+18,14,32 + (x-50)*0.78,59,"#48ffffff",1)
                 }
+                const glaze = p.createLinearGradient(9,0,55,0)
+                for (const [t,c] of [[0,"#ce587086"],[0.09,"#85cbdcee"],[0.19,"#99ffffff"],
+                                    [0.38,"#22ffffff"],[0.66,"#30384f67"],[0.85,"#67f4fbff"],
+                                    [1,"#ac435d76"]])
+                    glaze.addColorStop(t,c)
+                p.fillStyle = glaze
+                p.fillRect(8,12,48,48)
+                line(10,14,15,56,"#ccf6fcff",1.6)
+                line(54,14,49,56,"#baffffff",1.6)
+                line(16,18,20,54,"#69ffffff",2.1)
                 p.restore()
                 if (filled) {
                     for (const [x,y,angle] of [[22,13,-0.47],[42,14,0.5],[32,11,0.22]]) {
