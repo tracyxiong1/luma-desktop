@@ -340,27 +340,30 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 wait(lambda: workspace_page(page), 'the original popup follows the pointer to '+page)
                 def presented_page():
                     box = desk.control.request('metrics').get('shell_popup_geometry')
-                    if not box or box['width'] != 360 or abs(box['x']-button['x']) > 1:
+                    expected_width = 360 if page == 'desktops' else 240
+                    if not box or box['width'] != expected_width or abs(box['x']-button['x']) > 1:
                         return False
                     if (box['height'] > 100) != (page == 'desktops'):
                         return False
                     image = base/('from-go-'+name+'.png')
                     snapshot(desk, image)
                     with Image.open(image) as frame:
-                        x, y = round((box['x']+280)*scale), round((box['y']+26)*scale)
+                        x, y = round((box['x']+expected_width-80)*scale), round((box['y']+26)*scale)
                         if page == 'desktops':
                             accent = tuple(bytes.fromhex(tokens['colors']['light']['accent'][1:]))
                             # Reject a previous Home row scaled to the new surface dimensions.
                             return (frame.getpixel((x, y))[:3] == accent
                                     and frame.getpixel((x, y+round(31*scale)))[:3] != accent)
-                        # The empty Window menu shows a single bold title, with no
+                        # The empty Window menu shows a symbol and muted text, with no
                         # selected row. A compressed Spaces frame can match its size.
-                        left = round((box['x'] + 19)*scale)
+                        left = round((box['x'] + 42)*scale)
                         middle = round((box['y'] + box['height']/2)*scale)
+                        icon_x = round((box['x'] + 26)*scale)
+                        icon = frame.crop((icon_x-8, middle-8, icon_x+8, middle+8)).convert('L')
                         title = frame.crop((left, middle-8, left+124, middle+8)).convert('L')
                         ink_rows = sum(title.crop((0, i, title.width, i+1)).getextrema()[0] < 110
                                        for i in range(title.height))
-                        return (ink_rows >= 8 and min(frame.getpixel((x, y))[:3]) > 130
+                        return (icon.getextrema()[0] < 135 and ink_rows >= 8 and min(frame.getpixel((x, y))[:3]) > 130
                                 and max(frame.getpixel((x, y+round(55*scale)))[:3]) < 140)
                 wait(presented_page, 'the compositor presents the resized '+page+' page')
                 if page == 'desktops' and not desk.remote:

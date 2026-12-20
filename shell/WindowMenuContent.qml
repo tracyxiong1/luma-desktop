@@ -38,11 +38,19 @@ GridLayout {
         Layout.columnSpan: 4
         id: unavailable
         Layout.fillWidth: true
-        font.bold: true
+        font.bold: content.targetInfo.available
+        color: content.targetInfo.available ? theme.tokens.colors.text : theme.tokens.colors.muted
+        PanelSymbol {
+            visible: !content.targetInfo.available
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: 15 - parent.width / 2
+            glyph: "windows"
+            ink: unavailable.color
+        }
         elide: Text.ElideRight
-        leftPadding: 8
+        leftPadding: content.targetInfo.available ? 8 : 32
         textFormat: Text.PlainText
-        text: content.targetInfo.available ? content.targetInfo.window.title : "No selected window"
+        text: content.targetInfo.available ? content.targetInfo.window.title : qsTr("No selected window")
         Accessible.name: text
         onActiveFocusChanged: {
             if (activeFocus) { content.menu.pageFocusPending = false; content.menu.focusedItem = unavailable }

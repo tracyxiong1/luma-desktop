@@ -408,20 +408,27 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         from PIL import Image
                         target_path=run/('bar-window-'+str(len(result['window_menu_openings']))+'.png')
                         scale=state()['outputs'][0]['scale']
-                        color=json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']['focus']
+                        color=json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']['accent']
                         expected=tuple(int(color[i:i+2],16)for i in(1,3,5));samples=[]
                         def focused_pixel():
                             # Popup focus may arrive before Qt reports the final
                             # screen position of the newly opened native menu.
-                            box=next((row['geometry']for row in menu_ui('bar')['actions']
-                                      if row['name']=='Activate Window' and row['visible']),None)
-                            if not box:return False
-                            point=(round((box['x']+2)*scale),round((box['y']+box['height']/2)*scale))
+                            rows={row['name']:row['geometry'] for row in menu_ui('bar')['actions'] if row['visible']}
+                            if not all(name in rows for name in ('Activate Window','Minimize')):return False
+                            def sample_point(box, offset):
+                                return (round((box['x']+offset)*scale),round((box['y']+box['height']/2)*scale))
+                            box=rows['Activate Window']
+                            point=sample_point(box,2)
                             capture(session['display'],session['xauthority'],target_path,session['host_window'])
-                            actual=Image.open(target_path).convert('RGB').getpixel(point)
-                            samples.append(dict(time_ns=time.monotonic_ns(),point=point,actual=actual))
-                            return actual==expected
-                        wait(focused_pixel,'actual native Window action focus border matches shared focus token')
+                            with Image.open(target_path) as image:
+                                frame=image.convert('RGB')
+                            actual=frame.getpixel(point)
+                            trailing=frame.getpixel(sample_point(box,box['width']-16))
+                            neighbor=frame.getpixel(sample_point(rows['Minimize'],2))
+                            samples.append(dict(time_ns=time.monotonic_ns(),point=point,actual=actual,
+                                                trailing=trailing,neighbor=neighbor))
+                            return actual==trailing==expected and neighbor!=expected
+                        wait(focused_pixel,'only the focused Window command has a full-width accent fill')
                         result.setdefault('bar_focus_pixels',[]).append(dict(point=samples[-1]['point'],expected=expected,samples=samples))
                     def window_reply(operation):
                         reply=wait(lambda:(v if(v:=(read('shell-state.json')['window_actions'].get('last')or{})).get('event')=='reply'and v.get('operation')==operation else None),'original window menu reply '+operation)
@@ -712,15 +719,17 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     headers = [('desktops', 'menu', 'Return'), ('window', 'menu', 'KP_Enter'),
                                ('controls', 'control_center', 'Return'), ('notifications', 'notification_center', 'KP_Enter')]
                     activations = []
-                    for index, (name, diagnostics, key) in enumerate(headers):
+                    order = ['desktops', 'window', 'search', 'controls', 'notifications']
+                    for name, diagnostics, key in headers:
                         enter_bar()
-                        for _ in range(index):
-                            ev('key', 'Right')
 
                         def panel():
                             return read('shell-state.json')['top_panel']
 
-                        wait(lambda: panel()['selected_menu'] == name, f'keyboard selects the {name} header')
+                        for destination in order[1:order.index(name)+1]:
+                            ev('key', 'Right')
+                            wait(lambda: panel()['selected_menu'] == destination,
+                                 f'keyboard selects the {destination} header')
                         original = control.request('metrics')['shell_input']['popup_authority']
                         previous_action = read('shell-state.json')['window_actions']['last']
                         original_workspace = spaces()['active']
@@ -769,7 +778,12 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 keyboard=open_top('dock')
                 dock_window=next(w for w in state()['windows']if w.get('shell_panel')=='dock')
                 assert state()['dock_keyboard']['shell_window']==dock_window['id']
-                assert next(item for item in read('shell-state.json')['switcher_ui']['dock_controls']if item['key']=='top-menus')['geometry']['width']<=58
+                tools={item['key']:item['geometry'] for item in read('shell-state.json')['switcher_ui']['dock_controls']}
+                # The magnifying Dock uses a shared tool cell, including Menus.
+                menus=tools['top-menus']
+                assert menus['width']==tools['desktops']['width']==tools['windows']['width']==64,tools
+                assert tools['desktops']['x']+tools['desktops']['width']<=menus['x']
+                assert menus['x']+menus['width']<=tools['trash']['x']
                 box=keyboard['ui']['actions'][0]['geometry']
                 assert dock_window['y']+box['y']>=28 and dock_window['y']+box['y']<150
                 assert keyboard['ui']['opening']!=first['ui']['opening']

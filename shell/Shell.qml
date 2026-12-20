@@ -2189,7 +2189,10 @@ ApplicationWindow {
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
-                    width: workspacePage ? Math.min(360, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                    // Use the captured target so a withdrawal cannot resize a held menu.
+                    readonly property bool emptyWindowPage: workspacePage && alternatePage && !originalWindow
+                    width: workspacePage ? Math.min(emptyWindowPage ? (theme.highContrast ? 276 : 240) : 360,
+                        Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
                         : systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth)
                         : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
                     // Float Search slightly above the work area center. Keep

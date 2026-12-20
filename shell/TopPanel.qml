@@ -344,6 +344,8 @@ Window {
             if (popup !== desktopMenu) return
             panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
         }
+        // Mapping a keyboard popup can restore hover beneath a stationary
+        // pointer. Switch pages only on motion routed to this popup.
         function onPopupPointerMoved(popup, x, y, held) {
             if (popup && popup === desktopMenu && !held && !popup.editingName) {
                 for (const header of [systemButton, fileButton, goButton, desktopButton, windowButton]) {
@@ -668,12 +670,6 @@ Window {
             compactIcon: "desktops"
             text: showIcon ? "" : qsTr("Spaces")
             hoverEnabled: true
-            onHoveredChanged: {
-                if (hovered && panel.desktopMenuOpen && !desktopMenu.pendingAction.length) {
-                    panel.selectedMenu = 0
-                    desktopMenu.alternatePage = false
-                }
-            }
             Accessible.name: "Desktops menu"
             PopupTrigger { id: desktopPress; bridge: panel.bridge }
             onPressed: panel.pressMenu(0, desktopButton, desktopPress)
@@ -698,12 +694,6 @@ Window {
             compactIcon: "windows"
             text: showIcon ? "" : qsTr("Window")
             hoverEnabled: true
-            onHoveredChanged: {
-                if (hovered && panel.desktopMenuOpen && !desktopMenu.pendingAction.length) {
-                    panel.selectedMenu = 1
-                    desktopMenu.alternatePage = true
-                }
-            }
             Accessible.name: "Window menu"
             PopupTrigger { id: windowPress; bridge: panel.bridge }
             onPressed: panel.pressMenu(1, windowButton, windowPress)
