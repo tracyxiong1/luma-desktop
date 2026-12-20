@@ -39,9 +39,11 @@ Rectangle {
     readonly property color sidebarTint: appearance.tokens.colors.sidebar
     readonly property color sidebarFill: Qt.rgba(sidebarTint.r, sidebarTint.g, sidebarTint.b,
         materialActive ? appearance.tokens.material.sidebarTintAlpha : 1)
-    readonly property bool splitMaterial: materialActive && sidebarSize.width > 0
+    // Layout follows the visible sidebar even when blur is unavailable.
+    // Changing opacity must not move the visual boundary above the controls.
+    readonly property bool splitMaterial: sidebarSize.width > 0
     color: splitMaterial ? "transparent" : headerFill
-    // Paint each region once so the translucent sidebar continues behind the controls.
+    // Paint each region once so the sidebar continues behind the controls.
     Rectangle {
         visible: chrome.splitMaterial
         width: chrome.sidebarSize.width
@@ -61,7 +63,7 @@ Rectangle {
     bottomLeftRadius: 0
     bottomRightRadius: 0
 
-    // Frame the continuous glass across the title and the places column.
+    // Frame the continuous surface across the title and the places column.
     // The frame has no input handlers and leaves the list geometry intact.
     Loader {
         active: chrome.splitMaterial && chrome.radius > 0

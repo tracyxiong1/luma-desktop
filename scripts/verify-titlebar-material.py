@@ -102,6 +102,21 @@ def main():
             except AssertionError as error:
                 raise AssertionError(f'{error}, observed {pixels()}, bounds {(x, y, width)}') from error
 
+        def solid_sidebar(name, app, palette='colors'):
+            x, y, _, _ = bounds(app)
+            scale = output()['scale']
+            colors = tokens[palette]['light']
+            expected = tuple(bytes.fromhex(colors['sidebar'][1:]))
+            rim = tuple(bytes.fromhex(colors['window'][1:]))
+            def continuous():
+                image = shot(name)
+                def pixel(dx, dy):
+                    return image.getpixel((x+round(dx*scale), y+round(dy*scale)))
+                return (all(pixel(10, dy) == expected for dy in (14, 32, 39, 45))
+                        and all(pixel(2, dy) == rim for dy in (32, 45)))
+            wait(continuous, name+' solid sidebar wraps the window controls')
+            record(name+' keeps the inset sidebar continuous across the title bar', sidebar=expected)
+
         def gradient(pixels, reverse=False):
             a, l, r, b = [p[0] for p in pixels]
             if reverse:
@@ -130,6 +145,8 @@ def main():
         desk.open_app('System Settings', SETTINGS)
         wallpaper(SETTINGS)
         samples('solid-legacy', SETTINGS, lambda p: p == [header]*4)
+        solid_sidebar('settings-unified', SETTINGS)
+
         def heading(expected):
             ui = helpers.read(run/'display-settings.json').get('ui', {})
             chrome = ui.get('chrome', {})
@@ -265,6 +282,7 @@ def main():
         samples('light-restored', SETTINGS, lambda p: gradient(p, True) and min(c[0] for c in p) > 165)
         setting('contrast_control')
         samples('contrast-solid', SETTINGS, lambda p: p == [contrast]*4)
+        solid_sidebar('settings-unified-contrast', SETTINGS, 'highContrastColors')
         assert helpers.read(preferences)['application_blur']
         accent = tuple(bytes.fromhex(tokens['highContrastColors']['light']['accent'][1:]))
         desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
@@ -406,8 +424,12 @@ def main():
         samples('before-disable', SETTINGS, gradient)
         setting('application_blur_control')
         samples('after-disable', SETTINGS, lambda p: p == [header]*4)
+        solid_sidebar('settings-unified-restored', SETTINGS)
         assert not helpers.read(preferences).get('application_blur', False)
         close(SETTINGS)
+        desk.open_app('Files', FILES)
+        solid_sidebar('files-unified', FILES)
+        close(FILES)
         record('disabling the feature removes the region and restores the original opaque title bar')
 
     try:
