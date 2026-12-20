@@ -16,13 +16,21 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 PALETTE = runpy.run_path(str(ROOT/'scripts/verify-dock-menu-palette.py'))
 HELPERS, NOTES = PALETTE['HELPERS'], PALETTE['NOTES']
-sample, rgb = PALETTE['sample'], PALETTE['rgb']
+rgb = PALETTE['rgb']
 
 
 def exercise(desk, preference, source, base, result, section, keyboard_top=False):
+    scale = result['scale']
+    position = result['position']
+
+    def sample(image, box, panel, ink, **kwargs):
+        physical = {k: box[k]*scale for k in ('x', 'y', 'width', 'height')}
+        origin = {k: (panel[k]-panel['geometry_offset'][k])*scale for k in ('x', 'y')}
+        return PALETTE['sample'](image, physical, dict(origin, geometry_offset=dict(x=0, y=0)), ink, **kwargs)
+
     if desk.remote:
-        desk.remote.configure_output(1120, 760, 1)
-        wait(lambda: desk.state()['outputs'][0]['width'] == 1120, 'RFB presents the test viewport')
+        desk.remote.configure_output(1120, 760, scale)
+        wait(lambda: (out := desk.state()['outputs'][0])['width'] == 1120 and out['scale'] == scale, 'RFB presents the test viewport')
 
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
@@ -74,6 +82,25 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
                 return view
 
         initial = wait(menu, 'New Desktop is focused in the native Dock menu')
+        dock = window('dock')
+        if 'bundle' not in result:
+            def placed():
+                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                if not popup:
+                    return None
+                button = shell()['switcher_ui']['buttons']['desktops']
+                if position == 'bottom':
+                    center = dock['x'] + button['x'] + button['width']/2
+                    if abs(popup['x'] + popup['width']/2 - center) > 1:
+                        return None
+                    gap = dock['y'] - popup['y'] - popup['height']
+                elif position == 'left':
+                    gap = popup['x'] - dock['x'] - dock['width']
+                else:
+                    gap = dock['x'] - popup['x'] - popup['width']
+                return popup if gap == 8 else None
+            result['placement'] = wait(placed, 'Spaces aligns with its Dock anchor and 8px gap')
+            result['checks'].append('Spaces placement matches '+position)
 
         def measure(image, view, colors):
             actions = {row['name']: row for row in view['actions']}
@@ -101,7 +128,7 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
     for name, scheme, contrast in (('dark', 'dark', False), ('light', 'light', False),
                                     ('high-contrast', 'dark', True)):
         if name != 'dark':
-            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=contrast, dock_position='right'))
+            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=contrast, dock_position=result['position']))
         colors = source['highContrastColors' if contrast else 'colors'][scheme]
         wait(lambda: (state := HELPERS.read(appearance)).get('scheme') == scheme
              and state.get('high_contrast') == contrast, 'Shell applies '+name)
@@ -132,8 +159,8 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
         if 'bundle' not in result:
             target = next(a for a in workspace_menu()['actions'] if a['name'] == 'Window Overview')
             box = target['geometry']
-            x = round(dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)
-            y = round(dock['y'] - dock['geometry_offset']['y'] + box['y'] + box['height']/2)
+            x = round((dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)*scale)
+            y = round((dock['y'] - dock['geometry_offset']['y'] + box['y'] + box['height']/2)*scale)
             first = next(a['geometry'] for a in workspace_menu()['actions'] if a['name'] == 'New Desktop')
             def selected(name, filename):
                 if workspace_menu()['focused_action'] != name:
@@ -268,15 +295,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('section', choices=('launcher', 'workspace'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--position', choices=('bottom', 'left', 'right'), default='right')
+    parser.add_argument('--scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
     parser.add_argument('--keyboard-top', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.scale != 1 and not args.remote_input:
+        parser.error('--scale requires --remote-input')
     if args.keyboard_top and args.section != 'workspace':
         parser.error('--keyboard-top exercises the workspace menu')
     base = Path(tempfile.mkdtemp(prefix='desktop-menu-palette-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, section=args.section, remote=args.remote_input,
-                  keyboard_top=args.keyboard_top, checks=[], samples={})
+                  keyboard_top=args.keyboard_top, position=args.position, scale=args.scale, checks=[], samples={})
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
@@ -289,7 +320,7 @@ def main():
             SessionProfile(profile).close()
             preference = profile/'config/luma/appearance.json'
             preference.parent.mkdir(mode=0o700)
-            write_private_json(preference, dict(version=1, scheme='dark', dock_position='right'))
+            write_private_json(preference, dict(version=1, scheme='dark', dock_position=result['position']))
             run = base/'session'
             with launch(run, home, profile, remote=args.remote_input, demo=False,
                         extra_args=('--profile', bundle['profile'] if bundle else 'release')) as (process, session), \

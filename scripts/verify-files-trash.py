@@ -341,7 +341,7 @@ def pin_files_for_dock_action(profile, compact_edge=None):
         write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=compact_edge))
 
 
-def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False, menu_mode=False):
+def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False, menu_mode=False, worktree=False):
     trash = profile/'data/Trash'
     trashed = trash/'files/first'
     if not menu_mode:
@@ -412,6 +412,14 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                 return False
 
             wait(aim, 'the pointer reaches the Trash button at the trailing edge of the presented Dock')
+            if worktree and menu and compact_edge == 'bottom' and shell()['dock_trash']['contents'] == 'empty':
+                hint = wait(lambda: h if (h := switcher().get('dock_name_hint', {})).get('text') == 'Trash is empty'
+                            else None, 'compact Trash has a passive hint')
+                assert hint['y'] + hint['height'] <= 0 and not hint['truncated'], hint
+                if screenshot:
+                    capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-hint.png',
+                            desk.session['host_window'])
+                record('the compact Trash hint stays above the Dock and allows a right click')
             button = 3 if menu else 1
             desk.send('mousedown', button)
             try:
@@ -425,9 +433,27 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                 desk.send('mouseup', button)
 
         if menu:
-            return wait(lambda: (value := switcher().get('trash_menu', {})).get('visible') and value.get('opening')
-                        and value.get('native_focused') and value.get('open_focused') and value,
-                        'the actual Trash menu opens and focuses Open Trash')
+            opened = wait(lambda: (value := switcher().get('trash_menu', {})).get('visible') and value.get('opening')
+                          and value.get('native_focused') and value.get('open_focused') and value,
+                          'the actual Trash menu opens and focuses Open Trash')
+            if worktree and compact_edge not in ('left', 'right'):
+                def positioned():
+                    popup = desk.control.request('metrics').get('shell_popup_geometry')
+                    if not popup:
+                        return False
+                    state = desk.state()
+                    dock = next(w for w in state['windows'] if w['shell_panel'] == 'dock')
+                    box = tile()['geometry']
+                    center = dock['x'] + box['x'] - dock['geometry_offset']['x'] + box['width']/2
+                    right = state['outputs'][0]['width'] - popup['width'] - 12
+                    left = max(12, min(right, center - popup['width']/2))
+                    return (abs(popup['x'] - left) <= 1
+                            and dock['y'] - popup['y'] - popup['height'] == 8)
+                wait(positioned, 'Trash menu centers on its icon within screen margins')
+                if screenshot:
+                    capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-anchor.png',
+                            desk.session['host_window'])
+            return opened
 
     def showing_trash(state):
         return next((window for window in state['windows'] if window['app_id'] == FILES
@@ -1769,7 +1795,7 @@ def main():
                     result['speech_start'] = speech.start(key_echo=False)
                 if trash_tile:
                     exercise_dock_trash_tile(desk, home, profile, record, compact_edge=args.dock_compact_edge,
-                                             screenshot=args.screenshot, menu_mode=args.dock_trash_menu)
+                                             screenshot=args.screenshot, menu_mode=args.dock_trash_menu, worktree=args.worktree)
                 elif dock_action:
                     exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash,
                                          compact_edge=args.dock_compact_edge)

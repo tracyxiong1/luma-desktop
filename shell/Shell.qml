@@ -153,13 +153,14 @@ ApplicationWindow {
         const x = Math.max(margin, Math.min(left, desktop.outputWidth - popupWidth - margin))
         return Qt.point(x - dock.x, top - dock.y)
     }
-    function popupAlongDockButton(button, popupWidth, popupHeight) {
+    function popupAlongDockButton(button, popupWidth, popupHeight, center = false) {
         const dock = desktop.dockGeometry
         const point = button.mapToItem(shellWindow.contentItem, 0, 0)
         const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y,
             desktop.outputHeight - popupHeight - theme.tokens.space.md))
             : dock.y - popupHeight - theme.tokens.space.md
-        return dockPopupPosition(dock.x + point.x, top, popupWidth)
+        const offset = center && !verticalDock ? Math.round((button.width - popupWidth) / 2) : 0
+        return dockPopupPosition(dock.x + point.x + offset, top, popupWidth)
     }
     function dockNameHintPosition(button, hintWidth, hintHeight) {
         const dock = desktop.dockGeometry
@@ -1124,7 +1125,8 @@ ApplicationWindow {
         id: toolArtwork
         required property var button
         property string text: button.Accessible.name
-        readonly property bool showNameHint: visible && button.hovered && !button.down
+        property bool hintEnabled: visible
+        readonly property bool showNameHint: hintEnabled && button.hovered && !button.down
             && !desktop.dockKeyboard.active
         onShowNameHintChanged: {
             if (showNameHint) dockHint.anchorItem = toolArtwork
@@ -1352,7 +1354,7 @@ ApplicationWindow {
         onClicked: finishActivation()
         onCanceled: cancelActivation()
         onHoveredChanged: {
-            if (hovered && enabled && visible && desktop.windowMenuFocused(menu))
+            if (hovered && enabled && visible && menu !== trashMenuLoader.item && desktop.windowMenuFocused(menu))
                 forceActiveFocus(Qt.MouseFocusReason)
             Qt.callLater(shellWindow.recordSwitcherUi)
         }
@@ -3258,7 +3260,7 @@ ApplicationWindow {
                     Accessible.name: "Desktops"
                     Accessible.description: activeName ? qsTr("%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
-                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight)
+                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight, true)
                     TextMetrics {
                         id: workspaceButtonMetrics
                         font: workspaceButton.font
@@ -5385,7 +5387,7 @@ ApplicationWindow {
                 Accessible.description: desktop.dockTrash.message || contentsLabel || qsTr("Drop files here to move them to Trash")
                 ToolTip.text: desktop.dockTrash.message || contentsLabel || Accessible.name
                 ToolTip.visible: enabled && !trashDrop.containsDrag
-                    && ((!shellWindow.dockArtwork && hovered) || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
+                    && !desktop.dockTrash.busy && desktop.dockTrash.message.length > 0
                 ToolTip.delay: 500
                 readonly property string windowTarget: desktop.dockTrashTarget
                 readonly property string launchTarget: "org.luma.Files.desktop"
@@ -5448,6 +5450,14 @@ ApplicationWindow {
                         width: shellWindow.dockPopupWidth(216)
                         padding: theme.tokens.space.xs
                         readonly property bool dockTrashMenu: true
+                        readonly property bool trackNativePointer: true
+                        readonly property bool trackNativeEnter: true
+                        readonly property var nativeMenuWindow: contentItem.Window.window
+                        readonly property bool explicitPosition: true
+                        readonly property point parentPosition: shellWindow.popupAlongDockButton(
+                            trashButton, width, Math.ceil(height), true)
+                        function reposition() { if (opened) desktop.repositionPopup(trashMenu) }
+                        onParentPositionChanged: if (opened) Qt.callLater(reposition)
                         readonly property string selectedWindowTarget: trashButton.windowTarget
                         readonly property var windowInfo: ({available: !!selectedWindowTarget, window: !!selectedWindowTarget,
                             enabled_operations: ["open_files_trash"]})
@@ -5456,7 +5466,6 @@ ApplicationWindow {
                         property string pendingLaunch: ""
                         property string pendingLaunchError: ""
                         property string actionError: ""
-                        Accessible.name: qsTr("Trash actions")
                         Component.onCompleted: desktop.registerPopup(trashMenu)
                         function present(keyboard) {
                             shellWindow.returningDockMenu = null
@@ -5464,9 +5473,6 @@ ApplicationWindow {
                             pendingAction = ""
                             pendingLaunch = ""
                             actionError = ""
-                            const position = shellWindow.popupAlongDockButton(trashButton, width, implicitHeight)
-                            x = position.x
-                            y = position.y
                             open()
                         }
                         function identify() {
@@ -5504,6 +5510,7 @@ ApplicationWindow {
                                 pending: pendingAction || pendingLaunch, error: actionError}
                         }
                         onOpened: {
+                            Qt.callLater(reposition)
                             if (openItem().enabled) openItem().forceActiveFocus(Qt.PopupFocusReason)
                             else if (reviewTrash.enabled) reviewTrash.forceActiveFocus(Qt.PopupFocusReason)
                             Qt.callLater(identify)
@@ -5524,6 +5531,15 @@ ApplicationWindow {
                         }
                         Connections {
                             target: desktop
+                            function onPopupPointerMoved(popup, x, y, held) {
+                                if (popup !== trashMenu || !trashMenu.opened || held
+                                        || trashMenu.pendingAction.length || trashMenu.pendingLaunch.length) return
+                                for (const row of [trashMenu.openItem(), reviewTrash]) {
+                                    const at = row.mapFromGlobal(x, y)
+                                    if (row.enabled && row.visible && row.contains(at))
+                                        row.forceActiveFocus(Qt.MouseFocusReason)
+                                }
+                            }
                             function onNativeFocusChanged() {
                                 Qt.callLater(trashMenu.identify)
                                 Qt.callLater(shellWindow.recordSwitcherUi)
@@ -5543,9 +5559,23 @@ ApplicationWindow {
                         }
                         contentItem: ColumnLayout {
                             spacing: theme.tokens.space.xxs
+                            Accessible.name: qsTr("Trash actions")
+                            Accessible.role: Accessible.PopupMenu
                             Keys.onPressed: event => trashMenu.handleKey(event)
                             DockWindowActionButton {
                                 id: reuseTrash
+                                Layout.preferredHeight: 30
+                                readonly property bool selected: enabled && (activeFocus || down)
+                                background: Rectangle {
+                                    radius: theme.tokens.radius.medium
+                                    color: reuseTrash.selected ? theme.menuSelection.fill : "transparent"
+                                }
+                                contentItem: DockActionLabel {
+                                    text: reuseTrash.text
+                                    symbol: "OpenTrash"
+                                    color: !reuseTrash.enabled ? theme.tokens.colors.disabled
+                                        : reuseTrash.selected ? theme.menuSelection.ink : theme.tokens.colors.text
+                                }
                                 menu: trashMenu
                                 quick: true
                                 modelData: ({operation: "open_files_trash", label: qsTr("Open Trash")})
@@ -5603,6 +5633,8 @@ ApplicationWindow {
                     ToolArtwork {
                         id: trashButtonArtwork
                         button: trashButton
+                        // The compact glyph also needs an input-transparent hint outside the Dock.
+                        hintEnabled: trashButton.visible && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
                         width: shellWindow.dockMetric(shellWindow.verticalDock ? 38 : 53)
