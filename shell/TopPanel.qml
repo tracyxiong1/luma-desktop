@@ -910,9 +910,9 @@ Window {
                         bridge: panel.bridge
                         controller: notifications
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        readonly property Item anchorButton: notificationButton.fromClock ? timeLabel : notificationButton
-                        parentPosition: Qt.point(Math.max(0, anchorButton.x + anchorButton.parent.x
-                            + anchorButton.width - (notificationButton.fromClock ? timeLabel.rightPadding : 0) - widthLimit), panel.height)
+                        // Both entry points open the same right-aligned sheet.
+                        parentPosition: Qt.point(Math.max(0, panel.width - timeLabel.rightPadding - widthLimit),
+                                                 panel.height)
                         onClosed: notificationButton.fromClock = false
                         onDiagnosticsChanged: Qt.callLater(panel.record)
                     }

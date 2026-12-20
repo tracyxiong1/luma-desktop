@@ -467,17 +467,17 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
                 info = panel()
                 view = info['notification_center']
                 fitted = popup()
-                button = info['notification_button']
+                anchor = info[live_center.get('anchor', 'clock_geometry')]
                 if not (fitted and fitted['width'] == min(420, width - 24) and view['native_focused']
                         and view['opening'] == opening and info['width'] == width):
                     return None
-                expected_x = max(0, button['x'] + button['width'] - fitted['width'])
+                expected_x = max(0, anchor['x'] + anchor['width'] - fitted['width'])
                 live_center[label] = dict(expected_x=expected_x, popup=fitted)
                 if (abs(fitted['x'] - expected_x) <= 1 and fitted['y'] == info['height']
                         and fitted['y'] + fitted['height'] <= height):
                     return fitted
 
-            return wait(current, f'the same notification popup follows its button at {width}x{height}')
+            return wait(current, f'the same notification popup follows its right anchor at {width}x{height}')
 
         def visible_action(fitted, label):
             def current():
@@ -524,16 +524,25 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
             live_center['width_only']['backdrop_pixels_matching'] = equal
             if not helpers.read(desk.run.parent/'profile/config/luma/appearance.json').get('translucent_popups'):
                 return equal >= 4
-            # Under glass the wallpaper and app differ. Check the opaque
-            # vertical border and the full range of legal panel tint values.
+            # Under glass the wallpaper and app differ. Check both edges
+            # and the full range of legal panel tint values.
             tokens = helpers.read(ROOT/'ui/tokens.json')
             colors = tokens['colors']['light']
             tint = bytes.fromhex(colors['panel'][1:])
             alpha = tokens['material']['popupTintAlpha']
             samples = [frame.getpixel((x+offset, row)) for row in (y+30, bottom) for offset in range(3, 9)]
             edge = [frame.getpixel((x, row)) for row in (y+30, bottom)]
-            live_center['width_only'].update(edge=edge, samples=samples)
-            return edge[0] == edge[1] and all(
+            rim = [frame.getpixel((x+1, row)) for row in (y+30, bottom)]
+            live_center['width_only'].update(edge=edge, rim=rim, samples=samples)
+            # The outer stroke lets the scene through. The inner stroke is
+            # 60% white over the panel, independent of the scene beneath it.
+            if live_center.get('legacy_border'):
+                painted = edge[0] == edge[1]
+            else:
+                painted = all(sum(outside) < sum(inside) and all(
+                    abs(channel - (153 + .4*base)) <= 6 for channel, base in zip(inside, nearby))
+                    for outside, inside, nearby in zip(edge, rim, samples[::6]))
+            return painted and all(
                 t*alpha-2 <= v <= t*alpha + 255*(1-alpha)+2
                 for pixel in samples for v, t in zip(pixel, tint))
 
@@ -542,7 +551,7 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
         if not desk.remote:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'notification-center-anchored.png',
                     desk.session['host_window'])
-        record('the same popup follows the bell across height and width-only changes with its original action focused')
+        record('the same popup retains right alignment across height and width-only changes with its original action focused')
     desk.send('mousemove', round(x+w/2), round(y+h/2), 'click', 1)
     await event(('ActionInvoked', first, 'remind'))
     await event(('NotificationClosed', first, 2))
@@ -1254,6 +1263,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('No notifications', 'label')
     a11y.node('Do Not Disturb', 'check box', focused=True)
     bell = verify_symbol(False, 'bar-bell')
+    keyboard_popup = desk.control.request('metrics')['shell_popup_geometry']
     if check_symbols:
         # Compare the empty bar above the popup with the same pixels after
         # dismissal. Avoid header glyphs and the button focus highlight.
@@ -1282,6 +1292,9 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     wait_mouse_opening()
     popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'clock popup geometry')
     assert 0 < popup['height'] <= 204, popup
+    if check_symbols:
+        assert keyboard_popup == popup, (keyboard_popup, popup)
+        record('keyboard and clock open the same right-aligned center', geometry=popup)
     assert abs(popup['x'] + popup['width'] - clock['x'] - clock['width']) <= 1
     leave_center()
     record('clicking the clock opens the center at the right edge and Escape restores Notes')
@@ -2154,7 +2167,7 @@ def main():
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'NotificationCenter.qml',
+    sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'NotificationCenter.qml', 'PopupBackdrop.qml',
               'notifications.py', 'system_actions.py', 'TopPanel.qml', 'PanelSymbol.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
               ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
               ('notification_service.py', 'run-session.py', 'verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
@@ -2193,6 +2206,10 @@ def main():
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
         result['installed_bundle'] = dict(name=name, commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
+        if args.live_center and 'notificationButton.fromClock ? timeLabel' in (product/'shell/TopPanel.qml').read_text():
+            result['live_center']['anchor'] = 'notification_button'
+        if args.live_center and '#99ffffff' not in (product/'shell/PopupBackdrop.qml').read_text():
+            result['live_center']['legacy_border'] = True
         result['installed_notification_center_sha256'] = hashlib.sha256(
             (product/'shell/NotificationCenter.qml').read_bytes()).hexdigest()
     try:
