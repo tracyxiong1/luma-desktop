@@ -1951,7 +1951,19 @@ ApplicationWindow {
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
-                    width: workspacePage ? Math.min(360, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl)) : systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
+                    width: workspacePage ? Math.min(360, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                        : systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth)
+                        : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
+                    // Float Search slightly above the work area center. Keep
+                    // the full search surface clear of a side or bottom Dock.
+                    function searchPosition() {
+                        const dock = desktop.dockGeometry
+                        const left = desktop.dockPosition === "left" ? dock.x + dock.width + theme.tokens.space.md : 0
+                        const right = desktop.dockPosition === "right" ? dock.x - theme.tokens.space.md : topPanel.width
+                        const gap = shellWindow.availableDockPopupHeight - height
+                        return Qt.point(Math.round((left + right - width) / 2),
+                            topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
+                    }
                     height: workspacePage ? workspaceHeight : systemMenu ? Math.min(shellWindow.launcherPopupHeight,
                         12 + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     explicitPosition: true
@@ -1959,7 +1971,7 @@ ApplicationWindow {
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
                         headerLeft)), topPanel.height) : filesMenu ? Qt.point(headerLeft, topPanel.height)
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
-                        ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
+                        ? searchPosition()
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
                     function fitHeight() {
@@ -3008,7 +3020,11 @@ ApplicationWindow {
                                     }
                                     Label {
                                         id: resultDetail
-                                        text: applicationResult.detailText
+                                        // Preserve identifiers for ambiguous names and accessibility.
+                                        text: applicationDirectory.fromPanel && applicationDirectory.wideSearch
+                                            && !applicationResult.fileResult && !applicationResult.systemAction
+                                            && !catalogInfo.duplicate_name && applicationResult.detailText === catalogInfo.desktop_id
+                                            ? qsTr("Application") : applicationResult.detailText
                                         visible: !applicationDirectory.systemMenu && (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
                                             && (text.length > 0 || (!applicationDirectory.shortActions && !applicationResult.systemAction))
                                         textFormat: Text.PlainText

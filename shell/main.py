@@ -5,6 +5,7 @@ from time import monotonic_ns
 _STARTUP_ENTRY_NS = monotonic_ns()
 
 import argparse
+from collections import Counter
 from dataclasses import replace
 import hashlib
 import json
@@ -253,6 +254,7 @@ class ApplicationDirectory(QObject):
         self.sequence, self.revision = 0, -1
         self.buffer = bytearray()
         self.entries, self.launches = [], []
+        self.name_counts = Counter()
         self.recent_closed_apps = []
         self.query = self.error = ''
         self.system_menu = False
@@ -531,7 +533,8 @@ class ApplicationDirectory(QObject):
                 actions = [by_id[key] for key in order if key in by_id]
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in actions]
         else:
-            entries = [dict(entry, can_pin=bool(self.dock_pin(entry)))
+            entries = [dict(entry, can_pin=bool(self.dock_pin(entry)),
+                            duplicate_name=self.name_counts[search_text(entry['name'])] > 1)
                        for entry in ranked_entries(self.entries, self.query)]
         for entry in entries:
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
@@ -572,6 +575,7 @@ class ApplicationDirectory(QObject):
                     self.revision = message['revision']
                     state = message['state']
                     self.entries, self.launches = state['catalog'], state['launches']
+                    self.name_counts = Counter(search_text(row['name']) for row in self.entries)
                     self.recent_closed_apps = state.get('recent_closed_apps', [])
                     self.catalog_errors = state['catalog_errors']
                     self._ready = True

@@ -546,6 +546,13 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             popup = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
                          'the search popup is mapped before clicking a category')
             if not index:
+                if menu_bar:
+                    dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+                    assert popup['width'] == 600 and 2*popup['x'] + popup['width'] == bar['width'], popup
+                    above = popup['y'] - bar['height']
+                    below = dock['y'] - popup['y'] - popup['height']
+                    assert 12 < above < below < 2*above, (popup, above, below)
+                    record(f'menu bar Search floats above the center of the free desktop {popup}')
                 capture(desk.session['display'], desk.session['xauthority'], run/'search-categories.png',
                         desk.session['host_window'])
             button = buttons[index]
