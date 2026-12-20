@@ -160,6 +160,8 @@ ApplicationWindow {
         readonly property bool single: unified && root.width >= 940 && browser.tabs.length === 1
         property bool pathOpen: false
         readonly property bool packed: single && !pathOpen
+        readonly property bool toggleAddress: single || mediumHeader
+        readonly property bool navigationOnly: mediumHeader && !pathOpen
         // Keep the task group anchored while the size picker appears.
         // At 940px the full row fits 14 commands and a 96px drag region.
         readonly property int extraWidth: packed ? root.width - 940 + (browser.hasClosedTabs ? 0 : 30) : 0
@@ -172,7 +174,7 @@ ApplicationWindow {
         readonly property int commandSpace: packed ? Math.min(6, Math.floor(
             (spareWidth - taskGap + (fileWindows.iconView ? 0 : 30)) / 9)) : 0
         readonly property int commandWidth: 28 + commandSpace
-        onSingleChanged: if (single && (address.activeFocus || address.edited)) pathOpen = true
+        onToggleAddressChanged: if (toggleAddress && (address.activeFocus || address.edited)) pathOpen = true
         HeaderGroup {
             visible: chrome.packed && !theme.highContrast
             x: tabToolbar.x + headerNavigation.x - 3
@@ -319,7 +321,7 @@ ApplicationWindow {
     }
     function focusAddress() {
         if (shortBrowser && nameFilterOpen) closeNameFilter(false)
-        if (chrome.single) chrome.pathOpen = true
+        if (chrome.toggleAddress) chrome.pathOpen = true
         address.forceActiveFocus(Qt.ShortcutFocusReason)
         address.selectAll()
     }
@@ -676,7 +678,8 @@ ApplicationWindow {
         background: Rectangle {
             radius: 8
             color: picker.down ? theme.tokens.colors.sidebar
-                : picker.hovered ? theme.tokens.colors.surface : chrome.packed ? "transparent" : theme.tokens.colors.panel
+                : picker.hovered ? theme.tokens.colors.surface
+                : chrome.packed || chrome.navigationOnly && viewTools.inlineTools ? "transparent" : theme.tokens.colors.panel
             border.width: picker.visualFocus ? 2 : theme.highContrast ? 1 : 0
             border.color: picker.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
@@ -4991,6 +4994,16 @@ ApplicationWindow {
             visible: !chrome.packed
             Layout.leftMargin: chrome.unified ? sidebarSlot.width : 0
             color: chrome.unified ? theme.tokens.colors.window : theme.tokens.colors.header
+            HeaderGroup {
+                visible: chrome.navigationOnly && !theme.highContrast
+                x: addressToolbar.x + historySlot.x - 3
+                width: addressToolbar.x + nameFilterButton.x + nameFilterButton.width + 3 - x
+            }
+            HeaderGroup {
+                visible: chrome.navigationOnly && viewTools.inlineTools && !theme.highContrast
+                x: addressToolbar.x + viewToolsSlot.x - 3
+                width: viewToolsSlot.width + 6
+            }
             RowLayout {
                 id: addressToolbar
                 parent: chrome.packed ? headerNavigation : navigationBand
@@ -5020,11 +5033,11 @@ ApplicationWindow {
                 ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
                 ToolbarSymbol {
                     id: locationButton
-                    visible: chrome.single
-                    glyph: chrome.packed ? "location" : "clear"
-                    text: chrome.packed ? qsTr("Go to Folder… (Ctrl+L)") : qsTr("Close folder address")
+                    visible: chrome.toggleAddress
+                    glyph: !chrome.pathOpen ? "location" : "clear"
+                    text: !chrome.pathOpen ? qsTr("Go to Folder… (Ctrl+L)") : qsTr("Close folder address")
                     onClicked: {
-                        if (chrome.packed) root.focusAddress()
+                        if (!chrome.pathOpen) root.focusAddress()
                         else address.dismiss()
                     }
                 }
@@ -5060,7 +5073,7 @@ ApplicationWindow {
                         border.width: address.activeFocus ? 2 : theme.highContrast ? 1 : 0
                         border.color: address.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
                     }
-                    visible: !chrome.packed && (!root.shortBrowser || !root.nameFilterOpen)
+                    visible: !chrome.packed && !chrome.navigationOnly && (!root.shortBrowser || !root.nameFilterOpen)
                     fileBrowser: browser
                     revealEntries: true
                     function dismiss() {
@@ -5097,6 +5110,10 @@ ApplicationWindow {
                                               : (root.shortBrowser ? "⌕" : qsTr("Filter"))
                     Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
                     onClicked: root.nameFilterOpen ? root.closeNameFilter(true) : root.openNameFilter()
+                }
+                Item {
+                    visible: chrome.navigationOnly
+                    Layout.fillWidth: true
                 }
                 Item {
                     id: viewToolsSlot
@@ -6530,7 +6547,7 @@ ApplicationWindow {
                 RowLayout {
                     id: viewTools
                     spacing: chrome.packed ? 2 : 5
-                    readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + 460
+                    readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + (chrome.navigationOnly ? 250 : 460)
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
                     anchors.fill: parent
                     ToolbarPicker { id: sort; model: ["Name", "Size", "Modified", "Kind"]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }

@@ -326,6 +326,34 @@ def exercise(desk, home, startup=False, restart=False):
     for width, height in ((640, 480), (800, 600)):
         narrow = resize_panel(width, height, groups)
         wait(lambda: header_tabs(width, 1), 'title and control alignment after resizing')
+        def navigation_row():
+            view = ui()
+            tools = [view[k] for k in ('back', 'forward', 'up', 'locationButton', 'refresh',
+                                       'nameFilterButton', 'sort', 'descending', 'hidden', 'changeView')]
+            if view['addressVisible'] or not all(tools):
+                return None
+            if (all(abs(b['y'] - tools[0]['y']) <= 2 for b in tools)
+                    and all(a['x'] + a['width'] <= b['x'] for a, b in zip(tools, tools[1:]))
+                    and tools[-1]['x'] + tools[-1]['width'] <= width - 6):
+                return view
+        resting = wait(navigation_row, 'navigation and view controls share one row')
+        if width == 640:
+            assert resting['listing']['y'] <= 110
+            desk.send('key', 'ctrl+1')
+            icons = wait(lambda: v if (v := navigation_row()) and v.get('iconSizeControl')
+                         and v['hidden']['x'] + v['hidden']['width'] <= v['iconSizeControl']['x']
+                         and v['iconSizeControl']['x'] + v['iconSizeControl']['width'] <= v['changeView']['x']
+                         else None, 'icon size picker fits between hidden files and list view')
+            desk.click(desk.window(FILES), icons['changeView'])
+            resting = wait(lambda: v if (v := navigation_row()) and not v['iconView'] else None,
+                           'pointer returns to the list')
+            desk.click(desk.window(FILES), resting['locationButton'])
+        else:
+            desk.send('key', 'ctrl+l')
+        wait(lambda: (v := ui())['addressVisible'] and v['address']['focused']
+             and v['addressLabel'] == str(home), 'full path opens for editing')
+        desk.send('key', 'Escape')
+        wait(lambda: navigation_row() and ui()['listingFocused'], 'Escape restores navigation and focus')
         wait(lambda: ui()['listingStatus'] == '1 of 1 selected', 'selection count survives resizing')
         assert narrow['label'] == 'Files' and SESSION.read(desk.run/'shell-state.json')['top_panel']['search_button']['visible']
         wait(lambda: ui()['listingFocused'] and ui()['vividSelection'], 'focused file list uses accent')
