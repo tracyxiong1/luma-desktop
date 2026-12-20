@@ -1687,7 +1687,9 @@ def main():
     parser.add_argument('--dock-compact-edge', choices=('bottom', 'left', 'right'),
                         help='invoke the running Files Dock action directly by pointer on a compact output')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source.add_argument('--worktree', action='store_true', help='test the Dock Trash tile or menu from source')
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
@@ -1697,6 +1699,8 @@ def main():
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
+    if args.worktree and not (args.dock_trash_tile or args.dock_trash_menu):
+        parser.error('--worktree requires --dock-trash-tile or --dock-trash-menu')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
@@ -1706,27 +1710,35 @@ def main():
         parser.error('--dock-compact-edge requires a Files Dock action')
     if dock_action:
         pin_files_for_dock_action(profile, args.dock_compact_edge)
-    elif trash_tile and args.dock_compact_edge:
+    elif trash_tile:
+        # The tile scenario needs Files unpinned. A first login now pins it.
         SessionProfile(profile).close()
+    if trash_tile and args.dock_compact_edge:
         config = profile/'config/luma'
         config.mkdir(mode=0o700, exist_ok=True, parents=True)
         write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=args.dock_compact_edge))
-    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    if args.worktree:
+        product, launch = ROOT, runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+        build_profile = 'release'
+        metadata = None
+    else:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+        build_profile = bundle['profile']
+        metadata = dict(name=bundle['name'], commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
                   dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window, dock_trash_tile=args.dock_trash_tile,
                   dock_trash_menu=args.dock_trash_menu, dock_compact_edge=args.dock_compact_edge,
-                  checks=[], bundle={
-        'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
-    })
+                  checks=[], bundle=metadata, worktree=args.worktree)
     if dock_action or trash_tile:
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
                          ROOT/'scripts/run-session.py', ROOT/'scripts/validation_dock.py',
-                         ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml', ROOT/'shell/launch_owners.py')
+                         ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml', ROOT/'shell/DockArtwork.qml',
+                         ROOT/'shell/launch_owners.py')
         }
 
     def record(name):
@@ -1744,7 +1756,7 @@ def main():
         with launch(run, home, profile, remote=args.remote_input, demo=False, extra_env=diagnostics,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
-                product/'target'/bundle['profile']/'luma-compositor')
+                product/'target'/build_profile/'luma-compositor')
             result['running_core_sha256'] = session['compositor_build']['sha256']
             client = RemoteInput(session, run, control) if args.remote_input else None
             desk = HELPERS.Desktop(run, session, control, client)
