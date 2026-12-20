@@ -105,6 +105,8 @@ Window {
             const point = child.mapToItem(root.contentItem, 0, 0)
             if (point.y < items.y || point.y + child.height > items.y + items.height) continue
             rows.push({name: child.text, x: point.x, y: point.y, width: child.width, height: child.height,
+                caption_lines: child.caption.lineCount, caption_truncated: child.caption.truncated,
+                caption_bottom: child.caption.mapToItem(child, 0, child.caption.height).y,
                 selected: isSelected(child.modelData), focused: focused && child.activeFocus})
         }
         bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected,
@@ -273,7 +275,9 @@ Window {
         anchors.rightMargin: 12
         y: 42
         cellWidth: 106
-        cellHeight: 86
+        // Keep the compact pitch when two full-height rows would not fit.
+        readonly property bool multiline: root.height - y - 100 >= 2 * 108
+        cellHeight: multiline ? 108 : 86
         readonly property int maxColumns: Math.max(1, Math.min(3, Math.floor((root.width - 24) / cellWidth)))
         readonly property int visibleRows: Math.max(1, Math.floor((root.height - y - 100) / cellHeight))
         readonly property int columns: Math.min(maxColumns, Math.ceil(count / visibleRows))
@@ -303,6 +307,7 @@ Window {
             required property int index
             required property var modelData
             objectName: "desktop-item"
+            readonly property alias caption: label
             width: items.cellWidth
             height: items.cellHeight
             focusPolicy: Qt.StrongFocus
@@ -488,7 +493,11 @@ Window {
                     font.weight: Font.DemiBold
                     style: item.chosen || theme.highContrast ? Text.Normal : Text.Outline
                     styleColor: "#99041325"
-                    elide: Text.ElideRight
+                    maximumLineCount: items.multiline ? 2 : 1
+                    wrapMode: items.multiline ? Text.Wrap : Text.NoWrap
+                    elide: items.multiline ? Text.ElideRight : Text.ElideMiddle
+                    onLineCountChanged: Qt.callLater(root.record)
+                    onTruncatedChanged: Qt.callLater(root.record)
                     text: item.text
                     textFormat: Text.PlainText
                     color: item.chosen ? theme.tokens.colors.onAccent : theme.highContrast ? theme.tokens.colors.text : "white"

@@ -739,7 +739,7 @@ def main():
                     wait(lambda: focused(desk, folder.name), 'the first icon starts the tall grid comparison')
                     resize(1280, 800, 1)
                     desk.send('key', 'Page_Down')
-                    wait(lambda: focused(desk, 'Middle-17.txt'), 'the taller grid advances by seven rows')
+                    wait(lambda: focused(desk, 'Middle-14.txt'), 'the taller grid advances by six two-line rows')
                     desk.send('key', 'Page_Down')
                     wait(lambda: focused(desk, 'Zebra-final.txt'), 'paging clamps at the last icon of a partial page')
                     actor.node('Zebra-final.txt', 'push button', focused=True)

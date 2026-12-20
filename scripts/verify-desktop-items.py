@@ -175,13 +175,50 @@ def chooser(desk, path, handler):
     return window, state['ui']
 
 
+def exercise_captions(desk, folder, document, record):
+    def focused(name):
+        item = row(desk, name)
+        return item if item and item['focused'] else None
+
+    wait(lambda: row(desk, document.name), 'desktop captions are available')
+    wait(lambda: panel(desk, 'desktop_items') and desk.window('org.luma.Probe'), 'the grid and Notes are mapped')
+    desk.send('key', 'Super_L+F3')
+    wait(lambda: focused(folder.name), 'focus starts on the folder')
+    desk.send('key', 'Tab')
+    modes = [(1280, 800, 6), (640, 480, 3)]
+    if not desk.remote:
+        modes.append((640, 320, 2))
+    for width, height, rows in modes:
+        if desk.remote:
+            desk.remote.configure_output(width, height, 1.5 if height == 480 else 1)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+        wait(lambda: (p := panel(desk, 'desktop_items')) and (p['width'], p['height']) == (width, height)
+             and not p['layout_pending'], 'the desktop surface resizes')
+        target = wait(lambda: focused(document.name), 'the mixed-script document keeps focus')
+        compact = height == 320
+        assert target['caption_lines'] == (1 if compact else 2), target
+        assert target['caption_truncated'] == compact and target['caption_bottom'] <= target['height'], target
+        assert len(shell(desk)['desktop_items_ui']['rows']) == rows * 3
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/f'captions-{height}.png',
+                desk.session['host_window'])
+        desk.send('key', 'Page_Down')
+        wait(lambda: focused(f'Example {rows*3-1:02d}.txt'), 'page down preserves the column')
+        desk.send('key', 'Page_Up')
+        wait(lambda: focused(document.name), 'page up returns to the document')
+        record(f'{height}px desktop shows {rows} rows and pages by one screen')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--item-order', action='store_true', help='verify live and persisted Desktop sort preferences')
+    parser.add_argument('--captions-only', action='store_true', help='exercise wrapping and paging with a fixed directory')
     args = parser.parse_args()
+    if args.captions_only and (args.installed_bundle or args.item_order):
+        parser.error('--captions-only requires the worktree and default sort')
     base = ROOT/'.local/verification'/f'desktop-items-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -221,6 +258,11 @@ def main():
 
     try:
         run = base/'primary'
+        if args.captions_only:
+            result['captions_only'] = True
+            pref.write_text('1\n')
+            for index in range(25):
+                (directory/f'Example {index:02d}.txt').touch()
         with launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             documents.install_reader(base, profile, 'wayland', product=product)
@@ -228,6 +270,10 @@ def main():
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, client)
+                    if args.captions_only:
+                        exercise_captions(desk, folder, document, record)
+                        result['passed'] = True
+                        return
                     assert panel(desk, 'desktop_items') is None
                     initial_panels = set(wait(lambda: shell(desk).get('panel_entries'),
                                               'the native menu-bar observer is registered'))
@@ -242,6 +288,14 @@ def main():
                     panels_with_items = set(shell(desk)['panel_entries'])
                     assert len(panels_with_items) == 2 and initial_panels < panels_with_items
                     assert pref.read_text() == '1\n'
+                    if not args.installed_bundle:
+                        def captions_fit():
+                            short, long = row(desk, folder.name), row(desk, document.name)
+                            return (short and long and short['caption_lines'] == 1 and long['caption_lines'] == 2
+                                    and all(not item['caption_truncated'] and item['caption_bottom'] <= item['height']
+                                            for item in (short, long)))
+                        wait(captions_fit, 'the mixed-script filename fits two lines including the extension')
+                        record('short and wrapped desktop labels fit inside their separate click targets')
                     capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
                     record('the actual checkbox displays the configured folder items on Show Desktop')
 
