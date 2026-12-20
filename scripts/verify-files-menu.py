@@ -111,6 +111,26 @@ def exercise(desk, home):
     wait(lambda: row('File', 'Close Window').get('enabled'), 'single-tab menu update')
     choose('File', 'Reopen Closed Tab')
     expect(home, folder, active=1)
+    def pair():
+        targets = ui()['tabTargets']
+        if len(targets) == 2 and targets[0]['geometry']['width'] == targets[1]['geometry']['width']:
+            return targets
+
+    first, second = wait(pair, 'two equal-width folder tabs')
+    box = first['geometry']
+    current = desk.window(FILES)
+    scale = desk.state()['outputs'][0]['scale']
+    desk.send('mousemove', *(round((current[k] - current['geometry_offset'][k] + box[k] + box[size]/2)*scale)
+                             for k, size in [('x', 'width'), ('y', 'height')]))
+    close = wait(lambda: ui()['tabTargets'][0]['close'], 'hover reveals the background tab close button')
+    assert pair()[0]['geometry'] == box and not pair()[1]['close']
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'tab-hover.png', desk.session['host_window'])
+    desk.click(current, close)
+    expect(folder)
+    wait(lambda: len(ui()['tabTargets']) == 1 and not ui()['tabTargets'][0]['close'], 'single title has no close button')
+    desk.send('key', 'ctrl+shift+t')
+    expect(home, folder, active=0)
+    print('Close and reopen the background folder tab', flush=True)
     assert desk.window(FILES)['id'] == window['id']
 
 

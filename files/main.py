@@ -384,13 +384,16 @@ class Browser(QAbstractListModel):
 
     @Property(str, notify=pathChanged)
     def locationLabel(self):
-        path = Path(self.current.path)
+        return self.location_label(self.current.path)
+
+    def location_label(self, directory):
+        path = Path(directory)
         home = Path.home()
         if path == home:
             return self.tr("Home")
         if path.is_relative_to(home):
             return display("~/" + str(path.relative_to(home)))
-        return display(self.current.path)
+        return display(directory)
 
     @Property(str, notify=nameFilterChanged)
     def nameFilter(self): return self.current.name_filter
@@ -400,7 +403,8 @@ class Browser(QAbstractListModel):
         return self._crumb_model
 
     def tab_entries(self):
-        tabs = [dict(id=tab.identity, title=display(Path(tab.path).name or '/'), path=display(tab.path))
+        tabs = [dict(id=tab.identity, title=display(Path(tab.path).name or '/'), path=display(tab.path),
+                     location=self.location_label(tab.path), home=Path(tab.path) == Path.home())
                 for tab in self._tabs]
         titles = Counter(tab['title'] for tab in tabs)
         paths = Counter(tab['path'] for tab in tabs)

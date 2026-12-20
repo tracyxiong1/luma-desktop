@@ -5167,7 +5167,12 @@ ApplicationWindow {
                                 property bool selectionEventsReady: false
                                 readonly property bool selected: tabs.selectedIdentity === tabEntry.id
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
-                                width: Math.min(tabs.width, 220, Math.max(100, implicitWidth))
+                                readonly property bool grouped: chrome.unified && tabButtons.count > 1
+                                readonly property alias closeControl: tabClose
+                                width: grouped
+                                    ? Math.min(tabs.width, 220, Math.max(112,
+                                        Math.floor((tabs.width + tabRow.spacing) / tabButtons.count) - tabRow.spacing))
+                                    : Math.min(tabs.width, 220, Math.max(100, implicitWidth))
                                 height: root.compactHeight ? 28 : 36
                                 text: tabEntry.title
                                 checked: selected
@@ -5225,7 +5230,9 @@ ApplicationWindow {
                                 Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
                                     readonly property bool folderTitle: chrome.unified && tabButtons.count === 1
-                                    leftPadding: folderTitle ? 26 : 0
+                                    // Reserve both sides even when the pointer leaves so titles stay centred.
+                                    leftPadding: folderTitle ? 26 : tabButton.grouped ? 18 : 0
+                                    rightPadding: tabButton.grouped ? 18 : 0
                                     Image {
                                         visible: parent.folderTitle
                                         anchors.left: parent.left
@@ -5236,7 +5243,7 @@ ApplicationWindow {
                                         mipmap: true
                                         Accessible.ignored: true
                                     }
-                                    text: folderTitle && browser.atHome
+                                    text: tabEntry.home
                                         ? qsTr("Home") : tabButton.text
                                     font.weight: chrome.unified && tabButton.selected ? Font.DemiBold : Font.Normal
                                     font.pixelSize: folderTitle ? 15 : tabButton.font.pixelSize
@@ -5245,6 +5252,35 @@ ApplicationWindow {
                                     color: theme.tokens.colors.text
                                     horizontalAlignment: folderTitle ? Text.AlignLeft : Text.AlignHCenter
                                     elide: Text.ElideMiddle
+                                }
+                                HoverHandler {
+                                    id: tabHover
+                                    blocking: false
+                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                }
+                                ToolbarSymbol {
+                                    id: tabClose
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 20
+                                    height: 20
+                                    glyph: "closeTab"
+                                    text: qsTr("Close %1").arg(tabEntry.home ? qsTr("Home") : tabEntry.title)
+                                    focusPolicy: Qt.NoFocus
+                                    visible: tabButton.grouped && (tabHover.hovered || pressed)
+                                        && tabs.canReorder && !tabs.Drag.active && !tabContext.visible && !tabMenu.visible
+                                    background: Rectangle {
+                                        radius: 6
+                                        color: theme.tokens.colors.text
+                                        opacity: tabClose.down ? 0.22 : tabClose.hovered ? 0.12 : 0
+                                    }
+                                    onClicked: tabButton.closeThisTab()
+                                }
+                                function closeThisTab() {
+                                    const restoreFocus = tabButton.activeFocus
+                                    if (browser.closeTabById(tabButton.tabEntry.id) && restoreFocus)
+                                        tabs.focusTab(browser.activeTab)
                                 }
                                 Label {
                                     anchors.right: parent.right
@@ -5279,25 +5315,37 @@ ApplicationWindow {
                                     acceptedButtons: Qt.MiddleButton
                                     acceptedModifiers: Qt.NoModifier
                                     enabled: tabs.canReorder && !tabs.Drag.active && !tabContext.visible && !tabMenu.visible
-                                    onTapped: {
-                                        const restoreFocus = tabButton.activeFocus
-                                        if (browser.closeTabById(tabButton.tabEntry.id) && restoreFocus)
-                                            tabs.focusTab(browser.activeTab)
-                                    }
+                                    onTapped: tabButton.closeThisTab()
                                 }
                                 DragHandler {
                                     target: null
                                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                     acceptedModifiers: Qt.NoModifier
                                     yAxis.enabled: false
-                                    enabled: tabs.canReorder
+                                    enabled: tabs.canReorder && !tabClose.pressed
                                     onActiveChanged: if (active) tabs.startReorder(tabButton)
                                 }
                                 ToolTip {
                                     id: tabTip
-                                    visible: tabButton.hovered && !tabs.Drag.active
-                                    text: tabEntry.path + (tabButtons.count > 1 ? "\nDrag to reorder · Ctrl+Shift+←/→" : "")
-                                    contentItem: Label { text: tabTip.text; textFormat: Text.PlainText; color: theme.tokens.colors.text }
+                                    visible: tabButton.hovered && !tabClose.hovered && !tabs.Drag.active
+                                    delay: 650
+                                    padding: 7
+                                    width: Math.min(root.width - 24, 340, implicitWidth)
+                                    text: tabEntry.location + (tabButtons.count > 1 ? "\nDrag to reorder · Ctrl+Shift+←/→" : "")
+                                    contentItem: Label {
+                                        text: tabTip.text
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: theme.tokens.font.small
+                                        wrapMode: Text.WrapAnywhere
+                                        maximumLineCount: 3
+                                        elide: Text.ElideRight
+                                        color: theme.tokens.colors.text
+                                    }
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: theme.tokens.colors.panel
+                                        border.color: theme.tokens.colors.border
+                                    }
                                 }
                             }
                         }
@@ -7339,7 +7387,8 @@ ApplicationWindow {
                 })) : [];
             for (let index = 0; index < tabButtons.count; ++index) {
                 const item = tabButtons.itemAt(index);
-                if (item) tabTargets.push({index: index, mode: item.dropMode, geometry: box(item)});
+                if (item) tabTargets.push({index: index, mode: item.dropMode, geometry: box(item),
+                    close: item.closeControl.visible ? box(item.closeControl) : null});
             }
             let tabChoices = [];
             if (tabMenu.opened) {
