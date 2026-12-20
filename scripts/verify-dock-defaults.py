@@ -566,6 +566,17 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             if not installed:
                 wait(lambda: next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key) >= 1.24,
                      'magnification settles independently of the name hint for '+key)
+            if key == 'windows' and not installed:
+                snapshot(desk, base/'window-tool.png')
+                x = dock['x'] + box['x'] + box['width']/2
+                y = dock['y'] + box['y'] + box['height']/2
+                with Image.open(base/'window-tool.png') as frame:
+                    # The foreground thumbnail has a red coastline below its sun.
+                    coast = frame.crop(tuple(round(v*scale) for v in
+                                             (x, y+5, x+21, y+17))).convert('RGB')
+                    red = sum(n for n, (r, g, b) in coast.getcolors(coast.width*coast.height)
+                              if r > 195 and g < 100 and b < 120)
+                    assert red >= 20*scale*scale, red
             if key == 'top-menus' and not installed:
                 snapshot(desk, base/'menu-tool.png')
                 with Image.open(base/'menu-tool.png') as frame:

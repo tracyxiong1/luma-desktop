@@ -186,17 +186,34 @@ Item {
                 p.restore()
                 break
             case "windows":
-                tile("#50dfff", "#2543ce")
-                // Keep a visible gutter between the overview panes at Dock size.
+                tile("#43c8ff", "#172dbc")
+                // Three miniature windows. Keep broad silhouettes at small sizes
+                // and reuse the Dock raster when the pointer magnifies the tile.
                 for (const [x,y,w,h,top,bottom] of [
-                        [9,12,29,19,"#ffffff","#b1d6ff"],
-                        [9,34,17,16,"#ffe6ff","#c273ff"],
-                        [29,27,26,25,"#fff5ae","#ff852b"]]) {
-                    rect(x-1,y+2,w+2,h+1,5,"#33201976")
-                    rect(x,y+1,w,h,4,"#70201e81")
+                        [8,11,33,21,"#ffffff","#d3eaff"],
+                        [8,35,17,17,"#f99cff","#7520e8"],
+                        [28,25,28,28,"#ffe27d","#ff5420"]]) {
+                    rect(x-1,y+2,w+2,h+1,5,"#40201976")
+                    rect(x,y+1,w,h,4,"#80201e81")
                     rect(x,y,w,h,4,gradient(top,bottom,y,y+h),"#f5ffffff",1.3)
-                    line(x+4,y+3,x+w-4,y+3,"#aaffffff",2)
+                    rect(x+1,y+1,w-2,5,2,"#eaffffff")
+                    for (let n=0; n<3; ++n)
+                        dot(x+4+3.5*n,y+3.5,1.25,["#ff564c","#ffb318","#20bd4a"][n])
                 }
+                // Files sidebar, two document rows and a bright landscape.
+                rect(9,17,7,14,2,gradient("#54bdff","#1971ea",17,31))
+                line(20,21,32,21,"#6798d9",2)
+                line(20,26,25,26,"#94b6e8",2)
+                dot(47,38,4,"#fffae3")
+                p.beginPath()
+                p.moveTo(29,47)
+                p.bezierCurveTo(37,35,40,49,55,42)
+                p.lineTo(55,49)
+                p.quadraticCurveTo(55,52,52,52)
+                p.lineTo(32,52)
+                p.quadraticCurveTo(29,52,29,49)
+                p.fillStyle = gradient("#ff6636","#db145b",42,52)
+                p.fill()
                 break
             case "desktops":
                 // Echo the coastal wallpaper. Keep the bright horizon and
