@@ -72,6 +72,8 @@ def exercise(desk, home):
                         return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
                     if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                         return None
+                if label == 'New Tab':
+                    frame.save(desk.run/'shortcut-compact.png')
                 frame.save(desk.run/(group+'.png'))
                 return True
         wait(painted, 'painted selection for '+label)
