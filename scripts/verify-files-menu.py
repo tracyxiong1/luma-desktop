@@ -19,7 +19,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 SESSION, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, startup=False):
+def exercise(desk, home, startup=False, restart=False):
     window = desk.open_app('Files', FILES)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
@@ -105,6 +105,12 @@ def exercise(desk, home, startup=False):
             name = 'shortcut-'+other.replace(' ', '-')+'.png'
             wait(lambda: painted(target, name), 'painted '+other)
             option_columns[other] = modifier(name, cy)
+            if other == 'Properties':
+                # Hovering the last command in a group must not hide its divider.
+                with Image.open(desk.run/name) as image:
+                    x = box['x'] + 86
+                    above, divider, below = [image.getpixel((x, cy+dy))[0] for dy in (15, 16, 17)]
+                    assert min(above, below) - divider > 15, (above, divider, below)
             if group == 'Go':
                 option_columns[label] = modifier('Go.png', y)
             desk.send('mousemove', box['x']+80, y)
@@ -114,8 +120,8 @@ def exercise(desk, home, startup=False):
 
             # Crossing rows follows the pointer. Keyboard navigation must then
             # work even while the pointer remains parked on the previous row.
-            desk.send('mousemove', box['x']+80, y-32)
-            wait(lambda: menu()['selection'] == index-1, 'pointer selects New Window')
+            desk.send('mousemove', box['x']+80, y-17)
+            wait(lambda: menu()['selection'] == index-1, 'bottom inset selects New Window')
             wait(lambda: painted(index-1, 'pointer-new-window.png'), 'New Window highlight follows pointer')
             column = modifier('shortcut-compact.png', y)
             assert len(column) >= 4 and column == modifier('pointer-new-window.png', y-32), column
@@ -123,8 +129,8 @@ def exercise(desk, home, startup=False):
             wait(lambda: menu()['selection'] == index, 'keyboard retakes selection')
             desk.send('mousemove', box['x']+110, y-32)
             wait(lambda: menu()['selection'] == index-1, 'motion inside New Window retakes selection')
-            desk.send('mousemove', box['x']+110, y)
-            wait(lambda: menu()['selection'] == index, 'pointer returns to New Tab')
+            desk.send('mousemove', box['x']+110, y-15)
+            wait(lambda: menu()['selection'] == index, 'top inset selects New Tab')
 
             def shortcut_painted(expanded):
                 frame = capture(session['display'], session['xauthority'], None, session['host_window'])
@@ -146,9 +152,47 @@ def exercise(desk, home, startup=False):
         wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus')
         print(label, flush=True)
 
+    groups = ['File', 'Edit', 'View', 'Go']
+
+    def ready_menu(owner):
+        def laid_out():
+            panel = SESSION.read(desk.run/'shell-state.json')['top_panel']
+            app = panel['application_menu']
+            if app['window'] != str(owner['id']) or [h['label'] for h in app['headers']] != groups:
+                return None
+            # The new exporter can publish labels before RowLayout places
+            # the buttons. Never click a delegate still at the row origin.
+            buttons = [app['button'], *app['headers'], panel['desktop_button']]
+            if all(a['width'] > 0 and a['x'] + a['width'] <= b['x'] for a, b in zip(buttons, buttons[1:])):
+                return app
+        return wait(laid_out, 'four Files menus laid out after the app name')
+
     expect(home)
-    wait(lambda: (m := menu())['window'] == str(window['id'])
-         and [h['label'] for h in m['headers']] == ['File', 'Edit', 'View', 'Go'], 'four Files menus')
+    ready_menu(window)
+    if restart:
+        previous = SESSION.read(desk.run/'session.json')['shell_pid']
+        assert SESSION.command(desk.run, 'restart-shell').returncode == 0
+        def replacement():
+            session = SESSION.read(desk.run/'session.json')
+            if session.get('shell_status') == 'running' and session['shell_pid'] != previous:
+                return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar'
+                             and w['pid'] == session['shell_pid'] and w['buffer']), None)
+        bar = wait(replacement, 'replacement panel maps')
+        assert desk.window(FILES)['id'] == window['id']
+        desk.click(bar, ready_menu(window)['headers'][0])
+        wait(lambda: menu()['opened'] and menu()['focused'] and menu()['title'] == 'File',
+             'replacement panel opens the original window menu')
+        desk.send('key', 'Escape')
+        wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'original window regains focus')
+        desk.click(window, ui()['chrome']['close'])
+        wait(lambda: not desk.window(FILES), 'original Files closes')
+        reopened = desk.open_app('Files', FILES)
+        assert reopened['id'] != window['id']
+        window = reopened
+        ready_menu(window)
+        expect(home)
+        print('Replacement Shell opens menus for both the original and reopened Files', flush=True)
+
     def resize_panel(width, height, expected):
         if desk.remote:
             desk.remote.configure_output(width, height, 1.0)
@@ -167,7 +211,6 @@ def exercise(desk, home, startup=False):
                 return app
         return wait(ready, f'non-overlapping menus and status controls at {width}px')
 
-    groups = ['File', 'Edit', 'View', 'Go']
     original = desk.state()['outputs'][0]
     if startup:
         fixture = runpy.run_path(str(ROOT/'tests/clients/x11_startup_probe.py'))
@@ -204,6 +247,11 @@ def exercise(desk, home, startup=False):
         x, y = popup['x'] + 40, popup['y'] + 22 + 32*index
         if sum(image.getpixel((i, y))[2] - image.getpixel((i, y))[0] > 80 for i in range(x, x+150)) < 90:
             return False
+        # The blue selection is inset above and below its 32px hit area.
+        for offset, selected in ((-15, False), (-13, True), (12, True), (14, False)):
+            r, _, b = image.getpixel((x+110, y+offset))
+            if (b-r > 80) != selected:
+                return False
         image.save(desk.run/'narrow-go.png')
         return True
     wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
@@ -315,6 +363,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument('--restart-shell', action='store_true')
     mode_group.add_argument('--startup', action='store_true', help='check X11 startup feedback beside Files menus')
     mode_group.add_argument('--tab-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
     args = parser.parse_args()
@@ -353,11 +402,11 @@ def main():
                 expect(home, home/'Documents', active=1)
                 check_tabs(desk, home, ui, expect, mode)
             else:
-                exercise(desk, home, args.startup)
+                exercise(desk, home, args.startup, args.restart_shell)
         finally:
             if remote:
                 remote.close(control)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input, appearance=mode, startup=args.startup))+'\n')
+    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input, appearance=mode, startup=args.startup, restart_shell=args.restart_shell))+'\n')
 
 
 if __name__ == '__main__':

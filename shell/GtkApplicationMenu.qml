@@ -427,12 +427,11 @@ Popup {
                 width: ListView.view.width
                 height: menu.rowHeight
                 Rectangle {
-                    visible: row.entry.divider_before === true && !row.highlighted
-                        && menu.selection !== row.index - 1
+                    visible: row.entry.divider_before === true
                     x: 7
                     width: parent.width - 14
                     height: 1
-                    color: theme.tokens.colors.border
+                    color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.18)
                     Accessible.ignored: true
                 }
                 text: entry.label ?? ""
@@ -441,6 +440,10 @@ Popup {
                 highlighted: ListView.isCurrentItem && enabled
                 readonly property color ink: highlighted ? theme.tokens.colors.onAccent
                     : enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                // Inset the painted selection only. The entire row still
+                // accepts pointer input, including the gap at a divider.
+                topInset: 2
+                bottomInset: 2
                 background: Rectangle {
                     radius: theme.tokens.radius.small
                     color: !row.highlighted ? "transparent" : row.down
