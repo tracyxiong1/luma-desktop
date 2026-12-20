@@ -1266,7 +1266,7 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) filePreview.showSelected()
         }
         FileActionRow {
-            text: "Open With…"
+            text: qsTr("Open With…")
             hint: root.commandHint(openWithAction)
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) fileOpener.showSelected()
@@ -1299,7 +1299,7 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) fileTasks.cutFiles()
         }
         FileActionRow {
-            text: "Duplicate"
+            text: qsTr("Duplicate")
             hint: root.commandHint(duplicateAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && duplicateAction.enabled
@@ -1325,7 +1325,7 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) root.taskDialog("trash")
         }
         FileActionRow {
-            text: "New Folder…"
+            text: qsTr("New Folder…")
             hint: root.commandHint(newFolderAction)
             included: fileMenu.backgroundMenu
             enabled: browser.canCreateFolder
@@ -1687,7 +1687,7 @@ ApplicationWindow {
             }
             Button {
                 id: previewOpenWith
-                text: "Open With…"
+                text: qsTr("Open With…")
                 enabled: !browser.busy && filePreview.canOpenWith
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: filePreview.openWith()
@@ -4734,9 +4734,9 @@ ApplicationWindow {
             queueDialog.open()
         }
     }
-    Action { id: newFolderAction; text: "New Folder…"; enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
-    Action { id: openWithAction; text: "Open With…"; enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
-    Action { id: copyFilesAction; text: "Copy Files"; enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
+    Action { id: newFolderAction; text: qsTr("New Folder…"); enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
+    Action { id: openWithAction; text: qsTr("Open With…"); enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
+    Action { id: copyFilesAction; text: qsTr("Copy Files"); enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
     Action {
         id: propertiesAction
         text: qsTr("Properties")
@@ -4757,7 +4757,7 @@ ApplicationWindow {
     }
     Action {
         id: duplicateAction
-        text: "Duplicate"
+        text: qsTr("Duplicate")
         enabled: copyAction.enabled && browser.canCreateFolder && !browser.busy
         onTriggered: fileTasks.duplicateFiles()
     }
@@ -4769,17 +4769,17 @@ ApplicationWindow {
     }
     Action {
         id: cutFilesAction
-        text: "Cut Files"
+        text: qsTr("Cut Files")
         enabled: copyFilesAction.enabled && browser.canCreateFolder && !browser.busy
         onTriggered: fileTasks.cutFiles()
     }
     Action {
         id: pasteFilesAction
-        text: "Paste Files"
+        text: qsTr("Paste Files")
         enabled: fileClipboard.available && browser.canCreateFolder && !browser.busy
         onTriggered: fileTasks.pasteFiles()
     }
-    Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
+    Action { id: newWindowAction; text: qsTr("New Window"); onTriggered: fileWindows.newWindow(browser) }
     // The native menu temporarily takes keyboard focus. Keep availability
     // tied to the owning window's dialogs and drags through that transition.
     readonly property bool menuAvailable: !chromeBlocked && !previewDialog.visible
@@ -6220,7 +6220,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             font.pixelSize: theme.tokens.font.caption
                             font.weight: Font.DemiBold
-                            text: favoriteList.count ? "Favorites" : "Locations"
+                            text: favoriteList.count ? qsTr("Favorites") : qsTr("Locations")
                             color: theme.tokens.colors.muted
                             padding: 8
                         }
@@ -6561,7 +6561,7 @@ ApplicationWindow {
                     }
                     Label {
                         visible: favoriteList.count > 0 && !root.compactHeight
-                        text: "Locations"
+                        text: qsTr("Locations")
                         color: theme.tokens.colors.muted
                         padding: 8
                     }
@@ -6578,7 +6578,7 @@ ApplicationWindow {
                         clip: true
                         model: browser.places
                         keyNavigationEnabled: false
-                        Accessible.name: "Locations"
+                        Accessible.name: qsTr("Locations")
                         FileDropArea {
                             id: placesDrop
                             parent: places
@@ -6624,11 +6624,11 @@ ApplicationWindow {
                                 ? placesDrop.mode : ""
                             readonly property bool readOnlyLocation: modelData.available && modelData.read_only
                             width: ListView.view.width
-                            text: modelData.label
+                            text: modelData.standard ? qsTr(modelData.label) : modelData.label
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
-                            Accessible.name: modelData.label + (!modelData.available ? ", unavailable location"
-                                : readOnlyLocation ? ", read-only location" : "")
+                            Accessible.name: text + (!modelData.available ? qsTr(", unavailable location")
+                                : readOnlyLocation ? qsTr(", read-only location") : "")
                             onActiveFocusChanged: if (activeFocus) {
                                 places.currentIndex = index
                                 places.positionViewAtIndex(index, ListView.Contain)
@@ -6727,7 +6727,7 @@ ApplicationWindow {
                     readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + (chrome.navigationOnly ? 250 : 460)
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
                     anchors.fill: parent
-                    ToolbarPicker { id: sort; model: ["Name", "Size", "Modified", "Kind"]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
+                    ToolbarPicker { id: sort; model: [qsTr("Name"), qsTr("Size"), qsTr("Modified"), qsTr("Kind")]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
                     ToolbarSymbol {
                         id: descending
                         glyph: checked ? "descending" : "ascending"
@@ -7553,7 +7553,7 @@ ApplicationWindow {
                                 required property var crumbEntry
                                 property bool pathChangedDuringPress: false
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
-                                text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
+                                text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? qsTr("Filesystem") : crumbEntry.label
                                 // Use the actual path bar width, including space reclaimed by hiding the sidebar.
                                 readonly property bool showPlace: breadcrumbs.width >= (chrome.tabbedNavigation ? 180 : 400)
                                 leftPadding: crumbEntry.depth ? (showPlace ? 20 : 16) : 8

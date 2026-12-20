@@ -19,7 +19,7 @@ from qt_runtime import preload_python_gui
 PROJECT_QT_GUI = preload_python_gui() is not None
 
 from PySide6.QtCore import (
-    QAbstractListModel, QEvent, QModelIndex, QObject, Property, QProcess, Qt, QTimer, QUrl,
+    QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, Property, QProcess, Qt, QTimer, QUrl,
     Signal, Slot,
 )
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
@@ -2369,6 +2369,11 @@ def main():
             parser.error('Invalid initial file selection')
     app = _receipt_module.ReceiptApplication(sys.argv) if os.environ.get('LUMA_SHELL_INPUT_RECEIPTS')=='1' else QGuiApplication(sys.argv)
     if hasattr(app,'install_input_receipts'):app.install_input_receipts()
+    locale = QLocale.system()
+    if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
+        from menu_translations import FilesTranslator
+        translator = FilesTranslator(app)
+        app.installTranslator(translator)
     app.setApplicationName('Luma Files')
     app.setApplicationDisplayName('Files')
     app.setDesktopFileName('org.luma.Files')

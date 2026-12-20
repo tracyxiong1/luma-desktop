@@ -4,6 +4,7 @@ from PySide6.QtCore import QTranslator
 
 class PanelTranslator(QTranslator):
     labels = {
+        'GtkApplicationMenu': {'Open Trash…': '打开废纸篓…'},
         'TopPanel': {
             'Desktop': '桌面', 'File': '文件', 'Go': '前往', 'Spaces': '空间', 'Window': '窗口',
             'Desktop menu': '桌面菜单', 'Window menu': '窗口菜单', 'Desktops menu': '空间菜单',

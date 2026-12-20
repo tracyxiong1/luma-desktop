@@ -92,10 +92,10 @@ def inspect_place(item):
 
 def ordinary_places(initial, folders):
     home = str(Path.home())
-    result = [dict(label='Home', path=home, mount=False)]
+    result = [dict(label='Home', path=home, mount=False, standard=True)]
     for label, path in folders.items():
         if os.path.isdir(path) and not any(item['path'] == path for item in result):
-            result.append(dict(label=label, path=path, mount=False))
+            result.append(dict(label=label, path=path, mount=False, standard=True))
     remote = os.environ.get('LUMA_REMOTE_FILE_ROOT')
     if remote:
         for label in ('Inbox', 'Outbox'):
@@ -108,7 +108,7 @@ def ordinary_places(initial, folders):
 
 
 def volume_candidates(mounts):
-    root_place = dict(label='Filesystem', path='/', mount=True, read_only=False)
+    root_place = dict(label='Filesystem', path='/', mount=True, read_only=False, standard=True)
     result = [root_place]
     pseudo = {'proc', 'sysfs', 'devtmpfs', 'devpts', 'tmpfs', 'cgroup', 'cgroup2',
               'mqueue', 'securityfs', 'debugfs', 'tracefs', 'pstore', 'configfs', 'fusectl', 'bpf', 'autofs'}

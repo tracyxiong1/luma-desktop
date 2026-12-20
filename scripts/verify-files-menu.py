@@ -19,7 +19,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 SESSION, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, startup=False, restart=False):
+def exercise(desk, home, startup=False, restart=False, chinese=False):
     window = desk.open_app('Files', FILES)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
@@ -70,16 +70,21 @@ def exercise(desk, home, startup=False, restart=False):
             x, y = box['x']+40, box['y']+22+32*target
             pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
             if sum(pixels[i, 0][2] - pixels[i, 0][0] > 80 for i in range(150)) > 90:
-                if group in ('File', 'Edit', 'Go', 'View'):
+                if group in groups:
                     # The selected symbol is white, with a clear gap before its label.
                     def ink(left, right):
                         region = frame.crop((box['x']+left, y-9, box['x']+right, y+9))
                         return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
-                    offset = 21 if group == 'View' else 0
+                    offset = 21 if group == groups[2] else 0
                     if (ink(10+offset, 28+offset) < 7 or ink(28+offset, 31+offset)
                             or ink(32+offset, 70+offset) < 12):
                         return None
-                    if group == 'View':
+                    if group == '前往':
+                        trash = frame.crop((box['x']+10, box['y']+22+32*(len(rows)-1)-9,
+                                            box['x']+28, box['y']+22+32*(len(rows)-1)+9)).convert('L')
+                        if sum(trash.histogram()[:130]) < 8:
+                            return None
+                    if group == groups[2]:
                         # A checkmark belongs to the leading column only.
                         if (ink(10, 28) >= 4) != bool(rows[target].get('checked')):
                             return None
@@ -163,7 +168,7 @@ def exercise(desk, home, startup=False, restart=False):
         wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus')
         print(label, flush=True)
 
-    groups = ['File', 'Edit', 'View', 'Go']
+    groups = ['文件', '编辑', '显示', '前往'] if chinese else ['File', 'Edit', 'View', 'Go']
 
     def ready_menu(owner):
         def laid_out():
@@ -180,6 +185,19 @@ def exercise(desk, home, startup=False, restart=False):
 
     expect(home)
     ready_menu(window)
+    if chinese:
+        choose('文件', '新建标签页')
+        expect(home, home, active=1)
+        choose('显示', '为图标')
+        wait(lambda: row('显示', '为图标').get('checked'), 'icon mode checked')
+        choose('编辑', '按名称查找')
+        wait(lambda: ui()['nameFilterOpen'], 'name filter is visible')
+        desk.send('key', 'Escape')
+        choose('前往', '上层文件夹')
+        expect(home, home.parent, active=1)
+        choose('文件', '关闭标签页')
+        expect(home)
+        return
     if restart:
         previous = SESSION.read(desk.run/'session.json')['shell_pid']
         assert SESSION.command(desk.run, 'restart-shell').returncode == 0
@@ -323,15 +341,16 @@ def exercise(desk, home, startup=False, restart=False):
                 return False
         return True
 
-    def selected_fill(image, token):
+    def selected_fill(image, active):
         owner = desk.window(FILES)
         view = ui()
         area = view['listing']
         # Sample a clear band between the Go shadow and the date column,
         # or left of Control Center. Both layouts here are at scale one.
-        x = 510 if token == 'accent' else 350
+        x = 510 if active else 350
         y = round(owner['y'] - owner['geometry_offset']['y'] + area['y'] + view['rowHeight']/2)
-        expected = tuple(bytes.fromhex(palette[token][1:]))
+        # Files uses a neutral inactive row under unrelated popups.
+        expected = tuple(bytes.fromhex(palette['accent'][1:] if active else 'dcdce0'))
         return all(image.getpixel((col, y))[:3] == expected for col in range(x, x+12))
 
     for width, height in ((640, 480), (800, 600)):
@@ -386,7 +405,7 @@ def exercise(desk, home, startup=False, restart=False):
                 r, _, b = image.getpixel((x+110, y+offset))
                 if (b-r > 80) != selected:
                     return False
-            if not lights(image, True) or not selected_fill(image, 'accent') or not menu()['focused']:
+            if not lights(image, True) or not selected_fill(image, True) or not menu()['focused']:
                 return False
             # Home stays identifiable in the 130px sidebar, including when selected.
             owner = desk.window(FILES)
@@ -417,7 +436,7 @@ def exercise(desk, home, startup=False, restart=False):
         if not SESSION.read(desk.run/'shell-state.json')['top_panel']['control_center']['native_focused']:
             return False
         image = capture(session['display'], session['xauthority'], None, session['host_window'])
-        if not lights(image, False) or not selected_fill(image, 'selection'):
+        if not lights(image, False) or not selected_fill(image, False):
             return False
         image.save(desk.run/'control-center-inactive.png')
         return True
@@ -564,6 +583,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument('--chinese', action='store_true')
     mode_group.add_argument('--restart-shell', action='store_true')
     mode_group.add_argument('--startup', action='store_true', help='check X11 startup feedback beside Files menus')
     mode_group.add_argument('--tab-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
@@ -584,6 +604,7 @@ def main():
         write_private_json(preference, dict(version=1, scheme=mode.split('-')[0],
                                             high_contrast=mode.endswith('contrast')))
     with SESSION.launch(run, home, profile, demo=False, remote=args.remote_input,
+                        extra_env={"LC_ALL": "zh_CN.UTF-8"} if args.chinese else {},
                         extra_args=('--profile', 'release') + (('--with-xwayland',) if args.startup else ())) as (_, session), ControlClient(session['runtime']) as control:
         remote = RemoteInput(session, run, control) if args.remote_input else None
         try:
@@ -605,11 +626,11 @@ def main():
                 expect(home, home/'Documents', active=1)
                 check_tabs(desk, home, ui, expect, mode)
             else:
-                exercise(desk, home, args.startup, args.restart_shell)
+                exercise(desk, home, args.startup, args.restart_shell, args.chinese)
         finally:
             if remote:
                 remote.close(control)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input, appearance=mode, startup=args.startup, restart_shell=args.restart_shell))+'\n')
+    (base/'result.json').write_text(json.dumps(dict(passed=True, chinese=args.chinese, remote=args.remote_input, appearance=mode, startup=args.startup, restart_shell=args.restart_shell))+'\n')
 
 
 if __name__ == '__main__':
