@@ -3240,7 +3240,22 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 assert menu_item('Batch Rename…')['enabled']
                 assert menu_item('Open With…')['enabled']
                 compact_menu_items()
-                capture(session['display'], session['xauthority'], run/'context-menu.png', session['host_window'])
+                copy_box = menu_item('Copy')
+                ev('mousemove', *box_point(copy_box))
+                wait(lambda: any(item['text'] == 'Copy' and item['geometry']['focused']
+                                 for item in files()['ui']['contextEntries']), 'pointer selects Copy')
+                scale = state()['outputs'][0]['scale']
+                cx, cy = box_point(copy_box)
+                right = cx + round(copy_box['width'] * scale / 2)
+                def painted_copy():
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    # The right column contains the shortcut, clear of the short Copy label and rim.
+                    hint = frame.crop((right-round(65*scale), cy-round(9*scale),
+                                       right-round(6*scale), cy+round(9*scale))).convert('L')
+                    low, high = hint.getextrema()
+                    if high - low > 60:
+                        return frame
+                wait(painted_copy, 'Copy shortcut is visible').save(run/'context-menu.png')
                 choose_menu_item('Copy')
                 wait(lambda: files()['task_message'] == 'Copied 2 items.' and not files()['ui']['contextVisible'],
                      'the row menu copies exactly the original selection')

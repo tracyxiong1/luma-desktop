@@ -407,7 +407,58 @@ ApplicationWindow {
                 : pointerHover.hovered ? tabAction.palette.alternateBase : "transparent"
         }
     }
-    component ContentMenuAction: ContextAction {
+    component FileActionMenu: Menu {
+        id: panelMenu
+        padding: 6
+        background: Rectangle {
+            radius: theme.tokens.radius.large
+            color: theme.tokens.colors.panel
+            border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+            // Track the fixed panel, not individual rows scrolling under a stationary pointer.
+            HoverHandler {
+                enabled: panelMenu.opened
+                property point lastPosition: Qt.point(-1, -1)
+                onPointChanged: {
+                    const pos = point.scenePosition
+                    if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
+                    lastPosition = pos
+                    const list = panelMenu.contentItem
+                    const local = list.contentItem.mapFromItem(null, pos)
+                    const index = list.indexAt(local.x, local.y)
+                    if (index < 0 || index === panelMenu.currentIndex) return
+                    const row = panelMenu.itemAt(index)
+                    if (row?.enabled && row.visible && row.text) {
+                        panelMenu.currentIndex = index
+                        row.forceActiveFocus(Qt.MouseFocusReason)
+                    }
+                }
+            }
+            Repeater {
+                model: theme.highContrast ? 0 : 6
+                Rectangle {
+                    required property int index
+                    z: -1
+                    anchors.fill: parent
+                    anchors.margins: -1 - index
+                    anchors.topMargin: -index
+                    anchors.bottomMargin: -2 - index
+                    radius: parent.radius + index + 1
+                    color: "#07142440"
+                }
+            }
+        }
+    }
+    component FileActionRow: ContextAction {
+        id: menuRow
+        property string hint: ""
+        Accessible.description: hint
+        horizontalPadding: 10
+        verticalPadding: 3
+        contentItem: ActionRowLabel { entry: menuRow; hint: menuRow.hint }
+        background: ActionRowFill { entry: menuRow }
+        hoverEnabled: false
+    }
+    component ContentMenuAction: FileActionRow {
         required property Menu owner
         required property bool inputValid
         keyboardMenu: owner
@@ -1113,11 +1164,11 @@ ApplicationWindow {
             }
         }
     }
-    Menu {
+    FileActionMenu {
         id: fileMenu
         popupType: Popup.Item
         margins: 8
-        width: Math.min(implicitWidth, root.width - 16)
+        width: Math.min(256, root.width - 16)
         height: Math.min(implicitHeight, root.contentItem.height - 16)
         onAvailableHeightChanged: Qt.callLater(revealCurrent)
         property int row: -1
@@ -1170,31 +1221,31 @@ ApplicationWindow {
                 root.focusFiles()
         })
 
-        ContextAction {
+        FileActionRow {
             text: "Open Folder"
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.readable === true
             onTriggered: if (fileMenu.current()) fileOpener.activateFolder(fileMenu.row)
         }
-        ContextAction {
+        FileActionRow {
             text: "Open in New Tab"
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.openInNewTab === true
             onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row)
         }
-        ContextAction {
+        FileActionRow {
             text: fileMenu.actions.backgroundTabCount === 1 ? qsTr("Open in Background Tab") : qsTr("Open in Background Tabs")
             included: !fileMenu.backgroundMenu && fileMenu.actions.backgroundTabCount > 0
             enabled: fileMenu.actions.openInBackgroundTabs === true
             onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row, true)
         }
-        ContextAction {
+        FileActionRow {
             text: qsTr("Open in New Window")
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.openInNewWindow === true
             onTriggered: if (fileMenu.current()) fileWindows.openFolderWindow(browser, fileMenu.row)
         }
-        ContextAction {
+        FileActionRow {
             text: fileMenu.actions.favoritePresent === true ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
             included: fileMenu.actions.favoriteAction === true
             onTriggered: if (fileMenu.current()) browser.setFolderFavorite(
@@ -1208,17 +1259,19 @@ ApplicationWindow {
             text: "Open"
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
         }
-        ContextAction {
+        FileActionRow {
             text: "Quick Preview"
+            hint: "Space"
             included: fileMenu.actions.preview === true && !fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) filePreview.showSelected()
         }
-        ContextAction {
+        FileActionRow {
             text: "Open With…"
+            hint: root.commandHint(openWithAction)
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) fileOpener.showSelected()
         }
-        ContextAction {
+        FileActionRow {
             text: showOriginalAction.text
             included: fileMenu.actions.original === true && !fileMenu.backgroundMenu
             enabled: showOriginalAction.enabled
@@ -1231,65 +1284,72 @@ ApplicationWindow {
             visible: included
             height: included ? implicitHeight : 0
         }
-        ContextAction {
+        FileActionRow {
             text: "Copy"
+            hint: root.commandHint(copyFilesAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true
             onTriggered: if (fileMenu.current()) fileTasks.copyFiles()
         }
-        ContextAction {
+        FileActionRow {
             text: "Cut"
+            hint: root.commandHint(cutFilesAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && cutFilesAction.enabled
             onTriggered: if (fileMenu.current()) fileTasks.cutFiles()
         }
-        ContextAction {
+        FileActionRow {
             text: "Duplicate"
+            hint: root.commandHint(duplicateAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && duplicateAction.enabled
             onTriggered: if (fileMenu.current()) duplicateAction.trigger()
         }
-        ContextAction {
+        FileActionRow {
             text: "Paste Into Folder"
             included: !fileMenu.backgroundMenu && fileMenu.actions.folder === true
             enabled: fileMenu.actions.pasteInto === true && fileClipboard.available
             onTriggered: if (fileMenu.current()) fileTasks.pasteIntoFolder(fileMenu.row, fileMenu.directoryGeneration)
         }
-        ContextAction {
+        FileActionRow {
             text: renameAction.text
+            hint: root.commandHint(renameAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && renameAction.enabled
             onTriggered: if (fileMenu.current()) renameAction.trigger()
         }
-        ContextAction {
+        FileActionRow {
             text: "Move to Trash…"
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && browser.canCreateFolder
             onTriggered: if (fileMenu.current()) root.taskDialog("trash")
         }
-        ContextAction {
+        FileActionRow {
             text: "New Folder…"
+            hint: root.commandHint(newFolderAction)
             included: fileMenu.backgroundMenu
             enabled: browser.canCreateFolder
             onTriggered: if (fileMenu.current()) root.taskDialog("mkdir")
         }
-        ContextAction {
+        FileActionRow {
             text: "Paste"
+            hint: root.commandHint(pasteFilesAction)
             included: fileMenu.backgroundMenu
             enabled: pasteFilesAction.enabled
             onTriggered: if (fileMenu.current()) fileTasks.pasteFiles()
         }
-        ContextAction {
+        FileActionRow {
             text: "Refresh"
+            hint: "Ctrl+R"
             included: fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) browser.refresh()
         }
-        ContextAction {
+        FileActionRow {
             text: fileMenu.backgroundMenu ? "Copy Folder Path" : "Copy Path"
             included: true
             onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, false)
         }
-        ContextAction {
+        FileActionRow {
             text: fileMenu.backgroundMenu ? "Copy Folder URL" : "Copy File URL"
             included: true
             onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, true)
@@ -1304,8 +1364,9 @@ ApplicationWindow {
             included: fileMenu.backgroundMenu || fileMenu.actions.folder === true
             enabled: fileMenu.backgroundMenu ? browser.canOpenTerminal : fileMenu.actions.openInTerminal === true
         }
-        ContextAction {
+        FileActionRow {
             text: propertiesAction.text
+            hint: root.commandHint(propertiesAction)
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.transfer === true && propertiesAction.enabled
             onTriggered: if (fileMenu.current()) propertiesAction.trigger()
@@ -4870,17 +4931,9 @@ ApplicationWindow {
             Accessible.ignored: true
         }
     }
-    component CompactMenuItem: ContextAction {
-        id: compactItem
+    component CompactMenuItem: FileActionRow {
         included: true
         keyboardMenu: actionsMenu
-        property string hint: ""
-        Accessible.description: hint
-        horizontalPadding: 10
-        verticalPadding: 3
-        contentItem: ActionRowLabel { entry: compactItem; hint: compactItem.hint }
-        background: ActionRowFill { entry: compactItem }
-        hoverEnabled: false
     }
     component CompactActionItem: CompactMenuItem {
         id: actionItem
@@ -5898,46 +5951,8 @@ ApplicationWindow {
                 text: qsTr("Actions ▾")
                 Accessible.name: qsTr("File actions")
                 onClicked: actionsMenu.open()
-                Menu {
+                FileActionMenu {
                     id: actionsMenu
-                    padding: 6
-                    background: Rectangle {
-                        radius: theme.tokens.radius.large
-                        color: theme.tokens.colors.panel
-                        border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
-                        // Track the fixed panel, not individual rows scrolling under a stationary pointer.
-                        HoverHandler {
-                            enabled: actionsMenu.opened
-                            property point lastPosition: Qt.point(-1, -1)
-                            onPointChanged: {
-                                const pos = point.scenePosition
-                                if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
-                                lastPosition = pos
-                                const list = actionsMenu.contentItem
-                                const local = list.contentItem.mapFromItem(null, pos)
-                                const index = list.indexAt(local.x, local.y)
-                                if (index < 0 || index === actionsMenu.currentIndex) return
-                                const row = actionsMenu.itemAt(index)
-                                if (row?.enabled && row.visible && row.text) {
-                                    actionsMenu.currentIndex = index
-                                    row.forceActiveFocus(Qt.MouseFocusReason)
-                                }
-                            }
-                        }
-                        Repeater {
-                            model: theme.highContrast ? 0 : 6
-                            Rectangle {
-                                required property int index
-                                z: -1
-                                anchors.fill: parent
-                                anchors.margins: -1 - index
-                                anchors.topMargin: -index
-                                anchors.bottomMargin: -2 - index
-                                radius: parent.radius + index + 1
-                                color: "#07142440"
-                            }
-                        }
-                    }
                     popupType: Popup.Item
                     y: actionsButton.height
                     margins: 8
@@ -6069,11 +6084,6 @@ ApplicationWindow {
                         text: qsTr("Open Current Folder in Terminal")
                         included: true
                         enabled: browser.canOpenTerminal
-                        hoverEnabled: false
-                        horizontalPadding: 10
-                        verticalPadding: 3
-                        contentItem: ActionRowLabel { entry: actionsTerminal }
-                        background: ActionRowFill { entry: actionsTerminal }
                     }
                 }
             }
