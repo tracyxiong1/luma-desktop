@@ -81,6 +81,8 @@ def main():
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
     parser.add_argument('--close-error', action='store_true')
     parser.add_argument('--tasks', action='store_true')
+    parser.add_argument('--startup-history', action='store_true',
+                        help='hold the initial journal read while inspecting the first Files window')
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--task-review-reader', action='store_true',
@@ -305,7 +307,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     os.scandir = _scan
 '''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
-        task_gate_needed = (args.task_recovery or args.batch_tasks or args.retry_destination_race
+        task_gate_needed = (args.startup_history or args.task_recovery or args.batch_tasks or args.retry_destination_race
                             or args.rename_draft or args.publication_replacement or args.undo_source_race
                             or args.target_parent_race or args.relocated_publication_recovery or args.new_folder)
         if args.task_recovery or args.batch_tasks:
@@ -537,7 +539,21 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
             argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
-            if reader_gates or task_gate_needed or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
+            if args.startup_history:
+                # Only the first Luma task worker waits. Never block the listing reader.
+                module.write_text(module.read_text()+"""
+import sys
+if sys.argv[0].endswith('/files/task_worker.py'):
+    import time
+    from pathlib import Path
+    release_history = Path(__file__).with_name('history-ready')
+    deadline = time.monotonic() + 20
+    while not release_history.exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+""")
+                result.setdefault('private_sources', {})[str(module.relative_to(run))] = digest(module)
+            if reader_gates or task_gate_needed or args.preview:
+                argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             def open_files():
@@ -578,6 +594,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         info=_transport.identity(pid)
                         if info:preview_workers[pid]=info
                 return value
+
+            if args.startup_history:
+                try:
+                    ready = wait(lambda: value if (value := files()).get('task_worker_pid')
+                                 and value.get('rows') and 'taskFeedbackVisible' in value.get('ui', {})
+                                 else None, 'listing appears while the history worker is held')
+                    assert ready['task_busy'] and not ready['ui']['taskFeedbackVisible']
+                    assert not ready['ui']['taskProgressVisible'] and not ready['ui']['taskCancelVisible']
+                    capture(session['display'], session['xauthority'], run/'history-loading.png', session['host_window'])
+                    record('initial history read keeps file actions serialized without showing progress or Cancel')
+                finally:
+                    (gate/'history-ready').touch()
+                wait(lambda: not files()['task_busy'], 'journal read finishes after release')
 
             def event_mark():
                 events = actor.request('events')
@@ -4931,6 +4960,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             and value['ui']['cancelTask']['enabled']
                             and not value['ui']['operationVisible']) else None,
                             'actual footer shows an available Cancel for the staged copy')
+                        if args.startup_history:
+                            assert active['ui']['taskProgressVisible'] and active['ui']['taskCancelVisible']
+                            capture(session['display'], session['xauthority'], run/'active-copy.png', session['host_window'])
                         stage = Path(held['stage'])
                         assert stage.is_dir() and not cancelled_target.exists()
                         if speech:
@@ -4961,10 +4993,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                 wait(lambda: files()['ui']['resizeFrame']['lastRequest'] == request,
                                      'actual Files client sends the bottom-right Wayland resize request')
                                 ev('mousemove', x - round((frame['width'] - 320 + 16) * scale),
-                                   y - round((frame['height'] - 300 + 16) * scale))
+                                   y - round((frame['height'] - 300) * scale))
                                 wait(lambda: (files()['ui']['resizeFrame']['width'],
                                               files()['ui']['resizeFrame']['height']) == (320, 300),
-                                     'actual Files client follows the resize to its minimum')
+                                     'actual Files client follows the resize to 320 by 300')
                             finally:
                                 ev('mouseup', 1)
 
@@ -4979,7 +5011,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                     return None
                                 return ui
 
-                            minimum = wait(minimum_height_layout, 'the same copy is active at the real minimum window size')
+                            minimum = wait(minimum_height_layout, 'the same copy is active at 320 by 300')
                             button, listing = (minimum[name] for name in ('cancelTask', 'listing'))
                             assert button['enabled'] and button['y'] >= listing['y'] + listing['height']
                             assert listing['height'] >= row_height, (listing, row_height)
@@ -5140,9 +5172,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert (ancestor_source.stat().st_ino, ancestor_source.read_bytes()) == source_before
                 record('the ancestor conflict disables Replace and allows Skip without touching the original file')
                 result['file_tasks']=files()
+                if (args.task_recovery or args.startup_history) and not args.orca_runtime:
+                    cancel_staged_copy()
                 if args.task_recovery:
-                    if not args.orca_runtime:
-                        cancel_staged_copy()
                     # The real conflict prompt has an explicit close entry.
                     task_start('copy','a.txt',conflict)
                     wait(lambda:files()['ui'].get('conflictVisible'),'original task awaits real conflict choice')

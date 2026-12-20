@@ -84,6 +84,14 @@ class FileTasks(QObject):
         return (self.process is not None or bool(self._sidecars) or bool(self._pending)
                 or self.trashRestoreBrowsing)
 
+    @Property(bool, notify=changed)
+    def showProgress(self):
+        # Reading the journal at startup still serializes task requests, but
+        # it isn't a user operation and has no useful progress or cancellation.
+        if self.process is not None and self._request_operation == 'history':
+            return bool(self._pending or self._sidecars or self.trashRestoreBrowsing)
+        return self.busy
+
     @Property(bool,notify=changed)
     def mutating(self):return bool(self._pending) or any(op in ('enqueue_batch','retry_batch_item')for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in READ_ONLY_TASK_REQUESTS)
 

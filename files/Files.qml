@@ -6028,6 +6028,9 @@ ApplicationWindow {
                 anchors.fill: parent
                 // Continue the material below the window controls, alongside navigation.
                 anchors.topMargin: chrome.unified && navigationBand.visible && parent === sidebarSlot ? -navigationBand.height : 0
+                // Keep the sidebar continuous beside the task footer, including its frame.
+                anchors.bottomMargin: chrome.unified && parent === sidebarSlot && statusFooter.visible
+                    ? -statusFooter.height - statusFooter.Layout.bottomMargin : 0
                 Accessible.name: "Favorite folders and locations"
                 color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
                 bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
@@ -7309,7 +7312,7 @@ ApplicationWindow {
                     Label {
                         id: emptyListingStatus
                         anchors.centerIn: parent
-                        visible: listing.count === 0 && !browser.error
+                        visible: listing.count === 0 && !browser.error && (!browser.busy || root.shortBrowser)
                         text: browser.busy ? qsTr("Loading…") : browser.nameFilter.length > 0
                             ? qsTr("No matching names") : qsTr("This folder is empty")
                         color: theme.tokens.colors.muted
@@ -7511,10 +7514,11 @@ ApplicationWindow {
         }
         GridLayout {
             id: statusFooter
-            readonly property bool hasTaskFeedback: fileTasks.busy || !!fileTasks.taskAnnouncement
+            readonly property bool hasTaskFeedback: fileTasks.showProgress || !!fileTasks.taskAnnouncement
             Layout.fillWidth: true
-            Layout.leftMargin: root.compactHeight ? 8 : 0
-            Layout.rightMargin: Layout.leftMargin
+            Layout.leftMargin: (chrome.unified ? sidebarSlot.width : 0) + Layout.rightMargin
+            Layout.bottomMargin: fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : 0
+            Layout.rightMargin: fileTasks.showProgress ? 14 : root.compactHeight ? 8 : 0
             visible: hasTaskFeedback || !!fileOpener.message
                 || (!root.shortBrowser && !listingStatus.visible)
             columns: 3
@@ -7528,9 +7532,9 @@ ApplicationWindow {
                 visible: !listingStatus.visible || statusFooter.hasTaskFeedback
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
-                text: fileTasks.busy ? (fileTasks.message || fileTasks.progress)
+                text: fileTasks.showProgress ? (fileTasks.message || fileTasks.progress)
                     : (fileTasks.taskAnnouncement || (root.compactWidth ? fileOpener.message : "") || root.browsingStatus)
-                activeFocusOnTab: statusFooter.hasTaskFeedback && !fileTasks.busy
+                activeFocusOnTab: statusFooter.hasTaskFeedback && !fileTasks.showProgress
                 Accessible.name: text
                 Accessible.focusable: activeFocusOnTab
                 textFormat: Text.PlainText
@@ -7563,12 +7567,38 @@ ApplicationWindow {
                 color: theme.tokens.colors.text
             }
             ProgressBar {
+                id: taskProgress
+                padding: 0
+                background: Rectangle {
+                    implicitHeight: 6
+                    implicitWidth: 96
+                    radius: height / 2
+                    color: theme.tokens.colors.border
+                }
+                contentItem: Item {
+                    implicitHeight: 6
+                    Rectangle {
+                        height: parent.height
+                        radius: height / 2
+                        color: theme.tokens.colors.accent
+                        width: parent.width * (taskProgress.indeterminate ? 0.32 : taskProgress.position)
+                        property real phase: 0
+                        x: taskProgress.indeterminate ? (parent.width - width) * (theme.reduceMotion ? 0.5 : phase)
+                            : taskProgress.mirrored ? parent.width - width : 0
+                        SequentialAnimation on phase {
+                            running: taskProgress.visible && taskProgress.indeterminate && !theme.reduceMotion
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 0; to: 1; duration: 850; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 1; to: 0; duration: 850; easing.type: Easing.InOutSine }
+                        }
+                    }
+                }
                 Layout.row: root.compactHeight ? 0 : 1
                 Layout.column: root.compactHeight ? 1 : 0
                 Layout.columnSpan: root.compactHeight ? 1 : 3
                 Layout.fillWidth: !root.compactHeight
                 Layout.preferredWidth: root.compactHeight ? 96 : implicitWidth
-                visible: fileTasks.busy
+                visible: fileTasks.showProgress
                 indeterminate: fileTasks.indeterminate
                 value: fileTasks.fraction
                 focusPolicy: Qt.TabFocus
@@ -7577,9 +7607,17 @@ ApplicationWindow {
             }
             Button {
                 id: cancelTask
+                background: Rectangle {
+                    implicitWidth: 76
+                    implicitHeight: 24
+                    radius: height / 2
+                    color: cancelTask.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+                    border.width: cancelTask.visualFocus ? 2 : 1
+                    border.color: cancelTask.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                }
                 Layout.row: 0
                 Layout.column: 2
-                visible: fileTasks.busy
+                visible: fileTasks.showProgress
                 text: "Cancel"
                 Accessible.name: "Cancel file task"
                 enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"
@@ -7985,6 +8023,7 @@ ApplicationWindow {
             pasteFiles: {enabled: pasteFilesAction.enabled},
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
+            taskProgressVisible: taskProgress.visible, taskCancelVisible: cancelTask.visible,
             openFeedbackText: openFeedback.visible ? openFeedback.text : "",
             historyVisible: historyDialog.visible, historyCount: historyViewport.view.count, recoveryButtons: recoveryButtons,
             historyPage: historyDialog.currentPage, historyPages: historyDialog.view.pages,
