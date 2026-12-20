@@ -68,6 +68,13 @@ def exercise(desk, base, preference, tokens, result):
         if (background != fill or pixels[ink] < 5 or measured['contrast'] < 4.5
                 or has_outline != high_contrast):
             return None
+        if 'bundle' not in result:
+            for part, left, end in [('symbol', x+7, x+28), ('label', x+35, right-40)]:
+                patch = frame.crop((left, y+5, end, bottom-5))
+                count = sum(contrast(pixel, fill) >= 2.5 for pixel in iter_unpack('BBB', patch.tobytes()))
+                measured[part+'_pixels'] = count
+                if count < 20:
+                    return None
         shot = base/f'{name}.png'
         frame.save(shot)
         measured['screenshot_sha256'] = hashlib.sha256(shot.read_bytes()).hexdigest()

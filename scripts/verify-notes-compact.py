@@ -135,7 +135,21 @@ def exercise(desk, result, record, directory, accent):
     menu = wait(lambda: focused_window_action('Fill work area'), 'the first enabled compact window action receives focus')
     result['keyboard_window_menu'] = menu['menuSelectionRect']
     assert contained(menu['menuSelectionRect'],184,212), menu
-    shot('notes-compact-window-menu.png')
+    def painted_selection(selection, label, name):
+        box = selection['menuSelectionRect']
+        offset = resized['geometry_offset']
+        position = (round(resized['x'] - offset['x'] + box['x'] + box['width'] - 8),
+                    round(resized['y'] - offset['y'] + box['y'] + box['height']/2))
+
+        def presented():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return frame if frame.getpixel(position) == accent else None
+
+        frame = wait(presented, f'the presented {label} row has the active accent')
+        frame.save(directory/name)
+        return position
+
+    painted_selection(menu, 'Fill work area', 'notes-compact-window-menu.png')
     desk.send('key','Down')
     next_action = wait(lambda: focused_window_action('Enter fullscreen'), 'the next compact window action receives focus')
     assert contained(next_action['menuSelectionRect'],184,212), next_action
@@ -274,6 +288,8 @@ def exercise(desk, result, record, directory, accent):
          'the original saved Notes process exits normally')
     reopened = desk.open_app('Luma Notes',NOTES['APP'],desktop_id=NOTES['DESKTOP'])
     assert (reopened['id'],reopened['pid']) != (first['id'],first['pid'])
+    wait(lambda: reopened['id'] in desk.control.request('metrics')['presented_windows'],
+         'the first compact buffer of the replacement Notes window is presented')
     assert fits(reopened['id'],narrow,'reopened',(184,212)), result.get('reopened')
     assert saved.read_text() == original_text
     record('a new Notes process opens directly at the native compact dimensions')
@@ -297,18 +313,8 @@ def exercise(desk, result, record, directory, accent):
     desk.send('key', 'End')
     last = wait(lambda: focused_window_action('Close'), 'End focuses the last enabled action')
     assert contained(last['menuSelectionRect'], 184, 152), last
-    box = last['menuSelectionRect']
-    offset = resized['geometry_offset']
-    position = (round(resized['x'] - offset['x'] + box['x'] + box['width'] - 8),
-                round(resized['y'] - offset['y'] + box['y'] + box['height']/2))
-
-    def painted_end():
-        pixels = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-        return pixels if pixels.getpixel(position) == accent else None
-
-    frame = wait(painted_end, 'the presented Close row has the active accent')
-    frame.save(directory/'notes-short-window-menu-end.png')
-    result['short_window_end_highlight'] = dict(point=position, rgb=frame.getpixel(position))
+    position = painted_selection(last, 'Close', 'notes-short-window-menu-end.png')
+    result['short_window_end_highlight'] = dict(point=position, rgb=accent)
     desk.send('key', 'Escape')
     wait(lambda: NOTES['diagnostic'](desk.run, first)[1].get('focused'), 'the short window restores its editor focus')
     NOTES['note_state'](desk.run, first, short_draft, dirty=True)

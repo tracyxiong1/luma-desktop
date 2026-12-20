@@ -291,67 +291,134 @@ Rectangle {
             radius: 7
             color: entry.hovered || entry.down ? chrome.appearance.tokens.colors.accent : "transparent"
         }
-        contentItem: Item {
+        contentItem: WindowActionContent {
+            kind: entry === fullRow ? "fullscreen" : "fill"
+            expand: entry.expand
+            ink: entry.ink
+            label: entry.text
+            selected: entry.hovered || entry.down
+        }
+    }
+    component WindowActionContent: Item {
+        required property string kind
+        required property color ink
+        required property string label
+        required property bool expand
+        required property bool selected
+        id: row
+        Accessible.ignored: true
+        Rectangle {
+            visible: row.kind === "close" || row.kind === "minimize"
+            x: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: 15
+            height: 15
+            radius: 8
+            color: "transparent"
+            border.color: row.ink
             Rectangle {
-                visible: entry !== fullRow
-                x: 9
-                anchors.verticalCenter: parent.verticalCenter
-                width: 17
-                height: 13
-                radius: 3
-                color: "transparent"
-                border.color: entry.ink
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: entry.expand ? 11 : 7
-                    height: entry.expand ? 7 : 5
-                    radius: 1
-                    color: entry.ink
-                }
+                anchors.centerIn: parent
+                width: 8; height: 1.5; radius: 1
+                rotation: row.kind === "close" ? 45 : 0
+                color: row.ink
             }
-            Item {
-                visible: entry === fullRow
-                x: 10
-                anchors.verticalCenter: parent.verticalCenter
-                width: 15
-                height: 15
-                Repeater {
-                    model: 4
-                    delegate: Item {
-                        required property int index
-                        anchors.fill: parent
-                        rotation: index * 90
-                        Item {
-                            width: 6
-                            height: 6
-                            rotation: entry.expand ? 0 : 180
-                            Rectangle { width: 6; height: 2; radius: 1; color: entry.ink }
-                            Rectangle { width: 2; height: 6; radius: 1; color: entry.ink }
-                        }
+            Rectangle {
+                visible: row.kind === "close"
+                anchors.centerIn: parent
+                width: 8; height: 1.5; radius: 1
+                rotation: -45
+                color: row.ink
+            }
+        }
+        Rectangle {
+            visible: row.kind === "fill"
+            x: 9
+            anchors.verticalCenter: parent.verticalCenter
+            width: 17
+            height: 13
+            radius: 3
+            color: "transparent"
+            border.color: row.ink
+            Rectangle {
+                anchors.centerIn: parent
+                width: row.expand ? 11 : 7
+                height: row.expand ? 7 : 5
+                radius: 1
+                color: row.ink
+            }
+        }
+        Item {
+            visible: row.kind === "fullscreen"
+            x: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: 15
+            height: 15
+            Repeater {
+                model: 4
+                delegate: Item {
+                    required property int index
+                    anchors.fill: parent
+                    rotation: index * 90
+                    Item {
+                        width: 6
+                        height: 6
+                        rotation: row.expand ? 0 : 180
+                        Rectangle { width: 6; height: 2; radius: 1; color: row.ink }
+                        Rectangle { width: 2; height: 6; radius: 1; color: row.ink }
                     }
                 }
             }
-            Label {
-                id: accelerator
-                visible: entry === fullRow && entry.width >= 178
-                anchors.right: parent.right
-                anchors.rightMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                text: "F11"
-                color: entry.hovered || entry.down ? entry.ink : chrome.appearance.tokens.colors.muted
-                font.pixelSize: chrome.appearance.tokens.font.small
-                Accessible.ignored: true
+        }
+        Label {
+            id: accelerator
+            visible: row.kind === "fullscreen" && row.width >= 178
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: "F11"
+            color: row.selected ? row.ink : chrome.appearance.tokens.colors.muted
+            font.pixelSize: chrome.appearance.tokens.font.small
+            Accessible.ignored: true
+        }
+        Label {
+            anchors.left: parent.left
+            anchors.leftMargin: 35
+            anchors.right: parent.right
+            anchors.rightMargin: accelerator.visible ? accelerator.width + 18 : 6
+            anchors.verticalCenter: parent.verticalCenter
+            color: row.ink
+            text: row.label
+            elide: Text.ElideRight
+            font.pixelSize: chrome.appearance.tokens.font.body
+        }
+    }
+    component MenuSurface: Item {
+        // Keep the shadow inside the client surface on software renderers.
+        Repeater {
+            model: chrome.appearance.highContrast ? 0 : 9
+            delegate: Rectangle {
+                required property int index
+                anchors.fill: parent
+                anchors.margins: -index - 1
+                transform: Translate { y: 2 + index / 3 }
+                radius: 15 + index
+                color: "#071225"
+                opacity: (10 - index) * 0.004
             }
-            Label {
-                anchors.left: parent.left
-                anchors.leftMargin: 35
-                anchors.right: parent.right
-                anchors.rightMargin: accelerator.visible ? accelerator.width + 18 : 6
-                anchors.verticalCenter: parent.verticalCenter
-                color: entry.ink
-                text: entry.text
-                elide: Text.ElideRight
-                font.pixelSize: chrome.appearance.tokens.font.body
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: 14
+            color: chrome.appearance.tokens.colors.panel
+            border.color: chrome.appearance.highContrast ? chrome.appearance.tokens.colors.border : "#310b1526"
+            border.width: chrome.appearance.highContrast ? 2 : 1
+            Rectangle {
+                visible: !chrome.appearance.highContrast
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: 13
+                color: "transparent"
+                border.color: chrome.appearance.scheme === "dark" ? "#38ffffff" : "#b0ffffff"
             }
         }
     }
@@ -370,36 +437,7 @@ Rectangle {
         focus: false
         modal: false
         closePolicy: Popup.CloseOnPressOutside
-        background: Item {
-            // Keep the shadow inside the client surface on software renderers.
-            Repeater {
-                model: chrome.appearance.highContrast ? 0 : 9
-                delegate: Rectangle {
-                    required property int index
-                    anchors.fill: parent
-                    anchors.margins: -index - 1
-                    transform: Translate { y: 2 + index / 3 }
-                    radius: 15 + index
-                    color: "#071225"
-                    opacity: (10 - index) * 0.004
-                }
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: 14
-                color: chrome.appearance.tokens.colors.panel
-                border.color: chrome.appearance.highContrast ? chrome.appearance.tokens.colors.border : "#310b1526"
-                border.width: chrome.appearance.highContrast ? 2 : 1
-                Rectangle {
-                    visible: !chrome.appearance.highContrast
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    radius: 13
-                    color: "transparent"
-                    border.color: chrome.appearance.scheme === "dark" ? "#38ffffff" : "#b0ffffff"
-                }
-            }
-        }
+        background: MenuSurface {}
         contentItem: Column {
             Accessible.name: qsTr("Window layout")
             Accessible.role: Accessible.Grouping
@@ -537,6 +575,23 @@ Rectangle {
     }
     component WindowMenuItem: MenuItem {
         id: action
+        required property string kind
+        readonly property bool selected: enabled && (highlighted || down)
+        padding: 0
+        implicitHeight: chrome.targetWindow.height < 180 ? 24 : 28
+        background: Rectangle {
+            radius: 7
+            color: action.selected ? chrome.appearance.tokens.colors.accent : "transparent"
+        }
+        contentItem: WindowActionContent {
+            kind: action.kind
+            label: action.text
+            selected: action.selected
+            expand: chrome.targetWindow.visibility === Window.Windowed
+                || (kind === "fullscreen" && chrome.targetWindow.visibility === Window.Maximized)
+            ink: !action.enabled ? chrome.appearance.tokens.colors.disabled
+                : selected ? chrome.appearance.tokens.colors.onAccent : chrome.appearance.tokens.colors.text
+        }
         hoverEnabled: menu ? menu.pointerNavigation : true
         Keys.onPressed: event => {
             if (menu && menu.handleBoundaryKey(event)) return
@@ -553,6 +608,7 @@ Rectangle {
             anchors.fill: parent
             anchors.margins: 2
             z: 1
+            radius: 5
             visible: chrome.appearance.highContrast && action.activeFocus && action.highlighted
             color: "transparent"
             border.width: 2
@@ -564,6 +620,10 @@ Rectangle {
         id: windowMenuComponent
         Menu {
             id: popup
+            width: Math.min(220, chrome.targetWindow.width - 12)
+            padding: 5
+            margins: 6
+            background: MenuSurface {}
             property bool keyboardOpening: false
             property bool waitingForOpeningAltRelease: false
             property bool pointerNavigation: true
@@ -599,11 +659,15 @@ Rectangle {
                 chrome.windowMenu = null
                 popup.destroy()
             }
-            WindowMenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
-            WindowMenuItem { text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
-            WindowMenuItem { text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
-            MenuSeparator { enabled: false }
-            WindowMenuItem { text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
+            WindowMenuItem { kind: "fill"; text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
+            WindowMenuItem { kind: "fullscreen"; text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
+            WindowMenuItem { kind: "minimize"; text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
+            MenuSeparator {
+                enabled: false
+                padding: 3
+                contentItem: Rectangle { implicitHeight: 1; color: chrome.appearance.tokens.colors.border }
+            }
+            WindowMenuItem { kind: "close"; text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
         }
     }
 }

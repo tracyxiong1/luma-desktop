@@ -430,7 +430,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
             try:
                 diagnostic = wait(completed, 'original menu action accepted and popup closed')
             except AssertionError as error:
-                if pointer_attempt is not None:
+                if pointer_attempt is not None or operation == "activate":
                     try:
                         metrics = control.request('metrics')
                         shell_state = json.loads((run/'shell-state.json').read_text())
