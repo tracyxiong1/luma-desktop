@@ -155,7 +155,8 @@ ApplicationWindow {
     }
     function popupAlongDockButton(button, popupWidth, popupHeight, center = false) {
         const dock = desktop.dockGeometry
-        const point = button.mapToItem(shellWindow.contentItem, 0, 0)
+        // Observe layout moves even when the Dock surface keeps its size.
+        const point = button.parent.mapToItem(shellWindow.contentItem, button.x, button.y)
         const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y,
             desktop.outputHeight - popupHeight - theme.tokens.space.md))
             : dock.y - popupHeight - theme.tokens.space.md
@@ -1850,7 +1851,7 @@ ApplicationWindow {
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
                         : shellWindow.popupAlongDockButton(
-                        launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
+                        launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
                     function reposition() {
                         if (opened) desktop.repositionPopup(applicationDirectory)
                     }

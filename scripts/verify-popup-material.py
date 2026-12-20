@@ -119,7 +119,17 @@ def main():
             def settled():
                 recent.append(rect())
                 return recent[-1] if recent[-6:] == [recent[-1]] * 6 else None
-            return wait(settled, 'launcher anchor settles after opening')
+            bounds = wait(settled, 'launcher anchor settles after opening')
+            dock = panel('dock')
+            button = shell()['switcher_ui']['buttons']['launcher']
+            scale = layout()['scale']
+            center = (dock['x'] + button['x'] + button['width']/2) * scale
+            margin = tokens['space']['xl'] * scale
+            expected = max(margin, min(center - bounds[2]/2, layout()['physical_width'] - bounds[2] - margin))
+            assert abs(bounds[0] - expected) <= scale, (bounds, expected, button, dock['x'])
+            record('launcher centers above Applications within the screen margins',
+                   bounds=bounds, button_center=center, scale=scale)
+            return bounds
 
         def desktop_menu(button, model):
             top = wait(lambda: panel('menu_bar'), 'mapped menu bar')
