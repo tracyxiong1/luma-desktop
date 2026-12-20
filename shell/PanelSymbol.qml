@@ -223,6 +223,13 @@ Canvas {
             pen.moveTo(5.5, 8); pen.lineTo(12.5, 8)
             pen.moveTo(10, 5.5); pen.lineTo(12.5, 8); pen.lineTo(10, 10.5)
             break
+        case "disclose":
+            pen.moveTo(7, 5); pen.lineTo(11, 9); pen.lineTo(7, 13)
+            break
+        case "dismiss":
+            pen.moveTo(5, 5); pen.lineTo(13, 13)
+            pen.moveTo(13, 5); pen.lineTo(5, 13)
+            break
         case "close":
             pen.arc(9, 9, 7, 0, Math.PI * 2)
             pen.moveTo(6.5, 6.5); pen.lineTo(11.5, 11.5)

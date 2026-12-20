@@ -152,7 +152,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
             elif search_center:
                 await exercise_center_search(desk, a11y, record, notify, close, event, note, center_height)
             elif history_navigation:
-                await exercise_history_navigation(desk, a11y, record, notify, event, note, center_height)
+                await exercise_history_navigation(desk, a11y, record, notify, event, note, center_height, check_symbols)
             elif message_preview:
                 await exercise_message_preview(desk, a11y, record, notify, note, center_height)
             elif timed_quiet:
@@ -842,7 +842,7 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     record('closing the filtered popup restores focus to the editor')
 
 
-async def exercise_history_navigation(desk, a11y, record, notify, event, note, height):
+async def exercise_history_navigation(desk, a11y, record, notify, event, note, height, check_symbols):
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
@@ -887,7 +887,23 @@ async def exercise_history_navigation(desk, a11y, record, notify, event, note, h
     count(5)
 
     desk.send('key', 'Down')
-    focused('Calendar. Schedule. One meeting')
+    title = focused('Calendar. Schedule. One meeting')
+    if check_symbols and height != 240 and desk.state()['outputs'][0]['scale'] == 1:
+        focus = tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']['focus'][1:]))
+        x, y, w, h = title['rect']
+
+        def card_focus():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            def ink(top, bottom):
+                return max(sum(frame.getpixel((col, line))[:3] == focus for col in range(x+6, x+w-6))
+                           for line in range(top, bottom))
+            # The top and bottom strokes surround both title and message.
+            if (ink(y-18, y-4) > w*.8 and ink(y+h+12, y+h+44) > w*.8
+                    and ink(y, y+h) < w*.1):
+                return frame
+
+        wait(card_focus, 'focus surrounds the card without crossing its title').save(desk.run/'card-focus.png')
+        record('the summary focus ring encloses the body and leaves the title clear')
     desk.send('key', 'Up')
     focused('Calendar. Schedule. One meeting')
     desk.send('key', 'Down')

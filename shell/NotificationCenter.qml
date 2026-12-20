@@ -700,7 +700,27 @@ Popup {
                             CenterButton {
                                 id: groupToggle
                                 visible: row.groupCount > 1
-                                text: row.collapsed ? qsTr("%1 ▸").arg(row.groupCount) : qsTr("%1 ▾").arg(row.groupCount)
+                                text: String(row.groupCount)
+                                contentItem: Row {
+                                    spacing: theme.tokens.space.xxs
+                                    Label {
+                                        text: groupToggle.text
+                                        color: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        Accessible.ignored: true
+                                    }
+                                    Item {
+                                        width: 12
+                                        height: 16
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        PanelSymbol {
+                                            anchors.centerIn: parent
+                                            glyph: "disclose"
+                                            rotation: row.collapsed ? 0 : 90
+                                            ink: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                        }
+                                    }
+                                }
                                 Accessible.name: row.collapsed
                                     ? qsTr("Expand %1 notifications").arg(row.applicationName)
                                     : qsTr("Collapse %1 notifications").arg(row.applicationName)
@@ -735,7 +755,9 @@ Popup {
                             radius: theme.tokens.radius.large
                             readonly property color surface: theme.tokens.colors.surface
                             color: theme.highContrast ? surface : Qt.rgba(surface.r, surface.g, surface.b, 0.72)
-                            border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
+                            border.width: summary.activeFocus ? 2 : 1
+                            border.color: summary.activeFocus ? theme.tokens.colors.focus
+                                : theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
                             Text {
                                 id: bodyMeasure
                                 visible: false
@@ -752,6 +774,8 @@ Popup {
                                 id: message
                                 anchors.fill: parent
                                 anchors.margins: theme.tokens.space.sm
+                                anchors.leftMargin: center.width >= 360 ? theme.tokens.space.xl : theme.tokens.space.sm
+                                anchors.rightMargin: anchors.leftMargin
                                 spacing: theme.tokens.space.xs
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -773,13 +797,6 @@ Popup {
                                         onActiveFocusChanged: {
                                             if (activeFocus) Qt.callLater(center.reveal, summary)
                                             else Qt.callLater(center.restoreFocus)
-                                        }
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            visible: summary.activeFocus
-                                            radius: theme.tokens.radius.small
-                                            color: theme.tokens.colors.selection
-                                            border.color: theme.tokens.colors.focus
                                         }
                                         Label {
                                             id: summaryTitle
@@ -812,7 +829,14 @@ Popup {
                                     }
                                     CenterButton {
                                         id: removeButton
-                                        text: "×"
+                                        padding: 0
+                                        contentItem: Item {
+                                            PanelSymbol {
+                                                anchors.centerIn: parent
+                                                glyph: "dismiss"
+                                                ink: removeButton.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                            }
+                                        }
                                         Layout.preferredWidth: 28
                                         Layout.preferredHeight: 26
                                         Accessible.name: qsTr("Remove %1").arg(row.title)
