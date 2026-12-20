@@ -249,7 +249,7 @@ def main():
                     if not row or row['status_mark']['kind'] != 'running':
                         return None
                     box = row['status_mark']['geometry']
-                    x, y, _, _ = dock_rect()
+                    x, y, width, height = dock_rect()
                     image = shot(f'running-{value}')
                     if image.getpixel((x+3, y+3)) != solid:
                         return None
@@ -257,9 +257,18 @@ def main():
                     cy = int(y + box['y'] + box['height']/2)
                     line = [image.getpixel((cx+i, cy))[0] for i in range(-6, 6)]
                     if (line[0] > 205 if value else line[0] < 100):
-                        return line
-                line = wait(painted, 'running indicator over wallpaper '+str(value))
+                        # At 1x the unpinned strip separates Settings from
+                        # Switcher and the last tool from Trash.
+                        center = x + width//2
+                        edges = [[image.getpixel((center+offset+i, y+height//2))[0]
+                                  for i in range(-3, 3)] for offset in (-62, 190)]
+                        return line, edges
+                line, edges = wait(painted, 'running indicator over wallpaper '+str(value))
                 assert min(line[5:7]) >= 240 and max(min(line[:5]), min(line[7:])) < 145, line
+                for edge in edges:
+                    contrast = edge[0]-min(edge) if value else max(edge)-edge[0]
+                    assert contrast >= 40, (value, edge)
+                record('both glass dividers remain visible on '+str(value), edges=edges)
                 return line
 
             bright = running_mark(255)

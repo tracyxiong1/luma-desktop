@@ -1682,6 +1682,7 @@ ApplicationWindow {
         }
     }
     Rectangle {
+        id: dockSurface
         anchors.fill: parent
         radius: theme.tokens.radius.dock
         readonly property bool glass: theme.translucentDock && !theme.highContrast
@@ -1713,7 +1714,18 @@ ApplicationWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 width: theme.tokens.space.hairline
                 height: shellWindow.dockMetric(42)
-                color: theme.translucentDock || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
+                color: theme.highContrast ? theme.tokens.colors.border
+                     : dockSurface.glass || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
+                // The highlight disappears on white wallpaper. Pair it with
+                // a shadow on the glass without changing the icon spacing.
+                Rectangle {
+                    visible: dockSurface.glass
+                    anchors.right: parent.left
+                    width: parent.width
+                    height: parent.height
+                    color: "#40081829"
+                    Accessible.ignored: true
+                }
                 Accessible.ignored: true
             }
         }
