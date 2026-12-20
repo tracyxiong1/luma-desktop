@@ -219,7 +219,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             bottom = view['window_height']
             for panel in desk.state()['windows']:
                 if panel['shell_panel'] == 'screen_keyboard' and panel['visible'] and panel['buffer']:
-                    if window['x'] - offset['x'] + box['x'] + box['width'] > panel['x']:
+                    if window['x'] - offset['x'] + box['x'] + box['width'] / 2 > panel['x']:
                         bottom = min(bottom, panel['y'] - window['y'] + offset['y'])
             if box['y'] >= viewport['y'] and box['y']+box['height'] <= bottom:
                 desk.click(window, box)

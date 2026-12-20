@@ -38,7 +38,7 @@ def key_position(desk, label):
     return x, y
 
 
-def exercise(desk, lock_commands, record):
+def exercise(desk, lock_commands, record, *, worktree):
     run, session, control = desk.run, desk.session, desk.control
 
     def notes():
@@ -70,6 +70,11 @@ def exercise(desk, lock_commands, record):
     wait(lambda: notes().get('focused') and desk.state()['input_method_keyboard_grabbed'],
          'Qt editor and Fcitx are ready')
     original = note['id']
+    if worktree:
+        button, model = wait(lambda: panel(desk, False), 'compact keyboard button')
+        assert model['size'] == [40, 40] and (button['width'], button['height']) == (40, 40)
+        capture(session['display'], session['xauthority'], run/'keyboard-button.png', session['host_window'])
+        record('collapsed keyboard exposes a 40px square surface and hit target')
     window, _ = open_keyboard()
     assert not window['active']
     click('a')
@@ -77,6 +82,7 @@ def exercise(desk, lock_commands, record):
     click('Shift')
     wait(lambda: any(k['latched'] for k in desk.state()['screen_keyboard']['keys']), 'one-shot Shift')
     click('B')
+    text('aB')
     click('3')
     click('←')
     click('Backspace')
@@ -327,7 +333,7 @@ def main():
                     if args.layout:
                         exercise_layout(desk, args.layout, record, result)
                     else:
-                        exercise(desk, commands, record)
+                        exercise(desk, commands, record, worktree=not bundle)
                 finally:
                     if remote:
                         remote.close(control)

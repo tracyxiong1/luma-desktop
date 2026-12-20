@@ -10,22 +10,47 @@ Window {
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
     visible: bridge.ready && layout.visible === true && !!layout.size
-    width: layout.size ? layout.size[0] : 116
+    width: layout.size ? layout.size[0] : 40
     height: layout.size ? layout.size[1] : 40
     color: theme.tokens.colors.transparent
 
     Rectangle {
         anchors.fill: parent
-        radius: keyboard.expanded ? 14 : 10
+        radius: keyboard.expanded ? 14 : 13
         color: theme.tokens.colors.panel
         border.color: theme.tokens.colors.border
     }
-    Text {
+    Rectangle {
+        id: symbol
         anchors.centerIn: parent
         visible: !keyboard.expanded
-        color: theme.tokens.colors.text
-        text: qsTr("Keyboard")
-        font: theme.uiFont
+        width: 24
+        height: 16
+        radius: 4
+        color: "transparent"
+        border.color: theme.tokens.colors.text
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Keyboard")
+        Repeater {
+            model: 10
+            Rectangle {
+                required property int index
+                x: 3 + (index % 5) * 4
+                y: 3 + Math.floor(index / 5) * 4
+                width: 2
+                height: 2
+                radius: 0.5
+                color: symbol.border.color
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 11
+            width: 12
+            height: 2
+            radius: 1
+            color: symbol.border.color
+        }
     }
     Repeater {
         model: keyboard.expanded ? keyboard.layout.keys || [] : []

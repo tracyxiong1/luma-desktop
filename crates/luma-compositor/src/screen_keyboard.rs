@@ -159,7 +159,7 @@ impl ScreenKeyboard {
                 (output.h - dock_clearance - MENU_BAR_HEIGHT).clamp(1, 250),
             )
         } else {
-            ((output.w - 32).clamp(1, 116), 40)
+            ((output.w - 32).clamp(1, 40), 40)
         }
     }
 
