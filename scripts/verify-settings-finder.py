@@ -172,8 +172,9 @@ def exercise(desk, args, record, orca, qt_libraries=None):
         return wait(current, 'the result opens the real ' + section + ' page')
 
     initial = page('displays')
+    # The first page snapshot can arrive before the Wayland keyboard enter.
+    wait(lambda: view().get('native_focused'), 'Settings has native keyboard focus before search')
     if orca:
-        wait(lambda: view().get('native_focused'), 'Settings has native keyboard focus before Orca starts')
         record('Orca starts private speech synthesis', speech=orca.start())
         accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
         with ExitStack() as stack:

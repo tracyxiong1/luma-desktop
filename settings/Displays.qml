@@ -418,6 +418,9 @@ ApplicationWindow {
         targetWindow: window
         appearance: theme
         modalBlocked: sectionsDrawer.visible
+        sectionHeading: !window.compactNavigation
+        displayCaption: !sectionHeading ? caption : finder.searching ? qsTr("Search Results")
+            : window.selectedNavigation()?.text || caption
         sidebarSize: window.compactNavigation ? Qt.size(0, 0) : Qt.size(sidebarSlot.width, sidebarSlot.height)
         implicitHeight: window.height < 180 ? 28 : 40
     }

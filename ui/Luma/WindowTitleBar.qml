@@ -8,6 +8,7 @@ Rectangle {
     required property var appearance
     property string caption: targetWindow.title
     property string displayCaption: caption
+    property bool sectionHeading: false
     // A custom header can reserve both ends for interactive controls.
     property real dragStart: controls.x + controls.width + 8
     property real dragEnd: width - resizeHandles.corner
@@ -57,6 +58,49 @@ Rectangle {
     radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.large : 0
     bottomLeftRadius: 0
     bottomRightRadius: 0
+
+    // Frame the continuous glass across the title and the places column.
+    // The frame has no input handlers and leaves the list geometry intact.
+    Loader {
+        active: chrome.splitMaterial && chrome.radius > 0
+        width: chrome.sidebarSize.width
+        height: chrome.targetWindow.height
+        sourceComponent: Rectangle {
+            color: "transparent"
+            radius: chrome.radius
+            border.width: 4
+            border.color: chrome.appearance.tokens.colors.window
+            topRightRadius: 0
+            bottomRightRadius: 0
+            Accessible.ignored: true
+            // Round only the inner edge where the frame joins the list.
+            Repeater {
+                model: 2
+                Canvas {
+                    required property int index
+                    readonly property color ink: chrome.appearance.tokens.colors.window
+                    width: Math.max(0, parent.radius - parent.border.width)
+                    height: width
+                    x: parent.width - parent.radius
+                    y: index ? parent.height - parent.radius : parent.border.width
+                    rotation: index ? 90 : 0
+                    onInkChanged: requestPaint()
+                    onPaint: {
+                        const p = getContext("2d")
+                        p.reset()
+                        p.beginPath()
+                        p.moveTo(0, 0)
+                        p.lineTo(width, 0)
+                        p.lineTo(width, height)
+                        p.arc(0, height, width, 0, -Math.PI / 2, true)
+                        p.closePath()
+                        p.fillStyle = ink
+                        p.fill()
+                    }
+                }
+            }
+        }
+    }
 
     function updateMaterial() {
         const content = targetWindow.contentItem
@@ -146,7 +190,7 @@ Rectangle {
             menuSelectionFocused: selected ? selected.activeFocus : false,
             menuSelectionRect: selected ? {x: selectedOrigin.x + targetWindow.contentItem.x,
                 y: selectedOrigin.y + targetWindow.contentItem.y, width: selected.width, height: selected.height} : null,
-            height: height, captionWidth: captionLabel.width,
+            height: height, captionWidth: captionLabel.width, displayCaption: displayCaption,
             close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
             drag: {x:point.x + targetWindow.contentItem.x,y:point.y + targetWindow.contentItem.y,width:dragZone.width,height:dragZone.height}}
     }
@@ -564,13 +608,15 @@ Rectangle {
     }
     Label {
         id: captionLabel
-        x: chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
+        x: chrome.sectionHeading ? chrome.sidebarSize.width + 24
+            : chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
         anchors.verticalCenter: parent.verticalCenter
-        width: chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
+        width: chrome.sectionHeading ? Math.max(0, parent.width - x - 24)
+            : chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
         text: chrome.displayCaption; textFormat: Text.PlainText; elide: Text.ElideRight
-        horizontalAlignment: chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
+        horizontalAlignment: chrome.sectionHeading || chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
         font.weight: Font.DemiBold
-        font.pixelSize: chrome.appearance.tokens.font.body
+        font.pixelSize: chrome.sectionHeading ? chrome.appearance.tokens.font.subtitle : chrome.appearance.tokens.font.body
         color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
     }
     component WindowMenuItem: MenuItem {

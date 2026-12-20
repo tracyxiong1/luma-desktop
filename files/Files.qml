@@ -114,46 +114,6 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
-        // Frame the continuous glass across the title and the places column.
-        // The frame has no input handlers and leaves the list geometry intact.
-        Rectangle {
-            visible: chrome.splitMaterial && chrome.radius > 0 && !chrome.collapsed
-            width: chrome.sidebarSize.width
-            height: root.height
-            color: "transparent"
-            radius: chrome.radius
-            border.width: 4
-            border.color: theme.tokens.colors.window
-            topRightRadius: 0
-            bottomRightRadius: 0
-            Accessible.ignored: true
-            // Round only the inner edge where the frame joins the list.
-            Repeater {
-                model: 2
-                Canvas {
-                    required property int index
-                    readonly property color ink: theme.tokens.colors.window
-                    width: Math.max(0, parent.radius - parent.border.width)
-                    height: width
-                    x: parent.width - parent.radius
-                    y: index ? parent.height - parent.radius : parent.border.width
-                    rotation: index ? 90 : 0
-                    onInkChanged: requestPaint()
-                    onPaint: {
-                        const p = getContext("2d")
-                        p.reset()
-                        p.beginPath()
-                        p.moveTo(0, 0)
-                        p.lineTo(width, 0)
-                        p.lineTo(width, height)
-                        p.arc(0, height, width, 0, -Math.PI / 2, true)
-                        p.closePath()
-                        p.fillStyle = ink
-                        p.fill()
-                    }
-                }
-            }
-        }
         // Paint beneath the reparented controls without adding input targets.
         HeaderGroup {
             x: historyPair.x - 2

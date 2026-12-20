@@ -43,7 +43,7 @@ def main():
     header = tuple(bytes.fromhex(tokens['colors']['light']['header'][1:]))
     contrast = tuple(bytes.fromhex(tokens['highContrastColors']['light']['header'][1:]))
     dark = tuple(bytes.fromhex(tokens['colors']['dark']['header'][1:]))
-    inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
+    inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'settings/Displays.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
               'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
@@ -130,8 +130,21 @@ def main():
         desk.open_app('System Settings', SETTINGS)
         wallpaper(SETTINGS)
         samples('solid-legacy', SETTINGS, lambda p: p == [header]*4)
+        def heading(expected):
+            ui = helpers.read(run/'display-settings.json').get('ui', {})
+            chrome = ui.get('chrome', {})
+            return chrome.get('caption') == 'System Settings' and chrome.get('displayCaption') == expected
+
+        wait(lambda: heading('Displays'), 'wide Settings opens with the Displays heading')
+        desk.send('key', 'ctrl+f')
+        desk.send('type', '--clearmodifiers', '--', 'dark')
+        wait(lambda: heading('Search Results'), 'search replaces the section heading')
+        desk.send('key', 'Escape')
+        wait(lambda: heading('Displays'), 'Escape restores the current section heading')
         setting('appearance')
         wait(settings_ready, 'active Appearance page')
+        assert heading('Appearance')
+        record('Settings shows the current section or search heading while preserving its window name')
         setting('application_blur_control')
         wait(lambda: helpers.read(preferences).get('application_blur') is True, 'stored blur preference')
         settings_pixels = samples('settings-blur', SETTINGS, gradient)
@@ -172,7 +185,10 @@ def main():
         assert after.getpixel(body) == before.getpixel(body)
         sidebar_point = (x+10, y+45)
         assert before.getpixel(sidebar_point) != after.getpixel(sidebar_point)
+        rim = tuple(bytes.fromhex(tokens['colors']['light']['window'][1:]))
         for frame in (before, after):
+            assert frame.getpixel((x+2, y+60))[:3] == rim
+            assert frame.getpixel((x+6, y+60))[:3] != rim
             assert all(abs(a-b) <= 2 for a, b in zip(frame.getpixel((x+10, y+32)), frame.getpixel(sidebar_point)))
         assert clear_corner(after.getpixel((x+2, y+2)), RIGHT), after.getpixel((x+2, y+2))
         record('Settings paints a blurred title bar, opaque body and unfiltered rounded corner',
