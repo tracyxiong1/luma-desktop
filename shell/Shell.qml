@@ -1134,15 +1134,22 @@ ApplicationWindow {
                         }
                         Luma.PlatformIcon {
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.verticalCenterOffset: minimizedEntry.previewOnly && thumbnailRow.livePreview
-                                ? Math.min(height / 4, (thumbnailFrame.height - height) / 2) : 0
-                            x: thumbnailRow.livePreview ? thumbnailFrame.width + thumbnailRow.iconGap
+                            readonly property bool cornerBadge: minimizedEntry.previewOnly && thumbnailRow.livePreview
+                            // Touch the frame without covering compositor-owned window pixels.
+                            anchors.verticalCenterOffset: cornerBadge ? (thumbnailFrame.height - height) / 2 : 0
+                            x: cornerBadge ? thumbnailFrame.width - 1
+                                : thumbnailRow.livePreview ? thumbnailFrame.width + thumbnailRow.iconGap
                                 : (thumbnailFrame.width - width) / 2
-                            width: thumbnailRow.livePreview ? thumbnailRow.iconSize
+                            width: cornerBadge ? thumbnailRow.iconLane : thumbnailRow.livePreview ? thumbnailRow.iconSize
                                 : Math.max(0, Math.min(thumbnailFrame.width, thumbnailFrame.height) - 6)
                             height: width
-                            source: windowInfo.icon_url
+                            source: previewIcon.supported ? "" : windowInfo.icon_url
                             visible: !thumbnailRow.livePreview || thumbnailRow.iconLane > 0
+                            DockArtwork {
+                                id: previewIcon
+                                anchors.fill: parent
+                                glyph: shellWindow.toolArtworkEnabled ? windowInfo.artwork : ""
+                            }
                         }
                     }
                     Label {
@@ -4042,8 +4049,7 @@ ApplicationWindow {
                                         DockArtwork {
                                             id: artwork
                                             anchors.fill: parent
-                                            glyph: shellWindow.toolArtworkEnabled
-                                                ? (applicationInfo.pin_id || "").replace(/^org[.]luma[.]/, "").replace(/[.]desktop$/, "") : ""
+                                            glyph: shellWindow.toolArtworkEnabled ? applicationInfo.artwork : ""
                                         }
                                     }
                                     Row {

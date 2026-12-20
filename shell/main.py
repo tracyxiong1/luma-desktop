@@ -2806,6 +2806,8 @@ class Desktop(QObject):
         used = {row['id'] for row in rows}
         for row in rows:
             dock_id = row['id']
+            identity = row['pin_id']
+            row['artwork'] = BUILTIN_ARTWORK.get((identity, catalog_by_id.get(identity, {}).get('icon')), '')
             if dock_id not in self._window_models:
                 self._window_models[dock_id] = WindowModel(self)
             model = self._window_models[dock_id]
@@ -2828,7 +2830,7 @@ class Desktop(QObject):
         if self._separate_minimized:
             for app in self._applications.rows:
                 rows.extend(dict(id=w['id'], title=w.get('title') or app['name'], application=app['name'],
-                                 dock_id=identity_string(app['id']), icon_url=app['icon_url'],
+                                 dock_id=identity_string(app['id']), artwork=app['artwork'], icon_url=app['icon_url'],
                                  workspace=w.get('workspace_label', ''))
                             for w in app['windowsModel'].rows if w['minimized'])
             state = (self.last_snapshot or {}).get('state', {})
