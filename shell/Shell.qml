@@ -4124,7 +4124,33 @@ ApplicationWindow {
                                                 : 1 + applicationButton.iconHeadroom / height, availableWidth / width)
                                             : 1
                                         transformOrigin: Item.Bottom
-                                        scale: dockIconMotion.value
+                                        // At full hover the top is already flush with the viewport.
+                                        // Spend part of the magnification space on lifting the base instead.
+                                        scale: visibleLift <= 0 ? dockIconMotion.value : Math.min(dockIconMotion.value,
+                                            1 + (applicationButton.iconHeadroom - visibleLift) / Math.max(1, height))
+                                        // Move only the artwork. Its caption, click target and pin grip stay put.
+                                        readonly property bool launching: applicationInfo.launch_state === "starting"
+                                        property real lift: 0
+                                        readonly property real visibleLift: theme.reduceMotion || !shellWindow.iconStrip
+                                            ? 0 : lift * (1 - 0.5 * applicationEntry.magnificationWeight)
+                                        transform: Translate { y: -dockIcon.visibleLift }
+                                        function startLift() {
+                                            if (launching && shellWindow.iconStrip && !theme.reduceMotion)
+                                                launchBounce.restart()
+                                        }
+                                        onLaunchingChanged: startLift()
+                                        Component.onCompleted: startLift()
+                                        SequentialAnimation {
+                                            id: launchBounce
+                                            NumberAnimation { target: dockIcon; property: "lift"; from: 0; to: shellWindow.dockMetric(10)
+                                                duration: 220; easing.type: Easing.OutQuad }
+                                            NumberAnimation { target: dockIcon; property: "lift"; to: 0
+                                                duration: 200; easing.type: Easing.InQuad }
+                                            NumberAnimation { target: dockIcon; property: "lift"; to: shellWindow.dockMetric(4)
+                                                duration: 135; easing.type: Easing.OutQuad }
+                                            NumberAnimation { target: dockIcon; property: "lift"; to: 0
+                                                duration: 130; easing.type: Easing.InQuad }
+                                        }
                                         sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
                                         sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
                                         Luma.MotionValue {
@@ -4194,9 +4220,26 @@ ApplicationWindow {
                                                     border.width: 1
                                                 }
                                             }
+                                            readonly property bool startingDots: shellWindow.iconStrip && kind === "starting"
+                                            Row {
+                                                visible: dockStatus.startingDots
+                                                anchors.centerIn: parent
+                                                spacing: dockStatus.onGlass ? 0 : shellWindow.dockMetric(1)
+                                                Repeater {
+                                                    model: dockStatus.startingDots ? 3 : 0
+                                                    Rectangle {
+                                                        width: shellWindow.dockMetric(3) + (dockStatus.onGlass ? 2 : 0)
+                                                        height: width
+                                                        radius: width / 2
+                                                        color: dockStatus.ink
+                                                        border.width: dockStatus.onGlass ? 1 : 0
+                                                        border.color: "#a8101420"
+                                                    }
+                                                }
+                                            }
                                             Label {
                                                 anchors.centerIn: parent
-                                                visible: dockStatus.glyph.length > 0
+                                                visible: dockStatus.glyph.length > 0 && !dockStatus.startingDots
                                                 text: dockStatus.glyph
                                                 style: dockStatus.onGlass ? Text.Outline : Text.Normal
                                                 styleColor: dockStatus.kind === "failed" || dockStatus.kind === "unavailable"

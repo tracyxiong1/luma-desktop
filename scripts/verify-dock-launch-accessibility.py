@@ -8,6 +8,9 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
+import time
+
+from PIL import Image
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
@@ -329,10 +332,49 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     stopped = state('stopped') if not vertical else None
     visual('stopped', 'org.luma.Settings.desktop' if vertical else ENTRY)
     visual('unavailable', MISSING_PIN)
-    desk.request_app(ENTRY)
+    measure = not vertical and 'bundle' not in result
+    if measure:
+        from capture import capture
+        dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+        initial = next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)
+        box = initial['geometry']
+        x = round(dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)
+        y = dock['y'] - dock['geometry_offset']['y']
+        def icon_edge():
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            strip = image.crop((x-31, y, x+31, y+dock['height']))
+            rows = [i for i in range(strip.height) if strip.getpixel((31, i)) == (20, 230, 125)]
+            return (rows[-1] if result['hover_launch'] else rows[0], strip) if rows else None
+        if result['hover_launch']:
+            desk.send('mousemove', x, y + dock['height']//2)
+            wait(lambda: next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)['icon_scale'] > 1.24,
+                 'the pinned icon fully magnifies')
+        rest, original_icon = wait(icon_edge, 'fixture icon painted before launch')
+        original_icon.save(run/'rest.png')
+    if result['hover_launch']:
+        desk.click(dock, box)
+    else:
+        desk.request_app(ENTRY)
     starting = state('starting')
     if stopped:
         assert stopped['id'] == starting['id']
+    if measure:
+        start = time.monotonic()
+        frames = []
+        while time.monotonic() - start < .85:
+            current = icon_edge()
+            if current:
+                frames.append(current)
+        assert frames, "launch icon disappeared"
+        top, peak = min(frames, key=lambda frame: frame[0])
+        peak.save(run/'lift.png')
+        frames[-1][1].save(run/'land.png')
+        reduced = view()['motion']['reduced']
+        assert reduced == result['reduce_motion']
+        expected = 0 if reduced else 5 if result['hover_launch'] else 10
+        assert frames[-1][0] == rest and abs(rest-top-expected) <= (0 if reduced else 1), (rest, top, frames[-1][0])
+        assert next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)['geometry'] == box
+        record('launch lift respects motion preferences and lands at the original position', lift=rest-top, reduced=reduced)
     visual('starting')
     starting_node = accessibility.node(f'{NAME}, starting', 'push button')
     result['observations']['starting'] = starting_node
@@ -461,18 +503,22 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orca-runtime', required=True, type=Path)
+    parser.add_argument('--hover-launch', action='store_true')
+    parser.add_argument('--reduce-motion', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom')
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--retry-menu', choices=('keyboard', 'pointer', 'accessibility'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.hover_launch and (args.dock_position != 'bottom' or args.installed_bundle):
+        parser.error('--hover-launch requires the worktree bottom Dock')
     base = Path(tempfile.mkdtemp(prefix='dock-launch-atspi-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     live = base/'live'
     product, launcher = ROOT, None
     result = dict(passed=False, checks=[], observations={}, remote=args.remote_input, dock_position=args.dock_position,
-                  scheme=args.scheme, retry_menu=args.retry_menu,
+                  scheme=args.scheme, retry_menu=args.retry_menu, hover_launch=args.hover_launch, reduce_motion=args.reduce_motion,
                   orca=args.orca_runtime.resolve().parent.name)
     if args.installed_bundle:
         store, version = args.installed_bundle
@@ -495,15 +541,20 @@ def main():
             SessionProfile(profile).close()
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
-            if args.dock_position != 'bottom' or args.scheme != 'light':
+            if args.dock_position != 'bottom' or args.scheme != 'light' or args.reduce_motion or args.hover_launch:
                 write_private_json(config/'appearance.json',
-                                   dict(version=1, scheme=args.scheme, dock_position=args.dock_position))
+                                   dict(version=1, scheme=args.scheme, dock_position=args.dock_position, reduce_motion=args.reduce_motion,
+                                        dock_magnification=args.hover_launch, translucent_dock=args.hover_launch))
             pins = ([ENTRY, MISSING_PIN] if args.dock_position == 'bottom'
                     else ['org.luma.Settings.desktop', 'org.luma.Files.desktop', MISSING_PIN])
             write_private_json(config/'dock-pins.json', dict(version=1, entries=pins))
+            icon = None
+            if args.dock_position == 'bottom' and not args.installed_bundle:
+                icon = str(Path(work)/'launch.png')
+                Image.new('RGB', (96, 96), (20, 230, 125)).save(icon)
             install_fixture_entry(profile/'data', ENTRY, NAME,
                 [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
-                visible=True, app_ids=('org.luma.LauncherProbe',),
+                visible=True, icon=icon, app_ids=('org.luma.LauncherProbe',),
                 desktop_actions=(('Helper', 'Run Helper', ['/bin/true']),))
             with SESSION['launch'](live, home, profile, remote=args.remote_input, session_root=product,
                                    launcher=launcher, extra_args=('--profile', 'release'),
