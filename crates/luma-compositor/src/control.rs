@@ -1850,8 +1850,9 @@ impl Luma {
                 self.dock_bounds(geometry).size.into()
             };
             if let Some(top) = window.toplevel() {
-                // The content dialog fits its rows and available output in Qt.
-                top.with_pending_state(|s| s.size = (!content).then_some(size.into()));
+                // Content dialogs and notification banners fit their rows in Qt.
+                // A banner stays right-aligned using the same capped width.
+                top.with_pending_state(|s| s.size = (!content && !notification).then_some(size.into()));
                 crate::gtk_shell::send_pending_configure(top);
             }
             self.space.map_element(

@@ -184,9 +184,31 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
         assert image.getpixel((panel['x']+7, panel['y']+panel['height']//2)) != image.getpixel((5, 50))
         record('standard D-Bus notification presents literal content without taking keyboard focus')
 
+        if check_symbols:
+            output = state()['outputs'][0]
+            assert 76 <= panel['height'] <= 96, panel
+            assert panel['x'] + panel['width'] == output['width'] - 16
+            assert await notify('Long reminder', replaces=pin, body='Meeting notes and next steps. ' * 16,
+                                actions=['read', 'Read', 'later', 'Later', 'done', 'Done']) == pin
+            shown('Long reminder')
+            expanded = wait(lambda: b if (b := banner()) and panel['height'] < b['height'] <= 156 else None,
+                            'the same notification grows to fit a long preview and actions')
+            assert expanded['id'] == panel['id'] and expanded['x'] == panel['x']
+            scale = output['scale']
+            for label in ('Read', 'Later', 'Done'):
+                x, y = point(label)
+                assert expanded['x'] <= x/scale < expanded['x']+expanded['width']
+                assert expanded['y'] <= y/scale < expanded['y']+expanded['height']
+            capture(desk.session['display'], desk.session['xauthority'], run/'long-banner.png',
+                    desk.session['host_window'])
+            record('short and long previews share the right edge and contain their actions',
+                   short=panel['height'], long=expanded['height'])
+
         assert await notify('Replacement title', replaces=pin) == pin
         replaced = shown('Replacement title')
         assert replaced['id'] == panel['id']
+        if check_symbols:
+            wait(lambda: (b := banner()) and b['height'] == panel['height'], 'short replacement shrinks again')
         await notify('Foreign replacement', replaces=pin, bus=stranger, error='UnknownNotification')
         await call(stranger, 'CloseNotification', 'u', [pin], error='UnknownNotification')
         assert shown('Replacement title')
