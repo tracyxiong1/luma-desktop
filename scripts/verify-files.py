@@ -275,10 +275,16 @@ from pathlib import Path
 if sys.argv[0].endswith('/files/scan.py'):
     _original = os.scandir
     _gates = GATES
+    _scanned = set()
 
     def _scan(path):
         if name := _gates.get(str(path)):
             gate = Path(name)
+            # Polling watchers revisit scandir in the loaded reader. Only hold
+            # the initial scan of a new reader, never its change detection.
+            if name in _scanned:
+                return _original(path)
+            _scanned.add(name)
             if not (gate/'arm').exists():
                 return _original(path)
             try:
@@ -3777,6 +3783,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'ctrl+shift+Up')
                 ordered([alpha, empty])
                 assert second_view()['path'] == str(empty) and reader_view(second_view()) == reader
+                if not args.installed_bundle:
+                    from PIL import Image
+                    star_center = box_point(second_view()['ui']['favoriteToggle'], second_window())
+                    def filled_star():
+                        path = run/'favorites-sidebar.png'
+                        capture(session['display'], session['xauthority'], path, session['host_window'])
+                        with Image.open(path) as frame:
+                            red, _, blue = frame.getpixel(star_center)[:3]
+                            return blue - red > 70
+                    wait(filled_star, 'the saved folder paints a filled accent star')
                 record('pointer and keyboard reorder the favorites in both open windows without replacing the folder reader')
                 ev('key', 'ctrl+w')
                 wait(lambda: second_window() is None, 'only the second Files window closed')

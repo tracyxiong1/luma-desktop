@@ -26,6 +26,36 @@ ApplicationWindow {
             p.lineJoin = "round"
             p.beginPath()
             switch (location) {
+            case "Star":
+            case "StarFilled":
+                for (let i = 0; i < 10; ++i) {
+                    const angle = i * Math.PI / 5 - Math.PI / 2
+                    const r = i % 2 ? 3.65 : 7.4
+                    const x = 8.5 + r * Math.cos(angle)
+                    const y = 9 + r * Math.sin(angle)
+                    if (i) p.lineTo(x, y)
+                    else p.moveTo(x, y)
+                }
+                p.closePath()
+                if (location === "StarFilled") {
+                    p.fillStyle = ink
+                    p.fill()
+                }
+                break
+            case "Remove":
+                p.arc(8.5, 8.5, 6.25, 0, 2 * Math.PI)
+                p.moveTo(5.5, 8.5); p.lineTo(11.5, 8.5)
+                break
+            case "Grip":
+                p.fillStyle = ink
+                for (let x of [6.5, 10.5]) {
+                    for (let y of [4.5, 8.5, 12.5]) {
+                        p.beginPath()
+                        p.arc(x, y, 1.1, 0, 2 * Math.PI)
+                        p.fill()
+                    }
+                }
+                return
             case "Home":
                 p.moveTo(1, 8); p.lineTo(8.5, 1.5); p.lineTo(16, 8)
                 p.moveTo(3, 7); p.lineTo(3, 15); p.lineTo(7, 15)
@@ -5884,7 +5914,15 @@ ApplicationWindow {
                             id: favoriteToggle
                             property bool folderChangedDuringPress: false
                             objectName: "current-folder-favorite"
-                            text: browser.currentFavorite ? "★" : "☆"
+                            contentItem: Item {
+                                implicitWidth: 17
+                                implicitHeight: 17
+                                PlaceSymbol {
+                                    anchors.centerIn: parent
+                                    location: browser.currentFavorite ? "StarFilled" : "Star"
+                                    ink: browser.currentFavorite || favoriteToggle.hovered ? theme.tokens.colors.accent : theme.tokens.colors.muted
+                                }
+                            }
                             enabled: browser.canToggleFavorite
                             Accessible.name: browser.currentFavorite ? "Remove current folder from favorites" : "Add current folder to favorites"
                             ToolTip.visible: hovered
@@ -6095,13 +6133,16 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 spacing: 0
 
-                                Label {
+                                Item {
                                     id: favoriteGrip
                                     visible: favoriteList.count > 1
                                     Layout.preferredWidth: favoriteList.handleWidth
-                                    text: "⠿"
-                                    color: theme.tokens.colors.muted
-                                    horizontalAlignment: Text.AlignHCenter
+                                    Layout.fillHeight: true
+                                    PlaceSymbol {
+                                        anchors.centerIn: parent
+                                        location: "Grip"
+                                        ink: theme.tokens.colors.muted
+                                    }
                                     Accessible.ignored: true
                                 }
                                 ItemDelegate {
@@ -6122,6 +6163,7 @@ ApplicationWindow {
                                         rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
                                     }
                                     background: Rectangle {
+                                        radius: theme.tokens.radius.medium
                                         color: openFavorite.highlighted ? theme.tokens.colors.selection
                                             : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                         border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
@@ -6170,7 +6212,15 @@ ApplicationWindow {
                                 }
                                 ToolButton {
                                     id: removeFavorite
-                                    text: "×"
+                                    contentItem: Item {
+                                        implicitWidth: 17
+                                        implicitHeight: 17
+                                        PlaceSymbol {
+                                            anchors.centerIn: parent
+                                            location: "Remove"
+                                            ink: removeFavorite.hovered ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                        }
+                                    }
                                     Accessible.name: "Remove favorite " + favoriteRow.favoriteEntry.label
                                     Accessible.description: favoriteRow.favoriteEntry.path
                                     ToolTip.visible: hovered
