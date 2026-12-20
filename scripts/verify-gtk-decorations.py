@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Find the three native GTK controls in rendered pixels and use real input."""
+import argparse
 import json
 from pathlib import Path
 import runpy
@@ -14,11 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 session = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 
 
-def exercise(base, version):
+def exercise(base, version, dark):
     run = base / version
     home = base / (version + '-home')
     home.mkdir(mode=0o700)
-    with session['launch'](run, home, None, demo=False, extra_args=('--profile', 'release', '--with-' + version)) as (_, live):
+    env = {'GTK_THEME': 'Luma:dark'} if dark else {}
+    with session['launch'](run, home, None, demo=False, extra_env=env,
+                           extra_args=('--profile', 'release', '--with-' + version)) as (_, live):
         with ControlClient(live['runtime']) as control:
             desk = session['Desktop'](run, live, control, None)
 
@@ -49,6 +52,38 @@ def exercise(base, version):
                     assert centers[0][0] - x == 22, (centers, x)
                 assert len({p[1] for p in centers}) == 1
                 return frame, centers
+
+            frame, centers = wait(controls, 'initial GTK controls')
+            x, y = centers[0]
+            assert (frame.getpixel((x+60, y))[0] < 128) == dark
+            desk.send('mousemove', 1250, 650, 'click', 1)
+            wait(lambda: not window()['active'], 'desktop takes focus')
+
+            def backdrop():
+                shot = capture(live['display'], live['xauthority'], None, live['host_window'])
+                expected = (87, 90, 99) if dark else (201, 203, 209)
+                if all(shot.getpixel(point) == expected for point in centers):
+                    return shot
+
+            muted = wait(backdrop, 'inactive title buttons')
+            muted.crop((x-30, y-22, x+96, y+22)).save(run/'inactive.png')
+            desk.send('mousemove', x, y+7)
+
+            def inactive_hover():
+                shot = capture(live['display'], live['xauthority'], None, live['host_window'])
+                red = shot.crop((x-6, y-6, x+6, y+6)).convert('RGB')
+                if sum(n for n, color in red.getcolors() if color == (255, 95, 87)) < 20:
+                    return None
+                if version == 'gtk4' and shot.getpixel((x+20, y-3)) != (254, 188, 46):
+                    return None
+                return shot.crop((x-30, y-22, x+96, y+22))
+
+            wait(inactive_hover, 'inactive hover restores colors').save(run/'inactive-hover.png')
+            assert not window()['active']
+            desk.send('mousemove', x+90, y)
+            wait(backdrop, 'leaving controls restores inactive colors')
+            desk.send('click', 1)
+            wait(lambda: window()['active'], 'title bar restores focus')
 
             def click(index):
                 frame, centers = wait(controls, 'left-aligned native controls')
@@ -91,14 +126,17 @@ def exercise(base, version):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dark', action='store_true')
+    args = parser.parse_args()
     directory = ROOT / '.local/verification'
     directory.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='gtk-decorations-', dir=directory))
     print(base, flush=True)
-    result = dict(passed=False)
+    result = dict(passed=False, dark=args.dark)
     try:
         for toolkit in ('gtk', 'gtk4'):
-            result[toolkit] = exercise(base, toolkit)
+            result[toolkit] = exercise(base, toolkit, args.dark)
         result['passed'] = True
     finally:
         (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

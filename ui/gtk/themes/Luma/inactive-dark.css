@@ -1,0 +1,9 @@
+/* Preserve the active marks while hovering a background window. */
+window.csd:backdrop headerbar button.titlebutton.close:not(:hover) image,
+window.csd:backdrop headerbar button.titlebutton.minimize:not(:hover) image,
+window.csd:backdrop headerbar button.titlebutton.maximize:not(:hover) image,
+window.csd:backdrop headerbar windowcontrols:not(:hover) button.close image,
+window.csd:backdrop headerbar windowcontrols:not(:hover) button.minimize image,
+window.csd:backdrop headerbar windowcontrols:not(:hover) button.maximize image {
+  background-image: url("inactive-dark.svg");
+}
