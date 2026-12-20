@@ -19,7 +19,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 SESSION, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home):
+def exercise(desk, home, startup=False):
     window = desk.open_app('Files', FILES)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
@@ -149,6 +149,68 @@ def exercise(desk, home):
     expect(home)
     wait(lambda: (m := menu())['window'] == str(window['id'])
          and [h['label'] for h in m['headers']] == ['File', 'Edit', 'View', 'Go'], 'four Files menus')
+    def resize_panel(width, height, expected):
+        if desk.remote:
+            desk.remote.configure_output(width, height, 1.0)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+        def ready():
+            panel = SESSION.read(desk.run/'shell-state.json')['top_panel']
+            app = panel['application_menu']
+            if panel['width'] != width or [h['label'] for h in app['headers']] != expected:
+                return None
+            boxes = [app['button'], *app['headers'], panel['desktop_button'], panel['window_button']]
+            boxes.extend(panel[key] for key in ('battery', 'network', 'search_button') if panel[key]['visible'])
+            boxes.extend(panel[key] for key in ('control_button', 'notification_button', 'clock_geometry'))
+            if all(a['width'] > 0 and a['x'] + a['width'] <= b['x'] for a, b in zip(boxes, boxes[1:])) and (
+                    boxes[-1]['x'] + boxes[-1]['width'] <= width):
+                return app
+        return wait(ready, f'non-overlapping menus and status controls at {width}px')
+
+    groups = ['File', 'Edit', 'View', 'Go']
+    original = desk.state()['outputs'][0]
+    if startup:
+        fixture = runpy.run_path(str(ROOT/'tests/clients/x11_startup_probe.py'))
+        x11 = fixture['StartupWindows'](desk.session['xwayland_display'], desk.session['xwayland_authority'])
+        try:
+            resting = menu()['headers']
+            x11.broadcast(b'new: ID=headers_TIME8 NAME="Opening helper" SCREEN=0\0')
+            def fits():
+                view = SESSION.read(desk.run/'shell-state.json')['top_panel']
+                status = view['startup_feedback']
+                return (status['visible'] and status['width'] > 0 and not status['truncated']
+                        and view['window_button']['x'] + view['window_button']['width'] <= status['x']
+                        and status['x'] + status['width'] <= view['search_button']['x'])
+            wait(fits, 'startup label fits between Window and Search')
+            assert menu()['headers'] == resting
+            x11.broadcast(b'remove: ID=headers_TIME8\0')
+            wait(lambda: not SESSION.read(desk.run/'shell-state.json')['top_panel']['startup_feedback']['visible'],
+                 'startup label retires')
+            print('All four Files menus retain their positions during startup', flush=True)
+        finally:
+            x11.close()
+    resize_panel(640, 480, [])
+    narrow = resize_panel(800, 600, groups)
+    desk.click(bar, narrow['headers'][-1])
+    wait(lambda: menu()['opened'] and menu()['title'] == 'Go' and menu()['focused'], '800px Go menu')
+    session = desk.session
+    desk.send('key', 'Home')
+    def go_painted():
+        popup = desk.control.request('metrics').get('shell_popup_geometry')
+        index = menu()['selection']
+        if not popup or popup['width'] < 200 or index < 0:
+            return False
+        image = capture(session['display'], session['xauthority'], None, session['host_window'])
+        x, y = popup['x'] + 40, popup['y'] + 22 + 32*index
+        if sum(image.getpixel((i, y))[2] - image.getpixel((i, y))[0] > 80 for i in range(x, x+150)) < 90:
+            return False
+        image.save(desk.run/'narrow-go.png')
+        return True
+    wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
+    desk.send('key', 'Escape')
+    wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus after resize')
+    resize_panel(original['width'], original['height'], groups)
+    print('Files menus fit at 800px, fold at 640px and restore after resize', flush=True)
     assert not row('Go', 'Back')['enabled']
     selected = bool(APP['files_state'](desk.run)['selected_rows'])
     wait(lambda: row('Edit', 'Copy Files').get('enabled') is selected, 'Copy reflects selection')
@@ -252,7 +314,9 @@ def check_tabs(desk, home, ui, expect, mode='light'):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--tab-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument('--startup', action='store_true', help='check X11 startup feedback beside Files menus')
+    mode_group.add_argument('--tab-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-menu-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -269,7 +333,7 @@ def main():
         write_private_json(preference, dict(version=1, scheme=mode.split('-')[0],
                                             high_contrast=mode.endswith('contrast')))
     with SESSION.launch(run, home, profile, demo=False, remote=args.remote_input,
-                        extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+                        extra_args=('--profile', 'release') + (('--with-xwayland',) if args.startup else ())) as (_, session), ControlClient(session['runtime']) as control:
         remote = RemoteInput(session, run, control) if args.remote_input else None
         try:
             desk = SESSION.Desktop(run, session, control, remote)
@@ -289,11 +353,11 @@ def main():
                 expect(home, home/'Documents', active=1)
                 check_tabs(desk, home, ui, expect, mode)
             else:
-                exercise(desk, home)
+                exercise(desk, home, args.startup)
         finally:
             if remote:
                 remote.close(control)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input, appearance=mode))+'\n')
+    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input, appearance=mode, startup=args.startup))+'\n')
 
 
 if __name__ == '__main__':

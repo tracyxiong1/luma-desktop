@@ -169,8 +169,33 @@ Window {
     // Keep the delegates stable while the exporter refreshes action states.
     readonly property var exportedRoots: bridge.gtkMenu.entries
         .map((row, index) => ({row, index})).filter(entry => entry.row.kind === "submenu" && entry.row.label)
-    readonly property int rootLimit: appMenuButton.namedHeader && !statusLabel.reportingStartup
-        ? Math.min(5, Math.max(0, Math.floor((width - 860) / 105))) : 0
+    // Use intrinsic widths, never the positions assigned by RowLayout. This
+    // keeps the visible prefix stable when the spacer absorbs unused width.
+    FontMetrics { id: menuMetrics; font: desktopButton.font }
+    function rootWidth(label) {
+        return Math.min(100, Math.ceil(menuMetrics.advanceWidth(label)
+            + desktopButton.leftPadding + desktopButton.rightPadding))
+    }
+    readonly property int rootLimit: {
+        if (!appMenuButton.namedHeader) return 0
+        const gap = headerRow.spacing
+        const status = searchButton.Layout.preferredWidth + controlButton.Layout.preferredWidth
+            + notificationButton.Layout.preferredWidth + timeLabel.Layout.preferredWidth
+            + (batteryButton.visible ? batteryButton.Layout.preferredWidth + gap : 0)
+            + (networkButton.visible ? networkButton.Layout.preferredWidth : 0)
+        const leading = headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
+            + Math.min(appMenuButton.implicitWidth, appMenuButton.Layout.maximumWidth)
+            + desktopButton.implicitWidth + windowButton.implicitWidth
+        const startup = statusLabel.visible
+            ? Math.min(statusLabel.implicitWidth, statusLabel.Layout.maximumWidth) + gap : 0
+        let available = width - leading - status - startup - 3 * gap
+        const count = Math.min(5, exportedRoots.length)
+        for (let i = 0; i < count; ++i) {
+            available -= rootWidth(exportedRoots[i].row.label)
+            if (available < 0) return i
+        }
+        return count
+    }
     function headerAt(index) {
         if (index === systemIndex) return systemButton
         if (index === goIndex) return goButton
@@ -453,6 +478,7 @@ Window {
         }
     }
     RowLayout {
+        id: headerRow
         anchors.fill: parent
         anchors.leftMargin: panel.iconHeaders ? theme.tokens.space.sm
             : panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
@@ -573,6 +599,7 @@ Window {
                 enabled: visible && entry?.row.enabled !== false
                 text: entry?.row.label ?? ""
                 Accessible.name: text
+                Layout.preferredWidth: panel.rootWidth(text)
                 Layout.maximumWidth: 100
                 contentItem: Text {
                     text: rootButton.text
