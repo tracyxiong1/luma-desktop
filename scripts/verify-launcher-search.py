@@ -717,8 +717,21 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     below = dock['y'] - popup['y'] - popup['height']
                     assert 12 < above < below < 2*above, (popup, above, below)
                     record(f'menu bar Search floats above the center of the free desktop {popup}')
-                capture(desk.session['display'], desk.session['xauthority'], run/'search-categories.png',
-                        desk.session['host_window'])
+                def categories_frame():
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    if menu_bar and not contrast and not installed:
+                        x, y = popup['x'] + 300, popup['y']
+                        # The field shares the panel background above a hairline.
+                        if frame.getpixel((x, y+36))[:3] != panel_rgb:
+                            return None
+                        if frame.getpixel((x, y+66))[:3] == panel_rgb:
+                            return None
+                        if frame.getpixel((x, y+96))[:3] != selected_rgb:
+                            return None
+                    return frame
+                wait(categories_frame, 'search header, divider and selected application are painted').save(
+                    run/'search-categories.png')
             button = buttons[index]
             desk.send('mousemove', *(round(popup[k]+button[k]+button[size]/2)
                                      for k, size in (('x', 'width'), ('y', 'height'))), 'click', 1)

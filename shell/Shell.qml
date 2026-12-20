@@ -2660,7 +2660,7 @@ ApplicationWindow {
                                     Accessible.ignored: true
                                 }
                                 Layout.preferredHeight: wide ? 46 : implicitHeight
-                                Binding on leftPadding { when: applicationSearch.wide; value: 42 }
+                                Binding on leftPadding { when: applicationSearch.wide; value: theme.highContrast ? 42 : 36 }
                                 Binding on rightPadding { when: applicationSearch.wide; value: clearSearch.visible ? 40 : 12 }
                                 ToolButton {
                                     id: clearSearch
@@ -2703,16 +2703,27 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                Binding on font.pixelSize { when: applicationSearch.wide; value: 19 }
+                                Binding on font.pixelSize { when: applicationSearch.wide; value: theme.highContrast ? 19 : 22 }
                                 background: Rectangle {
                                     implicitHeight: applicationSearch.wide ? 46 : 24
                                     radius: applicationSearch.wide ? 13 : 6
-                                    color: theme.tokens.colors.surface
-                                    border.width: applicationSearch.activeFocus && theme.highContrast ? 2 : 1
+                                    readonly property bool integrated: applicationSearch.wide && !theme.highContrast
+                                    readonly property color lensInk: applicationSearch.activeFocus && integrated
+                                        ? theme.tokens.colors.focus : theme.tokens.colors.muted
+                                    color: integrated ? "transparent" : theme.tokens.colors.surface
+                                    border.width: integrated ? 0 : applicationSearch.activeFocus && theme.highContrast ? 2 : 1
                                     border.color: applicationSearch.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                    Rectangle {
+                                        visible: parent.integrated
+                                        y: parent.height + 4
+                                        width: applicationDirectory.availableWidth
+                                        height: 1
+                                        color: theme.tokens.colors.text
+                                        opacity: theme.scheme === "dark" ? 0.24 : 0.15
+                                    }
                                     Item {
                                         visible: applicationSearch.wide
-                                        x: 12
+                                        x: 6
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 22
                                         height: 22
@@ -2720,13 +2731,13 @@ ApplicationWindow {
                                             x: 1; y: 1; width: 16; height: 16; radius: 8
                                             color: "transparent"
                                             border.width: 2
-                                            border.color: theme.tokens.colors.muted
+                                            border.color: parent.parent.lensInk
                                         }
                                         Rectangle {
                                             x: 13; y: 16; width: 9; height: 2
                                             radius: 1
                                             rotation: 45
-                                            color: theme.tokens.colors.muted
+                                            color: parent.parent.lensInk
                                         }
                                     }
                                 }
@@ -3304,14 +3315,19 @@ ApplicationWindow {
                                             && !applicationDirectory.pendingAction.length)
                                         applicationList.focusResult(index)
                                 }
-                                readonly property bool menuHighlight: applicationDirectory.systemMenu && activeFocus
+                                readonly property bool searchHighlight: applicationDirectory.wideSearch
+                                    && !applicationDirectory.systemMenu && applicationDirectory.searchMode === "app"
+                                    && !theme.highContrast && highlighted && enabled
+                                    && !launchError.length && catalogInfo.state !== "failed"
+                                readonly property bool solidHighlight: (applicationDirectory.systemMenu && activeFocus) || searchHighlight
                                 background: Rectangle {
                                     // Match the menu corner with a concentric inset highlight.
                                     radius: applicationDirectory.systemMenu && !theme.highContrast
                                         ? theme.tokens.radius.panel - applicationDirectory.padding
                                         : applicationDirectory.systemMenu ? theme.tokens.radius.small : theme.tokens.radius.control
-                                    color: applicationDirectory.systemMenu ? (applicationResult.menuHighlight
-                                        ? theme.menuSelection.fill : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
+                                    color: applicationResult.solidHighlight ? theme.menuSelection.fill
+                                        : applicationDirectory.systemMenu ? "transparent"
+                                        : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
                                     // A single filled menu row marks focus. Keep search result outlines separate.
                                     border.width: applicationDirectory.systemMenu ? 0
@@ -3364,7 +3380,7 @@ ApplicationWindow {
                                         elide: Text.ElideRight
                                         wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                         maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
-                                        color: applicationResult.menuHighlight ? theme.menuSelection.ink
+                                        color: applicationResult.solidHighlight ? theme.menuSelection.ink
                                             : applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                         TextMetrics {
                                             id: naturalTitle
@@ -3396,7 +3412,8 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         elide: catalogInfo.duplicate_name && text === applicationResult.launchTarget
                                             ? Text.ElideMiddle : Text.ElideRight
-                                        color: !applicationResult.enabled ? theme.tokens.colors.disabled
+                                        color: applicationResult.searchHighlight ? theme.menuSelection.ink
+                                            : !applicationResult.enabled ? theme.tokens.colors.disabled
                                             : catalogInfo.state === "failed" || applicationResult.launchError.length
                                               ? theme.tokens.colors.error : theme.tokens.colors.muted
                                         font.pixelSize: theme.tokens.font.small
@@ -3405,14 +3422,15 @@ ApplicationWindow {
                                     MenuShortcutLabel {
                                         id: resultAction
                                         shortcut: applicationResult.menuShortcut
-                                        fallback: applicationResult.actionText
+                                        fallback: applicationResult.searchHighlight && applicationResult.actionText === "Open"
+                                            ? qsTr("Open") + "  ↵" : applicationResult.actionText
                                         visible: applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
                                             : (!applicationDirectory.wideSearch || text !== "Open"
                                             || applicationResult.highlighted || applicationResult.hovered)
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
                                         Layout.column: 2
                                         Layout.rowSpan: applicationDirectory.systemMenu || applicationResult.actionOnDetailLine ? 1 : 2
-                                        color: applicationResult.menuHighlight ? theme.menuSelection.ink
+                                        color: applicationResult.solidHighlight ? theme.menuSelection.ink
                                             : !applicationResult.enabled ? theme.tokens.colors.disabled
                                             : applicationDirectory.systemMenu ? theme.tokens.colors.muted : theme.tokens.colors.text
                                     }
