@@ -655,7 +655,30 @@ def exercise_compact_bottom(desk, record, result):
     wait(lambda: (w := desk.window(NOTES)) and w['id'] == notes['id'] and w['maximized']
          and not w['layout_pending'] and {key:w[key] for key in RECT} == area,
          'the same maximized Notes fills the larger short-screen work area')
-    if not desk.remote:
+    if 'bundle' not in result:
+        image = desk.run/'short-bottom-dock.png'
+
+        def stacked_icons():
+            view = ui()
+            frame = capture(desk.session['display'], desk.session['xauthority'], image, desk.session['host_window'])
+            counts = {}
+            for key in ('apps', 'windows', 'desktops', 'top-menus'):
+                target = control(key, view)
+                if not target:
+                    return None
+                box = target['geometry']
+                if box['height'] < 20 or box['y'] < 0 or box['y'] + box['height'] > short['height']:
+                    return None
+                x = round(short['x'] + box['x'] + box['width']/2)
+                y = round(short['y'] + box['y'] + box['height']/2)
+                patch = frame.crop((x-10, y-10, x+10, y+10))
+                # Distinguish colored artwork from monochrome labels on the solid Dock.
+                counts[key] = sum(n for n, rgb in patch.getcolors(400) if max(rgb)-min(rgb) > 60)
+            return counts if min(counts.values()) >= 60 else None
+
+        result['stacked_icons'] = wait(stacked_icons, 'four colored utility icons fit the short Dock')
+        result['short_bottom_screenshot'] = str(image.relative_to(ROOT))
+    elif not desk.remote:
         image = desk.run/'short-bottom-dock.png'
         capture(desk.session['display'], desk.session['xauthority'], image, desk.session['host_window'])
         result['short_bottom_screenshot'] = str(image.relative_to(ROOT))

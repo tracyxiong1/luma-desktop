@@ -88,6 +88,10 @@ ApplicationWindow {
         && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
     readonly property bool dockArtwork: iconStrip || (verticalDock && !pairedUtilities
         && !theme.highContrast && !switcherState.active)
+    // Use the short surface’s vertical inset to enlarge both stacked rows.
+    readonly property bool stackedArtwork: !verticalDock && !iconStrip && !theme.highContrast && !switcherState.active
+    readonly property bool shortTools: stackedArtwork && height < 66
+    readonly property bool toolArtworkEnabled: dockArtwork || stackedArtwork
     // Without pins the first running app must not take the launcher hit target.
     readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
     readonly property int stripIconSize: dockMetric(48)
@@ -112,9 +116,10 @@ ApplicationWindow {
     // Stack the two buttons in each group only if two app rows also fit:
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && height < dockMetric(376)
-    readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
+    readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38 : dockMetric(54)
     // Expand the four side tools only after reserving two full app rows.
-    readonly property int dockUtilityRowHeight: iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24
+    readonly property int dockUtilityRowHeight: shortTools ? Math.floor((dockUtilityHeight - dockMetric(theme.tokens.space.xs)) / 2)
+        : iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24
         : dockArtwork ? Math.min(dockMetric(30), dockMetric(25) + Math.floor((height - dockMetric(376)) / 4))
         : dockMetric(25)
     readonly property int dockGroupHeight: pairedUtilities ? dockUtilityRowHeight
@@ -1164,19 +1169,19 @@ ApplicationWindow {
             id: utilityArtwork
             button: utility
             anchors.centerIn: parent
-            width: Math.min(parent.height, shellWindow.stripIconSize)
+            width: Math.min(parent.width, parent.height, shellWindow.stripIconSize)
             height: width
-            glyph: shellWindow.dockArtwork ? utility.dockKey : ""
+            glyph: shellWindow.toolArtworkEnabled ? utility.dockKey : ""
         }
         background: Rectangle {
             radius: theme.tokens.radius.medium
-            color: shellWindow.dockArtwork ? "transparent" : utility.down ? theme.tokens.colors.selection
+            color: shellWindow.toolArtworkEnabled ? "transparent" : utility.down ? theme.tokens.colors.selection
                 : utility.hovered || theme.highContrast ? theme.tokens.colors.surface : theme.tokens.colors.panel
-            border.width: !shellWindow.dockArtwork && (theme.highContrast || utility.hovered) ? 1 : 0
+            border.width: !shellWindow.toolArtworkEnabled && (theme.highContrast || utility.hovered) ? 1 : 0
             border.color: theme.tokens.colors.border
         }
         contentItem: Text {
-            text: shellWindow.dockArtwork ? "" : utility.text
+            text: shellWindow.toolArtworkEnabled ? "" : utility.text
             font: utility.font
             color: utility.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
             horizontalAlignment: Text.AlignHCenter
@@ -1690,7 +1695,7 @@ ApplicationWindow {
             // Keep a separate hit target below overflowing icons. Move the
             // row up into the inset so the magnified artwork still fits.
             readonly property bool scrollingStrip: shellWindow.iconStrip && dockScrollBar.visible
-            anchors.topMargin: scrollingStrip ? 0 : (shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.pairedUtilities ? theme.tokens.space.sm
+            anchors.topMargin: scrollingStrip ? 0 : shellWindow.shortTools ? 3 : (shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.pairedUtilities ? theme.tokens.space.sm
                 : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section))
                 - shellWindow.insetReduction
             anchors.bottomMargin: scrollingStrip ? 6 : anchors.topMargin
@@ -1714,19 +1719,19 @@ ApplicationWindow {
                 padding: 0
                 background: Rectangle {
                     radius: shellWindow.dockMetric(theme.tokens.radius.panel)
-                    color: shellWindow.dockArtwork ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+                    color: shellWindow.toolArtworkEnabled ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
                 }
                 contentItem: Item {
                     ToolArtwork {
                         id: launcherButtonArtwork
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: shellWindow.verticalDock ? shellWindow.dockMetric(36) : shellWindow.stripIconSize
+                        width: Math.min(parent.height, parent.width, shellWindow.verticalDock ? shellWindow.dockMetric(36) : shellWindow.stripIconSize)
                         height: width
-                        glyph: shellWindow.dockArtwork ? "launcher" : ""
+                        glyph: shellWindow.toolArtworkEnabled ? "launcher" : ""
                     }
                     Grid {
-                        visible: !shellWindow.switcherState.active && !shellWindow.dockArtwork
+                        visible: !shellWindow.switcherState.active && !shellWindow.toolArtworkEnabled
                         anchors.centerIn: parent
                         columns: 3
                         // Short sidebars cap button height independently of Dock thickness.
@@ -3609,6 +3614,7 @@ ApplicationWindow {
                 }
                 Grid {
                     id: apps
+                    y: shellWindow.shortTools ? Math.round((parent.height - height) / 2) : 0
                     rows: shellWindow.verticalDock ? -1 : 1
                     columns: shellWindow.verticalDock ? 1 : -1
                     flow: shellWindow.verticalDock ? Grid.TopToBottom : Grid.LeftToRight
@@ -3891,7 +3897,7 @@ ApplicationWindow {
                                         DockArtwork {
                                             id: artwork
                                             anchors.fill: parent
-                                            glyph: shellWindow.dockArtwork
+                                            glyph: shellWindow.toolArtworkEnabled
                                                 ? (applicationInfo.pin_id || "").replace(/^org[.]luma[.]/, "").replace(/[.]desktop$/, "") : ""
                                         }
                                     }
@@ -5790,13 +5796,14 @@ ApplicationWindow {
                         hintEnabled: trashButton.visible && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(shellWindow.verticalDock ? 38 : 53)
+                        width: shellWindow.stackedArtwork ? Math.min(parent.width, parent.height)
+                            : shellWindow.dockMetric(shellWindow.verticalDock ? 38 : 53)
                         height: width
-                        glyph: shellWindow.dockArtwork ? (trashButton.hasItems ? "full" : "trash") : ""
+                        glyph: shellWindow.toolArtworkEnabled ? (trashButton.hasItems ? "full" : "trash") : ""
                     }
                     Item {
                         id: trashGlyph
-                        visible: !shellWindow.dockArtwork
+                        visible: !shellWindow.toolArtworkEnabled
                         anchors.centerIn: parent
                         width: shellWindow.dockMetric(18)
                         height: shellWindow.dockMetric(21)
