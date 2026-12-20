@@ -152,6 +152,12 @@ def main():
 
         x, y, width, height = bounds(SETTINGS)
         before = shot('settings-before-wallpaper')
+        section = settings_ready()['appearance']
+        # Sample inside the leading edge before the icon, clear of the Notes window.
+        point = (x + round((section['x']+4)*output()['scale']),
+                 y + round((section['y']+section['height']/2)*output()['scale']))
+        active_fill = before.getpixel(point)
+        assert active_fill == tuple(bytes.fromhex(tokens['colors']['light']['accent'][1:])), active_fill
         # Sample the unobstructed side on the blue half of the wallpaper.
         # The contact line is dark, but the diffuse tail must fade smoothly.
         offsets = (1, 5, 12, 24, 36, 49)
@@ -169,13 +175,26 @@ def main():
                               x + 80 - other['x'], 0, window=other)
         wait(lambda: (note := desk.window(NOTES)) and note['active'] and note['x'] >= x + 60,
              'Notes takes focus clear of the Settings shadow')
-        def side_loss(label):
-            return LEFT[2] - shot(label).getpixel((x-12, y+height//2))[2]
-        inactive = wait(lambda: loss if 10 <= (loss := side_loss('settings-inactive')) <= 20 else None,
-                        'inactive Settings retains a lighter shadow')
+        def focus_frame(label, active):
+            # Compositor shadow and client selection can change on separate frames.
+            if window(SETTINGS)['active'] != active:
+                return None
+            frame = shot(label)
+            loss = LEFT[2] - frame.getpixel((x-12, y+height//2))[2]
+            fill = frame.getpixel(point)
+            if active:
+                if loss == side[2] and fill == active_fill and settings_ready():
+                    return loss, fill
+            elif 10 <= loss <= 20 and max(fill)-min(fill) < 40:
+                return loss, fill
+
+        inactive, muted_fill = wait(lambda: focus_frame('settings-inactive', False),
+                                    'background Settings presents the muted section and lighter shadow')
         close(NOTES)
-        wait(lambda: window(SETTINGS)['active'] and side_loss('settings-refocused') == side[2],
-             'refocusing Settings restores the original shadow')
+        wait(lambda: focus_frame('settings-refocused', True),
+             'refocusing Settings restores the original section accent and shadow')
+        record('the selected sidebar section softens behind Notes and regains the accent on return',
+               point=point, active=active_fill, inactive=muted_fill)
         record('focus changes shadow strength on the same surface', active=side[2], inactive=inactive)
         body = (x+width-24, y+height-55)
         assert clear_corner(before.getpixel((x+2, y+2)), LEFT), before.getpixel((x+2, y+2))
