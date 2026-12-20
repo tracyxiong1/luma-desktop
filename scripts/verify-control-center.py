@@ -362,6 +362,14 @@ def verify_status_tiles(desk, a11y, record):
             return boxes
 
     boxes = wait(aligned, 'two aligned pairs of status headings')
+    # Compact visual summaries must retain the complete accessible names.
+    for heading, detail in [('Sound output', 'Audio service is not configured for this session'),
+                            ('Power', 'Battery status unavailable'),
+                            ('Bluetooth', 'Bluetooth service unavailable')]:
+        label = a11y.node(detail, 'label')['rect']
+        title = a11y.node(heading, 'heading')['rect']
+        assert label[0] == title[0] and label[1] >= title[1]+title[3], (heading, title, label)
+    record('compact sound, battery and Bluetooth summaries align below their accessible headings')
     popup = desk.control.request('metrics')['shell_popup_geometry']
     for x, y, width, height in boxes:
         assert popup['x'] <= x < x+width <= popup['x']+popup['width'], (boxes, popup)
@@ -797,7 +805,7 @@ def main():
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    paths = [Path(__file__), ROOT/'ui/tokens.json', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml',
+    paths = [Path(__file__), ROOT/'ui/tokens.json', ROOT/'ui/Luma/PowerStatusLabel.qml', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',

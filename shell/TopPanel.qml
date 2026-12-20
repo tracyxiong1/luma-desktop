@@ -922,8 +922,8 @@ Window {
                         network: services.network
                         power: panel.bridge.panelPower
                         profiles: services.profiles
-                        bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: panel.statusPopupPosition(width)
+                        bottomLimit: panel.popupBottom(parentPosition.x, fittedWidth)
+                        parentPosition: panel.statusPopupPosition(fittedWidth)
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onClipboardDiagnosticsChanged: Qt.callLater(panel.record)

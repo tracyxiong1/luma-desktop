@@ -4,7 +4,10 @@ import QtQuick.Controls
 Label {
     required property var supply
     wrapMode: Text.WordWrap
-    text: {
+    property bool compact: false
+    Accessible.name: details
+    text: compact && supply.status === "unavailable" ? qsTr("Unavailable") : details
+    readonly property string details: {
         if (supply.status === "loading") return qsTr("Checking power status…")
         if (supply.status === "unavailable") return qsTr("Battery status unavailable")
         if (supply.status === "absent") return qsTr("No battery or UPS detected")

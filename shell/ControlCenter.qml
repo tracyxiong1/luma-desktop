@@ -52,7 +52,8 @@ Popup {
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
-    width: Math.min(360, bridge.outputWidth - 24)
+    readonly property int fittedWidth: Math.min(360, bridge.outputWidth - 24)
+    width: fittedWidth
     readonly property real heightLimit: Math.max(1, bottomLimit - parentPosition.y - theme.tokens.space.sm)
     readonly property real fittedHeight: Math.min(implicitHeight, heightLimit)
     height: fittedHeight
@@ -60,18 +61,22 @@ Popup {
     Component.onCompleted: bridge.registerPopup(controls)
     onParentPositionChanged: if (opened) Qt.callLater(reposition)
 
+    onFittedWidthChanged: if (opened) Qt.callLater(reposition)
     onFittedHeightChanged: if (opened) Qt.callLater(reposition)
     function fitFrame() {
         // A native resize may complete before the popup frame catches up.
         // Keep the hit area and backdrop aligned with the presented window.
-        if (!opened || nativeMenuWindow?.height !== Math.round(fittedHeight)) return
+        if (!opened || !nativeMenuWindow) return
         const frame = contentItem.parent
-        if (frame && frame === background.parent && frame.height !== fittedHeight)
+        if (!frame || frame !== background.parent) return
+        if (nativeMenuWindow.width === fittedWidth && frame.width !== fittedWidth)
+            frame.width = fittedWidth
+        if (nativeMenuWindow.height === Math.round(fittedHeight) && frame.height !== fittedHeight)
             frame.height = fittedHeight
     }
     function reposition() {
         if (!opened) return
-        bridge.repositionPopup(controls, width, Math.round(fittedHeight))
+        bridge.repositionPopup(controls, fittedWidth, Math.round(fittedHeight))
         fitFrame()
     }
     function openPair(press, release) {
@@ -206,6 +211,11 @@ Popup {
     }
     Connections {
         target: controls.nativeMenuWindow
+        function onWidthChanged() {
+            if (controls.opened && controls.nativeMenuWindow.width !== controls.fittedWidth)
+                Qt.callLater(controls.reposition)
+            else Qt.callLater(controls.fitFrame)
+        }
         function onHeightChanged() { Qt.callLater(controls.fitFrame) }
         function onActiveFocusItemChanged() { Qt.callLater(controls.revealFocusedControl) }
         function onFrameSwapped() {
@@ -1768,8 +1778,10 @@ Popup {
     component StatusSymbol: Rectangle {
         id: symbol
         required property string kind
-        implicitWidth: 26
-        implicitHeight: 26
+        property bool alongside: false
+        Layout.rowSpan: alongside ? 2 : 1
+        implicitWidth: alongside ? 32 : 26
+        implicitHeight: implicitWidth
         radius: height / 2
         property bool activeStatus: true
         property bool warning: false
@@ -1785,7 +1797,7 @@ Popup {
             anchors.centerIn: parent
             width: 36
             height: width
-            scale: 0.5
+            scale: symbol.alongside ? 0.56 : 0.5
             readonly property color ink: symbol.ink
             property string glyph: symbol.kind
             onGlyphChanged: requestPaint()
@@ -1897,9 +1909,14 @@ Popup {
             onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
         }
         ControlGroup {
-            RowLayout {
+            GridLayout {
+                id: audioHeading
+                readonly property bool compact: controlPage.tiles && !controls.sound.available
+                columns: compact ? 2 : 3
+                columnSpacing: compact ? 7 : 5
+                rowSpacing: compact ? 1 : theme.tokens.space.xs
                 Layout.fillWidth: true
-                StatusSymbol { kind: "sound"; activeStatus: controls.sound.available }
+                StatusSymbol { kind: "sound"; alongside: audioHeading.compact; activeStatus: controls.sound.available }
                 Label {
                     text: qsTr("Sound output")
                     color: theme.tokens.colors.text
@@ -1915,15 +1932,19 @@ Popup {
                     Accessible.name: qsTr("Output volume %1 percent").arg(percent)
                     color: theme.tokens.colors.muted
                 }
-            }
-            Label {
-                Layout.fillWidth: true
-                text: controls.sound.available ? controls.sound.name : !controls.sound.configured
-                    ? qsTr("Audio service is not configured for this session")
-                    : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                color: theme.tokens.colors.muted
+                Label {
+                    Layout.fillWidth: true
+                    Layout.columnSpan: audioHeading.compact ? 1 : 3
+                    readonly property string details: controls.sound.available ? controls.sound.name : !controls.sound.configured
+                        ? qsTr("Audio service is not configured for this session")
+                        : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
+                    Accessible.name: details
+                    text: audioHeading.compact && !controls.sound.configured ? qsTr("Not configured") : details
+                    textFormat: Text.PlainText
+                    font.pixelSize: audioHeading.compact ? theme.tokens.font.small : theme.tokens.font.body
+                    wrapMode: Text.WordWrap
+                    color: theme.tokens.colors.muted
+                }
             }
             RowLayout {
                 visible: controls.sound.available
@@ -2059,28 +2080,34 @@ Popup {
         }
         ControlGroup {
             paired: controlPage.pairDisplay
-            RowLayout {
-                StatusSymbol { kind: "display" }
+            GridLayout {
+                columns: 2
+                columnSpacing: 7
+                rowSpacing: 1
+                Layout.fillWidth: true
+                StatusSymbol { kind: "display"; alongside: controlPage.pairDisplay }
                 Label {
                     text: qsTr("Displays")
                     color: theme.tokens.colors.text
                     font.bold: true
                     Accessible.role: Accessible.Heading
                 }
-            }
-            Repeater {
-                model: controls.bridge.panelDisplays
-                Label {
-                    required property int index
-                    required property var modelData
-                    Layout.fillWidth: true
-                    readonly property string details: qsTr("Display %1 · %2 × %3 · %4×")
-                        .arg(index + 1).arg(modelData.width).arg(modelData.height).arg(modelData.scale)
-                    Accessible.name: details
-                    text: controlPage.pairDisplay ? qsTr("%1 × %2 · %3×")
-                        .arg(modelData.width).arg(modelData.height).arg(modelData.scale) : details
-                    color: theme.tokens.colors.muted
-                    wrapMode: Text.WordWrap
+                Repeater {
+                    model: controls.bridge.panelDisplays
+                    Label {
+                        Layout.columnSpan: controlPage.pairDisplay ? 1 : 2
+                        font.pixelSize: controlPage.pairDisplay ? theme.tokens.font.small : theme.tokens.font.body
+                        required property int index
+                        required property var modelData
+                        Layout.fillWidth: true
+                        readonly property string details: qsTr("Display %1 · %2 × %3 · %4×")
+                            .arg(index + 1).arg(modelData.width).arg(modelData.height).arg(modelData.scale)
+                        Accessible.name: details
+                        text: controlPage.pairDisplay ? qsTr("%1 × %2 · %3×")
+                            .arg(modelData.width).arg(modelData.height).arg(modelData.scale) : details
+                        color: theme.tokens.colors.muted
+                        wrapMode: Text.WordWrap
+                    }
                 }
             }
         }
@@ -2088,7 +2115,10 @@ Popup {
             paired: controlPage.pairDisplay
             GridLayout {
                 columns: controlPage.pairDisplay ? 2 : 3
+                columnSpacing: columns === 2 ? 7 : 5
+                rowSpacing: 1
                 StatusSymbol {
+                    alongside: controlPage.pairDisplay
                     kind: "power"
                     activeStatus: controls.supply.status === "ready"
                     warning: controls.supply.warning >= 3
@@ -2103,9 +2133,10 @@ Popup {
                 }
                 Luma.PowerStatusLabel {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: parent.columns === 2 ? 142 : 0
-                    Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                    Layout.minimumWidth: 0
+                    font.pixelSize: parent.columns === 2 ? theme.tokens.font.small : theme.tokens.font.body
                     horizontalAlignment: parent.columns === 2 ? Text.AlignLeft : Text.AlignRight
+                    compact: controlPage.pairDisplay
                     supply: controls.supply
                     color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
                 }
@@ -2158,7 +2189,10 @@ Popup {
             paired: controlPage.pairRadios
             GridLayout {
                 columns: controlPage.pairRadios ? 2 : 3
+                columnSpacing: columns === 2 ? 7 : 5
+                rowSpacing: 1
                 StatusSymbol {
+                    alongside: controlPage.pairRadios
                     kind: "network"
                     activeStatus: ["connected", "internet", "local", "limited", "portal"].includes(controls.connection.status)
                 }
@@ -2172,8 +2206,8 @@ Popup {
                 }
                 Label {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: parent.columns === 2 ? 142 : 0
-                    Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                    Layout.minimumWidth: 0
+                    font.pixelSize: parent.columns === 2 ? theme.tokens.font.small : theme.tokens.font.body
                     horizontalAlignment: parent.columns === 2 ? Text.AlignLeft : Text.AlignRight
                     wrapMode: Text.WordWrap
                     text: {
@@ -2269,7 +2303,9 @@ Popup {
             paired: controlPage.pairRadios
             GridLayout {
                 columns: controlPage.pairRadios ? 2 : 3
-                StatusSymbol { kind: "bluetooth"; activeStatus: controls.radio.status === "on" }
+                columnSpacing: columns === 2 ? 7 : 5
+                rowSpacing: 1
+                StatusSymbol { alongside: controlPage.pairRadios; kind: "bluetooth"; activeStatus: controls.radio.status === "on" }
                 Layout.fillWidth: true
                 Label {
                     visible: !bluetoothButton.visible
@@ -2291,11 +2327,14 @@ Popup {
                 }
                 Label {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: parent.columns === 2 ? 142 : 0
-                    Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                    Layout.minimumWidth: 0
+                    font.pixelSize: parent.columns === 2 ? theme.tokens.font.small : theme.tokens.font.body
                     horizontalAlignment: parent.columns === 2 ? Text.AlignLeft : Text.AlignRight
                     wrapMode: Text.WordWrap
-                    text: {
+                    Accessible.name: details
+                    text: controlPage.pairRadios && controls.radio.status === "unavailable"
+                        ? qsTr("Unavailable") : details
+                    readonly property string details: {
                         const radio = controls.radio
                         if (radio.status === "loading") return qsTr("Checking Bluetooth status…")
                         if (radio.status === "unavailable") return qsTr("Bluetooth service unavailable")
