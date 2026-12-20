@@ -460,7 +460,7 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                      and window['showing_trash'] and window['active']), None)
 
     if menu_mode:
-        exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot)
+        exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot, worktree)
         return
 
     assert not any(row['desktop_id'] == FILES+'.desktop' for row in switcher()['dock_buttons'])
@@ -504,12 +504,31 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
     record('the Trash tile favors the original searched window over the other active Files instance without launching')
 
 
-def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot):
+def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot, worktree):
     def state(window):
         return HELPERS.read(desk.run/f"files-state-{window['pid']}.json") or {}
 
     def review(*, other_pid=None):
         assert invoke(menu=True)['review_enabled']
+        if worktree:
+            desk.send('key', 'End')
+            wait(lambda: switcher()['trash_menu']['review_focused'], 'End selects the enabled review')
+            desk.send('keydown', 'Return')
+            try:
+                desk.send('key', 'Home')
+                wait(lambda: switcher()['trash_menu']['open_focused'], 'Home returns to Open Trash')
+            finally:
+                desk.send('keyup', 'Return')
+            if screenshot and other_pid is None:
+                box = desk.control.request('metrics')['shell_popup_geometry']
+                border = tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']['border'][1:]))
+                def painted():
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    x, y = box['x'] + box['width']//2, box['y'] + box['height']//2
+                    return frame if frame.getpixel((x, y))[:3] == border else None
+                wait(painted, 'the Trash menu paints its center divider').save(desk.run/'trash-actions.png')
+            record('Home cancels a held review before Return is released')
         desk.send('key', 'Down')
         wait(lambda: switcher()['trash_menu']['review_focused'], 'the menu focuses Empty Trash')
         desk.send('key', 'Return')
@@ -521,6 +540,9 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
 
     wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'Dock observes the empty isolated Trash')
     assert not invoke(menu=True)['review_enabled']
+    if worktree:
+        desk.send('key', 'End')
+        assert switcher()['trash_menu']['open_focused']
     desk.send('key', 'Down')
     assert not switcher()['trash_menu']['review_focused']
     if desk.remote:

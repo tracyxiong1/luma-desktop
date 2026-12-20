@@ -5742,6 +5742,13 @@ ApplicationWindow {
                         }
                         function handleKey(event) {
                             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                event.accepted = true
+                                if (pendingAction.length || pendingLaunch.length) return true
+                                const row = event.key === Qt.Key_End && reviewTrash.enabled ? reviewTrash : openItem()
+                                if (row.enabled) row.forceActiveFocus(Qt.OtherFocusReason)
+                                return true
+                            }
                             if ([Qt.Key_Up, Qt.Key_Down, Qt.Key_Tab, Qt.Key_Backtab].includes(event.key)) {
                                 event.accepted = true
                                 const back = event.key === Qt.Key_Up || event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
@@ -5843,6 +5850,17 @@ ApplicationWindow {
                                 launchDesktopAction: "OpenTrash"
                                 launchFingerprint: trashButton.launchFingerprint
                                 launchError: qsTr("Could not open Trash.")
+                            }
+                            // A non-interactive gap separates browsing from the deletion review.
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 8
+                                Layout.rightMargin: 8
+                                Layout.topMargin: 2
+                                Layout.bottomMargin: 2
+                                implicitHeight: 1
+                                color: theme.tokens.colors.border
+                                Accessible.ignored: true
                             }
                             DockMenuLaunchItem {
                                 id: reviewTrash
