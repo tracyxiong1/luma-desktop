@@ -8,7 +8,7 @@ Canvas {
     onFilledBellChanged: requestPaint()
     onGlyphChanged: requestPaint()
     // A fixed backing size survives output changes without a new Qt screen.
-    readonly property int density: 2
+    property int density: 2
     width: 18 * density
     height: width
     scale: 1 / density

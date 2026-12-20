@@ -1231,6 +1231,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         x, y = header_point()
         scale = state()['outputs'][0]['scale']
         left, top, width, height = a11y.node('Do Not Disturb', 'check box')['rect']
+        appearance = helpers.read(desk.run/'appearance'/f"{desk.session['shell_pid']}.json")
+        dark = appearance['scheme'] == 'dark'
         def painted():
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             # A crescent fills only the lower left. A full bell also covers the upper right.
@@ -1245,13 +1247,21 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
             # the toggle animation. Sample the centers clear of its outline.
             level = [image.getpixel((round((left+width-dx)*scale), round((top+height/2)*scale)))[1]
                      for dx in (29, 17)]
-            if (level[1] - level[0]) * (1 if quiet else -1) < 60:
+            if (level[1] - level[0]) * (1 if quiet != dark else -1) < 60:
                 return None
             if not (upper > 0.70 if filled else upper < 0.30):
                 return None
             if whole > 0.10 and (interior > 0.70 if quiet or filled else interior < 0.30):
                 if name == 'bar-bell':
                     image.save(desk.run/'empty-center.png')
+                    popup = desk.control.request('metrics')['shell_popup_geometry']
+                    if popup['height'] == 204 and not appearance['high_contrast']:
+                        cx = popup['x'] + popup['width']/2
+                        cy = popup['y'] + 123
+                        def green(dx):
+                            return image.getpixel((round((cx+dx)*scale), round(cy*scale)))[1]
+                        for side in (-1, 1):
+                            assert green(side*17) - green(side*27) >= 8, (side, green(side*17), green(side*27))
                 image.crop((0, 0, image.width, round(28*scale))).save(desk.run/(name+'.png'))
                 return dict(interior=interior, upper=upper, whole=whole, switch_green=level)
         return wait(painted, name)
@@ -2212,8 +2222,8 @@ def main():
     parser.add_argument('--reduce-motion', action='store_true')
     args = parser.parse_args()
     custom = args.scheme != 'light' or args.high_contrast or args.reduce_motion
-    if custom and (not args.search_center or args.installed_bundle):
-        parser.error('appearance options require --search-center in the worktree')
+    if custom and (not (args.search_center or args.center) or args.installed_bundle):
+        parser.error('appearance options require --search-center or --center in the worktree')
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
     height_modes = (args.compact_center or args.search_center or args.history_navigation or args.timed_quiet or args.message_preview)

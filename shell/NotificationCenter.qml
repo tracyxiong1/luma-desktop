@@ -585,15 +585,28 @@ Popup {
             Label {
                 id: emptyState
                 readonly property bool illustrated: !center.scrollHeader && height >= 76
-                topPadding: illustrated ? 40 : 0
-                PanelSymbol {
+                topPadding: illustrated ? 50 : 0
+                Rectangle {
                     visible: emptyState.illustrated
                     anchors.horizontalCenter: parent.horizontalCenter
-                    y: (parent.height - height) / 2 - 16
-                    scale: 0.84
-                    glyph: center.controller.filtering ? "search" : "notifications"
-                    quiet: center.controller.doNotDisturb
-                    ink: theme.tokens.colors.muted
+                    y: Math.round((parent.height - height) / 2) - 12
+                    width: 44
+                    height: width
+                    radius: width / 2
+                    color: theme.highContrast ? theme.tokens.colors.surface
+                        : theme.scheme === "dark" ? "#21ffffff" : "#70ffffff"
+                    border.width: 1
+                    border.color: theme.highContrast ? theme.tokens.colors.border
+                        : theme.scheme === "dark" ? "#30ffffff" : "#abffffff"
+                    PanelSymbol {
+                        anchors.centerIn: parent
+                        // Two raster samples per logical pixel for a 27px symbol.
+                        density: 3
+                        scale: 0.5
+                        glyph: center.controller.filtering ? "search" : "notifications"
+                        quiet: center.controller.doNotDisturb
+                        ink: theme.tokens.colors.muted
+                    }
                 }
                 Layout.fillWidth: true
                 Layout.fillHeight: visible && !center.scrollHeader
