@@ -282,7 +282,8 @@ Popup {
         background: Rectangle {
             radius: height / 2
             color: soundButton.down || soundButton.checked || soundButton.hovered
-                ? theme.tokens.colors.selection : theme.tokens.colors.sidebar
+                ? theme.tokens.colors.selection
+                : soundButton.operation === "select" && !theme.highContrast ? "transparent" : theme.tokens.colors.sidebar
             border.width: soundButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
             border.color: soundButton.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
@@ -306,12 +307,14 @@ Popup {
         readonly property real maximumValue: 100
         readonly property real stepSize: 5
         readonly property real value: Math.max(minimumValue, Math.min(maximumValue, controls.sound.volume))
-        readonly property real position: (drag.opening.length ? drag.preview : value) / maximumValue
+        // A device change invalidates the preview as well as the release.
+        readonly property bool previewing: drag.opening.length > 0 && drag.revision === controls.sound.revision
+        readonly property real position: (previewing ? drag.preview : value) / maximumValue
         readonly property int radius: 9
         Accessible.role: Accessible.Slider
         Accessible.name: qsTr("Output volume")
         Accessible.focusable: true
-        Accessible.pressed: drag.opening.length > 0
+        Accessible.pressed: previewing
         Accessible.onIncreaseAction: controls.audio.request(controls, "up", true)
         Accessible.onDecreaseAction: controls.audio.request(controls, "down", true)
         Keys.onLeftPressed: controls.audio.request(controls, "down", false)
@@ -325,33 +328,39 @@ Popup {
         }
 
         background: Rectangle {
-            radius: theme.tokens.radius.small
-            color: theme.tokens.colors.transparent
-            border.color: slider.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.transparent
+            radius: height / 2
+            color: "transparent"
+            border.width: slider.visualFocus ? 2 : 0
+            border.color: theme.tokens.colors.focus
         }
         Rectangle {
-            y: (slider.height - height) / 2
+            id: track
+            anchors.centerIn: parent
             width: slider.width
-            height: 2 * slider.radius
+            height: 22
             radius: height / 2
-            color: theme.tokens.colors.border
+            color: theme.highContrast ? theme.tokens.colors.border
+                : theme.scheme === "dark" ? "#59000000" : "#3313233a"
             Rectangle {
-                // The fill follows the handle through both rounded end caps.
-                width: 2 * slider.radius + (parent.width - 2 * slider.radius) * slider.position
+                width: parent.height + (parent.width - parent.height) * slider.position
                 height: parent.height
                 radius: height / 2
-                color: theme.tokens.colors.accent
+                color: theme.highContrast ? theme.tokens.colors.accent
+                    : controls.sound.muted ? theme.tokens.colors.muted : "#fdfdff"
+                border.width: theme.highContrast ? 0 : 1
+                border.color: "#22000000"
             }
-        }
-        Rectangle {
-            x: (slider.width - width) * slider.position
-            y: (slider.height - height) / 2
-            width: 2 * slider.radius
-            height: width
-            radius: slider.radius
-            color: theme.tokens.colors.surface
-            border.width: 2
-            border.color: theme.tokens.colors.accent
+            Rectangle {
+                x: (track.width - width) * slider.position
+                anchors.verticalCenter: parent.verticalCenter
+                width: 2 * slider.radius
+                height: width
+                radius: slider.radius
+                color: theme.highContrast ? theme.tokens.colors.surface : "white"
+                border.color: theme.highContrast || slider.previewing
+                    ? theme.tokens.colors.accent : "#550e1c32"
+                border.width: theme.highContrast || slider.previewing ? 2 : 1
+            }
         }
         MouseArea {
             id: drag
@@ -1761,7 +1770,8 @@ Popup {
         required property string kind
         implicitWidth: 26
         implicitHeight: 26
-        radius: 13
+        radius: height / 2
+        property color ink: theme.highContrast ? theme.tokens.colors.onAccent : "white"
         color: theme.highContrast ? theme.tokens.colors.accent
             : kind === "power" ? "#158457" : kind === "network" ? "#1675dd"
             : kind === "bluetooth" ? "#5261bf" : kind === "display" ? "#8254bf" : "#526377"
@@ -1770,7 +1780,9 @@ Popup {
             anchors.centerIn: parent
             width: 18
             height: 18
-            readonly property color ink: theme.highContrast ? theme.tokens.colors.onAccent : "white"
+            readonly property color ink: symbol.ink
+            property string glyph: symbol.kind
+            onGlyphChanged: requestPaint()
             onInkChanged: requestPaint()
             onPaint: {
                 const c = getContext("2d")
@@ -1780,10 +1792,16 @@ Popup {
                 c.lineCap = "round"
                 c.lineJoin = "round"
                 c.beginPath()
-                switch (symbol.kind) {
+                switch (glyph) {
+                case "muted":
                 case "sound":
                     c.moveTo(2, 7); c.lineTo(5, 7); c.lineTo(9, 3); c.lineTo(9, 15)
                     c.lineTo(5, 11); c.lineTo(2, 11); c.closePath()
+                    if (glyph === "muted") {
+                        c.moveTo(12, 7); c.lineTo(16, 11)
+                        c.moveTo(16, 7); c.lineTo(12, 11)
+                        break
+                    }
                     c.moveTo(12, 6); c.quadraticCurveTo(15, 9, 12, 12)
                     c.moveTo(14, 4); c.quadraticCurveTo(19, 9, 14, 14)
                     break
@@ -1873,12 +1891,22 @@ Popup {
         }
         ControlGroup {
             RowLayout {
+                Layout.fillWidth: true
                 StatusSymbol { kind: "sound" }
                 Label {
                     text: qsTr("Sound output")
                     color: theme.tokens.colors.text
                     font.bold: true
                     Accessible.role: Accessible.Heading
+                }
+                Label {
+                    visible: controls.sound.available
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    readonly property int percent: Math.round(volumeSlider.position * 100)
+                    text: qsTr("%1%").arg(percent)
+                    Accessible.name: qsTr("Output volume %1 percent").arg(percent)
+                    color: theme.tokens.colors.muted
                 }
             }
             Label {
@@ -1901,14 +1929,7 @@ Popup {
                     Accessible.name: qsTr("Decrease volume")
                     enabled: controls.sound.volume > 0
                 }
-                AudioSlider { }
-                Label {
-                    Layout.preferredWidth: 42
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("%1%").arg(controls.sound.volume)
-                    Accessible.name: qsTr("Output volume %1 percent").arg(controls.sound.volume)
-                    color: theme.tokens.colors.text
-                }
+                AudioSlider { id: volumeSlider }
                 SoundButton {
                     text: "+"
                     Layout.preferredWidth: 28
@@ -1920,6 +1941,23 @@ Popup {
                 SoundButton {
                     text: controls.sound.muted ? qsTr("Unmute") : qsTr("Mute")
                     operation: "mute"
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    padding: 0
+                    Accessible.name: text
+                    // A shared tooltip can retain its initial action after a toggle.
+                    property bool hintAllowed: false
+                    onHoveredChanged: hintAllowed = hovered
+                    onDownChanged: if (down) hintAllowed = false
+                    onTextChanged: hintAllowed = false
+                    ToolTip.visible: hovered && hintAllowed
+                    ToolTip.delay: 500
+                    ToolTip.text: text
+                    contentItem: StatusSymbol {
+                        kind: controls.sound.muted ? "muted" : "sound"
+                        color: controls.sound.muted ? theme.tokens.colors.accent : "transparent"
+                        ink: controls.sound.muted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                    }
                 }
             }
             SoundButton {
@@ -1971,7 +2009,26 @@ Popup {
                             operation: "select"
                             deviceIndex: audioDevice.target
                             readonly property bool current: controls.sound.selected === deviceIndex
-                            text: current ? qsTr("%1 · Default").arg(audioDevice.name) : audioDevice.name
+                            text: audioDevice.name
+                            leftPadding: 26
+                            rightPadding: 14
+                            contentItem: Label {
+                                text: device.text
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                                font.bold: device.current
+                                color: theme.tokens.colors.text
+                            }
+                            Label {
+                                visible: device.current
+                                anchors.left: parent.left
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "✓"
+                                color: theme.tokens.colors.text
+                                Accessible.ignored: true
+                            }
                             checked: current
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: audioDevice.name

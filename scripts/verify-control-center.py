@@ -138,7 +138,10 @@ def exercise(desk, a11y, audio, record, configured):
         return
 
     a11y.node('Luma_Speakers', 'label')
-    volume(40)
+    readout = volume(40)['rect']
+    track = a11y.node('Output volume', 'slider')['rect']
+    assert readout[1]+readout[3] <= track[1] and track[2] >= 200, (readout, track)
+    record('volume readout sits above the expanded track', readout=readout, track=track)
     send('key', 'Tab')
     focus('Decrease volume')
     send('key', 'Tab')
@@ -151,6 +154,9 @@ def exercise(desk, a11y, audio, record, configured):
     send('mousemove', *point('Output volume', 'slider', .45), 'mousedown', 1)
     wait(lambda: pressed('Output volume', 'slider'), 'the actual slider captures the held pointer')
     send('mousemove', *point('Output volume', 'slider', .70))
+    volume(70)
+    capture(desk.session['display'], desk.session['xauthority'], run/'volume-preview.png',
+            desk.session['host_window'])
     assert audio.volumes('luma_a') == (45, 22.5)
     send('mouseup', 1)
     volume(70)
@@ -177,6 +183,8 @@ def exercise(desk, a11y, audio, record, configured):
         a11y.press('Mute', 'push button')
     a11y.node('Unmute', 'push button')
     assert audio.sink('luma_a')['mute']
+    capture(desk.session['display'], desk.session['xauthority'], run/'volume-muted.png',
+            desk.session['host_window'])
     click('Unmute')
     a11y.node('Mute', 'push button')
     assert not audio.sink('luma_a')['mute']
