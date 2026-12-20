@@ -434,15 +434,26 @@ impl Luma {
 
     fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64) {
         let previous = self.remote_input.set_control_pointer_mask(mask);
-        self.process_input_event::<RemoteBackend>(
-            InputEvent::PointerMotionAbsolute {
-                event: Timed { at, data: (x, y) },
-            },
-            1.0,
-        );
-        let inside = self
-            .host_to_logical((f64::from(x), f64::from(y)).into())
-            .is_some();
+        let position = self.host_to_logical((f64::from(x), f64::from(y)).into());
+        let inside = position.is_some();
+        // RFB repeats the pointer coordinates with every button transition.
+        // A stationary release must not synthesize a drag inside the click.
+        let stationary_release = previous == 1
+            && mask == 0
+            && inside
+            && self.cursor.inside
+            && self
+                .seat
+                .get_pointer()
+                .is_some_and(|p| Some(p.current_location()) == position);
+        if !stationary_release {
+            self.process_input_event::<RemoteBackend>(
+                InputEvent::PointerMotionAbsolute {
+                    event: Timed { at, data: (x, y) },
+                },
+                1.0,
+            );
+        }
         for (bit, code) in [(1, 0x110), (2, 0x112), (4, 0x111), (128, 0x116)] {
             if (previous ^ mask) & bit == 0 {
                 continue;
