@@ -112,7 +112,7 @@ def main():
                 return next((w for w in state()['windows'] if w['pid']==session['demo_pid'] and w['mapped']), None)
 
             def shell():
-                return next((w for w in state()['windows'] if w['role']=='shell' and w['mapped']), None)
+                return next((w for w in state()['windows'] if w.get('shell_panel')=='dock' and w['mapped']), None)
 
             def switcher():
                 return state()['switcher']
@@ -330,10 +330,42 @@ def main():
             ev('keydown', 'Super_L', 'key', 'Tab')
             wait(lambda: shell()['visible'] and switcher()['active'], 'active switcher presented over fullscreen')
             wait(synced_ui, 'fullscreen Shell preview')
+            def centered_preview():
+                model = state()
+                out = model['outputs'][0]
+                preview = next((w for w in model['windows'] if w.get('shell_panel') == 'switcher_preview'
+                                and w['visible'] and w['buffer']), None)
+                if (preview and abs(2*preview['x'] + preview['width'] - out['width']) <= 1
+                        and abs(2*preview['y'] + preview['height'] - out['height']) <= 1
+                        and preview['id'] in control.request('metrics')['presented_windows']):
+                    return preview
+            overlay = wait(centered_preview, 'centered keyboard preview over fullscreen Notes')
+            assert note()['active'] and not overlay['active']
             shot = capture_dock('fullscreen.png')
+            initial = switcher()
+            entries = initial['entries']
+            assert len(entries) == 3
+            selected = next(i for i, entry in enumerate(entries) if entry['id'] == initial['selected'])
+            ev('key', 'Tab')
+            following = (selected + 1) % len(entries)
+            wait(lambda: switcher()['selected'] == entries[following]['id'] and synced_ui(),
+                 'held Super and Tab advance the centered preview')
+            palette = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+            selection = tuple(bytes.fromhex(palette['focus'][1:]))
+            def cycled_frame():
+                image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                def marker(index):
+                    return image.getpixel((image.width//2 + (index-1)*100, image.height//2-60))[:3]
+                if marker(following) == selection and marker(selected) != selection:
+                    return image
+            wait(cycled_frame, 'the selection moves to the next application tile').save(run/'keyboard-cycle.png')
+            assert active() == origin and ui()['name'] == entries[following]['name']
+            record('the centered preview follows held Super+Tab without activating another client')
             cancel()
             ev('keyup', 'Super_L')
             assert note()['active'] and note()['fullscreen'] and not shell()['visible']
+            wait(lambda: not any(w.get('shell_panel') == 'switcher_preview' and w['visible']
+                                 for w in state()['windows']), 'cancel withdraws the keyboard preview')
             ev('keydown', 'Super_L', 'key', 'Tab')
             wait(lambda: switcher()['active'], 'second fullscreen preview')
             choose(lambda entry: entry['application']==application)

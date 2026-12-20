@@ -1869,6 +1869,15 @@ impl Luma {
                 && self.mapped_windows.contains(window)
                 && self.window_has_buffer(window);
         }
+        // Never present a stale preview while Qt withdraws the overlay.
+        if self.is_switcher_preview(window) {
+            return self.switcher.active
+                && self.switcher.keyboard
+                && self.space.outputs().next() == Some(output)
+                && self.space.element_location(window).is_some()
+                && self.mapped_windows.contains(window)
+                && self.window_has_buffer(window);
+        }
         if self.is_work_rail_status(window) {
             return self.work_rail_status_visible_on(output)
                 && self.space.element_location(window).is_some()

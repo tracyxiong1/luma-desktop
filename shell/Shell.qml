@@ -30,6 +30,93 @@ ApplicationWindow {
         sourceComponent: ScreenSharingIndicator { bridge: desktop }
     }
     DeferredWindow {
+        id: keyboardPreview
+        requested: shellWindow.switcherState.active && shellWindow.switcherState.keyboard
+            && shellWindow.switcherState.mode === "applications" && desktop.outputHeight >= 360
+        sourceComponent: Window {
+            id: overlay
+            title: "Luma Switcher Preview"
+            transientParent: null
+            flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
+            visible: keyboardPreview.requested
+            color: "transparent"
+            width: Math.min(760, desktop.outputWidth - 24)
+            height: 192
+            readonly property int total: shellWindow.switcherIcons.length
+            readonly property int slots: Math.min(total, Math.max(1, Math.floor((width - 60) / 100)))
+            readonly property int first: Math.max(0, Math.min(total - slots,
+                shellWindow.selectedIndex - Math.floor(slots / 2)))
+            // Keep the shadow inside the transparent input-free surface.
+            Repeater {
+                model: theme.highContrast ? 0 : 8
+                Rectangle {
+                    required property int index
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: 6
+                    width: previewPlate.width + 4 * index
+                    height: previewPlate.height + 4 * index
+                    radius: previewPlate.radius + 2 * index
+                    color: "#091327"
+                    opacity: 0.055 - index * 0.006
+                }
+            }
+            Rectangle {
+                id: previewPlate
+                anchors.centerIn: parent
+                width: overlay.slots * 100 + 32
+                height: 144
+                radius: 30
+                color: theme.tokens.colors.panel
+                border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+                border.width: theme.highContrast ? 2 : 1
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 10
+                    Repeater {
+                        model: overlay.slots
+                        delegate: Item {
+                            required property int index
+                            readonly property int position: overlay.first + index
+                            width: 100
+                            height: 100
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                radius: 22
+                                visible: parent.position === shellWindow.selectedIndex
+                                color: theme.tokens.colors.selection
+                                border.color: theme.tokens.colors.focus
+                                border.width: theme.highContrast ? 3 : 1
+                            }
+                            ApplicationIcon {
+                                anchors.centerIn: parent
+                                width: 84
+                                height: width
+                                info: shellWindow.switcherIcons[parent.position] ?? ({ name: "" })
+                                useArtwork: true
+                                Accessible.ignored: true
+                            }
+                        }
+                    }
+                }
+                Label {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width - 36
+                    horizontalAlignment: Text.AlignHCenter
+                    y: 113
+                    text: shellWindow.selectedEntry.name ?? ""
+                    textFormat: Text.PlainText
+                    font.pixelSize: theme.tokens.font.body
+                    font.weight: Font.DemiBold
+                    color: theme.tokens.colors.text
+                    elide: Text.ElideRight
+                    // The Dock already announces each selection.
+                    Accessible.ignored: true
+                }
+            }
+        }
+    }
+    DeferredWindow {
         requested: !!desktop.overview.scope
         sourceComponent: OverviewStatus { bridge: desktop; model: desktop.overview }
     }
@@ -437,6 +524,7 @@ ApplicationWindow {
         dockApplications.contentY = 0
     }
     readonly property var switcherState: desktop.switcher
+    readonly property var switcherIcons: desktop.switcherIcons
     readonly property int selectedIndex: {
         for (let i = 0; i < switcherState.entries.length; ++i) {
             if (switcherState.entries[i].id === switcherState.selected) return i
@@ -1983,7 +2071,7 @@ ApplicationWindow {
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 readonly property var previewIcon: shellWindow.switcherState.active && !theme.highContrast
-                    ? desktop.switcherIcon : ({})
+                    ? shellWindow.switcherIcons[shellWindow.selectedIndex] ?? ({}) : ({})
                 readonly property bool showPreview: !!previewIcon.name && !hovered && !down && !visualFocus
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
