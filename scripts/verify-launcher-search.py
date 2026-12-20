@@ -615,6 +615,21 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     and all(b['visible'] and b['width'] >= 90 for b in buttons)):
                 return buttons
 
+        wait(scope_buttons, 'application search is empty')
+        desk.send('type', '--clearmodifiers', 'lumasc')
+        def clear_button():
+            state = shell()
+            button = state['switcher_ui']['catalog_actions'].get('clear_search')
+            return button if state['catalog_query'] == 'lumasc' and button and button['visible'] else None
+        clear = wait(clear_button, 'the populated search field exposes Clear')
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        capture(desk.session['display'], desk.session['xauthority'], run/'clear-search.png', desk.session['host_window'])
+        desk.send('mousemove', *(round(popup[k]+clear[k]+clear[size]/2)
+                                 for k, size in (('x', 'width'), ('y', 'height'))), 'click', 1)
+        wait(scope_buttons, 'Clear returns to the focused search field and restores categories')
+        assert not shell()['switcher_ui']['catalog_actions']['clear_search']['visible']
+        record('Clear removes the query and keeps the search popup open')
+
         for index, prefix in enumerate(('?', '??', '>', '>>')):
             buttons = wait(scope_buttons, 'four search categories with an empty query')
             assert all(a['x']+a['width'] < b['x'] for a, b in zip(buttons, buttons[1:]))

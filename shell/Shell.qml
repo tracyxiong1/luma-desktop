@@ -2342,6 +2342,8 @@ ApplicationWindow {
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
                             result_popup_geometry: surface && opened ? shellWindow.buttonGeometry(item, true, surface) : null,
                             status_popup_geometry: surface && opened ? shellWindow.buttonGeometry(catalogStatus, true, surface) : null,
+                            clear_search: headerSurface && opened
+                                ? shellWindow.buttonGeometry(clearSearch, true, headerSurface) : null,
                             scope_hint: scopeHint.visible ? scopeHint.text : "",
                             search_scopes: headerSurface && opened && scopes.visible
                                 ? Array.from({length: scopeButtons.count}, (_, i) =>
@@ -2600,8 +2602,18 @@ ApplicationWindow {
                                 topPadding: applicationDirectory.inlineSearch || applicationDirectory.shortActions
                                     ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
-                                text: "×"
-                                font.pixelSize: theme.tokens.font.title
+                                readonly property bool keycap: applicationDirectory.wideSearch
+                                text: keycap ? qsTr("Esc") : "×"
+                                font.pixelSize: keycap ? theme.tokens.font.small : theme.tokens.font.title
+                                background: Rectangle {
+                                    implicitWidth: directoryClose.keycap ? 38 : 24
+                                    implicitHeight: 24
+                                    radius: 7
+                                    color: directoryClose.down ? theme.tokens.colors.selection
+                                        : directoryClose.hovered ? theme.tokens.colors.surface : "transparent"
+                                    border.width: directoryClose.visualFocus ? 2 : directoryClose.keycap || theme.highContrast ? 1 : 0
+                                    border.color: directoryClose.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                }
                                 Accessible.name: desktop.directory.fileMode ? "Close file search" : "Close applications"
                                 Accessible.description: "Return to the previous application"
                                 onClicked: applicationDirectory.close()
@@ -2645,6 +2657,48 @@ ApplicationWindow {
                                 }
                                 Layout.preferredHeight: wide ? 46 : implicitHeight
                                 Binding on leftPadding { when: applicationSearch.wide; value: 42 }
+                                Binding on rightPadding { when: applicationSearch.wide; value: clearSearch.visible ? 40 : 12 }
+                                ToolButton {
+                                    id: clearSearch
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 32
+                                    height: 32
+                                    visible: applicationSearch.wide && applicationSearch.length > 0
+                                        && !applicationSearch.inputMethodComposing && !applicationSearch.readOnly
+                                    focusPolicy: Qt.NoFocus
+                                    hoverEnabled: true
+                                    Accessible.name: qsTr("Clear search")
+                                    onVisibleChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                    onClicked: {
+                                        applicationDirectory.cancelKeyboard()
+                                        applicationSearch.clear()
+                                        applicationSearch.forceActiveFocus()
+                                    }
+                                    background: Item {
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 18
+                                            height: width
+                                            radius: width / 2
+                                            color: clearSearch.down || clearSearch.hovered
+                                                ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                            Repeater {
+                                                model: [45, -45]
+                                                Rectangle {
+                                                    required property int modelData
+                                                    anchors.centerIn: parent
+                                                    rotation: modelData
+                                                    width: 10
+                                                    height: 2
+                                                    radius: 1
+                                                    color: theme.tokens.colors.surface
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Binding on font.pixelSize { when: applicationSearch.wide; value: 19 }
                                 background: Rectangle {
                                     implicitHeight: applicationSearch.wide ? 46 : 24
