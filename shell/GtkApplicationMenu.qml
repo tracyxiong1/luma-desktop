@@ -96,6 +96,7 @@ Popup {
         }
     }
     readonly property int rowHeight: settingsMenu && !theme.highContrast ? 28 : 32
+    readonly property int labelInset: symbolColumn ? 4 : 0
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -107,7 +108,7 @@ Popup {
             preferred = 248
             for (const row of rows) {
                 const text = metrics.advanceWidth(row.label) + metrics.advanceWidth(row.shortcut || "")
-                preferred = Math.max(preferred, Math.ceil(text) + 84)
+                preferred = Math.max(preferred, Math.ceil(text) + 84 + labelInset)
             }
         }
         if (symbolColumn && rows.some(row => row.indicator)) preferred += 21
@@ -535,6 +536,7 @@ Popup {
             }
             Label {
                 color: row.ink
+                Layout.leftMargin: menu.labelInset
                 Layout.fillWidth: true
                 text: row.text
                 textFormat: Text.PlainText

@@ -109,8 +109,8 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                         region = frame.crop((box['x']+left, y-9, box['x']+right, y+9))
                         return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if (max(rgb) <= 105 if dark else min(rgb) >= 195))
                     offset = 21 if group == groups[2] else 0
-                    if (ink(10+offset, 28+offset) < 7 or ink(28+offset, 31+offset)
-                            or ink(32+offset, 70+offset) < 12):
+                    if (ink(10+offset, 28+offset) < 7 or ink(28+offset, 35+offset)
+                            or ink(36+offset, 74+offset) < 12):
                         return None
                     if group == '前往':
                         trash = frame.crop((box['x']+10, box['y']+22+32*(len(rows)-1)-9,
@@ -688,7 +688,7 @@ def check_view_menu(desk, mode):
                          [('x', left), ('y', 45), ('x', right), ('y', 63)])
             bins = image.crop(rect).convert('L').histogram()
             return sum(bins[:108] if mode.startswith('dark') else bins[170:]) / scale**2
-        if ink(11, 28) >= 12 and ink(31, 49) >= 18 and ink(53, 96) >= 30 and ink(28, 31) < 2:
+        if ink(11, 28) >= 12 and ink(31, 49) >= 18 and ink(57, 100) >= 30 and ink(28, 31) < 2 and ink(49, 56) < 2:
             return image
     wait(painted, 'checked list, list symbol and label occupy separate columns').save(desk.run/'view-list.png')
     desk.send('key', 'Escape')
