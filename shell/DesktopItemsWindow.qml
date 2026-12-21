@@ -643,10 +643,16 @@ Window {
                     textFormat: Text.PlainText
                     color: item.chosen ? (root.subduedSelection ? "white" : theme.tokens.colors.onAccent)
                         : theme.highContrast ? theme.tokens.colors.text : "white"
-                    background: Rectangle {
-                        color: item.chosen ? (root.subduedSelection ? "#55565a" : theme.tokens.colors.accent)
-                            : theme.highContrast ? theme.tokens.colors.panel : "transparent"
-                        radius: 4
+                    background: Item {
+                        Rectangle {
+                            // Preserve the full wrapping width and fit the longest line.
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            height: parent.height
+                            width: Math.min(parent.width, Math.ceil(label.contentWidth) + label.leftPadding + label.rightPadding)
+                            color: item.chosen ? (root.subduedSelection ? "#55565a" : theme.tokens.colors.accent)
+                                : theme.highContrast ? theme.tokens.colors.panel : "transparent"
+                            radius: 4
+                        }
                     }
                 }
             }

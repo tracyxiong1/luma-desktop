@@ -362,6 +362,26 @@ def exercise_captions(desk, folder, document, appearance, record):
         assert target['caption_lines'] == (1 if compact else 2), target
         assert target['caption_truncated'] == compact and target['caption_bottom'] <= target['height'], target
         if height == 800:
+            palette = json.loads((ROOT/'ui/tokens.json').read_text())
+
+            def check_caption(name, contrast):
+                colors = (palette['highContrastColors']['dark'] if contrast else palette['colors']['light'])
+                accent = tuple(bytes.fromhex(colors['accent'][1:]))
+                cx, top = round(target['x'] + target['width']/2), round(target['y'] + 65)
+                from PIL import Image
+                with Image.open(desk.run/name) as frame:
+                    band = frame.crop((cx-50, top, cx+50, top+34)).convert('RGB')
+                fill = [x for x in range(band.width) if any(band.getpixel((x, y)) == accent
+                                                            for y in range(band.height))]
+                assert fill and abs(fill[0]+fill[-1] - 99) <= 2, fill
+                lettering = [x for x in fill if any((max(band.getpixel((x, y))) < 100 if contrast
+                                                     else min(band.getpixel((x, y))) > 220)
+                                                    for y in range(4, band.height-4))]
+                assert lettering, name
+                margins = lettering[0]-fill[0], fill[-1]-lettering[-1]
+                assert all(2 <= side <= 9 for side in margins), (name, margins)
+                return margins
+
             def suffixes_visible(contrast=False):
                 name = 'file-types-contrast.png' if contrast else 'file-types.png'
                 shot = capture(desk.session['display'], desk.session['xauthority'], desk.run/name,
@@ -400,6 +420,9 @@ def exercise_captions(desk, folder, document, appearance, record):
             wait(lambda: suffixes_visible(True), 'dark high contrast uses black badges with white lettering')
             write_private_json(appearance, dict(version=1, scheme='light', high_contrast=False))
             wait(suffixes_visible, 'leaving high contrast restores the suffix colors')
+            record('two-line selection fits the widest line inside the keyboard focus ring',
+                   light=check_caption('file-types.png', False),
+                   contrast=check_caption('file-types-contrast.png', True))
             record('desktop file suffixes distinguish text and image entries and follow high contrast')
             record('six desktop pictograms stay distinct in color and monochrome')
             exercise_icon_feedback(desk, folder, document, appearance, record)
