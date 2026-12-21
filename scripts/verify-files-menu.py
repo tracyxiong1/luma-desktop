@@ -229,8 +229,6 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         layout = wait(lambda: c if (c := ui()['chrome'])['layoutHeading'] == '移动与调整大小' else None,
                       'green button opens the Chinese layout menu')
         assert [r['name'] for r in layout['layoutActions']] == ['填充', '进入全屏幕']
-        tile = layout['tileActions'][0]
-        assert tile['enabled']
         session = desk.session
         original = desk.window(FILES)
         def painted_layout():
@@ -249,28 +247,53 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             return frame
         wait(painted_layout, 'all eight green-button previews mark the intended panes').save(
             desk.run/'green-layout.png')
-        hover_control(tile)
-        wait(lambda: ui()['chrome']['layoutHeading'] == '靠左平铺', 'tile preview identifies the left half')
-        def painted_tile():
-            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
-            x, y = (round(original[k] - original['geometry_offset'][k] + tile[k]) for k in ('x', 'y'))
-            # Diagnostics may precede the frame with the blue hover fill.
-            stripe = frame.crop((x+3, y+7, x+7, y+24)).convert('RGB')
-            if sum(n for n, rgb in stripe.getcolors(68) if highlighted(rgb)) > 48:
-                return frame
-        wait(painted_tile, 'left tile highlight is visible').save(desk.run/'green-menu.png')
-        desk.send('click', 1)
-        tiled = wait(lambda: w if (w := desk.window(FILES))['tile'] == 'left' and not w['layout_pending']
-                     else None, 'left tile applied')
-        assert tiled['id'] == original['id']
-        hover_control(ui()['chrome']['fullscreen'])
-        restore = wait(lambda: rows[0] if (rows := ui()['chrome']['layoutActions'])
-                       and rows[0]['name'] == '恢复原大小' else None, 'restore replaces fill')
-        hover_control(restore)
-        desk.send('click', 1)
-        wait(lambda: (w := desk.window(FILES))['tile'] is None and not w['layout_pending']
-             and all(w[k] == original[k] for k in ('id', 'x', 'y', 'width', 'height')),
-             'restore the original Files rectangle')
+        area = desk.state()['outputs'][0]['work_area']
+        width, height = area['width'], area['height']
+        directions = ('left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right')
+        headings = ('靠左平铺', '靠右平铺', '靠上平铺', '靠下平铺', '左上角平铺', '右上角平铺', '左下角平铺', '右下角平铺')
+        placements = {}
+        for index, (direction, heading) in enumerate(zip(directions, headings)):
+            if index:
+                hover_control(ui()['chrome']['fullscreen'])
+                layout = wait(lambda: c if (c := ui()['chrome'])['layoutHeading'] == '移动与调整大小'
+                              else None, 'layout menu returns before '+direction)
+            tile = layout['tileActions'][index]
+            assert tile['enabled'], direction
+            hover_control(tile)
+            wait(lambda: ui()['chrome']['layoutHeading'] == heading, heading)
+            def painted_tile():
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                x, y = (round(original[k] - original['geometry_offset'][k] + tile[k]) for k in ('x', 'y'))
+                stripe = frame.crop((x+3, y+7, x+7, y+24)).convert('RGB')
+                if sum(n for n, rgb in stripe.getcolors(68) if highlighted(rgb)) > 48:
+                    return frame
+            frame = wait(painted_tile, 'hover highlights '+direction)
+            if index in (0, 7):
+                frame.save(desk.run/('green-menu.png' if not index else 'green-bottom-right.png'))
+            desk.send('click', 1)
+            tiled = wait(lambda: w if (w := desk.window(FILES))['tile'] == direction and not w['layout_pending']
+                         else None, direction+' applied')
+            dx = width // 2 if 'right' in direction else 0
+            dy = height // 2 if 'bottom' in direction else 0
+            expected = (area['x'] + dx, area['y'] + dy, width // 2 if 'left' in direction else width - dx,
+                        height // 2 if 'top' in direction else height - dy)
+            actual = tuple(tiled[k] for k in ('x', 'y', 'width', 'height'))
+            assert tiled['id'] == original['id'] and actual == expected, (direction, actual, expected)
+            hover_control(ui()['chrome']['fullscreen'])
+            restore = wait(lambda: rows[0] if (rows := ui()['chrome']['layoutActions'])
+                           and rows[0]['name'] == '恢复原大小' else None, 'restore replaces fill')
+            assert not ui()['chrome']['tileActions'][index]['enabled'], direction
+            hover_control(restore)
+            desk.send('click', 1)
+            wait(lambda: (w := desk.window(FILES))['tile'] is None and not w['layout_pending']
+                 and all(w[k] == original[k] for k in ('id', 'x', 'y', 'width', 'height')),
+                 'restore the original Files rectangle after '+direction)
+            placements[direction] = actual
+            print(heading, actual, flush=True)
+        (desk.run/'green-layout-frames.json').write_text(json.dumps({
+            'work_area': area, 'window': original['id'],
+            'restored_after_each': [original[k] for k in ('x', 'y', 'width', 'height')],
+            'tiles': placements}, indent=2)+'\n')
         hover_control(ui()['chrome']['fullscreen'])
         wait(lambda: ui()['chrome']['layoutHeading'] == '移动与调整大小', 'layout menu returns')
         desk.send('key', 'Escape')
@@ -741,6 +764,11 @@ def main():
                         return frame
                     wait(compact_header, 'compact toolbar edge in '+mode).save(run/'compact-header.png')
             else:
+                if not remote and args.chinese:
+                    # Odd dimensions exercise the extra pixel in right and bottom panes.
+                    desk.send('windowsize', '--sync', session['host_window'], 1279, 799)
+                    wait(lambda: (o := desk.state()['outputs'][0])['width'] == 1279
+                         and o['height'] == 799 and o['scale'] == 1, 'odd desktop dimensions')
                 exercise(desk, home, args.startup, args.restart_shell, args.chinese, appearance)
         finally:
             if remote:
