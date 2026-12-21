@@ -135,6 +135,15 @@ def main():
                         levels = [desktop_image.getpixel((x + dx + i*sx, y + dy + i*sy))[1]
                                   for i in range(5)]
                         assert all(b <= a + 3 for a, b in zip(levels, levels[1:])), levels
+                    # Sample the curved reflection away from both tangents.
+                    # Check contrast too, so a missing reflection cannot pass.
+                    jumps = []
+                    for column in range(x + 8, x + 40):
+                        levels = [desktop_image.getpixel((column, row))[1]
+                                  for row in range(y - 1, y + 40)]
+                        assert max(levels) - min(levels) >= 130, levels
+                        jumps.append(max(b - a for a, b in zip(levels, levels[1:])))
+                    assert max(jumps) <= 155, jumps
 
 
                 # A vertical slice through the lower Control Center thumb

@@ -47,7 +47,12 @@ void main() {
         vec2 q = abs(p) - shape.zw + corner_radius;
         vec2 arc = max(q, 0.0);
         float distance = length(arc) + min(max(q.x, q.y), 0.0) - corner_radius;
-        coverage = 1.0 - smoothstep(-0.5, 0.5, distance);
+        // Give the bright curved Dock reflection a wider transition in
+        // physical pixels. Keep flat edges and other surfaces pixel aligned.
+        float span = 0.5;
+        if (dock_scale > 0.0)
+            span += 0.4 * smoothstep(0.0, 4.0, min(arc.x, arc.y));
+        coverage = 1.0 - smoothstep(-span, span, distance);
         if (dock_scale > 0.0 && distance > -6.0 * dock_scale) {
             // Bend the existing blur taps inward along the rounded rim. This
             // keeps all samples within the compositor's original damage pad.
