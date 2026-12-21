@@ -170,18 +170,26 @@ Window {
                     visible: hint.tipHeight > 0
                     clip: true
                     width: 14
-                    height: hint.tipHeight + 1
+                    height: hint.tipHeight + (face.glass ? 2 : 1)
                     x: hint.tipCenter - face.shadowInset - width / 2
-                    y: 1 - height
+                    y: -hint.tipHeight
                     Rectangle {
                         x: parent.width / 2 - width / 2
-                        y: parent.height - height / 2
+                        y: hint.tipHeight + 1 - height / 2
                         width: 10
                         height: 10
                         rotation: 45
                         radius: 2
                         color: face.color
                         border.color: face.border.color
+                    }
+                    Rectangle {
+                        visible: face.glass
+                        width: 10
+                        height: 1
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        color: theme.scheme === "dark" ? "#33000000" : "#1b000000"
                     }
                 }
             }

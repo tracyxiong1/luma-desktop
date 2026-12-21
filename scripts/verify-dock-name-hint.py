@@ -271,9 +271,9 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert not hint(), hint()
         record('a bottom Dock label with room for its full name stays free of a tooltip')
     else:
-        short = wait(lambda: box if (box := hint()).get('text') == short_name else None,
-                     'the hint follows the newly hovered icon')
-        assert not short['truncated'], short
+        # Text and the native tooltip geometry can arrive on adjacent frames.
+        short = wait(lambda: box if (box := hint()).get('text') == short_name
+                     and not box['truncated'] else None, 'the new hint fits the complete application name')
         assert sample_logical(short) != crop
         if position == 'bottom' and worktree:
             assert short.get('tip_x') is not None, short
@@ -286,7 +286,13 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 pixel = image.getpixel((tip_x, tip_y))
                 original = baseline.getpixel((tip_x, tip_y))
                 return image if max(abs(a-b) for a, b in zip(pixel, original)) >= 10 else None
-            wait(painted_tip, 'one-letter label paints a tip below its face').save(report/'short-tip.png')
+            tip_frame = wait(painted_tip, 'one-letter label paints a tip below its face')
+            tip_frame.save(report/'short-tip.png')
+            if glass and check_shadow and scale == 1 and width == 640:
+                # Sample the inner rim and the glass immediately above and below it.
+                levels = [tip_frame.getpixel((tip_x, tip_y + dy))[0] for dy in (-5, -4, -3)]
+                assert abs(levels[1] - (levels[0] + levels[2]) / 2) <= 12, levels
+                record('the glass reflection stops at the tip opening', levels=levels)
         record('the compact Dock hint follows the pointer to a different icon', geometry=short)
 
     original_point = hover(LONG[0])

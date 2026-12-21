@@ -530,25 +530,36 @@ ApplicationWindow {
                 anchors.leftMargin: hintWindow.shadowInset + hintWindow.leftTip
                 anchors.rightMargin: hintWindow.shadowInset + hintWindow.rightTip
                 anchors.bottomMargin: hintWindow.shadowInset + hintWindow.tipHeight
-                // Clip the diamond at the inner edge of the border. Using
-                // scene graph rectangles keeps the face and text in one frame.
+                // Cover both the outline and the inner glass reflection without
+                // moving the tip relative to the icon.
                 Item {
+                    readonly property int overlap: hintFace.glass ? 2 : 1
                     visible: shellWindow.verticalDock || hintWindow.tipHeight > 0
                     clip: true
-                    width: shellWindow.verticalDock ? hintWindow.tipSize + 1 : 14
-                    height: shellWindow.verticalDock ? 14 : hintWindow.tipSize + 1
-                    x: hintWindow.leftTip ? 1 - width : hintWindow.rightTip ? parent.width - 1
+                    width: shellWindow.verticalDock ? hintWindow.tipSize + overlap : 14
+                    height: shellWindow.verticalDock ? 14 : hintWindow.tipSize + overlap
+                    x: hintWindow.leftTip ? -hintWindow.tipSize : hintWindow.rightTip ? parent.width - overlap
                         : hintWindow.tipCenter - width / 2
-                    y: shellWindow.verticalDock ? hintWindow.tipCenter - height / 2 : parent.height - 1
+                    y: shellWindow.verticalDock ? hintWindow.tipCenter - height / 2 : parent.height - overlap
                     Rectangle {
-                        x: (hintWindow.leftTip ? parent.width : hintWindow.rightTip ? 0 : parent.width / 2) - width / 2
-                        y: (shellWindow.verticalDock ? parent.height / 2 : 0) - height / 2
+                        x: (hintWindow.leftTip ? hintWindow.tipSize + 1 : hintWindow.rightTip ? parent.overlap - 1
+                            : parent.width / 2) - width / 2
+                        y: (shellWindow.verticalDock ? parent.height / 2 : parent.overlap - 1) - height / 2
                         width: 10
                         height: 10
                         rotation: 45
                         radius: 2
                         color: hintFace.color
                         border.color: hintFace.border.color
+                    }
+                    // The translucent diamond doubles the inner rim at the join.
+                    Rectangle {
+                        visible: hintFace.glass
+                        width: shellWindow.verticalDock ? 1 : 10
+                        height: shellWindow.verticalDock ? 10 : 1
+                        x: hintWindow.leftTip ? parent.width - 1 : hintWindow.rightTip ? 0 : (parent.width - width) / 2
+                        y: shellWindow.verticalDock ? (parent.height - height) / 2 : 0
+                        color: theme.scheme === "dark" ? "#33000000" : "#1b000000"
                     }
                 }
             }
