@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def render(name, size=128, dark=False):
     view = QQuickView()
     view.setColor(Qt.transparent)
-    view.setInitialProperties(dict(glyph=name, width=size, height=size, dark=dark))
+    view.setInitialProperties(dict(glyph=name, width=size, height=size, dark=dark, usePrerendered=False))
     view.setSource(QUrl.fromLocalFile(str(ROOT / 'shell/DockArtwork.qml')))
     item = view.rootObject()
     if not item:

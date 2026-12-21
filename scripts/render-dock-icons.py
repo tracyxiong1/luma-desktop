@@ -1,0 +1,128 @@
+"""Export the default Dock's 2x Canvas textures and verify synchronous first frames."""
+import argparse
+import os
+from base64 import b64decode
+from pathlib import Path
+
+os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtQml import QQmlComponent, QQmlExpression, qmlContext
+from PySide6.QtQuick import QQuickView
+from PySide6.QtTest import QTest
+
+ROOT = Path(__file__).resolve().parents[1]
+ART = ROOT / 'shell/DockArtwork.qml'
+GLYPHS = ('Files', 'Terminal', 'Settings', 'Notes', 'launcher', 'apps', 'windows',
+          'desktops', 'top-menus', 'trash', 'full')
+
+
+def open_tile(glyph, dark, cached):
+    view = QQuickView()
+    view.setColor(Qt.transparent)
+    size = 53 if glyph in ('trash', 'full') else 48
+    component = QQmlComponent(view.engine())
+    url = QUrl.fromLocalFile(str(ART.with_name('DockIconProbe.qml')))
+    component.setData(b"""
+import QtQuick
+Item {
+    width: 80; height: 80
+    required property string name
+    required property bool darkMode
+    required property bool cached
+    required property int size
+    DockArtwork {
+        x: 12; y: 12
+        width: parent.size; height: width
+        glyph: parent.name
+        dark: parent.darkMode
+        usePrerendered: parent.cached
+    }
+}
+""", url)
+    root = component.createWithInitialProperties(dict(name=glyph, size=size, darkMode=dark, cached=cached))
+    assert root, component.errors()
+    view.setContent(url, component, root)
+    view.show()
+    return view
+
+
+def render(glyph, dark):
+    view = open_tile(glyph, dark, False)
+    try:
+        item = view.rootObject().childItems()[0]
+        for _ in range(100):
+            QTest.qWait(10)
+            if item.property('ready'):
+                # Export the backing image before the scene scales it down.
+                canvas = next(child for child in item.childItems() if child.property('paintedOnce') is not None)
+                expr = QQmlExpression(qmlContext(canvas), canvas, 'toDataURL()')
+                data, undefined = expr.evaluate()
+                assert not undefined and not expr.hasError(), expr.error()
+                texture = QImage.fromData(b64decode(data.split(',', 1)[1]))
+                assert not texture.isNull() and texture.pixelColor(texture.width()//2, texture.height()//2).alpha()
+                return texture, view.grabWindow()
+        raise RuntimeError(f'No Canvas texture for {glyph}')
+    finally:
+        view.close()
+
+
+def check_resize():
+    live = open_tile('Files', False, False)
+    cached = open_tile('Files', False, True)
+    try:
+        for name, size, dark in [('Files', 33, False), ('Files', 48, True), ('Terminal', 48, True),
+                                 ('Terminal', 36, False), ('trash', 53, False), ('full', 53, False)]:
+            for view in (live, cached):
+                root = view.rootObject()
+                root.setProperty('name', name)
+                root.setProperty('size', size)
+                root.setProperty('darkMode', dark)
+            QTest.qWait(60)
+            assert cached.grabWindow() == live.grabWindow(), (name, size, dark)
+    finally:
+        cached.close()
+        live.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    app = QGuiApplication([])
+    if not args.check and app.devicePixelRatio() != 1:
+        parser.error('export the default textures with QT_SCALE_FACTOR=1')
+    for name in GLYPHS:
+        light = None
+        for dark in (False, True):
+            image, reference = render(name, dark)
+            if not dark:
+                light = image
+            suffix = '-dark' if dark and image != light else ''
+            path = ROOT / 'ui/icons' / f'dock-{name.lower()}{suffix}.png'
+            if args.check:
+                if app.devicePixelRatio() == 1:
+                    assert image == QImage(str(path)).convertToFormat(image.format()), path
+                view = open_tile(name, dark, True)
+                try:
+                    first = view.grabWindow()
+                    assert view.rootObject().childItems()[0].property('ready'), (name, dark)
+                    if view.devicePixelRatio() == 1:
+                        assert first == reference, (name, dark)
+                    center = first.width() // 2
+                    assert first.pixelColor(center, center).alpha() > 0, (name, dark)
+                    QTest.qWait(50)
+                    assert reference == view.grabWindow(), (name, dark, view.devicePixelRatio())
+                finally:
+                    view.close()
+            elif not dark or suffix:
+                assert image.save(str(path)), path
+                print(path.name)
+    if args.check:
+        check_resize()
+        print(f'{len(GLYPHS)} default Dock icons visible immediately and match the settled scene in both schemes')
+
+
+if __name__ == '__main__':
+    main()

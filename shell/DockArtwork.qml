@@ -9,11 +9,33 @@ Item {
     property color monogramColor: "transparent"
     readonly property bool supported: ["monogram", "launcher", "apps", "windows", "desktops", "top-menus",
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
-    readonly property bool ready: !supported || raster.paintedOnce
+    // The default strip can be mapped before Canvas uploads its first texture.
+    // Use the same 2x artwork, including the shadow margin, synchronously.
+    // Custom sizes and generated monograms keep their size-specific drawing.
+    property bool usePrerendered: true
+    readonly property bool defaultSize: width === (glyph === "trash" || glyph === "full" ? 53 : 48)
+    readonly property bool exactTexture: defaultSize && Screen.devicePixelRatio === 1
+    readonly property bool ready: !supported || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
     Accessible.ignored: true
+    Image {
+        id: tileImage
+        anchors.centerIn: parent
+        // Match the texture's native geometry, including the rounded Trash margin.
+        readonly property bool bin: artwork.glyph === "trash" || artwork.glyph === "full"
+        width: bin ? 134 : 120
+        height: width
+        scale: artwork.width / (bin ? 106 : 96)
+        readonly property bool alternate: artwork.dark && ["launcher", "Files", "Notes", "Settings", "Terminal"].includes(artwork.glyph)
+        source: artwork.usePrerendered && artwork.supported && artwork.glyph !== "monogram"
+            && (artwork.exactTexture || !raster.paintedOnce)
+            ? "../ui/icons/dock-" + artwork.glyph.toLowerCase() + (alternate ? "-dark" : "") + ".png" : ""
+        asynchronous: false
+    }
     Canvas {
         id: raster
+        visible: !artwork.exactTexture || tileImage.status !== Image.Ready
+        onVisibleChanged: if (visible) requestPaint()
         property bool paintedOnce: false
         onPainted: paintedOnce = true
         antialiasing: true
