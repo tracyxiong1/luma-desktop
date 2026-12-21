@@ -1,0 +1,68 @@
+"""Check inactive traffic-light colors against the real symbol animation."""
+import json
+import os
+from pathlib import Path
+
+os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtQuick import QQuickView
+from PySide6.QtTest import QTest
+
+ROOT = Path(__file__).resolve().parents[1]
+tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+
+
+def check(scheme, shape, key):
+    colors = tokens['colors'][scheme]
+    neutral = QColor(colors['chromeInactive'])
+    active = QColor(colors[key])
+    appearance = dict(tokens=dict(tokens, colors=colors), scheme=scheme,
+                      highContrast=False, reduceMotion=False)
+    view = QQuickView()
+    view.setInitialProperties(dict(indicatorColor=active, appearance=appearance, symbol=shape))
+    view.setSource(QUrl.fromLocalFile(str(ROOT/'ui/Luma/ChromeButton.qml')))
+    button = view.rootObject()
+    assert button, view.errors()
+    view.show()
+    QTest.qWait(30)
+    motion = next(child for child in button.children() if child.property('targetValue') is not None)
+    assert button.property('fill') == neutral
+    button.setProperty('groupHovered', True)
+    for _ in range(50):
+        QTest.qWait(5)
+        progress = motion.property('value')
+        if 0 < progress < 1:
+            break
+    assert 0 < progress < 1, progress
+    shade = button.property('fill')
+    for start, end, actual in zip(neutral.getRgb(), active.getRgb(), shade.getRgb()):
+        assert abs(start + (end-start)*progress - actual) <= 1
+    button.setProperty('groupHovered', False)
+    assert motion.property('startValue') == progress and button.property('fill') == shade
+    QTest.qWait(tokens['motion']['control'] + 80)
+    assert button.property('fill') == neutral
+    for option in ('reduceMotion', 'highContrast'):
+        button.setProperty('appearance', dict(appearance, **{option: True}))
+        for hovered in (True, False):
+            button.setProperty('groupHovered', hovered)
+            assert not motion.property('running')
+            assert button.property('fill') == (active if hovered else neutral)
+    button.setProperty("documentModified", True)
+    assert motion.property("value") == 0
+    button.setProperty("groupHovered", True)
+    assert motion.property("value") == 1
+    button.setProperty("groupHovered", False)
+    assert motion.property("value") == 0
+    button.setProperty("down", True)
+    assert button.property("fill") == active
+    view.close()
+    print(scheme, shape, shade.name(), 'reversal and instant modes passed')
+
+
+if __name__ == '__main__':
+    app = QGuiApplication([])
+    for scheme in ('light', 'dark'):
+        for shape, key in [('close', 'chromeClose'), ('minimize', 'chromeMinimize'), ('expand', 'chromeFullscreen')]:
+            check(scheme, shape, key)

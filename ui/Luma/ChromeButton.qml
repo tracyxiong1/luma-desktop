@@ -15,8 +15,16 @@ Button {
     property bool windowActive: false
     property bool groupHovered: false
     readonly property bool colored: enabled && (windowActive || groupHovered || visualFocus || down)
-    readonly property color fill: colored
-        ? indicatorColor : appearance.tokens.colors.chromeInactive
+    readonly property color fill: {
+        const neutral = appearance.tokens.colors.chromeInactive
+        if (!enabled) return neutral
+        if (windowActive || visualFocus || down) return indicatorColor
+        if (appearance.highContrast || appearance.reduceMotion)
+            return groupHovered ? indicatorColor : neutral
+        // Use the glyph's clock in both directions, including a mid-hover reversal.
+        return Qt.tint(neutral, Qt.rgba(indicatorColor.r, indicatorColor.g,
+                                       indicatorColor.b, symbolReveal.value))
+    }
     readonly property alias symbolMotion: symbolReveal
     implicitWidth: 21
     implicitHeight: 28
