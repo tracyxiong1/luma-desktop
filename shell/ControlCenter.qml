@@ -1987,7 +1987,10 @@ Popup {
     component TileSurface: Rectangle {
         id: tile
         readonly property color surface: theme.tokens.colors.surface
-        radius: theme.tokens.radius.large
+        // A single status row wraps the circular symbol with an even inset.
+        // Expanded groups keep the corners clear of secondary controls.
+        radius: theme.highContrast ? theme.tokens.radius.large
+            : height <= 52 ? height / 2 : theme.tokens.radius.window
         readonly property bool dark: theme.scheme === "dark"
         color: surface
         antialiasing: true
@@ -2766,7 +2769,6 @@ Popup {
             horizontalPadding: tileMode ? 10 : 6
             text: qsTr("Clipboard History")
             background: TileSurface {
-                radius: clipboardButton.tileMode ? theme.tokens.radius.large : height / 2
                 Rectangle {
                     anchors.fill: parent
                     radius: parent.radius
