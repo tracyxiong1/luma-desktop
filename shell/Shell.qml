@@ -295,9 +295,18 @@ ApplicationWindow {
     readonly property bool spaciousSidebar: verticalDock && dockArtwork && height >= dockMetric(
         sidebarEntries === 0 ? 342 : sidebarEntries === 1 ? 396 : sidebarEntries === 2 ? 458 : 518)
     readonly property int sideIconSize: dockMetric(spaciousSidebar ? 40 : 36)
+    // On a one-row sidebar give the leftover height to the paired tools so
+    // the neighbouring app borders stay outside the viewport.
+    readonly property int pairedToolHeight: {
+        if (!shortSidebar) return 24
+        const room = dockLayout.height - 4 * dockLayout.rowSpacing - dockUtilityHeight - dockMetric(32)
+        const row = dockMetric(54)
+        if (room >= 48 + 2 * row + dockMetric(theme.tokens.space.md)) return 24
+        return Math.max(24, Math.min(38, Math.floor((room - row) / 2)))
+    }
     // Expand the four side tools only after reserving two full app rows.
     readonly property int dockUtilityRowHeight: shortTools ? Math.floor((dockUtilityHeight - dockMetric(theme.tokens.space.xs)) / 2)
-        : iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24
+        : iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? pairedToolHeight
         : spaciousSidebar ? dockMetric(44)
         : dockArtwork ? Math.min(dockMetric(30), dockMetric(25) + Math.floor((height - dockMetric(376)) / 4))
         : dockMetric(25)
@@ -4950,7 +4959,11 @@ ApplicationWindow {
                             return
                         }
                         // Translate the ordinary wheel to the active Dock axis.
-                        const distance = event.pixelDelta.y || event.angleDelta.y * (72 / 120)
+                        // A wheel notch must land on a full row when only one fits.
+                        const row = shellWindow.dockMetric(54)
+                        const step = shellWindow.shortSidebar && dockApplications.viewportExtent <= row + 1
+                            ? Math.min(row, dockApplications.viewportExtent) + apps.spacing : 72
+                        const distance = event.pixelDelta.y || event.angleDelta.y * (step / 120)
                         dockApplications.cancelFlick()
                         dockApplications.scrollTo(dockApplications.scrollPosition - distance)
                     }

@@ -153,9 +153,22 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                     if all(row and row['in_view'] and row['geometry']['visible'] for row in pair):
                         return item['pin_id']
             visible_pin = wait(whole_row, 'a whole application and its chooser fit after shrinking the sidebar')
+            area = shell()['switcher_ui']['dock_area']
+            assert area['height'] == 54, area
             record('short sidebar shows both controls of '+visible_pin)
             capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-paired.png',
                     desk.session['host_window'])
+            offset = panel['geometry_offset']
+            move(panel['x']-offset['x']+area['x']+area['width']/2,
+                 panel['y']-offset['y']+area['y']+area['height']/2)
+            pins = [item['pin_id'] for item in shell()['switcher_ui']['dock_buttons']]
+            index = pins.index(visible_pin)
+            direction = -1 if index else 1
+            desk.send('click', 4 if direction < 0 else 5)
+            wait(lambda: whole_row() == pins[index+direction], 'one wheel notch reveals the adjacent complete row')
+            desk.send('click', 5 if direction < 0 else 4)
+            wait(lambda: whole_row() == visible_pin, 'reverse wheel notch restores the same complete row')
+            record('one wheel notch switches the short sidebar by one application')
         if result['contrast']:
             windows = 'Win.' if side != 'bottom' and panel['height'] < 376 else 'Windows'
             captions = ('应用', '窗口', '桌面1', '菜单') if result['chinese'] else ('Apps', windows, 'D1', 'Menus')
