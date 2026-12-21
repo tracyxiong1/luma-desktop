@@ -59,6 +59,12 @@ def remote_strip(remote, x, width, height, *, y=0):
     return image
 
 
+def check_reflection(frame):
+    # Stay inside the rim and outside the star on both sides of its center.
+    upper, face, lower = [frame.getpixel((28, y))[:3] for y in (3, 5, 24)]
+    assert all(a - b >= 6 and b - c >= 6 for a, b, c in zip(upper, face, lower)), (upper, face, lower)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -218,6 +224,8 @@ def main():
             steps = [max(abs(a-b) for a, b in zip(first, second))
                      for first, second in ((background, hover), (hover, pressed))]
             assert min(steps) >= 10, (scene, background, hover, pressed)
+            with Image.open(run/(scene+'-pressed.png')) as frame:
+                check_reflection(frame)
             record(scene+' hover and press remain distinct under white symbols',
                    pixels=[hover, pressed], ratios=ratios, steps=steps)
 

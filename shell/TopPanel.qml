@@ -484,7 +484,17 @@ Window {
             anchors.bottomMargin: 2
             anchors.rightMargin: parent.trailingInset
             radius: theme.highContrast ? theme.tokens.radius.medium : theme.tokens.radius.control
+            id: headerFace
             color: parent.color
+            // Limit the reflection to the edges, outside the text baseline.
+            gradient: panel.glass && !theme.highContrast && color.a > 0 ? reflection : null
+            Gradient {
+                id: reflection
+                GradientStop { position: 0; color: Qt.lighter(headerFace.color, 1.24) }
+                GradientStop { position: 0.14; color: headerFace.color }
+                GradientStop { position: 0.72; color: headerFace.color }
+                GradientStop { position: 1; color: Qt.darker(headerFace.color, 1.24) }
+            }
             border.width: (theme.highContrast || panel.glass) && color.a > 0 ? 1 : 0
             border.color: !panel.glass ? panel.foreground
                 : parent.color === panel.selectedTint ? "#60ffffff" : "#29ffffff"
