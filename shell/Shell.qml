@@ -5012,7 +5012,7 @@ ApplicationWindow {
                                                 targetValue: dockStatus.shortMark && dockStatus.kind === "minimized"
                                                     && !theme.dockSeparateMinimized ? 1 : 0
                                                 duration: theme.tokens.motion.control
-                                                animated: shellWindow.iconStrip && !theme.reduceMotion && !theme.highContrast
+                                                animated: dockStatus.shortMark && !theme.reduceMotion && !theme.highContrast
                                                     && !theme.dockSeparateMinimized && !shellWindow.switcherState.active
                                                     && (dockStatus.kind === "running" || dockStatus.kind === "minimized")
                                                 onRunningChanged: if (running) dockStatus.transitions++

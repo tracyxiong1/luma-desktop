@@ -250,7 +250,7 @@ def main():
         if not args.installed_bundle:
             # The white running mark must remain distinct from the glass,
             # even over white wallpaper, without darkening the entire Dock.
-            def status_mark(value, kind='running', focused=False):
+            def status_mark(value, kind='running', focused=False, prefix=''):
                 solid = (value,) * 3
                 menu['wallpaper'](target, solid, solid)
                 def painted():
@@ -260,7 +260,7 @@ def main():
                         return None
                     box = row['status_mark']['geometry']
                     x, y, width, height = dock_rect()
-                    image = shot(f'{kind}-{value}' + ('-focused' if focused else ''))
+                    image = shot(f'{prefix}{kind}-{value}' + ('-focused' if focused else ''))
                     if image.getpixel((x+3, y+3)) != solid:
                         return None
                     cx = round(x + box['x'] + box['width']/2)
@@ -387,10 +387,6 @@ def main():
                     assert max(abs(a-b) for a,b in zip(measured, side_levels)) <= 2, measured
                 side_levels = measured
                 record(side+' Dock shadow follows the display edge', red=measured)
-            position('bottom')
-            wait(lambda: dock_rect() == (x, y, width, height), 'original bottom geometry returns')
-            dim = status_mark(0)
-            record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
             def mark_state(kind):
                 ui = helpers.read(run/'shell-state.json')['switcher_ui']
                 return next((row['status_mark'] for row in ui['dock_buttons']
@@ -402,27 +398,36 @@ def main():
                 wait(lambda: helpers.read(run/'shell-state.json')['switcher_ui']['motion']['reduced'],
                      'Shell adopts reduced motion before minimization')
             original = note()['id']
-            initial = mark_state('running')
-            activate_window_menu(desk.control, run, original, desk.send, operation='minimize')
-            wait(lambda: desk.state()['dock_keyboard']['active'], 'minimize returns keyboard focus to the Dock')
-            status_mark(0, 'minimized', focused=True)
-            desk.send('key', 'Escape')
-            wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock focus ring retires')
-            dim_line = status_mark(0, 'minimized')
-            bright_line = status_mark(255, 'minimized')
-            collapsed = mark_state('minimized')
-            activate_window_menu(desk.control, run, original, desk.send)
-            assert note()['id'] == original and not note()['minimized']
-            restored = wait(lambda: mark_state('running'), 'Notes returns to its running mark')
-            step = 0 if args.reduce_motion else 1
-            assert collapsed['transitions'] == initial['transitions'] + step, (initial, collapsed)
-            assert restored['transitions'] == collapsed['transitions'] + step, (collapsed, restored)
-            assert initial['geometry'] == collapsed['geometry'] == restored['geometry']
-            record('minimize and restore keep the mark centered and respect reduced motion',
-                   reduced=args.reduce_motion, transitions=restored['transitions'] - initial['transitions'])
-            activate_window_menu(desk.control, run, settings['id'], desk.send)
-            record('grouped Notes changes to a line on both backgrounds and restores the same window',
-                   dim=dim_line, bright=bright_line)
+            def check_minimize(side):
+                prefix = '' if side == 'bottom' else side+'-'
+                initial = mark_state('running')
+                activate_window_menu(desk.control, run, original, desk.send, operation='minimize')
+                wait(lambda: desk.state()['dock_keyboard']['active'], 'minimize returns keyboard focus to the Dock')
+                status_mark(0, 'minimized', focused=True, prefix=prefix)
+                desk.send('key', 'Escape')
+                wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock focus ring retires')
+                dim_line = status_mark(0, 'minimized', prefix=prefix)
+                bright_line = status_mark(255, 'minimized', prefix=prefix)
+                collapsed = mark_state('minimized')
+                activate_window_menu(desk.control, run, original, desk.send)
+                assert note()['id'] == original and not note()['minimized']
+                restored = wait(lambda: mark_state('running'), 'Notes returns to its running mark')
+                step = 0 if args.reduce_motion else 1
+                assert collapsed['transitions'] == initial['transitions'] + step, (initial, collapsed)
+                assert restored['transitions'] == collapsed['transitions'] + step, (collapsed, restored)
+                assert initial['geometry'] == collapsed['geometry'] == restored['geometry']
+                record(side+' minimize and restore keep the mark centered and respect reduced motion',
+                       reduced=args.reduce_motion, transitions=restored['transitions'] - initial['transitions'])
+                activate_window_menu(desk.control, run, settings['id'], desk.send)
+                record(side+' grouped Notes changes to a line on both backgrounds and restores the same window',
+                       dim=dim_line, bright=bright_line)
+
+            check_minimize('right')
+            position('bottom')
+            wait(lambda: dock_rect() == (x, y, width, height), 'original bottom geometry returns')
+            dim = status_mark(0)
+            record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
+            check_minimize('bottom')
             menu['wallpaper'](target, RIGHT, LEFT)
             points('restored-gradient', lambda p: gradient(p, True) and p[4:] == [RIGHT, LEFT])
         click('contrast_control')
