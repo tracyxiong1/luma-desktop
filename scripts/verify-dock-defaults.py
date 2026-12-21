@@ -103,11 +103,12 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
     scale = desk.state()['outputs'][0]['scale']
     if phase in ('empty', 'legacy'):
         layout([])
-        settled_panel(0)
+        empty_dock = settled_panel(0)
         if not installed:
             wait(lambda: ui()['buttons']['launcher']['x'] < 32, 'empty strip gives space back to utilities')
             snapshot(desk, base/(phase+'.png'))
         if phase == 'empty' and not installed:
+            launcher_center = desk.hit_point(empty_dock, ui()['buttons']['launcher'])
             desk.open_app('Files', 'org.luma.Files')
             dock = settled_panel(1)
             grid = ui()['buttons']['launcher']
@@ -123,8 +124,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 return (min(app['icon_scale'], tool['tool_scale']) > 1.16
                         and abs(app['icon_scale'] - tool['tool_scale']) < .03)
 
-            desk.send('mousemove', round((dock['x'] + boundary)*scale),
-                      round((dock['y'] + dock['height']/2)*scale))
+            # open_app clicks the launcher and uses only the keyboard thereafter.
+            # Its old center now falls between the launcher and Files. Check the
+            # stationary pointer before a new motion can mask stale coordinates.
+            target = (round((dock['x'] + boundary)*scale), round((dock['y'] + dock['height']/2)*scale))
+            assert launcher_center == target, (launcher_center, target)
+            wait(shared_edge, 'recentered Dock updates magnification without a pointer move', 4)
+            record('the stationary pointer follows the recentered Dock')
+            desk.send('mousemove', *target)
             wait(shared_edge, 'Applications and unpinned Files grow together at their shared edge', 4)
             snapshot(desk, base/'launcher-first.png')
             record('Applications and the first running app share magnification without pins')

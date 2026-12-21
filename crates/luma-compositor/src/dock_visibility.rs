@@ -252,7 +252,10 @@ impl Luma {
         self.dock_items = items;
         if previous != output.map(|area| self.dock_bounds(area)) {
             self.layout_shell();
-            self.refresh_modal_pointer();
+            // Recentering can move a different icon under a stationary
+            // pointer without changing the focused Wayland surface.
+            let dock = self.space.elements().find(|w| self.is_dock(w)).cloned();
+            self.refresh_layout_pointer(dock.as_ref());
             self.needs_redraw = true;
         }
     }
