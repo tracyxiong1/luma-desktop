@@ -240,7 +240,18 @@ def exercise(desk, a11y, commands, report, record):
             shot(desk, label)
             return current
 
+        fitted('wide-result', desk.state()['outputs'][0]['work_area'])
         current = fitted('compact-result', resize(320, 280))
+        for label, compact in [('wide-result', False), ('compact-result', True)]:
+            controls = report['geometry'][label]['controls']
+            screen, source, clear = (controls[name] for name in ('Read Screen…', 'Read Window…', 'Clear'))
+            assert screen['x'] + screen['width'] <= source['x'], controls
+            assert source['x'] + source['width'] < clear['x'], controls
+            for button in (screen, source, clear):
+                assert button['height'] == 32 and button['y'] == screen['y'] <= 10, controls
+                assert button['width'] == 32 if compact or button is clear else button['width'] > 80, controls
+            assert controls['Recognized text']['y'] > screen['y'] + screen['height'], controls
+        record('the title bar keeps three distinct targets and collapses capture labels on narrow windows')
         assert a11y.node('Recognized text')['text'] == value
         record('the 320×280 output keeps all actions visible and preserves the original recognized text')
         click(desk, a11y, current, 'Screen Text', 'Clear')
