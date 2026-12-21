@@ -468,8 +468,8 @@ ApplicationWindow {
             transientParent: shellWindow
             flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
             color: theme.tokens.colors.transparent
-            readonly property int horizontalPadding: theme.tokens.space.lg
-            readonly property int verticalPadding: theme.tokens.space.sm
+            readonly property int horizontalPadding: theme.tokens.space.lg + 2
+            readonly property int verticalPadding: theme.tokens.space.sm + 1
             readonly property int shadowInset: theme.highContrast ? 0 : 5
             readonly property int tipSize: 6
             // Leave room for the tip between rounded corners even for a one-letter name.
@@ -569,6 +569,7 @@ ApplicationWindow {
                 maximumLineCount: 3
                 elide: Text.ElideRight
                 font.pixelSize: theme.tokens.font.body
+                font.weight: Font.Medium
                 horizontalAlignment: Text.AlignHCenter
                 color: theme.tokens.colors.text
                 onTruncatedChanged: if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi)
