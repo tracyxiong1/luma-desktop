@@ -133,6 +133,15 @@ def main():
                 thumb = max(band(17, 20))
                 gap = max(min(band(16, 17)), min(band(20, 21)))
                 assert min(rim, thumb) - gap >= 95, (scale, rim, thumb, gap)
+                # Check the center of the clapper, where an open curve
+                # used to leave a notch at high output scales.
+                bell = panel['notification_button']
+                bx = (bell['x'] + bell['width']/2) * scale
+                by = round((bell['y'] + bell['height']/2 + 6) * scale)
+                edge = desktop_image.crop((round(bx-scale), by-1, round(bx+scale), by+1)).convert('L')
+                assert all(edge.getpixel((x, 1)) - edge.getpixel((x, 0)) >= 150
+                           for x in range(edge.width)), (scale, list(edge.get_flattened_data()))
+
                 for key, name, offsets in ((pins_by_id[pins[-1]], 'settings', (2, False)),
                                            ('launcher', 'launcher', (-2, False)),
                                            ('trash', 'trash', (0, True)),
