@@ -231,10 +231,26 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         assert [r['name'] for r in layout['layoutActions']] == ['填充', '进入全屏幕']
         tile = layout['tileActions'][0]
         assert tile['enabled']
-        hover_control(tile)
-        wait(lambda: ui()['chrome']['layoutHeading'] == '靠左平铺', 'tile preview identifies the left half')
         session = desk.session
         original = desk.window(FILES)
+        def painted_layout():
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            tiles = layout['tileActions']
+            assert len(tiles) == 8
+            for index, box in enumerate(tiles):
+                assert box['visible'] and box['enabled'], box
+                cx, cy = (round(original[k] - original['geometry_offset'][k] + box[k] + box[size]/2)
+                          for k, size in [('x', 'width'), ('y', 'height')])
+                # Read the four quadrants in row-major order, clear of the outline.
+                mask = ''.join('1' if highlighted(frame.getpixel((cx+dx, cy+dy))[:3]) else '0'
+                               for dy in (-4, 4) for dx in (-7, 7))
+                if mask != ('1010', '0101', '1100', '0011', '1000', '0100', '0010', '0001')[index]:
+                    return None
+            return frame
+        wait(painted_layout, 'all eight green-button previews mark the intended panes').save(
+            desk.run/'green-layout.png')
+        hover_control(tile)
+        wait(lambda: ui()['chrome']['layoutHeading'] == '靠左平铺', 'tile preview identifies the left half')
         def painted_tile():
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             x, y = (round(original[k] - original['geometry_offset'][k] + tile[k]) for k in ('x', 'y'))

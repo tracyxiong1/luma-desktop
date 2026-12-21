@@ -588,11 +588,25 @@ Rectangle {
                         ToolTip.visible: hovered && (!moveHeading.visible || moveHeading.truncated)
                         ToolTip.delay: 600
                         onClicked: layoutPopup.apply(choice)
-                        readonly property color ink: hovered ? chrome.appearance.tokens.colors.onAccent
+                        readonly property bool selected: enabled && (hovered || down)
+                        readonly property color ink: selected ? chrome.appearance.tokens.colors.onAccent
                             : chrome.appearance.tokens.colors.text
                         background: Rectangle {
-                            radius: 7
-                            color: tile.hovered ? chrome.appearance.tokens.colors.accent : "transparent"
+                            radius: 8
+                            color: tile.selected ? chrome.appearance.tokens.colors.accent : "transparent"
+                            // One recessed strip for halves, another for corners.
+                            Rectangle {
+                                visible: !tile.selected && !chrome.appearance.highContrast
+                                x: tile.index % 4 === 0 ? 0 : -tileGrid.spacing / 2
+                                width: parent.width - x + (tile.index % 4 === 3 ? 0 : tileGrid.spacing / 2)
+                                height: parent.height
+                                topLeftRadius: tile.index % 4 === 0 ? 8 : 0
+                                bottomLeftRadius: topLeftRadius
+                                topRightRadius: tile.index % 4 === 3 ? 8 : 0
+                                bottomRightRadius: topRightRadius
+                                color: chrome.appearance.tokens.colors.text
+                                opacity: chrome.appearance.scheme === "dark" ? 0.09 : 0.055
+                            }
                         }
                         contentItem: Item {
                             opacity: tile.enabled ? 1 : 0.32
@@ -617,8 +631,9 @@ Rectangle {
                                         width: horizontalSplit ? 24 : 11
                                         height: tile.index < 2 ? 16 : 7
                                         radius: 2
-                                        color: tile.ink
-                                        opacity: selected ? 1 : chrome.appearance.highContrast ? 0 : 0.16
+                                        color: selected && tile.enabled && !tile.selected
+                                            ? chrome.appearance.tokens.colors.accent : tile.ink
+                                        opacity: selected ? 1 : chrome.appearance.highContrast ? 0 : 0.12
                                     }
                                 }
                             }
