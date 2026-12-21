@@ -198,7 +198,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         if not installed:
             if not desk.remote:
                 previous_size = 0
-                for width in (320, 360, 399, 400, 431, 432, 480, 528, 600, output['width']):
+                for width in (320, 360, 399, 400, 431, 432, 480, 528, 600, 720, output['width']):
                     height = output['height'] if width == output['width'] else 480
                     desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
                     if width < 600:
@@ -309,12 +309,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact grid closes')
                         desk.send('mousemove', 160, 150)
                         record('320px grid and app switcher have distinct targets and the grid opens Applications')
-                    if width == 600:
+                    if width in (600, 720):
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')
                         targets = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
                                    'desktop_button', 'window_button', 'search_button', 'notification_button',
                                    'control_button', 'clock_geometry')]
+                        assert top['view_button']["visible"], top['view_button']
+                        targets.insert(3, top['view_button'])
                         assert all(b.get('visible', True) and b['width'] > 0 for b in targets)
                         assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(targets, targets[1:]))
                         search = top['search_button']
@@ -323,7 +325,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                              'compact desktop search receives input')
                         desk.send('key', 'Escape')
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact desktop search closes')
-                        record('File, Go and Search fit alongside the time-only clock at 600px')
+                        record(f'Desktop menus and Search fit alongside the clock at {width}px')
                     if width == 480:
                         box = ui()['dock_buttons'][0]['geometry']
                         area = panel()
@@ -1239,7 +1241,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         # The late-export and compact menus can cover the controls.
                         if width == output['width'] and not loading and x >= origin[0]+72:
                             discs = [frame.getpixel((round((origin[0]+dx)*scale),
-                                                     round((origin[1]+22)*scale)))[:3]
+                                                     round((origin[1]+26)*scale)))[:3]
                                      for dx in (22, 42, 62)]
                             if discs != [(255, 95, 87), (254, 188, 46), (40, 200, 64)]:
                                 return False

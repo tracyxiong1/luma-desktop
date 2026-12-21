@@ -41,7 +41,7 @@ Window {
     // Use separate shades so a matching wallpaper cannot hide both states.
     // A popup grab can leave a sibling's last hover latched.
     readonly property color hoverTint: headerMenuOpen || (active && keyboardHint) ? "transparent" : glass ? "#803b414b" : theme.tokens.colors.panel
-    readonly property color selectedTint: glass ? "#d81f2530" : theme.tokens.colors.selection
+    readonly property color selectedTint: glass ? "#d85c6470" : theme.tokens.colors.selection
     readonly property int headerSize: width >= 1024 ? theme.tokens.font.control : theme.tokens.font.body
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
@@ -53,7 +53,7 @@ Window {
     readonly property bool desktopMenusFit: {
         if (inlineMenus) return true
         if (statusLabel.visible) return false
-        const labels = panel.titleWidth + fileButton.implicitWidth + goButton.implicitWidth
+        const labels = panel.titleWidth + rootWidth(fileButton.text) + rootWidth(goButton.text)
             + (iconHeaders ? desktopButton.Layout.preferredWidth + windowButton.Layout.preferredWidth
                            : desktopButton.implicitWidth + windowButton.implicitWidth)
         const status = controlButton.Layout.preferredWidth + notificationButton.Layout.preferredWidth
@@ -235,19 +235,21 @@ Window {
         return Math.min(100, Math.ceil(menuMetrics.advanceWidth(label)
             + desktopButton.leftPadding + desktopButton.rightPadding))
     }
-    readonly property int rootLimit: {
-        if (!appMenuButton.namedHeader) return 0
+    readonly property int inlineMenuSpace: {
         const gap = headerRow.spacing
         const status = searchButton.Layout.preferredWidth + controlButton.Layout.preferredWidth
             + notificationButton.Layout.preferredWidth + timeLabel.Layout.preferredWidth
             + (batteryButton.visible ? batteryButton.Layout.preferredWidth + gap : 0)
             + (networkButton.visible ? networkButton.Layout.preferredWidth : 0)
         const leading = headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
-            + Math.min(appMenuButton.implicitWidth, appMenuButton.Layout.maximumWidth)
             + desktopButton.implicitWidth + windowButton.implicitWidth
         const startup = statusLabel.visible
             ? Math.min(statusLabel.implicitWidth, statusLabel.Layout.maximumWidth) + gap : 0
-        let available = width - leading - status - startup - 3 * gap
+        return width - leading - status - startup - 3 * gap
+    }
+    readonly property int rootLimit: {
+        if (!appMenuButton.namedHeader) return 0
+        let available = inlineMenuSpace - Math.min(appMenuButton.implicitWidth, appMenuButton.Layout.maximumWidth)
         const count = Math.min(5, exportedRoots.length)
         for (let i = 0; i < count; ++i) {
             available -= rootWidth(exportedRoots[i].row.label)
@@ -485,7 +487,7 @@ Window {
             color: parent.color
             border.width: (theme.highContrast || panel.glass) && color.a > 0 ? 1 : 0
             border.color: !panel.glass ? panel.foreground
-                : parent.color === panel.selectedTint ? "#42ffffff" : "#29ffffff"
+                : parent.color === panel.selectedTint ? "#60ffffff" : "#29ffffff"
         }
     }
     // Keep the same baseline and contrast before and after an app exports its menus.
@@ -875,7 +877,9 @@ Window {
             id: viewButton
             menuIndex: panel.viewIndex
             text: qsTr("View")
-            visible: fileButton.visible && panel.width >= 800
+            visible: fileButton.visible && panel.inlineMenus
+                && desktopTitle.Layout.preferredWidth + panel.rootWidth(fileButton.text) + panel.rootWidth(text)
+                    + panel.rootWidth(goButton.text) <= panel.inlineMenuSpace
             Accessible.name: text
         }
         CatalogHeader {
