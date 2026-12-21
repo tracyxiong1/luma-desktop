@@ -437,6 +437,13 @@ Popup {
                 height: width
                 radius: slider.radius
                 color: theme.highContrast ? theme.tokens.colors.surface : "white"
+                gradient: theme.highContrast ? null : knobFinish
+                property Gradient knobFinish: Gradient {
+                    GradientStop { position: 0; color: "#ffffff" }
+                    GradientStop { position: 0.45; color: "#fafbff" }
+                    GradientStop { position: 0.9; color: "#dbe1eb" }
+                    GradientStop { position: 1; color: "#f4f6fc" }
+                }
                 // Separate the white thumb from the white fill without
                 // changing the pointer mapping at either end of the track.
                 Rectangle {
@@ -2053,6 +2060,7 @@ Popup {
                     case "network": return "M2 9A7 7 0 1 0 16 9A7 7 0 1 0 2 9H16M9 2C5 5 5 13 9 16C13 13 13 5 9 2Z"
                     case "bluetooth": return "M4 5L13 13L9 16V2L13 5L4 13"
                     case "clipboard": return "M6 3.5H3V16H15V3.5H12M7 1.5H11Q12 1.5 12 3V4Q12 5.5 11 5.5H7Q6 5.5 6 4V3Q6 1.5 7 1.5ZM6 9H12M6 12H10"
+                    case "checked": return "M3.5 9L7.5 13L14.5 5"
                     case "disclosure": return "M7 5L11 9L7 13"
                     default: return ""
                     }
@@ -2416,14 +2424,13 @@ Popup {
                                 font.bold: device.current
                                 color: theme.tokens.colors.text
                             }
-                            Label {
+                            ControlGlyph {
                                 visible: device.current
                                 anchors.left: parent.left
-                                anchors.leftMargin: 8
+                                anchors.leftMargin: 5
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "✓"
-                                color: theme.tokens.colors.text
-                                Accessible.ignored: true
+                                glyph: "checked"
+                                ink: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.accent
                             }
                             checked: current
                             Accessible.role: Accessible.RadioButton

@@ -176,6 +176,9 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
             return medium.getpixel((px, py))[0]
         levels = [track_light(.85, dy=dy) for dy in (-9, 0, 9)]
         assert levels[0] + 10 < levels[1] < levels[2] - 5, levels
+        knob = [track_light(.45, dy=dy) for dy in (-5, 5)]
+        assert knob[0] - knob[1] >= 15, knob
+        record("the thumb has a distinct lower shade at keyboard focus", knob_red=knob)
         shadow = min(track_light(.45, dx=dx) for dx in (-12, -11))
         assert shadow + 10 < min(track_light(.25), track_light(.45)), shadow
         record('recessed track and thumb shadow separate the handle from the fill',
