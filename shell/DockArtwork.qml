@@ -141,19 +141,49 @@ Item {
                 p.restore()
                 break
             }
-            case "launcher":
-                tile("#ffffff", "#d3ddec")
-                const colors = ["#ff6555", "#fca80a", "#53c947", "#32c8fa", "#2681fb", "#6c61eb",
-                    "#f93d79", "#875ee5", "#16bfb2"]
+            case "launcher": {
+                tile("#ffffff", "#bac7dc")
+                const colors = [["#ff8767","#ed253c"], ["#ffcf40","#ff8304"], ["#80eb69","#16ae55"],
+                    ["#38dcff","#087ae9"], ["#539fff","#244de5"], ["#9398ff","#5343cf"],
+                    ["#ff84b1","#ee2166"], ["#cf8cff","#7632db"], ["#32e7cb","#009498"]]
                 for (let i=0; i<9; ++i) {
-                    const x=12+14*(i%3), y=12+14*Math.floor(i/3)
-                    rect(x,y+1,12,12,3.6,"#33102a52")
-                    rect(x,y,12,12,3.6,colors[i])
-                    const lens = gradient("#73ffffff","#26002061",y,y+12)
-                    lens.addColorStop(0.42,"#00ffffff")
-                    rect(x,y,12,12,3.6,lens,"#80ffffff",0.6)
+                    const x=10+15*(i%3), y=10+15*Math.floor(i/3)
+                    rect(x,y+1,14,14,4.3,"#47102a52")
+                    rect(x,y,14,14,4.3,gradient(colors[i][0],colors[i][1],y,y+14),"#caffffff",0.9)
                 }
+                // At compact sizes each cell is just six pixels across.
+                if (artwork.width < 40) break
+                const ink = "#f5ffffff"
+                // Play, notes and messages.
+                p.beginPath()
+                p.moveTo(15,13); p.lineTo(21,17); p.lineTo(15,21)
+                p.closePath()
+                p.fillStyle = ink
+                p.fill()
+                line(29,15,35,15,ink,1.8)
+                line(29,19,33,19,ink,1.8)
+                rect(43,13.5,8,6,3,ink)
+                line(45,19,44.5,20,ink,1.6)
+                // Mail, clock and a compact command prompt.
+                rect(13,29,8,6,1.5,ink)
+                line(13,29,17,32,"#218ced",1.2)
+                line(17,32,21,29,"#218ced",1.2)
+                dot(32,32,4.5,ink)
+                line(32,29,32,32,"#1949ad",1.4)
+                line(32,32,34,33,"#1949ad",1.4)
+                line(44,29,47,32,ink,1.8)
+                line(47,32,44,35,ink,1.8)
+                line(48,35,50,35,ink,1.6)
+                // Music, camera and a checkmark.
+                dot(16,49,2.3,ink)
+                line(17.5,49,17.5,44,ink,1.6)
+                line(17.5,44,20,43.5,ink,1.8)
+                rect(27.5,44,9,6.5,2,ink)
+                dot(32,47,2,"#9544df")
+                line(44,47,46,49,ink,2)
+                line(46,49,50,44,ink,2)
                 break
+            }
             case "apps":
                 tile("#836bff", "#24118e")
                 // Fan the application cards around the same lower edge.

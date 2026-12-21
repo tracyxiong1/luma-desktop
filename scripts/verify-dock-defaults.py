@@ -163,6 +163,20 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             # Inspect the first frame with all three pins, without a settling sleep.
             middle = frame.crop((0, frame.height//4, frame.width, 3*frame.height//4))
             assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
+            if not installed:
+                # Sample inside each launcher cell, away from the bright gutters.
+                grid = ui()['buttons']['launcher']
+                cx = dock['x'] + grid['x'] + grid['width']/2
+                cy = dock['y'] + grid['y'] + grid['height']/2
+                marks = []
+                for dy in (-11, 0, 11):
+                    for dx in (-11, 0, 11):
+                        x, y = cx + dx, cy + dy
+                        cell = frame.crop(tuple(round(t*scale) for t in (x-3, y-3, x+3, y+3))).convert('RGB')
+                        colors = cell.getcolors(cell.width * cell.height)
+                        marks.append(sum(n for n, rgb in colors if min(rgb) > 190))
+                assert min(marks) >= 3*scale*scale, marks
+                record(f'launcher glyphs visible in all nine cells: {marks}')
         record('three installed pins on the first desktop, no application windows')
         if not installed:
             if not desk.remote:
