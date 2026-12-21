@@ -341,7 +341,15 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     record('all three title symbols remain visible without hover in both focus states')
                 record(f'folder title blue changes from {active_blue} to {folder_blue(background)}')
                 desk.click(desk.window(notes), dict(x=11, y=8, width=21, height=28))
-                restored = wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History and folder icons regain their original ink')
+                def restored_frame():
+                    if desk.window(notes):
+                        return None
+                    image = toolbar_frame(True)
+                    # The title ink can be within tolerance one frame before
+                    # the sidebar selection finishes compositing.
+                    if image and (contrast or image.getpixel(home_sample) == frame.getpixel(home_sample)):
+                        return image
+                restored = wait(restored_frame, 'History, folder icon and sidebar regain their original colors')
                 assert restored.getpixel(row_sample) == frame.getpixel(row_sample)
                 if not contrast:
                     assert restored.getpixel(home_sample) == frame.getpixel(home_sample)
@@ -364,6 +372,37 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             if wide.get('listingStatusBox'):
                 hints.append(('selection', wide['listingStatusBox']))
             hints.append(('favorite-path', None))
+
+            def home_selection(expanded):
+                image = ready_for_capture()
+                if not image or wide['favoritesCollapsed'] == expanded:
+                    return None
+
+                def selected(box):
+                    px = round(window['x'] - window['geometry_offset']['x'] + box['x'] + box['width'] * 0.7)
+                    py = round(window['y'] - window['geometry_offset']['y'] + box['y'] + box['height']/2)
+                    return image.getpixel((px, py))[:3] == rgb('selection')
+
+                place = next(row['geometry'] for row in wide['visiblePlaces'] if row['path'] == str(home))
+                if selected(place) == expanded:
+                    return None
+                if expanded:
+                    if not wide['favoriteRows']:
+                        return None
+                    favorite = wide['favoriteRows'][0]
+                    assert favorite['label'] == favorite['symbol'] == 'Home', favorite
+                    if not selected(favorite['open']):
+                        return None
+                    # Home occupied this same row before pinning. Only the new
+                    # favorite has a remove symbol at its trailing edge.
+                    remove = favorite['remove']
+                    cx, cy = (round(window[k] - window['geometry_offset'][k] + remove[k] + remove[size]/2)
+                              for k, size in [('x', 'width'), ('y', 'height')])
+                    lo, hi = image.crop((cx-9, cy-9, cx+9, cy+9)).convert('L').getextrema()
+                    if hi - lo < 40:
+                        return None
+                return image
+
             for name, target in hints:
                 if name == 'favorite-path':
                     click(wide['favoriteToggle'])
@@ -371,7 +410,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                                                 if row['path'] == str(home)), None), 'Home pinned in sidebar')
                     desk.send('mousemove', 100, 100)
                     # The favorites model can update before Home paints at its new position.
-                    frame = wait(ready_for_capture, 'Home painted below the new favorite')
+                    frame = wait(lambda: home_selection(True), 'only the pinned Home row is selected')
                     frame.save(desk.run/'favorite-before.png')
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
                         for k, size in [('x', 'width'), ('y', 'height')])
@@ -393,6 +432,14 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     if strip.tobytes() != baseline and count > 700 and ink > 30:
                         return frame
 
+                if name == 'sidebar' and not contrast:
+                    # Compare hover with the same focused window, after Notes
+                    # has gone and the previous title-button hint has closed.
+                    point = (x, y-11)
+                    def sidebar_pixel():
+                        return capture(desk.session['display'], desk.session['xauthority'], None,
+                                       desk.session['host_window']).getpixel(point)
+                    idle_pixel = sidebar_pixel()
                 desk.send('mousemove', x, y)
                 shown = wait(lambda: hint_frame(True), name + ' hint appears')
                 shown.save(desk.run/(name+'-hint.png'))
@@ -406,8 +453,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     record(f'{name} hint points at the control after client-edge adjustment')
                 if name == 'sidebar' and not contrast:
                     # Inside the button, above its glyph and below the surface rim.
-                    point = (x, y-11)
-                    idle = frame.getpixel(point)[0]
+                    idle = idle_pixel[0]
                     hovered = shown.getpixel(point)[0]
                     delta = hovered - idle if dark else idle - hovered
                     assert 12 <= delta <= 40, (idle, hovered)
@@ -420,9 +466,14 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                             desk.session['host_window'])
                     raise
                 if name == 'sidebar' and not contrast:
-                    wait(lambda: capture(desk.session['display'], desk.session['xauthority'], None,
-                                         desk.session['host_window']).getpixel(point) == frame.getpixel(point),
+                    wait(lambda: sidebar_pixel() == idle_pixel,
                          'sidebar button returns to its idle fill')
+            click(view()['favoriteDisclosure'])
+            wait(lambda: home_selection(False), 'Home selection returns to Locations').save(
+                desk.run/'favorite-collapsed.png')
+            click(view()['favoriteDisclosure'])
+            wait(lambda: home_selection(True), 'reopening Favorites restores one selection')
+            record('Home has a single selection across Favorites and Locations')
             click(view()['favoriteToggle'])
             wait(lambda: not view()['favoriteRows'], 'restore original sidebar')
             record('window hints appear and leave without residue')

@@ -6487,6 +6487,16 @@ ApplicationWindow {
                         model: browser.favoriteModel
                         keyNavigationEnabled: false
                         Accessible.name: qsTr("Favorite folders")
+                        // A pinned location owns the selection only while its
+                        // row is in view. Scrolling or collapsing restores it below.
+                        readonly property bool showsCurrent: {
+                            if (!visible || !browser.currentFavorite) return false
+                            for (const row of contentItem.children) {
+                                if (row.openButton?.highlighted && row.y < contentY + height
+                                        && row.y + row.height > contentY) return true
+                            }
+                            return false
+                        }
                         readonly property int handleWidth: 24
                         readonly property bool canReorder: count > 1 && root.canChangeView && !listing.Drag.active
                             && !favoriteOrderMenu.visible
@@ -6653,6 +6663,9 @@ ApplicationWindow {
                             objectName: "favorite-row-" + index
                             required property int index
                             required property var favoriteEntry
+                            readonly property var place: places.model.find(entry =>
+                                entry.standard && entry.path === favoriteEntry.path)
+                            readonly property string symbol: place?.label ?? "Folder"
                             readonly property alias openButton: openFavorite
                             readonly property alias removeButton: removeFavorite
                             readonly property alias dragHandle: favoriteGrip
@@ -6683,7 +6696,7 @@ ApplicationWindow {
                                         readonly property bool targeted: reorderArea.containsMouse
                                             && favoriteList.indexAt(favoriteList.contentX + reorderArea.mouseX,
                                                 favoriteList.contentY + reorderArea.mouseY) === favoriteRow.index
-                                        location: dragging || targeted ? "Grip" : "Folder"
+                                        location: dragging || targeted ? "Grip" : favoriteRow.symbol
                                         ink: location === "Grip" ? theme.tokens.colors.muted : root.sidebarIcon
                                     }
                                     Accessible.ignored: true
@@ -6694,7 +6707,7 @@ ApplicationWindow {
                                     objectName: "open-favorite-" + favoriteRow.index
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    text: favoriteRow.favoriteEntry.label
+                                    text: favoriteRow.place ? qsTr(favoriteRow.place.label) : favoriteRow.favoriteEntry.label
                                     Accessible.name: qsTr("Open favorite %1").arg(text)
                                     Accessible.description: favoriteRow.favoriteEntry.path
                                     SidebarPathHint { row: openFavorite; list: favoriteList; receivingDrag: favoriteDrop.containsDrag }
@@ -6704,7 +6717,7 @@ ApplicationWindow {
                                         PlaceSymbol {
                                             visible: parent.leftPadding > 0
                                             anchors.verticalCenter: parent.verticalCenter
-                                            location: "Folder"
+                                            location: favoriteRow.symbol
                                             ink: root.sidebarIcon
                                         }
                                         text: openFavorite.text
@@ -6771,7 +6784,7 @@ ApplicationWindow {
                                             ink: removeFavorite.hovered ? theme.tokens.colors.error : theme.tokens.colors.muted
                                         }
                                     }
-                                    Accessible.name: qsTr("Remove favorite %1").arg(favoriteRow.favoriteEntry.label)
+                                    Accessible.name: qsTr("Remove favorite %1").arg(openFavorite.text)
                                     Accessible.description: favoriteRow.favoriteEntry.path
                                     onActiveFocusChanged: if (activeFocus) {
                                         favoriteList.currentIndex = favoriteRow.index
@@ -6892,7 +6905,7 @@ ApplicationWindow {
                             readonly property bool readOnlyLocation: modelData.available && modelData.read_only
                             text: modelData.standard ? qsTr(modelData.label) : modelData.label
                             enabled: modelData.available
-                            highlighted: browser.path === modelData.path
+                            highlighted: browser.path === modelData.path && !favoriteList.showsCurrent
                             Accessible.description: modelData.path
                             SidebarPathHint { row: placeRow; list: places; receivingDrag: placesDrop.containsDrag }
                             Accessible.name: text + (!modelData.available ? qsTr(", unavailable location")
@@ -8306,7 +8319,8 @@ ApplicationWindow {
             let favoriteRows = [];
             for (let item of favoriteList.contentItem.children) {
                 if (item.visible && item.objectName && item.objectName.indexOf("favorite-row-") === 0)
-                    favoriteRows.push({path: item.favoriteEntry.path, open: box(item.openButton), handle: box(item.dragHandle),
+                    favoriteRows.push({path: item.favoriteEntry.path, label: item.openButton.text, symbol: item.symbol,
+                                       open: box(item.openButton), handle: box(item.dragHandle),
                                        remove: box(item.removeButton), mode: item.dropMode});
             }
             for (let row of places.contentItem.children) {
