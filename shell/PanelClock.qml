@@ -10,11 +10,17 @@ Timer {
         return new Date(instant.getFullYear(), instant.getMonth(), instant.getDate() + index - weekIndex, 12)
     }
     readonly property string fullDate: instant.toLocaleDateString(region, Locale.LongFormat)
-    readonly property string datePrefix: compact ? "" : calendarDate(instant, region) + "  "
+    property int dateTimeBudget: 0
+    readonly property TextMetrics dateMeasure: TextMetrics {
+        font: displayFont
+        text: compact ? "" : calendarDate(instant, region) + "  "
+    }
+    readonly property bool showDate: !compact && (dateTimeBudget <= 0 || datedWidth <= dateTimeBudget)
+    readonly property string datePrefix: showDate ? dateMeasure.text : ""
     // Narrow panels drop the date first. Only force a numeric clock if
     // the localized time would push a menu target out of the status strip.
     property int compactBudget: 0
-    readonly property bool numericOnly: compact && localizedWidth > compactBudget
+    readonly property bool numericOnly: !showDate && timeWidth > (compact ? compactBudget : dateTimeBudget)
     readonly property string text: datePrefix + (numericOnly ? Qt.formatTime(instant, "HH:mm")
         : instant.toLocaleTimeString(region, Locale.ShortFormat))
 
@@ -23,13 +29,16 @@ Timer {
     property font displayFont
     // TextMetrics notifies bindings when the panel changes font without a date change.
     function sample(hour: int): string {
-        return datePrefix + new Date(2026, 0, 1, hour, 0).toLocaleTimeString(region, Locale.ShortFormat)
+        return new Date(2026, 0, 1, hour, 0).toLocaleTimeString(region, Locale.ShortFormat)
     }
     readonly property TextMetrics morning: TextMetrics { font: displayFont; text: sample(10) }
     readonly property TextMetrics evening: TextMetrics { font: displayFont; text: sample(22) }
     readonly property TextMetrics numeric: TextMetrics { font: displayFont; text: "00:00" }
     readonly property int reservedWidth: numericOnly ? Math.ceil(numeric.advanceWidth) + 1 : localizedWidth
-    readonly property int localizedWidth: Math.ceil(Math.max(morning.advanceWidth, evening.advanceWidth)) + 1
+    readonly property real widestTime: Math.max(morning.advanceWidth, evening.advanceWidth)
+    readonly property int timeWidth: Math.ceil(widestTime) + 1
+    readonly property int datedWidth: Math.ceil(dateMeasure.advanceWidth + widestTime) + 1
+    readonly property int localizedWidth: showDate ? datedWidth : timeWidth
 
     function calendarDate(now, locale) {
         const language = locale.name.split("_")[0]

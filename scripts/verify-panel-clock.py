@@ -95,8 +95,27 @@ def main():
                 clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(hour, minute)))
                 text = clock.property('text')
                 assert clock.property('reservedWidth') == width and metrics.horizontalAdvance(text) <= width, (name, text, width)
-        print(name, 'stable width', width)
+        # A long localized date can exceed the panel allowance even above 720px.
+        clock.setProperty('dateTimeBudget', width - 1)
+        assert not clock.property('showDate') and clock.property('fullDate') == date
+        assert clock.property('text') == region.toString(QTime(23, 59), QLocale.ShortFormat)
+        assert clock.property('reservedWidth') == localized_width
+        clock.setProperty('dateTimeBudget', width)
+        assert clock.property('showDate') and clock.property('reservedWidth') == width
+        clock.setProperty('dateTimeBudget', 0)
+        print(name, 'stable width', width, 'time only', localized_width)
     clock.setProperty('region', QLocale('en_US'))
+    clock.setProperty('dateTimeBudget', 150)
+    assert clock.property('showDate')
+    enlarged = QFont(font)
+    enlarged.setPixelSize(18)
+    clock.setProperty('displayFont', enlarged)
+    assert not clock.property('showDate') and not clock.property('numericOnly')
+    assert clock.property('reservedWidth') <= 150
+    assert ' '.join(clock.property('text').split()) == '11:59 PM'
+    clock.setProperty('displayFont', font)
+    assert clock.property('showDate')
+    print('150px budget hides and restores the date on font changes')
     for hour, minute, label in ((23, 59, 'Thu Dec 31 11:59 PM'), (0, 0, 'Fri Jan 1 12:00 AM'),
                                 (12, 0, 'Fri Jan 1 12:00 PM')):
         date = QDate(2026, 12, 31) if hour == 23 else QDate(2027, 1, 1)

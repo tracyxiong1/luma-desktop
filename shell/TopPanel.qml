@@ -212,6 +212,7 @@ Window {
         id: clock
         displayFont: clockFace.font
         compact: panel.width < 720
+        dateTimeBudget: Math.max(150, Math.floor(panel.width / 5))
         compactBudget: panel.compactHeaders ? 0 : 96
         running: panel.visible
     }
