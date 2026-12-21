@@ -71,6 +71,8 @@ Popup {
             case "Ctrl+-": return "zoom_out"
             case "Ctrl+0": return "actual_size"
             case "Ctrl+A": return "select_all"
+            case "F3": return "disclosure"
+            case "Shift+F3": return "back"
             }
         }
         switch (entry.shortcut) {

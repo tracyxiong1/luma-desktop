@@ -36,6 +36,7 @@ ApplicationWindow {
     Shortcut { enabled: root.documentMode; sequence: "Ctrl+-"; onActivated: root.zoomTo(root.zoomSteps - 1) }
     Shortcut { enabled: root.documentMode; sequence: "Ctrl+0"; onActivated: root.zoomTo(0) }
     property bool findOpen: false
+    readonly property bool canStepFind: canEditDocument && findOpen && findQuery.length > 0
     property bool findMissing: false
     property var findMatch: null
 
@@ -187,8 +188,8 @@ ApplicationWindow {
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.SaveAs]; onActivated: saveDialog.open() }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Find]; onActivated: root.openFind() }
-    Shortcut { enabled: root.findOpen; sequences: [StandardKey.FindNext]; onActivated: root.stepFind(false) }
-    Shortcut { enabled: root.findOpen; sequences: [StandardKey.FindPrevious]; onActivated: root.stepFind(true) }
+    Shortcut { enabled: root.canStepFind; sequences: [StandardKey.FindNext]; onActivated: root.stepFind(false) }
+    Shortcut { enabled: root.canStepFind; sequences: [StandardKey.FindPrevious]; onActivated: root.stepFind(true) }
     Shortcut { enabled: notesWindows ? notesWindows.canOpenWindow : false; sequence: "Ctrl+Shift+N"; onActivated: notesWindows.newWindow() }
 
     Dialogs.FileDialog {
@@ -289,6 +290,8 @@ ApplicationWindow {
                 NoteMenuItem { label: qsTr("Select All"); keyHint: StandardKey.SelectAll; enabled: editor.length > 0; onTriggered: editor.selectAll() }
                 Platform.MenuSeparator {}
                 NoteMenuItem { label: findInNote.text; keyHint: StandardKey.Find; enabled: findInNote.enabled; onTriggered: findInNote.trigger() }
+                NoteMenuItem { label: qsTr("Find next"); keyHint: StandardKey.FindNext; enabled: root.canStepFind; onTriggered: root.stepFind(false) }
+                NoteMenuItem { label: qsTr("Find previous"); keyHint: StandardKey.FindPrevious; enabled: root.canStepFind; onTriggered: root.stepFind(true) }
             }
             Platform.Menu {
                 id: exportedViewMenu
@@ -614,13 +617,13 @@ ApplicationWindow {
             ToolButton {
                 text: "‹"
                 Accessible.name: qsTr("Find previous")
-                enabled: findQuery.length > 0
+                enabled: root.canStepFind
                 onClicked: root.stepFind(true)
             }
             ToolButton {
                 text: "›"
                 Accessible.name: qsTr("Find next")
-                enabled: findQuery.length > 0
+                enabled: root.canStepFind
                 onClicked: root.stepFind(false)
             }
             ToolButton {

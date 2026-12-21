@@ -44,10 +44,11 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
     exported = wait(ready, 'Notes exports File, Edit and View for the active surface')
     assert desk.window(NOTES['APP'])['dbus_menu']['menu']
     assert not exported['entries'][1]['children'][0]['enabled']
+    assert not any(row["enabled"] for row in exported["entries"][1]["children"][-2:])
     shortcuts = [[row.get('shortcut') for row in group['children']] for group in exported['entries']]
     assert shortcuts == [
         ['Ctrl+N', 'Ctrl+Shift+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+W'],
-        ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F'],
+        ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F', 'F3', 'Shift+F3'],
         ['Ctrl+=', 'Ctrl+-', 'Ctrl+0'],
     ], shortcuts
     divided = [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')]
@@ -122,6 +123,13 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
                     return sum(n for n, rgb in patch.getcolors(patch.width * patch.height) if foreground(rgb))
                 if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                     return None
+                if title == titles[1]:
+                    for index in (7, 8):
+                        cy = box["y"] + padding + pitch//2 + index*pitch
+                        patch = frame.crop((box["x"]+12, cy-6, box["x"]+26, cy+6)).convert("L")
+                        low, high = patch.getextrema()
+                        if high - low < 45:
+                            return None
                 if chinese:
                     current = next(h for h in menu()['headers'] if h['label'] == title)
                     if abs(current['x'] - box['x']) > 1 or menu()['label'] != '备忘录':
@@ -148,7 +156,7 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         ratio = runpy.run_path(str(ROOT/'scripts/verify-dock-menu-palette.py'))['ratio']
         labels = [[row['label'] for row in group['children']] for group in exported['entries']]
         assert labels == [['新建', '新建窗口', '打开…', '存储', '存储为…', '关闭窗口'],
-                          ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…'],
+                          ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…', '查找下一个', '查找上一个'],
                           ['放大', '缩小', '实际大小']], labels
         open_menu(titles[0])
         opening = menu()['opening']
@@ -373,14 +381,33 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         desk.send('key', 'ctrl+z')
         NOTES['note_state'](desk.run, note, '')
     else:
+        desk.send('type', '--clearmodifiers', '--', 'aba')
+        NOTES['note_state'](desk.run, note, 'aba', dirty=True)
         open_menu('Edit')
         desk.send('key', 'End', 'Return')
         wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active']
              and chrome().get('find', {}).get('focused'), 'Find focuses the search field in the active window')
+        desk.send('type', '--clearmodifiers', '--', 'a')
+        wait(lambda: ready() and all(row['enabled'] for row in menu()['entries'][1]['children'][-2:]),
+             'a nonempty query enables both directions')
+        for keys, start in [(('End', 'Up'), 0), (('End', 'Up'), 2), (('End',), 0)]:
+            open_menu('Edit')
+            desk.send('key', *keys, 'Return')
+            def selected_match():
+                state = chrome()
+                view = state['editorView']
+                return (not menu()['opened'] and state.get('find', {}).get('focused')
+                        and sorted((view['anchor'], view['cursor'])) == [start, start+1])
+            wait(selected_match, f'Edit selects match at {start} and restores Find focus')
         desk.send('key', 'Escape')
         wait(lambda: not chrome().get('find'), 'Escape restores the editor')
         desk.send('key', 'ctrl+f')
         wait(lambda: chrome().get('find', {}).get('focused'), 'Find shortcut still works')
+        # Leave no synthetic draft for the following registrar-free login.
+        desk.send('key', 'Escape')
+        wait(lambda: not chrome().get('find'), 'return from Find before clearing the test note')
+        desk.send('key', 'ctrl+a', 'BackSpace')
+        NOTES['note_state'](desk.run, note, '')
 
 
 def main():
