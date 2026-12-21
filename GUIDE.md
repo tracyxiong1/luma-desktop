@@ -224,8 +224,10 @@ Mesa 软件渲染库，以及 Cairo、PangoCairo、PangoFT2、Fontconfig 和 GLi
 ```bash
 scripts/bootstrap.sh
 scripts/build.sh
-scripts/run-session.sh --with-demo
+scripts/run-session.sh --desktop-preview
 ```
+
+`--desktop-preview` 在本次运行目录创建初始外观和 Dock 固定项，不自动打开示例窗口。它与 `--session-profile` 互斥。要检查示例窗口与键盘输入，请换成 `--with-demo`。
 
 默认使用 debug 构建；优化构建使用 `scripts/build.sh --release`，随后运行
 `scripts/run-session.sh --profile release --with-demo`。会话清单记录所选 profile 和

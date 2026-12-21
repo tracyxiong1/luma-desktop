@@ -341,6 +341,7 @@ def session_options():
     parser.add_argument("--restore-documents", action="store_true",
                         help="remember and reopen local documents opened through Files in the session profile")
     parser.add_argument("--with-demo", action="store_true")
+    parser.add_argument("--desktop-preview", action="store_true", help="use first-run desktop visuals and pins in an isolated run without a saved profile")
     widgets = parser.add_mutually_exclusive_group()
     widgets.add_argument("--with-widgets", action="store_true", help="show built-in clock and uptime widgets")
     widgets.add_argument("--widget-manifest", type=Path, help="show widgets declared in a version 1 JSON manifest")
@@ -458,6 +459,8 @@ def check_profile_location(parser, args, run):
 
 def main():
     parser, args = session_options()
+    if args.desktop_preview and args.session_profile:
+        parser.error("--desktop-preview cannot be combined with --session-profile")
     if args.chromium_executable is not None:
         try:
             browser = args.chromium_executable.expanduser().resolve(strict=True)
@@ -1292,7 +1295,7 @@ def launch_generation(parser, args, core_recovery=None):
                        env=bus_env, check=True, capture_output=True, timeout=3)
         # Persist the first-login default across restarts. Existing profiles
         # and unprofiled sessions keep local menus unless explicitly enabled.
-        export_menus = False
+        export_menus = args.desktop_preview
         if session_profile:
             menu_pref = Path(env['XDG_CONFIG_HOME'])/'luma/qt-appmenu.json'
             if new_profile:
@@ -1409,7 +1412,7 @@ def launch_generation(parser, args, core_recovery=None):
         install_terminal(run, env, backend=args.terminal_backend)
         # Only the generation that acquired a brand-new profile owns its
         # initial layout. A missing file on an older profile means no pins.
-        if new_profile:
+        if new_profile or args.desktop_preview:
             from appearance_preferences import Preferences
             appearance = Preferences(translucent_menu_bar=True, translucent_dock=True,
                                      translucent_popups=True, application_blur=True, dock_magnification=True,

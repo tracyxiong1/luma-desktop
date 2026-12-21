@@ -4,9 +4,9 @@ Luma 是独立的 Linux 桌面环境。它用 Rust 和 Smithay 管理 Wayland �
 
 [快速启动](#快速启动) · [使用与验证手册](GUIDE.md) · [架构](docs/architecture.md) · [开发进度](docs/progress/status.md)
 
-![Luma 桌面实拍，顶部为透明菜单栏，底部为悬浮 Dock，背景为蓝色 Tide 壁纸](docs/images/luma-tide.png)
+![Luma 远程桌面实拍，海岸壁纸上方是透明菜单栏，底部为悬浮 Dock](docs/images/luma-coast.png)
 
-上图来自[隔离会话实测](docs/verification/2026-12-21-dual-tide.md)。新会话默认使用海岸照片。要切换到图中的壁纸，打开 **System Settings → Wallpaper → Tide**。多屏时先选择要更改的显示器。
+[上图](docs/verification/2026-12-21-desktop-preview.md)来自下方的浏览器预览命令。要换成[蓝色 Tide 壁纸](docs/images/luma-tide.png)，打开 **System Settings → Wallpaper → Tide**。多屏时先选择要更改的显示器。
 
 ## 快速启动
 
@@ -18,7 +18,7 @@ Luma 是独立的 Linux 桌面环境。它用 Rust 和 Smithay 管理 Wayland �
 scripts/bootstrap.sh
 scripts/build.sh
 scripts/bootstrap-remote.sh
-scripts/run-session.sh --with-demo --with-remote
+scripts/run-session.sh --desktop-preview --with-remote
 ```
 
 启动器会打印会话目录。保持终端运行，在同一台机器的浏览器中打开该目录下 `remote-url` 文件里的完整链接。链接包含认证凭据，请勿贴到公开日志或提交到仓库。
@@ -30,8 +30,10 @@ scripts/run-session.sh --with-demo --with-remote
 完成上面的依赖准备和构建后，可跳过远程组件，直接运行以下命令。默认构建使用 debug 配置，修改 Rust 代码后需重新执行 `scripts/build.sh`。
 
 ```bash
-scripts/run-session.sh --with-demo
+scripts/run-session.sh --desktop-preview
 ```
+
+预览会话每次从新桌面开始。要跨会话保留设置，把 `--desktop-preview` 换成 `--session-profile "$PWD/.local/desktop-profile"`。要测试示例窗口，使用 `--with-demo`。
 
 ## 试试这些操作
 
