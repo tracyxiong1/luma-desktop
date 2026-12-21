@@ -466,7 +466,12 @@ Item {
                 p.strokeStyle = "#ffffff"
                 p.lineWidth = 4
                 p.stroke()
-                line(32, 40, 47, 40, "#f2f6ff", 3.6)
+                // Keep the cursor on whole pixel rows in fitted Dock strips.
+                const size = Math.max(1, Math.round(artwork.width))
+                const fitted = size >= 20 && size < 40
+                const offset = (size % 2) * 0.5
+                const cursorY = fitted ? (Math.round(40 * size / 64 - offset) + offset) * 64 / size : 40
+                line(32, cursorY, 47, cursorY, "#f2f6ff", fitted ? 128 / size : 3.6)
                 break
             }
             case "Settings":

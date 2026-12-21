@@ -13,10 +13,10 @@ from PySide6.QtTest import QTest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def render(name):
+def render(name, size=128, dark=False):
     view = QQuickView()
     view.setColor(Qt.transparent)
-    view.setInitialProperties(dict(glyph=name, width=128, height=128))
+    view.setInitialProperties(dict(glyph=name, width=size, height=size, dark=dark))
     view.setSource(QUrl.fromLocalFile(str(ROOT / 'shell/DockArtwork.qml')))
     item = view.rootObject()
     if not item:
@@ -27,7 +27,7 @@ def render(name):
             QTest.qWait(10)
             if item.property('ready'):
                 image = view.grabWindow()
-                if (image.width() == image.height() == 128 and image.pixelColor(64, 64).alpha() == 255
+                if (image.width() == image.height() == size and image.pixelColor(size // 2, size // 2).alpha() == 255
                         and image.pixelColor(0, 0).alpha() <= 4):
                     return image.convertToFormat(QImage.Format_RGBA8888)
         raise RuntimeError(f'{name} did not render')
@@ -49,6 +49,15 @@ def main():
         elif not image.save(str(path)):
             raise SystemExit(f'Could not write {path}')
         print(path.name)
+    if args.check:
+        for dark in (False, True):
+            for size in range(20, 40):
+                icon = render('Terminal', size, dark)
+                center = round(size * 40 / 64)
+                levels = [icon.pixelColor(center, y).green() for y in range(center-2, center+2)]
+                if not any(min(a, b) >= 235 for a, b in zip(levels, levels[1:])):
+                    raise SystemExit(f'Blurred terminal cursor: {size=} {dark=} {levels=}')
+        print('Terminal cursor, 20–39px, light and dark')
 
 
 if __name__ == '__main__':
