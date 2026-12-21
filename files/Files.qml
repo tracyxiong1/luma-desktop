@@ -180,6 +180,8 @@ ApplicationWindow {
         contentTintAtTop: splitMaterial ? 0.72 : 0
         // Paint beneath the reparented controls without adding input targets.
         readonly property bool splitNavigation: unified && root.width >= 940
+        // Keep the grouped controls clear of the green button and sidebar rim.
+        readonly property int historyWidth: splitNavigation ? 28 : 26
         HeaderGroup {
             visible: chrome.splitNavigation && !theme.highContrast
             x: sidebarButton.x - 2
@@ -216,7 +218,7 @@ ApplicationWindow {
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
-        readonly property bool unified: root.width >= 880 && !root.shortBrowser
+        readonly property bool unified: root.width >= 760 && !root.shortBrowser
         // The action groups fit before there is room for inline navigation.
         readonly property bool mediumHeader: headerTabs && root.width >= 640 && !unified
         readonly property bool denseHeader: mediumHeader && root.width < 720
@@ -228,7 +230,7 @@ ApplicationWindow {
         property bool sidebarHidden: false
         readonly property bool collapsed: unified && sidebarHidden
         // Leave room for the icon-size picker and reopening a closed tab together.
-        readonly property bool single: unified && browser.tabs.length === 1
+        readonly property bool single: unified && root.width >= 880 && browser.tabs.length === 1
         property bool pathOpen: false
         readonly property bool packed: single && !pathOpen
         readonly property bool tabbedNavigation: unified && !single
@@ -267,7 +269,7 @@ ApplicationWindow {
             visible: chrome.unified
             x: chrome.splitNavigation ? chrome.leadingWidth - 42 : historyPair.x - width
             anchors.verticalCenter: parent.verticalCenter
-            width: 28
+            width: chrome.historyWidth
             glyph: chrome.collapsed ? "sidebarClosed" : "sidebar"
             text: toggleSidebar.text
             enabled: toggleSidebar.enabled
@@ -5229,8 +5231,8 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: chrome.unified ? 0 : 4
                         visible: !root.shortBrowser
-                        HistoryButton { id: back; backwards: true; width: chrome.unified ? 28 : implicitWidth }
-                        HistoryButton { id: forward; backwards: false; width: chrome.unified ? 28 : implicitWidth }
+                        HistoryButton { id: back; backwards: true; width: chrome.unified ? chrome.historyWidth : implicitWidth }
+                        HistoryButton { id: forward; backwards: false; width: chrome.unified ? chrome.historyWidth : implicitWidth }
                     }
                 }
                 ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: qsTr("Parent folder"); onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }

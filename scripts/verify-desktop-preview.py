@@ -110,7 +110,27 @@ def main():
                     try:
                         wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
                              'grab the Files resize handle')
-                        desk.send('mousemove', x-180, y)
+                        for width in (939, 880, 879, 760):
+                            desk.send('mousemove', x + width - resize['width'], y)
+                            wait(lambda: files_ui()['resizeFrame']['width'] == width, f'{width}px toolbar')
+                            ui = files_ui()
+                            assert ui['unifiedToolbar'] and ui['singleToolbar'] == (width >= 880)
+                            assert ui['chrome']['drag']['width'] >= 96
+                            group = [ui['chrome']['fullscreen'], ui['sidebarButton'], ui['back'], ui['forward']]
+                            assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(group, group[1:]))
+                            assert group[-1]['x'] + group[-1]['width'] <= ui['listing']['x'] - 11
+                        def medium_frame():
+                            image = controls_painted()
+                            if image is None:
+                                return None
+                            # The last presented frame can lag one resize behind the model.
+                            y_mid = window['y'] + 200
+                            edge = window['x'] + 760
+                            if (min(image.getpixel((edge-12, y_mid))[:3]) > 230 and
+                                    min(image.getpixel((edge+12, y_mid))[:3]) < 210):
+                                return image
+                        wait(medium_frame, '760px window edge and controls').save(base/'medium.png')
+                        desk.send('mousemove', x + 700 - resize['width'], y)
                         wait(lambda: files_ui()['chrome']['height'] == 44,
                              'switch to compact toolbar')
                     finally:
