@@ -452,7 +452,7 @@ Window {
             if (popup && popup === desktopMenu && !held && !popup.editingName) {
                 for (const header of [systemButton, desktopTitle, fileButton, viewButton, goButton, desktopButton, windowButton]) {
                     if (header.visible && header.contains(header.mapFromGlobal(x, y))) {
-                        popup.selectCatalogHeader(header)
+                        popup.selectCatalogHeader(header, true)
                         return
                     }
                 }

@@ -2664,6 +2664,9 @@ ApplicationWindow {
                         }
                     }
                     onCascadingChanged: if (!cascading) orderCrossing.reset()
+                    // Keep native keyboard focus ready without painting a selection
+                    // while the pointer is still on the opening menu title.
+                    property bool awaitingRow: false
                     function pointAtCatalogRow(x, y) {
                         // Moving the popup under a stationary pointer must not
                         // change a keyboard selection or cancel a held command.
@@ -2678,6 +2681,7 @@ ApplicationWindow {
                             if (index < 0 || index >= applicationList.count || child !== (index >= orderStart)) return
                             const target = applicationList.itemAtIndex(index)
                             if (!target?.enabled || (!child && point.y < target.y + target.sectionGap)) return
+                            awaitingRow = false
                             if (index === orderHeader) {
                                 orderCrossing.origin = point
                                 orderCrossing.lastX = point.x
@@ -2697,14 +2701,17 @@ ApplicationWindow {
                         }
                         const index = applicationList.indexAt(point.x, point.y)
                         const row = index >= 0 ? applicationList.itemAtIndex(index) : null
-                        if (row && row.enabled && point.y >= row.y + row.sectionGap
-                                && (index !== applicationList.currentIndex || !row.activeFocus))
-                            applicationList.focusResult(index)
+                        if (row && row.enabled && point.y >= row.y + row.sectionGap) {
+                            awaitingRow = false
+                            if (index !== applicationList.currentIndex || !row.activeFocus)
+                                applicationList.focusResult(index)
+                        }
                     }
-                    function selectCatalogHeader(header) {
+                    function selectCatalogHeader(header, pointer = false) {
                         if (!opened || !barMenu || editingName || pendingAction.length || !header.visible || currentHeader === header) return
                         orderDelay.stop()
                         orderOpen = false
+                        awaitingRow = pointer && !theme.highContrast
                         // Never carry a held confirmation across a change of actions.
                         cancelFocusedConfirmation()
                         if (workspacePage) {
@@ -2748,7 +2755,7 @@ ApplicationWindow {
                         actionError = ""
                         unavailableTarget = ""
                         applicationList.forceLayout()
-                        applicationList.focusResult(0)
+                        applicationList.focusResult(0, false, true)
                         Qt.callLater(fitCatalogPage)
                     }
                     readonly property bool fromPanel: barMenu || topPanel.searchPopup === applicationDirectory
@@ -3111,6 +3118,7 @@ ApplicationWindow {
                     }
                     function openPair(press, release, query) {
                         if (!desktop.beginPopupInput(applicationDirectory, 0, press, release)) return
+                        awaitingRow = systemMenu && !theme.highContrast
                         if (query !== undefined) applicationSearch.text = query
                         open()
                     }
@@ -3154,13 +3162,14 @@ ApplicationWindow {
                             return
                         }
                         desktop.directory.refresh()
-                        if (systemMenu) applicationList.focusResult(0)
+                        if (systemMenu) applicationList.focusResult(0, false, true)
                         else applicationSearch.forceActiveFocus()
                         Qt.callLater(applicationDirectory.identifyLauncher)
                         if (shortPlanLayout) Qt.callLater(planPreview.revealStep)
                         catalogFeedbackSpeech.queue()
                     }
                     onAboutToHide: {
+                        awaitingRow = false
                         orderDelay.stop()
                         orderOpen = false
                         if (!workspacePage) stopDirectory()
@@ -3797,7 +3806,8 @@ ApplicationWindow {
                                 }
                                 return false
                             }
-                            function focusResult(index, wrapForward = false) {
+                            function focusResult(index, wrapForward = false, initializing = false) {
+                                if (!initializing) applicationDirectory.awaitingRow = false
                                 orderCrossing.stop()
                                 menuPrefix = ""
                                 applicationDirectory.cancelAttempt()
@@ -3840,7 +3850,11 @@ ApplicationWindow {
                                 }
                                 else focusResult(currentIndex - 1)
                             }
-                            Keys.onDownPressed: focusResult(currentIndex + 1)
+                            function nextResult(wrap = false) {
+                                const next = applicationDirectory.awaitingRow ? 0 : currentIndex + 1
+                                focusResult(wrap && next >= count ? 0 : next, wrap)
+                            }
+                            Keys.onDownPressed: nextResult()
                             Keys.onUpPressed: previousResult()
                             Keys.priority: Keys.BeforeItem
                             Keys.onPressed: event => {
@@ -3866,7 +3880,7 @@ ApplicationWindow {
                                 } else event.accepted = false
                             }
                             Keys.onTabPressed: {
-                                if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count, true)
+                                if (applicationDirectory.systemMenu) return resultList.nextResult(true)
                                 if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                 else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                 else directoryClose.forceActiveFocus()
@@ -3999,6 +4013,7 @@ ApplicationWindow {
                                 }
                                 function beginActivation(key) {
                                     orderCrossing.stop()
+                                    applicationDirectory.awaitingRow = false
                                     if (orderParent) return applicationDirectory.openOrder()
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     cancelActivation()
@@ -4025,6 +4040,7 @@ ApplicationWindow {
                                         applicationResult, launchTarget))
                                 }
                                 onPressed: {
+                                    applicationDirectory.awaitingRow = false
                                     applicationList.currentIndex = index
                                     forceActiveFocus(Qt.MouseFocusReason)
                                     if (!orderParent) beginActivation(0)
@@ -4057,7 +4073,7 @@ ApplicationWindow {
                                 }
                                 Component.onDestruction: invalidate()
                                 Keys.priority: Keys.BeforeItem
-                                Keys.onDownPressed: applicationList.focusResult(index + (tile ? appGrid.columns : 1))
+                                Keys.onDownPressed: tile ? appGrid.focusResult(index + appGrid.columns) : resultList.nextResult()
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
                                     if (tile) return appGrid.focusResult(index + 1)
@@ -4090,7 +4106,7 @@ ApplicationWindow {
                                     } else event.accepted = false
                                 }
                                 Keys.onTabPressed: {
-                                    if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count, true)
+                                    if (applicationDirectory.systemMenu) return resultList.nextResult(true)
                                     if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
                                     else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else if (cancelPlan.visible) cancelPlan.forceActiveFocus()
@@ -4105,7 +4121,9 @@ ApplicationWindow {
                                     && !applicationDirectory.systemMenu && applicationDirectory.searchMode === "app"
                                     && !theme.highContrast && highlighted && enabled
                                     && !launchError.length && catalogInfo.state !== "failed"
-                                readonly property bool solidHighlight: (applicationDirectory.systemMenu && (activeFocus || (orderParent && applicationDirectory.cascading))) || searchHighlight
+                                readonly property bool solidHighlight: searchHighlight || (applicationDirectory.systemMenu
+                                    && ((activeFocus && !applicationDirectory.awaitingRow)
+                                        || (orderParent && applicationDirectory.cascading)))
                                 background: Rectangle {
                                     // Match the menu corner with a concentric inset highlight.
                                     radius: applicationDirectory.systemMenu && !theme.highContrast

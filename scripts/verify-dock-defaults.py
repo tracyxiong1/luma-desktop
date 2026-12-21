@@ -245,6 +245,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                              ui()['catalog_actions']['focused'] == 'NewWindow' and
                              any(row['desktop_action'] == 'OpenFilesystem' for row in shell()['filtered_catalog']),
                              'top-edge click opens Go on the narrow desktop')
+                        desk.send('key', 'Home' if installed else 'Down')
                         def compact_go_painted():
                             box = desk.control.request('metrics').get('shell_popup_geometry')
                             if not box or box['width'] != 240 or box['height'] != 99:
@@ -655,6 +656,25 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                  ui()['catalog_actions']['focused'] == 'NewWindow', 'the first desktop opens Go')
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
                           and b['height'] == 99 and b['width'] == 240 else None, 'Go popup settles')
+            def symbols_ready(frame, x, y):
+                for row in (19, 45, 80):
+                    symbol = frame.crop((x+13, y+row-8, x+29, y+row+8)).convert('L')
+                    low, high = symbol.getextrema()
+                    if high - low < 100:
+                        return False
+                return True
+
+            if not installed:
+                def neutral_go():
+                    image = base/'go-before-hover.png'
+                    snapshot(desk, image)
+                    with Image.open(image) as frame:
+                        x, y = bounds['x'], bounds['y']
+                        first, second = [frame.getpixel((x+208, y+dy))[:3] for dy in (19, 45)]
+                        return (165 < first[0] < 200 and max(abs(a-b) for a, b in zip(first, second)) < 12
+                                and symbols_ready(frame, x, y))
+                wait(neutral_go, 'the pointer on Go leaves the first command unhighlighted')
+                desk.send('mousemove', bounds['x']+60, bounds['y']+19)
             def painted_menu():
                 snapshot(desk, base/'desktop-go.png')
                 with Image.open(base/'desktop-go.png') as frame:
@@ -662,12 +682,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     selected = frame.getpixel((x+208, y+19))[:3]
                     panel = frame.getpixel((x+208, y+45))[:3]
                     corner = frame.getpixel((x+1, y+1))[:3]
-                    for row in (19, 45, 80):
-                        symbol = frame.crop((x+13, y+row-8, x+29, y+row+8)).convert('L')
-                        low, high = symbol.getextrema()
-                        if high - low < 100:
-                            return False
-                    return selected[2]-selected[0] > 80 and max(corner) < 140 and 165 < panel[0] < 200 and panel[2] > panel[0]+7
+                    return (symbols_ready(frame, x, y) and selected[2]-selected[0] > 80 and max(corner) < 140
+                            and 165 < panel[0] < 200 and panel[2] > panel[0]+7)
             wait(painted_menu, 'translucent Go with a clear corner and solid selection')
             with Image.open(base/'desktop.png') as idle, Image.open(base/'desktop-go.png') as opened:
                 def lift(y):
