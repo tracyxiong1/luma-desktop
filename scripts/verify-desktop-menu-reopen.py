@@ -63,17 +63,23 @@ def exercise(desk, result, sort=False):
             desk.send('key', 'Home', 'Down', 'Down', 'Right')
             wait(lambda: focused('system:desktop_order.name') and (bounds() or {}).get('width') == 480,
                  'Sort By expands', 5)
-            if index < 2:
+            if index < 4:
                 box = bounds()
                 def move(x, y):
                     desk.send('mousemove', round((box['x']+x)*scale), round((box['y']+y)*scale))
                 # Cross the Settings row en route to File Extension.
                 move(120, 80)
                 move(205, 124)
-                if index == 0:
+                if index == 2:
+                    # A diagonal path can include a vertical sample between horizontal steps.
+                    move(205, 126)
+                    move(209, 127)
+                elif index == 3:
+                    move(170, 124)
+                if index in (0, 2):
                     move(300, 158)
                     wait(lambda: focused('system:desktop_order.extension'), 'diagonal entry into File Extension', 3)
-                    DOCK['snapshot'](desk, desk.run.parent/'sort-diagonal.png')
+                    DOCK['snapshot'](desk, desk.run.parent/('sort-diagonal.png' if index == 0 else 'sort-stepped.png'))
                 else:
                     wait(lambda: focused('org.luma.Settings.desktop') and (bounds() or {}).get('width') == 240,
                          'pausing over Settings closes the child menu', 3)

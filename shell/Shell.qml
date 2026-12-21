@@ -2573,20 +2573,23 @@ ApplicationWindow {
                     Timer {
                         id: orderCrossing
                         interval: 250
-                        property point previous: Qt.point(-1, -1)
+                        property point origin: Qt.point(-1, -1)
+                        property real lastX: -1
                         property int sibling: -1
                         function reset() {
                             stop()
-                            previous = Qt.point(-1, -1)
+                            origin = Qt.point(-1, -1)
+                            lastX = -1
                         }
                         function approaches(point) {
-                            const from = Qt.point(previous.x, previous.y)
-                            previous = point
-                            stop()
-                            if (from.x < 0 || point.x <= from.x || point.x >= applicationDirectory.columnWidth)
-                                return false
-                            const edgeY = point.y + (point.y - from.y)
-                                * (applicationDirectory.columnWidth - point.x) / (point.x - from.x)
+                            // Project from the parent row, not the last two device samples.
+                            // A single vertical step must not reverse an otherwise diagonal path.
+                            const retreating = point.x < lastX
+                            lastX = point.x
+                            if (origin.x < 0 || retreating || point.x <= origin.x
+                                    || point.x >= applicationDirectory.columnWidth) return false
+                            const edgeY = point.y + (point.y - origin.y)
+                                * (applicationDirectory.columnWidth - point.x) / (point.x - origin.x)
                             return edgeY >= applicationDirectory.orderTop - applicationDirectory.padding
                                 && edgeY <= applicationDirectory.orderTop + applicationDirectory.padding
                                     + (applicationList.count - applicationDirectory.orderStart) * applicationDirectory.menuRowHeight
@@ -2605,15 +2608,20 @@ ApplicationWindow {
                         if (!systemMenu || !opened || pendingAction.length) return
                         const point = applicationList.contentItem.mapFromGlobal(x, y)
                         if (orderStart >= 0) {
-                            const approaching = orderCrossing.approaches(point)
                             const child = cascading && point.x >= columnWidth
+                            if (child) orderCrossing.reset()
+                            else orderCrossing.stop()
                             const index = child ? orderStart + Math.floor((point.y - orderTop) / menuRowHeight)
                                 : applicationList.indexAt(point.x, point.y)
                             if (index < 0 || index >= applicationList.count || child !== (index >= orderStart)) return
                             const target = applicationList.itemAtIndex(index)
                             if (!target?.enabled || (!child && point.y < target.y + target.sectionGap)) return
-                            if (index === orderHeader && cascading) return
-                            if (!child && cascading && approaching) {
+                            if (index === orderHeader) {
+                                orderCrossing.origin = point
+                                orderCrossing.lastX = point.x
+                                if (cascading) return
+                            }
+                            if (!child && cascading && orderCrossing.approaches(point)) {
                                 orderCrossing.sibling = index
                                 orderCrossing.start()
                                 return
