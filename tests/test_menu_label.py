@@ -32,3 +32,17 @@ class MenuLabelTests(unittest.TestCase):
         self.assertEqual(menu_label(self.window, None, [self.launch]), self.window['title'])
         app = dict(self.app, identity_source='session_launch', name='Registered')
         self.assertEqual(menu_label(self.window, app, [self.launch]), 'Registered')
+
+    def test_localized_builtin_matches_first_frame_and_preserves_custom_names(self):
+        def translate(context, name):
+            self.assertEqual((context, name), ('BuiltinApplication', 'Files'))
+            return '文件管理器'
+
+        registered = dict(self.app, name='Files', identity_source='session_launch',
+                          desktop_id=self.launch['desktop_id'])
+        self.assertEqual(menu_label(self.window, self.app, [self.launch], translate), '文件管理器')
+        self.assertEqual(menu_label(self.window, registered, [], translate), '文件管理器')
+        for custom in (dict(registered, desktop_id='other.desktop'), dict(registered, name='Archive')):
+            self.assertEqual(menu_label(self.window, custom, [], translate), custom['name'])
+        stale = dict(self.launch, instance_generation='2')
+        self.assertEqual(menu_label(self.window, self.app, [stale], translate), self.window['title'])

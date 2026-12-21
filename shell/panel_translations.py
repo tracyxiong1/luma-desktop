@@ -4,6 +4,10 @@ from PySide6.QtCore import QTranslator
 
 class PanelTranslator(QTranslator):
     labels = {
+        'BuiltinApplication': {
+            'Files': '文件管理器', 'Luma Terminal': '终端',
+            'System Settings': '系统设置', 'Luma Notes': '备忘录',
+        },
         'GtkApplicationMenu': {'Open Trash…': '打开废纸篓…'},
         'Shell': {
             'Applications': '应用程序', 'Application': '应用程序', 'Application actions': '应用程序操作',

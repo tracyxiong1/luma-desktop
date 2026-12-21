@@ -54,7 +54,7 @@ from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
-from menu_label import menu_label
+from menu_label import application_label, menu_label
 from output_observer import OutputObserver
 
 
@@ -1200,7 +1200,7 @@ class Desktop(QObject):
             window = None
         application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
         owner = window.get('x11_owner') if window else None
-        return dict(name=menu_label(window, application, self._directory.launches),
+        return dict(name=menu_label(window, application, self._directory.launches, QGuiApplication.translate),
                     app_id=window.get("app_id") if window else "",
                     window=str(window['id']) if window else '',
                     fullscreen=bool(window and window.get('fullscreen') and not window.get('layout_pending')),
@@ -2849,6 +2849,7 @@ class Desktop(QObject):
         for row in rows:
             dock_id = row['id']
             identity = row['pin_id']
+            row['name'] = application_label(identity, row['name'], QGuiApplication.translate)
             row['artwork'] = BUILTIN_ARTWORK.get((identity, catalog_by_id.get(identity, {}).get('icon')), '')
             if dock_id not in self._window_models:
                 self._window_models[dock_id] = WindowModel(self)

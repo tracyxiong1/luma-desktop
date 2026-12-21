@@ -1,7 +1,21 @@
 """Presentation only. Menu actions always retain the compositor's window target."""
 
 
-def menu_label(window, application, launches):
+BUILTIN_NAMES = {
+    'org.luma.Files.desktop': 'Files',
+    'org.luma.Terminal.desktop': 'Luma Terminal',
+    'org.luma.Settings.desktop': 'System Settings',
+    'org.luma.Notes.desktop': 'Luma Notes',
+}
+
+
+def application_label(desktop_id, name, translate):
+    if translate and name and BUILTIN_NAMES.get(desktop_id) == name:
+        return translate('BuiltinApplication', name)
+    return name
+
+
+def menu_label(window, application, launches, translate=None):
     if not window:
         return 'Desktop'
     if not application:
@@ -16,5 +30,5 @@ def menu_label(window, application, launches):
             if (launch.get('instance_generation') == generation
                     and launch['state'] in ('starting', 'running_no_window', 'running')
                     and launch['desktop_id'] == app_id + '.desktop' and launch.get('name')):
-                return launch['name']
-    return application['name']
+                return application_label(launch['desktop_id'], launch['name'], translate)
+    return application_label(application.get('desktop_id'), application['name'], translate)

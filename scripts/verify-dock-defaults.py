@@ -893,13 +893,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             'Tab advances through the Dock')
             if selected == 'application:'+str(target(PINS[0])[0]):
                 break
-        wait(lambda: named('Files', 'keyboard'), 'untruncated name over the focused Files icon')
+        wait(lambda: named('文件管理器' if chinese else 'Files', 'keyboard'), 'untruncated name over the focused Files icon')
         desk.send('key', 'Escape')
         wait(lambda: not desk.state()['dock_keyboard']['active'], 'keyboard navigation ends')
         record('grid opens Applications and keyboard navigation reads Files')
         for entry in PINS:
             identity, box = target(entry)
             name = next(row['name'] for row in rows() if row['pin_id'] == entry)
+            if chinese:
+                assert name == ['文件管理器', '终端', '系统设置'][PINS.index(entry)], (entry, name)
             desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
                       round((dock['y'] + box['y'] + box['height']/2)*scale))
             wait(lambda: named(name, 'pointer'), 'untruncated hover name for '+entry)
@@ -910,6 +912,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                              and r['launch_state'] == 'running' and window['id'] in r['window_ids']
                              for r in rows()), 'running pin owns its new window')
             assert [r['pin_id'] for r in rows()] == PINS
+            wait(lambda: shell()['top_panel']['name'] == name, 'menu bar matches Dock for '+entry)
             record(entry+' shows its name and launches in place without a duplicate')
             if entry == PINS[0] and not installed:
                 work = desk.state()['outputs'][0]['work_area']
