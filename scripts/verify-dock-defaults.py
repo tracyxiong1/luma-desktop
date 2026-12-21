@@ -455,10 +455,21 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             record('status targets meet at the top edge and adjacent pixels open the correct center')
             desk.send('key', 'Super_L+F2')
             wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard enters the menu bar')
-            for key, button in [('End', 'control'), ('Left', 'notification'), ('Right', 'control')]:
+            desk.send('key', 'End')
+            wait(lambda: shell()['top_panel']['clock_geometry']['focused'], 'End reaches the clock')
+            for key, button in [('Left', 'control'), ('Left', 'notification'), ('Right', 'control')]:
                 desk.send('key', key)
                 wait(lambda: shell()['top_panel'][button+'_button']['focused'], key+' reaches '+button)
+            desk.send('key', 'Right')
+            wait(lambda: shell()['top_panel']['clock_geometry']['focused'], 'Right returns to clock')
+            desk.send('key', 'Return')
+            wait(lambda: shell()['top_panel']['notification_center']['native_focused'], 'keyboard opens clock')
+            snapshot(desk, base/'clock-keyboard.png')
             desk.send('key', 'Escape')
+            wait(lambda: not shell()['top_panel']['notification_center']['visible'], 'keyboard closes clock')
+            record('End and arrows reach the clock and Return opens Notification Center')
+            if shell()['top_panel']['native_focused']:
+                desk.send('key', 'Escape')
             wait(lambda: not shell()['top_panel']['native_focused'], 'keyboard leaves the menu bar')
             go = shell()['top_panel']['go_button']
             assert go['visible']

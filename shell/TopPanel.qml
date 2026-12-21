@@ -11,6 +11,7 @@ Window {
     required property Component searchComponent
     readonly property Item systemAnchor: systemButton
     readonly property Item desktopTitleAnchor: desktopTitle
+    readonly property int clockIndex: 15
     readonly property int desktopTitleIndex: 14
     readonly property Item fileAnchor: fileButton
     readonly property Item goAnchor: goButton
@@ -81,7 +82,7 @@ Window {
         : batteryButton.visible && batteryButton.hovered ? batteryButton
         : networkButton.visible && networkButton.hovered ? networkButton
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
-    readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
+    readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
@@ -229,6 +230,7 @@ Window {
         return count
     }
     function headerAt(index) {
+        if (index === clockIndex) return timeLabel
         if (index === desktopTitleIndex) return desktopTitle
         if (index === systemIndex) return systemButton
         if (index === goIndex) return goButton
@@ -252,7 +254,7 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2, clockIndex]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -311,12 +313,12 @@ Window {
                 x: networkButton.x + networkButton.parent.x, width: networkButton.width},
             battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
                 x: batteryButton.x + batteryButton.parent.x, width: batteryButton.width},
-            clock_geometry: {x: clockPoint.x, y: clockPoint.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
+            clock_geometry: {x: clockPoint.x, y: clockPoint.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height, focused: timeLabel.activeFocus},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: selectedMenu === clockIndex ? "clock" : selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -441,7 +443,7 @@ Window {
                     && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 event.accepted = true
                 const first = event.key === Qt.Key_Home
-                panel.focusHeader(first ? (appMenuButton.visible ? 4 : 0) : 2,
+                panel.focusHeader(first ? (appMenuButton.visible ? 4 : 0) : panel.clockIndex,
                     first ? Qt.BacktabFocusReason : Qt.TabFocusReason)
                 return
             }
@@ -1136,15 +1138,30 @@ Window {
                 }
             }
         }
-        ToolButton {
+        MenuHeader {
             id: timeLabel
+            Layout.leftMargin: 0
+            Layout.rightMargin: 0
             Layout.preferredWidth: clock.reservedWidth + leftPadding + rightPadding
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
             padding: 0
             leftPadding: panel.compactHeaders ? 2 : 10
             rightPadding: parent.anchors.leftMargin
-            focusPolicy: Qt.NoFocus
+            focusPolicy: Qt.TabFocus
+            onActiveFocusChanged: {
+                if (activeFocus) panel.selectedMenu = panel.clockIndex
+                else clockPress.cancel()
+                panel.record()
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            onOpenFromKeyboard: {
+                notificationButton.fromClock = true
+                notificationButton.ensurePopup()?.openKey()
+            }
             hoverEnabled: true
             text: panel.clockText
             Accessible.name: qsTr("%1, %2").arg(clock.fullDate).arg(clock.instant.toLocaleTimeString(clock.region, Locale.ShortFormat))
@@ -1170,7 +1187,7 @@ Window {
             }
             background: HeaderHighlight {
                 trailingInset: Math.max(0, timeLabel.rightPadding - 6)
-                color: timeLabel.down || (notificationButton.fromClock && panel.notificationCenterOpen)
+                color: timeLabel.down || timeLabel.visualFocus || (notificationButton.fromClock && panel.notificationCenterOpen)
                     ? panel.selectedTint : timeLabel.hovered ? panel.hoverTint : "transparent"
             }
         }

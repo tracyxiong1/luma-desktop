@@ -54,9 +54,12 @@ def focus_notifications(desk):
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
     desk.send('key', 'End')
-    target = wait(lambda: name if (name := panel().get('selected_menu')) in ('controls', 'notifications')
+    target = wait(lambda: name if (name := panel().get('selected_menu')) in ('clock', 'controls', 'notifications')
                   else None, 'End reaches the last status button')
-    if target == 'controls':
+    if target == 'clock':
+        desk.send('key', 'Left')
+        wait(lambda: panel().get('selected_menu') == 'controls', 'Controls precedes the clock')
+    if target in ('clock', 'controls'):
         desk.send('key', 'Left')
 
 

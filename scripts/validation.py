@@ -47,10 +47,10 @@ def focus_control_center(send, panel):
     send('key', 'End')
     def last_header():
         view = panel()
-        for key in ('control_button', 'notification_button'):
+        for key in ('clock_geometry', 'control_button', 'notification_button'):
             if view.get(key, {}).get('focused'):
                 return key
-    if wait(last_header, 'End reaches the last status button') == 'notification_button':
+    if wait(last_header, 'End reaches the last status button') != 'control_button':
         send('key', 'Left')
     wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
 
