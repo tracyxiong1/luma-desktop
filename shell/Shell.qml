@@ -977,7 +977,7 @@ ApplicationWindow {
                     && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area) + tolerance),
                 caption: control.utilityCaption ?? "",
                 caption_fits: control.captionFits ?? true,
-                tool_scale: control.toolScale ?? 1, geometry: geometry}
+                tool_scale: control.toolScale ?? 1, tool_spread: control.artworkSpread ?? 0, geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
             active: switcherState.active, instantiated: preview !== null,
@@ -2378,7 +2378,7 @@ ApplicationWindow {
                 // Center the hairline between the growing artwork edges. The
                 // grid and its pointer targets stay fixed throughout the wave.
                 readonly property real shift: {
-                    if (!theme.dockMagnification || theme.reduceMotion || shellWindow.fittedCell) return 0
+                    if (!theme.dockMagnification || shellWindow.fittedCell) return 0
                     let left, right, spread
                     if (modelData === trashButton) {
                         left = topMenusButton.toolScale

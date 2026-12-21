@@ -83,16 +83,23 @@ def main():
                 pins_by_id = {r['pin_id']: 'application:'+str(r['id']) for r in state['dock_applications']}
                 buttons = {b['key']: b['geometry'] for b in state['switcher_ui']['dock_controls']}
 
-                def dividers(left=0, over_trash=False):
-                    right = 0
-                    if over_trash:
-                        # Trash has less room to grow than square icons. Compute the
-                        # expected change in the midpoint from the two zoom factors.
-                        ui = SESSION['read'](run/'shell-state.json')['switcher_ui']
-                        tools = ui['dock_controls']
-                        right = (tools[-2]['tool_scale'] - tools[-1]['tool_scale']) * 48 / 4
-                        if right >= -1:
-                            return None
+                def dividers(hover=None):
+                    ui = SESSION['read'](run/'shell-state.json')['switcher_ui']
+                    # Locate the midpoint of the facing artwork edges. Magnification
+                    # moves the neighbours as well as resizing the hovered tile.
+                    tiles = {r['key']: (r['tool_scale'], r['tool_spread']) for r in ui['dock_controls']}
+                    tiles.update({r['key']: (r['icon_scale'], r['icon_spread']) for r in ui['dock_buttons']})
+                    # The 53px bin has 9.5px of headroom, versus 12px for a square tile.
+                    if hover and tiles[hover][0] < (1.17 if hover == 'trash' else 1.23):
+                        return None
+                    if not hover and any(zoom != 1 or shift for zoom, shift in tiles.values()):
+                        return None
+                    def midpoint(before, after):
+                        zoom_a, shift_a = tiles[before]
+                        zoom_b, shift_b = tiles[after]
+                        return (shift_a + 24 * (zoom_a - 1) + shift_b - 24 * (zoom_b - 1)) / 2
+                    left = midpoint(pins_by_id[pins[-1]], 'launcher')
+                    right = midpoint('top-menus', 'trash')
                     image = painted(screenshot())
                     if image is None:
                         return None
@@ -101,7 +108,8 @@ def main():
                     stroke = round(scale)
                     cy = round((dock['y'] + dock['height']/2) * scale)
                     for key, offset in (('launcher', left), ('trash', right)):
-                        edge = buttons[key]['x'] - 4.5
+                        # The narrower Trash silhouette shifts its resting divider by 2 logical pixels.
+                        edge = buttons[key]['x'] - 4.5 + (2 if key == 'trash' else 0)
                         # Surface position and the local grid snap independently.
                         cx = int(dock['x'] * scale + .5) + int((edge + offset) * scale + .5)
                         band = image.crop((cx-stroke-1, cy-6, cx+stroke+1, cy+6)).convert('L')
@@ -143,15 +151,14 @@ def main():
                 assert all(edge.getpixel((x, 1)) - edge.getpixel((x, 0)) >= 150
                            for x in range(edge.width)), (scale, list(edge.get_flattened_data()))
 
-                for key, name, offsets in ((pins_by_id[pins[-1]], 'settings', (2, False)),
-                                           ('launcher', 'launcher', (-2, False)),
-                                           ('trash', 'trash', (0, True)),
-                                           (pins_by_id[pins[0]], 'files-pin', (0, False))):
+                for key, name in ((pins_by_id[pins[-1]], 'settings'), ('launcher', 'launcher'),
+                                  ('top-menus', 'top-menus'), ('trash', 'trash'),
+                                  (pins_by_id[pins[0]], 'files-pin')):
                     desk.send('mousemove', *desk.hit_point(dock, buttons[key]))
-                    wait(lambda: dividers(*offsets), 'divider spacing at '+name).save(base/(name+'.png'))
+                    wait(lambda: dividers(key), 'divider spacing at '+name).save(base/(name+'.png'))
                     if key == 'trash':
                         reduced_motion(True)
-                        wait(dividers, 'both dividers settle while still over Trash').save(base/'reduced.png')
+                        wait(lambda: dividers('trash'), 'both dividers follow instant magnification over Trash').save(base/'reduced.png')
                         reduced_motion(False)
                 if args.dock_scale:
                     return
