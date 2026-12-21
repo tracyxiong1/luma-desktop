@@ -335,9 +335,9 @@ Item {
                 rect(7,24,50,14,7,gradient("#ff9642","#f52a39",24,38),"#fff5ef",1.3)
                 line(17,31,31,31,"#ffffff",3.6)
                 p.save()
-                p.translate(36,31)
-                p.scale(1.1,1.1)
-                p.rotate(-0.32)
+                // Keep the pointer clear of the tile rim at rest and at full zoom.
+                p.translate(35,30)
+                p.rotate(-0.25)
                 p.beginPath()
                 p.moveTo(0,0)
                 p.lineTo(0,18)
@@ -347,9 +347,14 @@ Item {
                 p.lineTo(10,12)
                 p.lineTo(17,12)
                 p.closePath()
-                p.lineWidth = 2.5
+                p.save()
+                p.shadowColor = "#700e1325"
+                p.shadowBlur = Math.round(2 * rasterScale)
+                p.shadowOffsetY = 1.5 * rasterScale
+                p.lineWidth = 2.8
                 p.strokeStyle = "#ffffff"
                 p.stroke()
+                p.restore()
                 p.fillStyle = gradient("#434655","#10121c",0,19)
                 p.fill()
                 p.restore()
