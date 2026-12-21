@@ -97,6 +97,8 @@ Window {
     readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
         : batteryButton.visible && batteryButton.hovered ? batteryButton
         : networkButton.visible && networkButton.hovered ? networkButton
+        : currentAppHover.hovered && currentApp.visible && currentApp.truncated ? currentApp
+        : appMenuButton.namedHeader && appMenuButton.hovered && appMenuButton.contentItem.truncated ? appMenuButton
         : startupHover.hovered && statusLabel.visible && statusLabel.truncated ? statusLabel
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
@@ -132,8 +134,10 @@ Window {
             flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
             color: "transparent"
             visible: panel.hintHeader !== null
-            readonly property bool startupHint: panel.hintHeader === statusLabel
-            width: Math.min(startupHint ? 340 : panel.width, Math.ceil(label.implicitWidth) + 2 * gap)
+            readonly property bool textHint: panel.hintHeader === statusLabel || panel.hintHeader === currentApp
+                || panel.hintHeader === appMenuButton
+            readonly property int edgeInset: textHint ? 6 : 0
+            width: Math.min(panel.width - 2 * edgeInset, textHint ? 340 : Infinity, Math.ceil(label.implicitWidth) + 2 * gap)
             height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight
             readonly property int gap: theme.tokens.space.lg
             readonly property int tipHeight: width < 40 ? 0 : 6
@@ -145,7 +149,7 @@ Window {
                 const button = panel.hintHeader
                 if (!button) return Qt.point(0, panel.height)
                 const center = buttonCenter
-                return Qt.point(Math.round(Math.max(0, Math.min(center - width / 2, panel.width - width))),
+                return Qt.point(Math.round(Math.max(edgeInset, Math.min(center - width / 2, panel.width - width - edgeInset))),
                                 panel.height + theme.tokens.space.xxs)
             }
             function snapshot() {
@@ -185,9 +189,9 @@ Window {
                 anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                wrapMode: hint.startupHint ? Text.Wrap : Text.NoWrap
-                maximumLineCount: hint.startupHint ? 4 : 1
-                text: hint.startupHint ? statusLabel.text
+                wrapMode: hint.textHint ? Text.Wrap : Text.NoWrap
+                maximumLineCount: hint.textHint ? 4 : 1
+                text: hint.textHint ? (panel.hintHeader?.text ?? "")
                     : panel.hintHeader === timeLabel ? clock.fullDate
                     : panel.hintHeader === networkButton ? networkButton.hintText
                     : panel.hintHeader === batteryButton ? batteryButton.hintText
@@ -690,6 +694,7 @@ Window {
         }
         PanelLabel {
             id: currentApp
+            HoverHandler { id: currentAppHover }
             // Match the button content height to avoid rounding the text baseline twice.
             Layout.fillHeight: true
             font.pixelSize: panel.headerSize

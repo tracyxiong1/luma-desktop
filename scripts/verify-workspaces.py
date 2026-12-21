@@ -203,7 +203,12 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 raise AssertionError('Dock key not found: '+key)
             def launch(name):
                 dock('launcher');ev('key','space');actor.node('Search applications','text',focused=True)
-                ev('key','ctrl+a');ev('type','--clearmodifiers',name)
+                ev('key','ctrl+a')
+                if args.top_panel and not remote and len(name) > 100:
+                    ev('type', '--delay', 35, '--clearmodifiers', name)
+                    wait(lambda: read('shell-state.json').get('catalog_query') == name, 'complete long launcher query')
+                else:
+                    ev('type','--clearmodifiers',name)
                 wait(lambda:len(read('shell-state.json').get('filtered_catalog',[]))==1,'actual Launcher unique result')
                 ev('key','Return')
             def fixture_argv(source,env,arguments=()):
@@ -1011,7 +1016,31 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 assert ui['clock']in{time.strftime('%H:%M',time.localtime(observed_clock)),time.strftime('%H:%M',time.localtime(observed_clock-2))}
                 result['narrow_panel']=dict(bar=bar,dock=dock_window,ui=ui,output=state()['outputs'][0],clock_observed_epoch=observed_clock)
                 record('actual 640-wide fractional bar elides the long app name, retains clock and uses native scaled buffers')
+                assert ui['name'] == name.strip(), ui['name']
+                title = ui['application_geometry']
+                ev('mousemove', round((title['x'] + title['width']/2)*1.5), 21)
+                def title_hint():
+                    hint = read('shell-state.json')['top_panel']['header_hint']
+                    return hint if hint.get('text') == ui['name'] and hint['lines'] > 1 and not hint['truncated'] else None
+                hint = wait(title_hint, 'full application name in a wrapped panel hint', 5)
+                assert not hint['focused'] and window(test['id'])['active']
+                assert 6 <= hint['x'] and hint['x'] + hint['width'] <= 634 and hint['y'] >= 28, hint
+                def painted_hint():
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    center = round((title['x'] + title['width']/2)*1.5)
+                    y = round((hint['y'] + 4)*1.5)
+                    if frame.getpixel((center, y))[0] < 235:
+                        return None
+                    # Require the last line of text on the light hint surface.
+                    x = round((hint['x'] + hint['width']/2)*1.5)
+                    bottom = round((hint['y'] + hint['height'] - 7)*1.5)
+                    strip = frame.crop((x-120, bottom-21, x+120, bottom)).convert('L')
+                    if sum(strip.histogram()[:145]) > 100 and sum(strip.histogram()[235:]) > 3000:
+                        return frame
+                wait(painted_hint, 'application hint paints its tip and last line').save(run/'application-hint.png')
+                record('hovering the truncated name preserves application focus', hint=hint)
                 ev('key','ctrl+q');wait(lambda:not any(w['pid']==probe['pid']for w in state()['windows']),'original worker-owned probe closes normally')
+                wait(lambda: not read('shell-state.json')['top_panel']['header_hint'], 'retire the closed application hint')
                 activate_window_menu(control,run,nid,ev)
                 wait(lambda:spaces()['active']=='1'and read('shell-state.json')['top_panel']['window']==str(nid),'original Dock cross-desktop activation restores Notes and bar state')
                 ev('type','--clearmodifiers','--','-panel-final')
