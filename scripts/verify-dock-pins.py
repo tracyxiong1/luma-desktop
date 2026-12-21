@@ -784,10 +784,12 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         slot = next(b['geometry'] for b in view()['dock_buttons'] if b['key'] == f"application:{probe['id']}")
         sx, sy = dock_point(panel, slot['x'] + slot['width']/2, slot['y'] + slot['height']/2)
 
+        bottom = side_chooser == 'bottom'
+
         def single_focus():
             image = frame()
             # Check both sides of the centered artwork, even with a chooser to its right.
-            for offset in (-26, 25):
+            for offset in ((-29, 28) if bottom else (-26, 25)):
                 r, g, b = image.getpixel((sx + offset, sy))
                 if b - r < 100:
                     return None
@@ -797,7 +799,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         desk.send('key', 'Escape')
         wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave single-window focus')
         probe_command('new_window', instance=probe['instance'])
-        wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'two windows share a pinned side icon')
+        wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'two windows share a pinned icon')
         focus_button(PROBE_ENTRY)
         desk.send('key', 'Tab')
         key = f"chooser:{probe['id']}"
@@ -806,12 +808,17 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         x, y = dock_point(panel, box['x'] + box['width']/2, box['y'])
         mark_x = panel['x'] + (13 if side_chooser == 'left' else panel['width'] - 13)
         mark_y = panel['y'] + round(box['y'] + box['height']/2)
+        if bottom:
+            mark_x = sx
+            mark_y = panel['y'] + panel['height'] - 11
 
         def painted(focused):
             image = frame()
             def blue(px, py):
                 red, green, b = image.getpixel((px, py))
                 return b - red > 100 and b > green
+            if bottom and blue(sx - 29, sy):
+                return None  # The app focus ring has not retired yet.
             if blue(x, y+1) != focused or not blue(x-4, y+10):
                 return None
             if not any(min(image.getpixel((px, py))) > 205
@@ -825,13 +832,16 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         wait(lambda: painted(True), 'the grouped badge has keyboard focus').save(desk.run/'chooser-focus.png')
         desk.send('key', 'Escape')
         wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave keyboard navigation')
-        desk.send('mousemove', x, mark_y)
+        desk.send('mousemove', x + 3, sy)
         wait(lambda: painted(False), 'hover keeps the grouped badge and dot visible').save(desk.run/'chooser-hover.png')
+        if bottom:
+            # The inner half of the badge is beyond the original edge target.
+            desk.send('mousemove', x - 5, y + 10)
         desk.send('click', 1)
         wait(lambda: any(m['dock_id'] == probe['id'] and m['native_focused'] and len(m['items']) == 2
                          for m in view()['window_menus']), 'chooser presents both windows')
         desk.send('key', 'Escape')
-        record('the side chooser opens the two windows of the pinned application')
+        record('the Dock chooser opens the two windows of the pinned application')
         return
 
     if drag_remove:
@@ -1474,7 +1484,7 @@ def main():
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
     mode.add_argument('--open-stopped', action='store_true', help='open a stopped app from its real Dock menu')
     mode.add_argument('--pin-edges', action='store_true', help='move a pin to either end of the fixed Dock list')
-    mode.add_argument('--side-chooser', choices=('left','right'), help='check grouped window controls on a side Dock')
+    mode.add_argument('--side-chooser', choices=('left','right','bottom'), help='check grouped window controls on the selected Dock edge')
     mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     mode.add_argument('--drag-add', choices=('bottom','left','right'), help='check pointer pinning on this Dock edge')
     parser.add_argument('--resize-confirmation', action='store_true', help='resize while holding a pin confirmation')
@@ -1521,7 +1531,7 @@ def main():
                 settings.mkdir(mode=0o700)
                 write_private_json(settings/'appearance.json',
                                    dict(version=1, scheme='light', dock_position=args.drag_remove or args.drag_add or args.side_chooser,
-                                        translucent_dock=bool(args.side_chooser),
+                                        translucent_dock=bool(args.side_chooser), dock_magnification=args.side_chooser == 'bottom',
                                         dock_auto_hide=args.auto_hide))
                 initial_pins = [PROBE_ENTRY, NOTES_ENTRY] if args.drag_remove or args.side_chooser else []
                 write_private_json(settings/'dock-pins.json', dict(version=1, entries=initial_pins))

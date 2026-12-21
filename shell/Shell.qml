@@ -1305,7 +1305,8 @@ ApplicationWindow {
         hoverEnabled: true
         background: Rectangle {
             radius: theme.tokens.radius.control
-            color: dockButton.sideFocusInset ? "transparent" : shellWindow.iconStrip && !dockButton.down ? "transparent" : dockButton.down ? theme.tokens.colors.selection
+            color: dockButton.artworkFocusInset > 1 || (shellWindow.iconStrip && !dockButton.down)
+                ? "transparent" : dockButton.down ? theme.tokens.colors.selection
                 : dockButton.hovered || theme.highContrast ? theme.tokens.colors.surface
                 : theme.tokens.colors.transparent
             border.width: theme.highContrast ? 1 : 0
@@ -1316,10 +1317,10 @@ ApplicationWindow {
         Keys.onReleased: event => {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
-        property int sideFocusInset: 0
+        property int artworkFocusInset: 0
         DockFocusRing {
-            anchors.leftMargin: dockButton.sideFocusInset || 1
-            anchors.rightMargin: dockButton.sideFocusInset ? dockButton.sideFocusInset - dockButton.anchors.rightMargin : 1
+            anchors.leftMargin: dockButton.artworkFocusInset || 1
+            anchors.rightMargin: dockButton.artworkFocusInset ? dockButton.artworkFocusInset - dockButton.anchors.rightMargin : 1
         }
     }
     component ApplicationIcon: Luma.PlatformIcon {
@@ -1786,10 +1787,10 @@ ApplicationWindow {
         Keys.onReleased: event => {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
-        property bool sideBadge: false
+        property bool cornerBadge: false
         DockFocusRing {
-            anchors.bottomMargin: dockToolButton.sideBadge ? parent.height - parent.width + 1 : 1
-            radius: dockToolButton.sideBadge ? width / 2 : theme.tokens.radius.medium
+            anchors.bottomMargin: dockToolButton.cornerBadge ? parent.height - parent.width + 1 : 1
+            radius: dockToolButton.cornerBadge ? width / 2 : theme.tokens.radius.medium
         }
     }
     component DockActionLabel: Label {
@@ -5051,17 +5052,18 @@ ApplicationWindow {
                                 }
                                 anchors.fill: parent
                                 anchors.leftMargin: shellWindow.compactBottom && pinGrip.visible ? pinGrip.width : 0
-                                anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
+                                anchors.rightMargin: windowChooser.visible ? windowChooser.edgeWidth : 0
                                 padding: shellWindow.regularBottom ? shellWindow.dockMetric(2) : shellWindow.dockMetric(4)
                                 // Center on the entire row regardless of the optional grip and chooser.
                                 readonly property bool sideArtwork: shellWindow.verticalDock && shellWindow.dockArtwork
                                     && !applicationEntry.compactRow
-                                sideFocusInset: sideArtwork ? Math.round((applicationEntry.width - height) / 2) : 0
+                                artworkFocusInset: sideArtwork ? Math.round((applicationEntry.width - height) / 2)
+                                    : shellWindow.iconStrip ? 1 : 0
                                 leftPadding: shellWindow.iconStrip || sideArtwork ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
                                     : shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 rightPadding: sideArtwork ? -anchors.rightMargin
-                                    : shellWindow.iconStrip && windowChooser.visible ? -windowChooser.width
+                                    : shellWindow.iconStrip && windowChooser.visible ? -windowChooser.edgeWidth
                                     : shellWindow.regularBottom ? 0 : theme.tokens.space.xxs
                                 topPadding: shellWindow.iconStrip || sideArtwork || applicationEntry.compactRow ? 0 : shellWindow.verticalDock
                                     ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
@@ -5498,17 +5500,35 @@ ApplicationWindow {
                                     applicationEntry.ensureWindowMenu()?.openKey(windowChooser)
                                 }
                                 dockEntry: true
-                                sideBadge: applicationButton.sideArtwork
+                                readonly property bool stripBadge: shellWindow.iconStrip && !shellWindow.fittedCell
+                                readonly property real edgeWidth: stripBadge ? shellWindow.stripEdgeTarget : width
+                                cornerBadge: applicationButton.sideArtwork || stripBadge
+                                // Only the rounded badge extends into the application's activation area.
+                                containmentMask: stripBadge ? badgeHit : null
+                                QtObject {
+                                    id: badgeHit
+                                    function contains(point: point): bool {
+                                        const size = windowChooser.width
+                                        if (point.x < 0 || point.x >= size || point.y < 0 || point.y >= windowChooser.height)
+                                            return false
+                                        if (point.x >= size - windowChooser.edgeWidth) return true
+                                        if (applicationInfo.window_count <= 1) return false
+                                        const dx = point.x - size / 2
+                                        const dy = point.y - size / 2
+                                        return dx * dx + dy * dy <= size * size / 4
+                                    }
+                                }
                                 // Keep the whole edge clickable without painting over the running mark.
                                 Binding {
                                     target: windowChooser.background
                                     property: "opacity"
-                                    when: windowChooser.sideBadge
+                                    when: windowChooser.cornerBadge
                                     value: 0
                                 }
                                 anchors.right: parent.right
                                 height: parent.height
-                                width: shellWindow.iconStrip ? shellWindow.stripEdgeTarget : shellWindow.compactBottom ? 24
+                                width: stripBadge ? 2 * shellWindow.stripEdgeTarget - 1
+                                    : shellWindow.iconStrip ? shellWindow.stripEdgeTarget : shellWindow.compactBottom ? 24
                                     : shellWindow.dockMetric(shellWindow.verticalDock ? 21
                                         : applicationInfo.window_count <= 1 ? 20 : 28)
                                 visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
@@ -5516,7 +5536,7 @@ ApplicationWindow {
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
-                                    text: windowChooser.sideBadge ? "" : shellWindow.stackedArtwork && !applicationEntry.showTools && applicationInfo.window_count <= 1 ? ""
+                                    text: windowChooser.cornerBadge ? "" : shellWindow.stackedArtwork && !applicationEntry.showTools && applicationInfo.window_count <= 1 ? ""
                                         : shellWindow.verticalDock && shellWindow.dockArtwork && !applicationEntry.showTools ? ""
                                         : shellWindow.iconStrip ? (windowChooser.hovered || windowChooser.visualFocus ? "⋮" : "") : windowChooser.text
                                     color: applicationEntry.showTools || applicationInfo.window_count > 1
@@ -5526,7 +5546,9 @@ ApplicationWindow {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 Rectangle {
-                                    visible: windowChooser.sideBadge && applicationEntry.showTools
+                                    visible: windowChooser.cornerBadge && applicationEntry.showTools
+                                        && (!windowChooser.stripBadge || applicationInfo.window_count > 1
+                                            || windowChooser.hovered || windowChooser.activeFocus)
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     y: Math.round((parent.width - height) / 2)
                                     width: parent.width - (windowChooser.activeFocus ? 8 : 4)
