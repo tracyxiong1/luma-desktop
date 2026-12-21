@@ -80,13 +80,12 @@ pub(super) fn append(
         Style::Window(true, radius) => ([radius, 0.0028, 0.0, 0.0], 0.225, 10.0),
         Style::Window(false, radius) => ([radius, 0.0042, 0.0, 0.0], 0.115, 4.0),
         Style::Popup(radius) => ([radius as f32, 0.006, 0.0, 0.0], 0.19, 5.0),
+        // The bottom inset is only six logical pixels. Fade to the
+        // wallpaper before the last scanline while keeping contact depth.
+        Style::Dock(radius, DockEdge::Bottom) => ([radius as f32, 0.19, 0.0, 1.0], 0.18, 1.0),
         Style::Dock(radius, edge) => {
-            let [x, y] = match edge {
-                DockEdge::Bottom => [0.0, 1.0],
-                DockEdge::Left => [-1.0, 0.0],
-                DockEdge::Right => [1.0, 0.0],
-            };
-            ([radius as f32, 0.035, x, y], 0.18, 3.0)
+            let x = if edge == DockEdge::Left { -1.0 } else { 1.0 };
+            ([radius as f32, 0.035, x, 0.0], 0.18, 3.0)
         }
     };
     let parameters = [padding as f32, scale as f32, strength, offset];

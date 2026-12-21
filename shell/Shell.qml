@@ -2048,7 +2048,8 @@ ApplicationWindow {
         anchors.fill: parent
         radius: theme.tokens.radius.dock
         readonly property bool glass: theme.translucentDock && !theme.highContrast
-        readonly property color dockColor: theme.tokens.colors.dock
+        readonly property color dockColor: glass && theme.scheme === "dark" && !shellWindow.switcherState.active
+            ? theme.tokens.material.darkDockGlass : theme.tokens.colors.dock
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
                        !glass ? 1 : shellWindow.switcherState.active ? 0.94
                        : theme.scheme === "dark" ? theme.tokens.material.darkDockTintAlpha : theme.tokens.material.dockTintAlpha)

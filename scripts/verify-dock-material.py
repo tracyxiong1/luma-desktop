@@ -229,7 +229,8 @@ def main():
         click('dark')
         dark_dock = points('dark-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) < 115)
         # Require visible wallpaper color through the dark glass after the theme switch.
-        assert dark_dock[0][0] - dark_dock[3][0] >= 64, dark_dock
+        minimum_span = 64 if args.installed_bundle else 74
+        assert dark_dock[0][0] - dark_dock[3][0] >= minimum_span, dark_dock
         # Current menu bars use white text and the same luminance limit in both schemes.
         fixed_bar = not args.installed_bundle or tokens['material']['menuBarTintAlpha'] in (0.0, 0.04)
         def same_bar(values):
@@ -301,8 +302,11 @@ def main():
             x, y, width, height = dock_rect()
             frame = shot('dock-shadow')
             bottom = y + height
+            inset = frame.height - bottom
+            assert inset >= 6, inset
+            offsets = (0, 4, 8, 14) if inset >= 15 else (0, inset//3, 2*inset//3, inset-1)
             def shade(dx):
-                return [frame.getpixel((x+dx, bottom+i))[0] for i in (0, 4, 8, 14)]
+                return [frame.getpixel((x+dx, bottom+i))[0] for i in offsets]
             levels = shade(width//2)
             assert levels[0] < 205 and levels[0] < levels[1] < levels[2] < levels[3], levels
             assert levels[3] >= 252, levels
@@ -337,6 +341,7 @@ def main():
                      'Dock moves to '+side)
 
             screen = frame.width
+            side_levels = None
             for side in ('left', 'right'):
                 position(side)
                 def side_shadow():
@@ -365,7 +370,12 @@ def main():
                     assert image.getpixel((screen//2, bottom)) == (255, 255, 255)
                     return samples
                 measured = wait(side_shadow, side+' shadow replaces the previous shadow')
-                assert max(abs(a-b) for a,b in zip(measured, levels)) <= 2, measured
+                # All edges share contact depth, but only the two side
+                # insets have room for the same full-length falloff.
+                assert abs(measured[0] - levels[0]) <= 2, measured
+                if side_levels is not None:
+                    assert max(abs(a-b) for a,b in zip(measured, side_levels)) <= 2, measured
+                side_levels = measured
                 record(side+' Dock shadow follows the display edge', red=measured)
             position('bottom')
             wait(lambda: dock_rect() == (x, y, width, height), 'original bottom geometry returns')
