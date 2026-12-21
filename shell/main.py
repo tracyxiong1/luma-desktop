@@ -941,6 +941,10 @@ class Desktop(QObject):
     def rootFocused(self):
         return self._root_focused
 
+    @Property(bool, notify=changed)
+    def pointerOverDock(self):
+        return bool(self.last_snapshot and self.last_snapshot['state'].get('pointer_over_dock', True))
+
     @Property('QVariantMap', notify=changed)
     def dockKeyboard(self):
         # Core state is diagnostic only. Its asynchronous delivery must never

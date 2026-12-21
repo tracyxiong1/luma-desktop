@@ -2214,6 +2214,14 @@ impl Luma {
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed(),
             "keyboard_layout":self.keyboard_layout_model(),
             "shortcuts":self.shortcuts.model()});
+        // A relayout can leave the client with an obsolete local hover position.
+        // Only publish the hit boundary, never the pointer coordinates.
+        let over_dock = self.cursor.inside
+            && self.seat.get_pointer().is_some_and(|pointer| {
+                self.window_under(pointer.current_location())
+                    .is_some_and(|(window, _)| self.is_dock(window))
+            });
+        model["pointer_over_dock"] = Value::Bool(over_dock);
         // Transfer the existing JSON trees into the snapshot. Passing them
         // through json! would serialize each window and output a second time.
         model["windows"] = Value::Array(windows);

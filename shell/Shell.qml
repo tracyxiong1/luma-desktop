@@ -404,7 +404,8 @@ ApplicationWindow {
             if (!button?.enabled) return null
             return entry.previewArea || button.rejectsFileDrop ? button : null
         }
-        readonly property Item pointerAnchor: anchorItem?.showNameHint ? anchorItem : null
+        // Qt can replay an old local Enter when the Dock is resized.
+        readonly property Item pointerAnchor: desktop.pointerOverDock && anchorItem?.showNameHint ? anchorItem : null
         readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
             ? dockApplications.pinDragGrip : null
         readonly property Item keyboardAnchor: {

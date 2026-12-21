@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
 from appearance_preferences import Preferences
 from capture import capture
@@ -134,6 +135,14 @@ def exercise(desk, note, record, *, bottom_dock):
     match(body.index(term.upper()))
     desk.send('key', 'Return')
     match(body.index(term))
+    if bottom_dock:
+        # A stale Enter can start the 300 ms dwell after the first clear frame.
+        desk.send('mousemove', 111, 110)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'], 'pointer over Notes')
+        time.sleep(.6)
+        hint = HELPERS.read(desk.run/'shell-state.json')['switcher_ui'].get('dock_name_hint')
+        assert not hint, hint
+        record('no delayed Dock hint covers the fitted editor after a resize')
     check_bar('compact-find.png')
     assert find()['field']['width'] > 0 and desk.window(NOTES['APP'])['id'] == window['id']
     record('the compact Find button opens search on the original editor and scrolls both matches into view')
