@@ -49,6 +49,7 @@ async def serve(address, config, events):
                 'Connectivity': ('u', 4),
                 'ConnectivityCheckEnabled': ('b', True),
                 'PrimaryConnection': ('o', ACTIVE),
+                'PrimaryConnectionType': ('s', model.get('primary_type', '802-3-ethernet')),
                 'RadioFlags': ('u', model['flags']),
                 'WirelessEnabled': ('b', model['enabled']),
                 'WirelessHardwareEnabled': ('b', model['hardware']),
@@ -56,7 +57,9 @@ async def serve(address, config, events):
                 'ActiveConnections': ('ao', [ACTIVE, *activations]),
             }
         if path == ACTIVE and interface == f'{SERVICE}.Connection.Active':
-            return {'State': ('u', 2), 'Id': ('s', 'Luma Wired'), 'Type': ('s', '802-3-ethernet')}
+            kind = model.get('primary_type', '802-3-ethernet')
+            name = 'Studio <Lab>' if kind == '802-11-wireless' else 'Luma Wired'
+            return {'State': ('u', 2), 'Id': ('s', name), 'Type': ('s', kind)}
         if path in activations and interface == f'{SERVICE}.Connection.Active':
             active = activations[path]
             return {'State': ('u', active['state']), 'Connection': ('o', active['profile']),

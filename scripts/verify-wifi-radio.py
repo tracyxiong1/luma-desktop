@@ -17,6 +17,7 @@ from releasectl import Releases
 from validation import focus_control_center, path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_panel import activate_status
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT/'tests/clients/network_manager_radio.py'
@@ -84,6 +85,22 @@ class RadioFixture:
 def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
              disconnect=False, forget=False, hidden=False, reconnect=False, enterprise=False):
     run, send = desk.run, desk.send
+    if networks and radio.current().get('primary_type') == '802-11-wireless':
+        def status():
+            return helpers.read(run/'shell-state.json').get('top_panel', {})
+        wait(lambda: status().get('network', {}).get('visible'), 'Wi-Fi status icon')
+        activate_status(desk, status, 'network', 'Wi-Fi connected')
+        a11y.node('Wi-Fi Networks', 'heading')
+        a11y.node('Back to Control Center', 'push button', focused=True)
+        a11y.node('Studio <Lab> · Protected · 42% · Connected', 'label')
+        assert not any(event['operation'] == 'scan' for event in radio.read_events())
+        capture(desk.session['display'], desk.session['xauthority'], run/'menu-wifi.png',
+                desk.session['host_window'])
+        send('key', 'Return')
+        a11y.node('Wi-Fi Networks…', 'push button', focused=True)
+        send('key', 'Escape')
+        wait(lambda: not status()['control_center']['visible'], 'Wi-Fi popup closes')
+        record('menu bar Wi-Fi opens cached networks without a scan and Back focuses the network entry')
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: desk.state()['outputs'][0]['width'] == 640 and
@@ -1549,7 +1566,8 @@ def main():
     result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
                   networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
                   forget=args.forget, hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise, checks=[])
-    sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
+    sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml', 'shell/TopPanel.qml', 'shell/panel_network.py',
+               'shell/PanelSymbol.qml', 'scripts/validation_panel.py',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
@@ -1568,7 +1586,10 @@ def main():
             run = base/'session'
             try:
                 radio.start_bus()
-                radio.serve('original', **topology_for())
+                initial = topology_for()
+                if args.networks and not bundle and not args.baseline:
+                    initial['primary_type'] = '802-11-wireless'
+                radio.serve('original', **initial)
                 address = radio.address
                 if args.remote_input and not args.read_only and not args.baseline:
                     options['extra_args'] += ('--network-manager-socket', str(radio.socket))

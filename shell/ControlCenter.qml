@@ -80,14 +80,19 @@ Popup {
         bridge.repositionPopup(controls, fittedWidth, Math.round(fittedHeight))
         fitFrame()
     }
-    function openPair(press, release) {
-        if (bridge.beginPopupInput(controls, 0, press, release)) open()
+    property bool fromWifi: false
+    function openPair(press, release, wifiShortcut = false) {
+        if (!bridge.beginPopupInput(controls, 0, press, release)) return
+        fromWifi = wifiShortcut
+        open()
     }
     function openKey() {
         if (bridge.beginPopupInput(controls, 1, bridge.capturePopupInput(), "")) open()
     }
-    function openAccessible() {
-        if (bridge.beginPopupAccessible(controls)) open()
+    function openAccessible(wifiShortcut = false) {
+        if (!bridge.beginPopupAccessible(controls)) return
+        fromWifi = wifiShortcut
+        open()
     }
     function revealFocusedControl() {
         if (!opened || !bridge.windowMenuFocused(controls)) return
@@ -162,6 +167,11 @@ Popup {
         clipboard.watch(false)
         Qt.callLater(clipboardDiagnosticsChanged)
     }
+    function showNetworks() {
+        networksOpen = true
+        network.networks.watch(true)
+        networksBack.forceActiveFocus(Qt.TabFocusReason)
+    }
     function closeNetworks() {
         joinPage.close()
         network.networks.watch(false)
@@ -188,8 +198,10 @@ Popup {
         network.watch(true)
         power.watchPanel(true)
         profiles.watch(true)
+        if (fromWifi) showNetworks()
     }
     onClosed: {
+        fromWifi = false
         closeClipboard()
         closeSavedNetworks()
         closeNetworks()
@@ -496,11 +508,18 @@ Popup {
             Layout.fillWidth: true
             ReceiptButton {
                 id: networksBack
+                Keys.onPressed: event => {
+                    if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                    event.accepted = true
+                    if (!event.isAutoRepeat) networksBack.click()
+                }
                 text: qsTr("Back")
                 Accessible.name: qsTr("Back to Control Center")
                 onSubmit: {
+                    controls.fromWifi = false
                     controls.closeNetworks()
-                    networksEntry.forceActiveFocus(Qt.TabFocusReason)
+                    if (networksEntry.visible) networksEntry.forceActiveFocus(Qt.TabFocusReason)
+                    else controls.contentItem.forceActiveFocus()
                 }
             }
             Label {
@@ -611,6 +630,18 @@ Popup {
                         readonly property bool expanded: networksPage.selectedNetwork === modelData.token
                         RowLayout {
                             width: parent.width
+                            Rectangle {
+                                Layout.preferredWidth: 26
+                                Layout.preferredHeight: 26
+                                radius: 13
+                                color: networkRow.modelData.connected ? theme.tokens.colors.accent : "transparent"
+                                PanelSymbol {
+                                    anchors.centerIn: parent
+                                    glyph: "wifi"
+                                    signalPercent: networkRow.modelData.strength
+                                    ink: networkRow.modelData.connected ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                                }
+                            }
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("%1 · %2 · %3%").arg(networkRow.modelData.name)
@@ -2453,11 +2484,7 @@ Popup {
                 Layout.fillWidth: true
                 visible: controls.wifi.available && controls.wifi.enabled && controls.wifi.hardwareEnabled
                 text: qsTr("Wi-Fi Networks…")
-                onSubmit: {
-                    controls.networksOpen = true
-                    controls.network.networks.watch(true)
-                    networksBack.forceActiveFocus(Qt.TabFocusReason)
-                }
+                onSubmit: controls.showNetworks()
             }
             ReceiptButton {
                 id: savedNetworksEntry

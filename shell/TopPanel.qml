@@ -995,19 +995,19 @@ Window {
             hoverEnabled: true
             padding: 0
             Accessible.name: kind === "wifi" ? qsTr("Wi-Fi connected") : qsTr("Ethernet connected")
-            Accessible.description: qsTr("Open Control Center")
+            Accessible.description: kind === "wifi" ? qsTr("Wi-Fi Networks") : qsTr("Open Control Center")
             PopupTrigger { id: networkPress; bridge: panel.bridge }
             onPressed: networkPress.begin()
             onCanceled: networkPress.cancel()
-            onClicked: controlButton.openControls(networkPress)
-            Accessible.onPressAction: { networkPress.cancel(); controlButton.ensurePopup()?.openAccessible() }
+            onClicked: controlButton.openControls(networkPress, kind === "wifi")
+            Accessible.onPressAction: { networkPress.cancel(); controlButton.ensurePopup()?.openAccessible(kind === "wifi") }
             onKindChanged: Qt.callLater(panel.record)
             onVisibleChanged: {
                 if (!visible) networkPress.cancel()
                 Qt.callLater(panel.record)
             }
             background: HeaderHighlight {
-                color: networkButton.down ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
+                color: networkButton.down || panel.controlCenter?.fromWifi ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
             }
             PanelSymbol {
                 anchors.centerIn: parent
@@ -1141,11 +1141,11 @@ Window {
             onClicked: {
                 openControls(controlPress)
             }
-            function openControls(trigger) {
+            function openControls(trigger, wifiShortcut = false) {
                 const press = trigger.take()
                 const release = panel.bridge.capturePopupInput()
                 const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
+                if (popup) popup.openPair(press, release, wifiShortcut)
                 else {
                     panel.bridge.releasePopupCapture(press)
                     panel.bridge.releasePopupCapture(release)
@@ -1164,7 +1164,7 @@ Window {
             onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
             background: HeaderHighlight {
-                color: controlButton.down || controlButton.visualFocus || panel.controlCenter?.visible
+                color: controlButton.down || controlButton.visualFocus || (panel.controlCenter?.visible && !panel.controlCenter.fromWifi)
                     ? panel.selectedTint : controlButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
             Loader {
