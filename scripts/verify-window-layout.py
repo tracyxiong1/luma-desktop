@@ -295,6 +295,22 @@ def main():
 
             def choose_layout(names, index):
                 rows = open_layout(names)
+                if not args.installed_bundle and names == ['Exit fullscreen']:
+                    ev('mousemove', *position(rows[index]))
+                    x, y = position(dict(rows[index], width=35))
+
+                    def exit_highlight():
+                        frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                        # Inward tips are white. Both outer corners and the gap
+                        # stay blue, unlike the outward Enter fullscreen pair.
+                        def red(dx, dy):
+                            return frame.getpixel((x + dx, y + dy))[0]
+                        if (min(red(-2, -3), red(2, 2)) > 210 and
+                                max(red(-5, -5), red(5, 5), red(0, 0)) < 70 and
+                                frame.getpixel((x, y))[2] > 180):
+                            return frame
+
+                    wait(exit_highlight, 'inward fullscreen triangles on blue').save(run/'exit-highlight.png')
                 ev('mousemove', *position(rows[index]), 'sleep', .32, 'click', 1)
                 wait(lambda: not actions(), 'choosing an action closes the layout panel')
 
