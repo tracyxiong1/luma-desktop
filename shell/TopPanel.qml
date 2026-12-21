@@ -320,6 +320,8 @@ Window {
         // Closing a native popup can return focus after its header disappeared.
         if (selectedMenu === viewIndex && !viewButton.visible)
             focusHeader(goButton.visible ? goIndex : 0, Qt.TabFocusReason)
+        else if (selectedMenu === 5 && !searchButton.visible)
+            focusHeader(3, Qt.TabFocusReason)
         else if (selectedMenu === 4 && !appMenuButton.visible)
             focusHeader(2, Qt.BacktabFocusReason)
     }
@@ -1165,8 +1167,7 @@ Window {
             onVisibleChanged: if (!visible) {
                 searchPress.cancel()
                 if (panel.searchPopup?.visible) panel.searchPopup.close()
-                if (panel.selectedMenu === 5 && panel.bridge.panelRootFocused(panel))
-                    panel.focusHeader(2, Qt.TabFocusReason)
+                if (panel.selectedMenu === 5) Qt.callLater(panel.restoreAvailableHeader)
             }
             Accessible.name: qsTr("Search")
             hoverEnabled: true

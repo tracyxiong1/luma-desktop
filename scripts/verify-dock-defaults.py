@@ -521,6 +521,29 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         desk.send('key', 'Escape')
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact desktop search closes')
                         record(f'Desktop menus and Search fit alongside the clock at {width}px')
+                        if width == 528:
+                            if shell()['top_panel']['native_focused']:
+                                desk.send('key', 'Escape')
+                            desk.send('mousemove', 250, 200, 'key', 'Super_L+F2')
+                            wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard returns to Spaces')
+                            desk.send('key', 'Right', 'Right')
+                            wait(lambda: shell()['top_panel']['selected_menu'] == 'search', 'keyboard reaches Search')
+                            desk.send('key', 'Return')
+                            wait(lambda: ui()['catalog_popup_native_focused'] and ui()['catalog_actions']['search_focused'],
+                                 'keyboard opens Search')
+                            desk.send('key', 'f')
+                            wait(lambda: shell()['catalog_query'] == 'f', 'Search has a live query before resize')
+                            desk.send('windowsize', '--sync', desk.session['host_window'], 432, height)
+                            wait(lambda: (t := shell()['top_panel'])['width'] == 432 and not t['search_button']['visible']
+                                 and not shell()['catalog_popup_visible'], 'hiding Search dismisses the query', 4)
+                            wait(lambda: shell()['top_panel']['notification_button']['focused'],
+                                 'keyboard moves from hidden Search to Notifications', 3)
+                            desk.send('key', 'Left')
+                            wait(lambda: shell()['top_panel']['window_focused'], 'Left skips hidden Search')
+                            desk.send('key', 'Escape')
+                            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+                            wait(lambda: shell()['top_panel']['search_button']['visible'], 'Search returns after resize')
+                            record('resizing with Search open restores keyboard navigation beside the hidden header')
                     if width == 480:
                         box = ui()['dock_buttons'][0]['geometry']
                         area = panel()
