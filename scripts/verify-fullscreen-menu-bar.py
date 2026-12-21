@@ -15,6 +15,8 @@ from PIL import ImageChops
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
+from session_profile import SessionProfile
+from profile_record import write_private_json
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 from validation_dock import activate_window_menu
@@ -23,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, dual_output, record, *, check_hover):
+def exercise(desk, dual_output, record, *, check_hover, contrast):
     notes = wait(lambda: desk.window('org.luma.Probe'), 'the Notes probe is mapped')
     note_id = notes['id']
 
@@ -85,8 +87,13 @@ def exercise(desk, dual_output, record, *, check_hover):
                 for x in (22, 62):
                     disc = corner.crop((x-4, 18, x+4, 26)).convert('L')
                     darkest = disc.getextrema()[0]
-                    if (symbols and darkest > 85) or (not symbols and darkest < 125):
+                    if (symbols or contrast) and darkest > 85:
                         return None
+                    if not (symbols or contrast) and darkest < 125:
+                        return None
+            elif contrast == 'dark':
+                if corner.convert('L').getextrema()[1] > 45:
+                    return None
             elif corner.convert('L').getextrema()[0] < 245:
                 return None
             return frame
@@ -186,15 +193,40 @@ def exercise(desk, dual_output, record, *, check_hover):
                        'the revealed menu offers the actual Exit Full Screen action')
     if check_hover:
         bounds = wait(lambda: metrics().get('shell_popup_geometry'), 'fullscreen menu has a native surface')
-        assert bounds['width'] == 240, bounds
+        assert bounds['width'] == (276 if contrast else 240), bounds
+        assert exit_action['height'] == (32 if contrast else 26), exit_action
         names = {row['name'] for row in menu_state()['menu']['actions']}
         assert not names & {'Full Screen', 'Fill', 'Restore from Fill', 'Center Window',
                             'Restore from Tile'}, names
         assert not any(name.startswith(('Tile ', 'Arrange ')) for name in names), names
         if not desk.remote and not dual_output:
             session = desk.session
-            capture(session['display'], session['xauthority'], desk.run / 'fullscreen-window-menu.png',
-                    session['host_window'])
+            def painted_menu():
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                if not contrast:
+                    return frame
+                menu = menu_state()['menu']
+                selected = next((row for row in menu['actions'] if row['name'] == 'Activate Window'), None)
+                if not selected or menu['focused_action'] != selected['name']:
+                    return None
+                box = selected['geometry']
+                x, y, width = (round(box[key]) for key in ('x', 'y', 'width'))
+                # Probe the straight section away from the corner and the label.
+                stripe = [frame.getpixel((x + width - 32, y + dy))[:3] for dy in range(4)]
+                if stripe != [ink('accent'), ink('focusContrast'), ink('focusContrast'), ink('accent')]:
+                    return None
+                for row, color in ((box, 'onAccent'), (exit_action, 'text')):
+                    top = round(row['y'])
+                    text = frame.crop((x+32, top+5, x+width-10, top+27)).convert('RGB')
+                    if sum(n for n, c in text.getcolors(text.width*text.height) if c == ink(color)) < 10:
+                        return None
+                return frame
+            if contrast:
+                palette = SESSION['read'](ROOT / 'ui/tokens.json')['highContrastColors'][contrast]
+                def ink(key):
+                    return tuple(bytes.fromhex(palette[key][1:]))
+            wait(painted_menu, 'Window commands and focus outline are painted').save(
+                desk.run / 'fullscreen-window-menu.png')
     desk.click(panel(), exit_action)
     wait(lambda: not window()['fullscreen'] and not window()['layout_pending'],
          'a real menu action exits fullscreen on the original window')
@@ -264,6 +296,7 @@ def exercise(desk, dual_output, record, *, check_hover):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--high-contrast', choices=('light', 'dark'))
     parser.add_argument('--dual-output', action='store_true')
     parser.add_argument('--fractional', action='store_true', help='verify a remote 1.5× primary output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -274,7 +307,13 @@ def main():
     print(directory, flush=True)
     home = directory / 'home'
     home.mkdir(mode=0o700)
-    result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
+    if args.high_contrast:
+        profile = directory / 'profile'
+        SessionProfile(profile).close()
+        config = profile / 'config/luma'
+        config.mkdir(mode=0o700, exist_ok=True)
+        write_private_json(config/'appearance.json', dict(version=1, scheme=args.high_contrast, high_contrast=True))
+    result = dict(passed=False, high_contrast=args.high_contrast, remote_input=args.remote_input, dual_output=args.dual_output,
                   fractional=args.fractional, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   checks=[])
     product, launcher = ROOT, None
@@ -311,7 +350,7 @@ def main():
                         wait(lambda: control.state()['state']['outputs'][0]['scale'] == 1.5,
                              'the remote primary commits its fractional scale')
                     exercise(SESSION['Desktop'](run, session, control, remote), args.dual_output, record,
-                             check_hover=not args.installed_bundle)
+                             check_hover=not args.installed_bundle, contrast=args.high_contrast)
                 finally:
                     if remote:
                         remote.close(control)

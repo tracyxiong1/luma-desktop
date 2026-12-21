@@ -113,7 +113,7 @@ GridLayout {
             Layout.columnSpan: diagram ? 1 : 4
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            Layout.preferredHeight: diagram ? 36 : 26
+            Layout.preferredHeight: diagram ? 36 : theme.highContrast ? 32 : 26
             readonly property bool beginsGroup: operation === "center" || operation === "close"
             Layout.topMargin: beginsGroup ? 9 : diagram ? 3 : 0
             Rectangle {
@@ -185,7 +185,7 @@ GridLayout {
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: 1
-                radius: theme.tokens.radius.small
+                radius: action.diagram ? 5 : 9
                 color: theme.tokens.colors.transparent
                 border.width: 2
                 border.color: theme.tokens.colors.focusContrast
