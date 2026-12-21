@@ -358,7 +358,7 @@ def main():
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('power_status.py', 'audio_output.py', 'ControlCenter.qml',
-             'TopPanel.qml', 'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py',
+             'TopPanel.qml', 'BatterySymbol.qml', 'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py',
              'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_panel.py', 'validation_remote.py', 'capture.py')],

@@ -985,7 +985,7 @@ def main():
         preference.parent.mkdir(mode=0o700, exist_ok=True)
         write_private_json(preference, dict(version=1, translucent_popups=True, scheme=args.status_appearance.split('-')[0],
                                             high_contrast=args.status_appearance.endswith('contrast'), light_at='06:15', dark_at='20:45'))
-    paths = [Path(__file__), ROOT/'ui/tokens.json', ROOT/'ui/Luma/PowerStatusLabel.qml', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml', 'NetworkSymbol.qml',
+    paths = [Path(__file__), ROOT/'ui/tokens.json', ROOT/'ui/Luma/PowerStatusLabel.qml', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml', 'NetworkSymbol.qml', 'BatterySymbol.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',

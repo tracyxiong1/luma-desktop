@@ -1050,67 +1050,12 @@ Window {
             background: HeaderHighlight {
                 color: batteryButton.down || panel.controlCenter?.powerOpen ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
             }
-            component BatteryInk: Canvas {
-                property bool shadow: false
+            component BatteryInk: BatterySymbol {
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: shadow ? 1 : 0
-                width: 52
-                height: 28
-                scale: 0.5
-                readonly property var level: batteryButton.supply
-                readonly property bool contrast: theme.highContrast
-                onContrastChanged: requestPaint()
-                readonly property color ink: shadow ? panel.glyphShadow : panel.foreground
-                onLevelChanged: requestPaint()
-                onInkChanged: requestPaint()
-                onVisibleChanged: if (visible) requestPaint()
-                onPaint: {
-                    const pen = getContext("2d")
-                    pen.reset()
-                    pen.scale(2, 2)
-                    pen.strokeStyle = ink
-                    pen.fillStyle = ink
-                    pen.globalAlpha = contrast ? 1 : 0.75
-                    pen.beginPath()
-                    pen.roundedRect(1, 1.5, 21, 11, 3, 3)
-                    pen.stroke()
-                    pen.beginPath()
-                    pen.arc(23.5, 7, 2, -Math.PI/2, Math.PI/2)
-                    pen.fill()
-                    pen.globalAlpha = 1
-                    const fill = 18 * (level.percentage ?? 0) / 100
-                    if (fill > 0) {
-                        if (!shadow && !contrast && level.state === 1) pen.fillStyle = "#30d158"
-                        else if (!shadow && !contrast && level.warning) pen.fillStyle = "#ff453a"
-                        pen.beginPath()
-                        pen.roundedRect(2.5, 3, fill, 8, Math.min(1.5, fill/2), 1.5)
-                        pen.fill()
-                    }
-                    if (level.state === 1) {
-                        pen.beginPath()
-                        pen.moveTo(13, 0)
-                        pen.lineTo(7.5, 8)
-                        pen.lineTo(11, 8)
-                        pen.lineTo(10, 14)
-                        pen.lineTo(16, 6)
-                        pen.lineTo(12, 6)
-                        pen.closePath()
-                        pen.globalCompositeOperation = "destination-out"
-                        pen.lineWidth = 2
-                        pen.stroke()
-                        pen.globalCompositeOperation = "source-over"
-                        pen.fillStyle = ink
-                        pen.fill()
-                    } else if (level.warning) {
-                        // Keep a legible warning even with an empty gauge.
-                        pen.globalCompositeOperation = "destination-out"
-                        pen.fillRect(9.5, 2.5, 4, 9)
-                        pen.globalCompositeOperation = "source-over"
-                        pen.fillStyle = ink
-                        pen.fillRect(10.5, 3, 2, 5)
-                        pen.fillRect(10.5, 9, 2, 2)
-                    }
-                }
+                level: batteryButton.supply
+                contrast: theme.highContrast
+                ink: shadow ? panel.glyphShadow : panel.foreground
             }
             BatteryInk { visible: panel.glass; shadow: true }
             BatteryInk {}
