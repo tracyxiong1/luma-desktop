@@ -228,6 +228,13 @@ def main():
                 initial = wait(files_painted, 'window controls and Home sidebar icon')
                 initial.save(base/'files.png')
                 check_column_join(initial, 940, 52)
+                # The path bar fades from the list into the status area.
+                trail = files_ui()['trailBox']
+                tx, ty = desk.hit_point(desk.window('org.luma.Files'), trail)
+                half = int(trail['height'] / 2)
+                levels = [initial.getpixel((tx, ty + dy))[0] for dy in (-half, 1-half, 0, half-1)]
+                line, top, middle, bottom = levels
+                assert 10 <= top - line <= 22 and top > middle > bottom, levels
                 window = desk.window('org.luma.Files')
                 desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
                 tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')

@@ -181,8 +181,10 @@ ApplicationWindow {
         // Only the last toolbar row meets the column headings.
         readonly property bool meetsColumns: listing.detailedColumns && !root.nameFilterOpen
             && !theme.highContrast && viewTools.inlineTools
-        contentFill: packed && meetsColumns
-            ? listing.listBase : theme.tokens.colors.window
+        ColumnFade {
+            visible: chrome.packed && chrome.meetsColumns
+            anchors.leftMargin: chrome.sidebarSize.width
+        }
         // Paint beneath the reparented controls without adding input targets.
         readonly property bool splitNavigation: unified && root.width >= 940
         // Keep the grouped controls clear of the green button and sidebar rim.
@@ -588,11 +590,43 @@ ApplicationWindow {
             owner.dismiss()
         }
     }
+    // Keep the darker backing under the controls and blend only in the
+    // space between their contact shadow and the column headings.
+    component ColumnFade: Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: (parent.height - 32) / 2
+        gradient: Gradient {
+            GradientStop { position: 0; color: "transparent" }
+            GradientStop { position: 1; color: listing.listBase }
+        }
+    }
     component HeaderGroup: Luma.ToolbarSurface {
         appearance: theme
         emphasis: chrome.emphasis
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
+    }
+    component ToolbarFeedback: Rectangle {
+        required property ToolButton button
+        id: symbolBackground
+        readonly property bool capsule: chrome.headerTabs && !theme.highContrast
+        readonly property bool dark: theme.scheme === "dark"
+        radius: capsule ? height / 2 : 7
+        // Animate the wash independently of the keyboard focus ring.
+        readonly property color wash: dark ? "white" : "#172135"
+        property real strength: button.down ? (dark ? 0.23 : 0.17)
+            : button.hovered ? (dark ? 0.13 : 0.09) : 0
+        color: capsule ? Qt.rgba(wash.r, wash.g, wash.b, strength)
+            : button.down ? theme.tokens.colors.sidebar
+            : button.hovered ? theme.tokens.colors.surface : "transparent"
+        Behavior on strength {
+            enabled: symbolBackground.capsule && !theme.reduceMotion && !button.down
+            NumberAnimation { duration: 85; easing.type: Easing.OutQuad }
+        }
+        border.width: button.visualFocus ? 2 : 0
+        border.color: theme.tokens.colors.focus
     }
     component ToolbarSymbol: ToolButton {
         id: control
@@ -614,25 +648,7 @@ ApplicationWindow {
             visible: control.hovered && !control.down && control.hintEnabled
             text: visible || control.hovered ? control.hintText : ""
         }
-        background: Rectangle {
-            id: symbolBackground
-            readonly property bool capsule: chrome.headerTabs && !theme.highContrast
-            readonly property bool dark: theme.scheme === "dark"
-            radius: capsule ? height / 2 : 7
-            // Animate the wash independently of the keyboard focus ring.
-            readonly property color wash: dark ? "white" : "#172135"
-            property real strength: control.down ? (dark ? 0.23 : 0.17)
-                : control.hovered ? (dark ? 0.13 : 0.09) : 0
-            color: capsule ? Qt.rgba(wash.r, wash.g, wash.b, strength)
-                : control.down ? theme.tokens.colors.sidebar
-                : control.hovered ? theme.tokens.colors.surface : "transparent"
-            Behavior on strength {
-                enabled: symbolBackground.capsule && !theme.reduceMotion && !control.down
-                NumberAnimation { duration: 85; easing.type: Easing.OutQuad }
-            }
-            border.width: control.visualFocus ? 2 : 0
-            border.color: theme.tokens.colors.focus
-        }
+        background: ToolbarFeedback { button: control }
         contentItem: Item {
             Canvas {
                 anchors.centerIn: parent
@@ -5210,14 +5226,7 @@ ApplicationWindow {
             visible: !chrome.packed
             Layout.leftMargin: chrome.unified ? sidebarSlot.width : 0
             color: chrome.unified || chrome.blended ? theme.tokens.colors.window : theme.tokens.colors.header
-            Rectangle {
-                anchors.fill: parent
-                visible: chrome.meetsColumns && chrome.unified && parent.color !== listing.listBase
-                gradient: Gradient {
-                    GradientStop { position: 0; color: navigationBand.color }
-                    GradientStop { position: 1; color: listing.listBase }
-                }
-            }
+            ColumnFade { visible: chrome.meetsColumns && chrome.unified }
             HeaderGroup {
                 visible: chrome.navigationOnly && !theme.highContrast
                 x: addressToolbar.x + (historySlot.visible ? historySlot.x : up.x) - 3
@@ -7877,6 +7886,14 @@ ApplicationWindow {
                 }
                 Item {
                     id: bottomTrail
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: listing.detailedColumns && !theme.highContrast
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: listing.listBase }
+                            GradientStop { position: 1; color: theme.tokens.colors.window }
+                        }
+                    }
                     Layout.fillWidth: true
                     visible: !root.shortBrowser && !chrome.tabbedNavigation
                     implicitHeight: 30
@@ -7891,7 +7908,7 @@ ApplicationWindow {
                         width: parent.width
                         height: 1
                         color: theme.tokens.colors.border
-                        opacity: theme.highContrast ? 1 : 0.55
+                        opacity: theme.highContrast ? 1 : listing.detailedColumns ? 0.3 : 0.55
                     }
                     // Park the home segment at the left edge on short paths. Ancestors
                     // remain reachable by scrolling, tabbing or dragging the trail.
@@ -7943,10 +7960,14 @@ ApplicationWindow {
                     }
                     Row {
                         id: trail
+                        y: Math.round((breadcrumbs.height - height) / 2)
                         Repeater {
                             model: browser.crumbModel
                             ToolButton {
                                 id: crumbButton
+                                hoverEnabled: true
+                                implicitHeight: Math.min(28, breadcrumbs.height)
+                                background: ToolbarFeedback { button: crumbButton }
                                 objectName: "crumb-" + crumbEntry.depth
                                 required property var crumbEntry
                                 property bool pathChangedDuringPress: false
