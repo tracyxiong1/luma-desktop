@@ -158,8 +158,8 @@ class PanelTranslator(QTranslator):
         },
         'DesktopCommand': {
             'Show Desktop': '显示桌面', 'Restore Windows': '恢复窗口',
-            'Sort by Name': '按名称排序', 'Sort by Date Modified': '按修改日期排序',
-            'Sort by Size': '按大小排序', 'Sort by File Extension': '按扩展名排序',
+            'Sort By': '排序方式', 'Name': '名称', 'Date Modified': '修改日期',
+            'Size': '大小', 'File Extension': '扩展名',
             'Show Desktop Items': '显示桌面项目', 'Hide Desktop Items': '隐藏桌面项目',
             'Show Calendar Widget': '显示日历小组件', 'Hide Calendar Widget': '隐藏日历小组件',
             'Turn On Do Not Disturb': '开启勿扰模式', 'Turn Off Do Not Disturb': '关闭勿扰模式',

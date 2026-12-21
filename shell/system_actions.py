@@ -99,7 +99,7 @@ class SystemActions(WorkspaceActions):
         if self.appearance and self.desktop_preferences['desktop_items'].shown:
             for key, label in (('name', 'Name'), ('modified', 'Date Modified'),
                                ('size', 'Size'), ('extension', 'File Extension')):
-                yield Choice('system:desktop_order.' + key, 'Sort by ' + label, 'desktop_order', key)
+                yield Choice('system:desktop_order.' + key, label, 'desktop_order', key)
 
     def service_operation(self, choice):
         if choice.operation == 'desktop_order':

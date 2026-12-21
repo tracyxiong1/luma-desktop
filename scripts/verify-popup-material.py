@@ -187,6 +187,8 @@ def main():
 
         denied = desk.control.request('set_popup_material', radius=tokens['radius']['panel'])
         assert denied['status'] == 'rejected' and denied['reason'] == 'shell_registration_required'
+        denied = desk.control.request('set_popup_columns', width=240, left_height=134, right_top=61)
+        assert denied['status'] == 'rejected' and denied['reason'] == 'shell_registration_required'
         wall_center = layout()['physical_width']//2
         wallpaper(wall_center)
         bounds = launcher()

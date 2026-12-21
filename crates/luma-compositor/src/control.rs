@@ -963,6 +963,24 @@ impl Control {
                                 }
                             }
                         }
+                        "set_popup_columns" => {
+                            let dimensions = ["width", "left_height", "right_top"].map(|key| {
+                                request[key].as_i64().filter(|n| (0..=4096).contains(n))
+                            });
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let [Some(w), Some(h), Some(y)] = dimensions {
+                                state.popup_columns =
+                                    state.active_shell_popup().and_then(|(_, popup)| {
+                                        (w > 0 && h > 0)
+                                            .then(|| (popup.clone(), w as i32, h as i32, y as i32))
+                                    });
+                                state.needs_redraw = true;
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_popup_columns");
+                            }
+                        }
                         "set_dock_material" | "set_popup_material" => {
                             let radius = request["radius"]
                                 .as_u64()
@@ -1377,6 +1395,7 @@ impl Control {
                     state.menu_bar_material = false;
                     state.dock_material_radius = None;
                     state.minimized_dock_previews = None;
+                    state.popup_columns = None;
                     state.popup_material_radius = None;
                     state.background_effects.set_enabled(false);
                     state.shell_popup_focus = None;

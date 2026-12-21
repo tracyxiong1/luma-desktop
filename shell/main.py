@@ -214,7 +214,9 @@ class CatalogModel(WindowModel):
         if len(self.rows) < 2:
             return []
         starts = [i for i, row in enumerate(self.rows)
-                  if i and row.get('system_action') == 'system:desktop_order.name']
+                  if i and row.get('desktop_id') == 'submenu:order']
+        if starts:
+            return starts + [i for i, row in enumerate(self.rows) if row['desktop_id'] == 'org.luma.Settings.desktop']
         last = self.rows[-1]
         # Go ends with Trash, File with the destructive review action.
         if (last.get('desktop_action') == 'ReviewEmptyTrash'
@@ -223,10 +225,15 @@ class CatalogModel(WindowModel):
             starts.append(len(self.rows) - 1)
         return starts
 
+    @Property(int, notify=sectionStartsChanged)
+    def orderStart(self):
+        return next((i for i, row in enumerate(self.rows)
+                     if row['desktop_id'].startswith('system:desktop_order.')), -1)
+
     def update(self, windows):
-        previous = self.sectionStarts
+        previous = self.sectionStarts, self.orderStart
         super().update(windows)
-        if previous != self.sectionStarts:
+        if previous != (self.sectionStarts, self.orderStart):
             self.sectionStartsChanged.emit()
 
     def roleNames(self):
@@ -554,6 +561,7 @@ class ApplicationDirectory(QObject):
                                           and not (self.system_menu and choice.quiet is not None
                                                    and choice.quiet == desktop.notifications.doNotDisturb)], query)
                 if self.system_menu and not query:
+                    orders = []
                     if self.desktop_menu:
                         entries = [] if self.view_menu else [row for row in entries if row['system_action'] in
                                    ('system:desktop.show', 'system:desktop.restore')]
@@ -561,10 +569,13 @@ class ApplicationDirectory(QObject):
                             entries.extend(choice.row(state['revision'])
                                            for choice in desktop._system_actions.visibility_choices())
                             if self.view_menu:
-                                entries.extend(choice.row(state['revision'])
-                                               for choice in desktop._system_actions.order_choices())
+                                orders = [choice.row(state['revision'])
+                                          for choice in desktop._system_actions.order_choices()]
+                                if orders:
+                                    entries.append(dict(desktop_id='submenu:order', name='Sort By'))
                     entries.extend(entry for entry in self.entries
                                    if entry['desktop_id'] == 'org.luma.Settings.desktop')
+                    entries.extend(orders)
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             actions = [action for action in entry.get('actions', [])
@@ -1335,6 +1346,11 @@ class Desktop(QObject):
     @Property(QObject, constant=True)
     def clipboardHistory(self):
         return self._clipboard_history
+
+    @Slot(int, int, int)
+    def setPopupColumns(self, width, height, top):
+        if self.ready:
+            self.command("set_popup_columns", width=width, left_height=height, right_top=top)
 
     @Slot(bool)
     def setDockPreviewOnly(self, enabled):

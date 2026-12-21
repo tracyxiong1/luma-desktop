@@ -752,46 +752,74 @@ fn output_elements(
                     if bounds.size.w <= 0 || bounds.size.h <= 0 {
                         continue;
                     }
-                    let pixels = output_pixels(bounds, logical.loc, clip.loc, scale);
-                    // Keep the shadow in the popup's own range so it never
-                    // contributes to its blur, or shades the parent menu bar.
-                    let mut shadow_clip = clip;
-                    if state.is_menu_bar(window) {
-                        let bar = Rectangle::new(window_position, window.geometry().size);
-                        let bar = output_pixels(bar, logical.loc, clip.loc, scale);
-                        let top = (bar.loc.y + bar.size.h - clip.loc.y).clamp(0, clip.size.h);
-                        shadow_clip.loc.y += top;
-                        shadow_clip.size.h -= top;
+                    let mut child = None;
+                    if let Some((surface, width, height, top)) = &state.popup_columns {
+                        if !passive
+                            && surface == active
+                            && state.is_menu_bar(window)
+                            && bounds.size.w == 2 * width
+                            && *height <= bounds.size.h
+                            && *top < bounds.size.h
+                        {
+                            bounds.size.w = *width;
+                            let mut right = bounds;
+                            right.loc.x += width;
+                            right.loc.y += top;
+                            right.size.h -= top;
+                            child = Some((BackdropKind::Submenu, right));
+                            bounds.size.h = *height;
+                        }
                     }
-                    if header_hint {
-                        let top = (pixels.loc.y - shadow_clip.loc.y).clamp(0, shadow_clip.size.h);
-                        shadow_clip.loc.y += top;
-                        shadow_clip.size.h -= top;
+                    let mut faces = Vec::with_capacity(2);
+                    for (kind, face) in std::iter::once((BackdropKind::Popup, bounds)).chain(child)
+                    {
+                        let pixels = output_pixels(face, logical.loc, clip.loc, scale);
+
+                        // Keep the shadow in the popup's own range so it never
+                        // contributes to its blur, or shades the parent menu bar.
+                        let mut shadow_clip = clip;
+                        if state.is_menu_bar(window) {
+                            let bar = Rectangle::new(window_position, window.geometry().size);
+                            let bar = output_pixels(bar, logical.loc, clip.loc, scale);
+                            let top = (bar.loc.y + bar.size.h - clip.loc.y).clamp(0, clip.size.h);
+                            shadow_clip.loc.y += top;
+                            shadow_clip.size.h -= top;
+                        }
+                        if header_hint {
+                            let top =
+                                (pixels.loc.y - shadow_clip.loc.y).clamp(0, shadow_clip.size.h);
+                            shadow_clip.loc.y += top;
+                            shadow_clip.size.h -= top;
+                        }
+                        if (!passive || header_hint) && shadow_clip.size.h > 0 {
+                            shadow::append(
+                                renderer,
+                                window,
+                                pixels,
+                                shadow_clip,
+                                scale,
+                                if header_hint {
+                                    shadow::Style::HeaderHint(radius)
+                                } else {
+                                    shadow::Style::Popup(radius)
+                                },
+                                elements,
+                            );
+                        }
+                        faces.push((kind, pixels));
                     }
-                    if (!passive || header_hint) && shadow_clip.size.h > 0 {
-                        shadow::append(
-                            renderer,
-                            window,
-                            pixels,
-                            shadow_clip,
-                            scale,
-                            if header_hint {
-                                shadow::Style::HeaderHint(radius)
-                            } else {
-                                shadow::Style::Popup(radius)
+                    // Both filters sample the scene behind both shadows.
+                    for (kind, pixels) in faces {
+                        materials.push((
+                            popup_start..elements.len(),
+                            BackdropShape {
+                                kind,
+                                bounds: pixels,
+                                corner_radius: radius,
+                                clips: Vec::new(),
                             },
-                            elements,
-                        );
+                        ));
                     }
-                    materials.push((
-                        popup_start..elements.len(),
-                        BackdropShape {
-                            kind: BackdropKind::Popup,
-                            bounds: pixels,
-                            corner_radius: radius,
-                            clips: Vec::new(),
-                        },
-                    ));
                 }
             }
             start = elements.len();

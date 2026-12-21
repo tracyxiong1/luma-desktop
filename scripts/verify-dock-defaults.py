@@ -377,10 +377,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         steps -= 1
                     desk.send('mousemove', round((trigger['x']+trigger['width']/2)*scale), 0, 'click', 1)
                     try:
-                        page = wait(lambda: shell()['catalog_popup_visible']
-                             and ui()['catalog_popup_native_focused']
-                             and desk.control.request('metrics').get('shell_popup_geometry'),
-                             'Desktop popup is mapped for '+verb+' '+kind)
+                        # The native grab can precede the configure for the new header.
+                        def mapped_menu():
+                            bounds = desk.control.request('metrics').get('shell_popup_geometry')
+                            if not bounds or abs(bounds['x'] - trigger['x']) > 1 or bounds['width'] != 240:
+                                return None
+                            first = 'system:desktop.show' if menu == 'desktop' else (
+                                'system:desktop_items.hide' if presented('items') else 'system:desktop_items.show')
+                            return bounds if title_row(first, menu) else None
+                        page = wait(mapped_menu, 'Desktop popup is mapped for '+verb+' '+kind)
                     except AssertionError:
                         (base/'desktop-reopen.json').write_text(json.dumps(dict(
                             shell=shell(), metrics=desk.control.request('metrics')), indent=2))
@@ -427,11 +432,54 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                                  ('extension', 5, [1, 2, 0]), ('name', 2, [0, 1, 2])]:
                         desk.send('mousemove', round((view['x']+view['width']/2)*scale), 0, 'click', 1)
                         wait(lambda: title_row('system:desktop_items.hide', 'view'), 'View opens with visible items')
-                        desk.send('key', 'Home', *(['Down'] * offset))
+                        opening = ui()['catalog_actions']['opening']
+                        parent = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
+                                      and b['width'] == 240 and b['height'] == 134 else None, 'compact View menu')
+                        def move_menu(x, y):
+                            desk.send('mousemove', round((parent['x'] + x)*scale), round((parent['y'] + y)*scale))
+                        if key == 'size':
+                            move_menu(185, 80)
+                        else:
+                            desk.send('key', 'Home', 'Down', 'Down')
+                            wait(lambda: title_row('submenu:order', 'view'), 'Sort By receives focus')
+                            desk.send('key', 'Right')
+                        wait(lambda: title_row('system:desktop_order.name', 'view'), 'enter Sort By')
+                        wait(lambda: (desk.control.request('metrics').get('shell_popup_geometry') or {}).get('width') == 480,
+                             'child appears beside the original View menu')
+                        assert ui()['catalog_actions']['opening'] == opening
+                        if key == 'modified':
+                            desk.send('key', 'Left')
+                            wait(lambda: title_row('submenu:order', 'view'), 'Left returns to View')
+                            desk.send('key', 'Right')
+                            wait(lambda: title_row('system:desktop_order.name', 'view'), 'Right reopens Sort By')
+                        if key == 'size':
+                            move_menu(300, 132)
+                        elif key == 'name':
+                            desk.send('key', 'Escape')
+                            wait(lambda: not shell()['catalog_popup_visible']
+                                 and not desk.control.request('metrics').get('shell_popup_geometry'),
+                                 'Escape cancels the entire menu grab')
+                            desk.send('mousemove', round((view['x']+view['width']/2)*scale), 0, 'click', 1)
+                            wait(lambda: title_row('system:desktop_items.hide', 'view'), 'View reopens after Escape')
+                            assert ui()['catalog_actions']['opening'] != opening
+                            desk.send('key', 'Home', 'Down', 'Down', 'Right')
+                        elif offset > 2:
+                            desk.send('key', *(['Down'] * (offset - 2)))
                         wait(lambda: title_row('system:desktop_order.'+key, 'view'), 'select sort by '+key)
                         if key == 'extension':
-                            snapshot(desk, base/'view-sort.png')
-                        desk.send('key', 'Return')
+                            def painted_child():
+                                snapshot(desk, base/'view-sort.png')
+                                with Image.open(base/'view-sort.png') as image:
+                                    def selected(x, y):
+                                        r, g, b = image.getpixel((round((parent['x']+x)*scale),
+                                                                 round((parent['y']+y)*scale)))[:3]
+                                        return b-r > 100
+                                    return selected(185, 80) and selected(425, 158) and not selected(425, 132)
+                            wait(painted_child, 'parent and extension highlights appear together')
+                        if key == 'size':
+                            desk.send('click', 1)
+                        else:
+                            desk.send('key', 'Return')
                         expected = [sample.name] + [files[i] for i in indices]
                         wait(lambda: not shell()['catalog_popup_visible'] and painted_order() == expected,
                              'desktop grid reorders by '+key)
@@ -925,21 +973,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                               if r > 195 and g < 100 and b < 120)
                     assert red >= 20*scale*scale, red
             if key == 'top-menus' and not installed:
-                snapshot(desk, base/'menu-tool.png')
-                with Image.open(base/'menu-tool.png') as frame:
-                    # The dark pointer sits inside the bright lower-right quadrant.
-                    x = (dock['x'] + box['x'] + box['width']/2)*scale
-                    y = (dock['y'] + box['y'] + box['height']/2)*scale
-                    patch = frame.crop((round(x+4*scale), round(y), round(x+20*scale), round(y+19*scale)))
-                    dark = sum(n for n, rgb in patch.convert('RGB').getcolors(patch.width*patch.height)
-                               if max(rgb) < 100)
-                    assert dark >= 18*scale*scale, dark
-                    # The selected menu row extends above and below its white label.
-                    stripe = frame.crop((round(x-12*scale), round(y-14*scale),
-                                         round(x-8*scale), round(y-1*scale))).convert('RGB')
-                    warm = sum(n for n, (r, g, b) in stripe.getcolors(stripe.width*stripe.height)
-                               if r > 220 and g < 160 and b < 110)
-                    assert warm >= stripe.width * stripe.height / 2, warm
+                def menu_tool_painted():
+                    snapshot(desk, base/'menu-tool.png')
+                    with Image.open(base/'menu-tool.png') as frame:
+                        # The dark pointer sits inside the bright lower-right quadrant.
+                        x = (dock['x'] + box['x'] + box['width']/2)*scale
+                        y = (dock['y'] + box['y'] + box['height']/2)*scale
+                        patch = frame.crop((round(x+4*scale), round(y), round(x+20*scale), round(y+19*scale)))
+                        dark = sum(n for n, rgb in patch.convert('RGB').getcolors(patch.width*patch.height)
+                                   if max(rgb) < 100)
+                        if dark < 18*scale*scale:
+                            return False
+                        # The selected menu row extends above and below its white label.
+                        stripe = frame.crop((round(x-12*scale), round(y-14*scale),
+                                             round(x-8*scale), round(y-1*scale))).convert('RGB')
+                        warm = sum(n for n, (r, g, b) in stripe.getcolors(stripe.width*stripe.height)
+                                   if r > 220 and g < 160 and b < 110)
+                        return warm >= stripe.width * stripe.height / 2
+                wait(menu_tool_painted, 'menu tool pointer and selection reach their magnified positions')
         record('tool names appear above the Dock without obscuring their icons')
         desk.click(dock, ui()['buttons']['launcher'])
         wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')

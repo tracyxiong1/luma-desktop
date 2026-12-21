@@ -22,11 +22,12 @@ pub(super) enum BackdropKind {
     MenuBar,
     Dock,
     Popup,
+    Submenu,
     Application(usize),
 }
 
 impl BackdropKind {
-    const SHELL_SLOTS: usize = 3;
+    const SHELL_SLOTS: usize = 4;
     pub(super) const COUNT: usize = Self::SHELL_SLOTS + 2;
 
     pub(super) fn index(self) -> usize {
@@ -34,6 +35,7 @@ impl BackdropKind {
             Self::MenuBar => 0,
             Self::Dock => 1,
             Self::Popup => 2,
+            Self::Submenu => 3,
             Self::Application(slot) => slot + Self::SHELL_SLOTS,
         }
     }
@@ -280,7 +282,7 @@ impl Backdrop {
             radius: (BLUR_RADIUS * scale).ceil() as f32,
             corner_radius: (shape.corner_radius as f64 * scale) as f32,
             menu_bar: matches!(shape.kind, BackdropKind::MenuBar),
-            popup: matches!(shape.kind, BackdropKind::Popup),
+            popup: matches!(shape.kind, BackdropKind::Popup | BackdropKind::Submenu),
             dock_scale: if matches!(shape.kind, BackdropKind::Dock) {
                 scale as f32
             } else {

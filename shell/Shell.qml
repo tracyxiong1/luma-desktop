@@ -1217,6 +1217,11 @@ ApplicationWindow {
                 pen.lineTo(6, 5)
                 pen.arc(9, 5, 3, Math.PI, 2*Math.PI)
                 pen.lineTo(12, 8)
+            } else if (action === "submenu:order") {
+                for (const y of [4, 9, 14]) {
+                    pen.moveTo(3, y)
+                    pen.lineTo(16 - (y - 4) * 0.75, y)
+                }
             } else if (action.startsWith("system:desktop_order.")) {
                 if (orderChecked) {
                     pen.moveTo(3, 9)
@@ -2384,11 +2389,56 @@ ApplicationWindow {
                     readonly property bool filesMenu: systemMenu && !viewMenu && !desktopTitleMenu && currentHeader !== topPanel.systemAnchor
                     readonly property bool goMenu: currentHeader === topPanel.goAnchor
                     property bool switchingCatalogPage: false
+                    readonly property int orderStart: viewMenu ? desktop.directory.model.orderStart : -1
+                    readonly property int orderHeader: orderStart < 0 ? -1 : sectionStarts[0] ?? -1
+                    readonly property int mainCount: orderStart < 0 ? desktop.directory.count : orderStart
+                    readonly property int columnWidth: Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth)
+                    property bool orderOpen: false
+                    readonly property bool cascading: orderOpen && orderStart >= 0
+                    readonly property int orderTop: Math.min(orderHeader * menuRowHeight + separatorHeight,
+                        Math.max(0, shellWindow.launcherPopupHeight - 12 - (desktop.directory.count - mainCount) * menuRowHeight))
+                    function openOrder() {
+                        if (orderStart < 0 || pendingAction.length || !opened) return
+                        orderOpen = true
+                        applicationList.focusResult(orderStart)
+                        Qt.callLater(fitCatalogPage)
+                    }
+                    function closeOrder() {
+                        orderOpen = false
+                        applicationList.focusResult(orderHeader)
+                        Qt.callLater(fitCatalogPage)
+                    }
+                    readonly property int mainMenuHeight: 12 + mainCount * menuRowHeight + sectionStarts.length * separatorHeight
+                    readonly property rect orderGeometry: cascading ? Qt.rect(0, orderTop, columnWidth, mainMenuHeight) : Qt.rect(0,0,0,0)
+                    onOrderGeometryChanged: if (opened)
+                        desktop.setPopupColumns(orderGeometry.width, orderGeometry.height, orderGeometry.y)
+                    onOrderStartChanged: if (orderStart < 0) orderOpen = false
+                    Timer {
+                        id: orderDelay
+                        interval: 180
+                        onTriggered: if (applicationList.currentIndex === applicationDirectory.orderHeader)
+                            applicationDirectory.openOrder()
+                    }
                     function pointAtCatalogRow(x, y) {
                         // Moving the popup under a stationary pointer must not
                         // change a keyboard selection or cancel a held command.
                         if (!systemMenu || !opened || pendingAction.length) return
                         const point = applicationList.contentItem.mapFromGlobal(x, y)
+                        if (orderStart >= 0) {
+                            const child = cascading && point.x >= columnWidth
+                            const index = child ? orderStart + Math.floor((point.y - orderTop) / menuRowHeight)
+                                : applicationList.indexAt(point.x, point.y)
+                            if (index < 0 || index >= applicationList.count || child !== (index >= orderStart)) return
+                            const target = applicationList.itemAtIndex(index)
+                            if (!target?.enabled || (!child && point.y < target.y + target.sectionGap)) return
+                            if (index === orderHeader && cascading) return
+                            if (!child && cascading) closeOrder()
+                            if (index !== applicationList.currentIndex) applicationList.focusResult(index)
+                            if (index === orderHeader) {
+                                if (!orderDelay.running) orderDelay.start()
+                            } else orderDelay.stop()
+                            return
+                        }
                         const index = applicationList.indexAt(point.x, point.y)
                         const row = index >= 0 ? applicationList.itemAtIndex(index) : null
                         if (row && row.enabled && point.y >= row.y + row.sectionGap
@@ -2397,6 +2447,8 @@ ApplicationWindow {
                     }
                     function selectCatalogHeader(header) {
                         if (!opened || !barMenu || editingName || pendingAction.length || !header.visible || currentHeader === header) return
+                        orderDelay.stop()
+                        orderOpen = false
                         // Never carry a held confirmation across a change of actions.
                         cancelFocusedConfirmation()
                         if (workspacePage) {
@@ -2456,7 +2508,7 @@ ApplicationWindow {
                     readonly property bool compactWindowPage: workspacePage && alternatePage && (!originalWindow || originalFullscreen)
                     width: workspacePage ? Math.min(compactWindowPage ? (theme.highContrast ? 276 : 240) : 360,
                         Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
-                        : systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth)
+                        : systemMenu ? columnWidth * (cascading ? 2 : 1)
                         : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
                     // Float Search slightly above the work area center. Keep
                     // the full search surface clear of a side or bottom Dock.
@@ -2469,7 +2521,9 @@ ApplicationWindow {
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
                     readonly property int catalogHeight: Math.min(shellWindow.launcherPopupHeight,
-                        12 + sectionStarts.length * separatorHeight + Math.max(1, desktop.directory.count) * menuRowHeight + (actionError.length ? 40 : 0))
+                        12 + Math.max(sectionStarts.length * separatorHeight + Math.max(1, mainCount) * menuRowHeight,
+                            cascading ? orderTop + (desktop.directory.count - mainCount) * menuRowHeight : 0)
+                        + (actionError.length ? 40 : 0))
                     height: workspacePage ? workspaceHeight : systemMenu ? catalogHeight : shellWindow.launcherPopupHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
@@ -2479,12 +2533,14 @@ ApplicationWindow {
                         ? searchPosition()
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
-                    function fitHeight() {
+                    function fitMenuFrame() {
                         const target = workspacePage ? workspaceHeight : catalogHeight
                         if (!barMenu || !opened || nativeMenuWindow?.height !== target) return
                         const frame = contentItem.parent
-                        if (frame && frame === background.parent && frame.height !== target)
-                            frame.height = target
+                        if (frame && frame === background.parent) {
+                            if (frame.height !== target) frame.height = target
+                            if (nativeMenuWindow.width === width && frame.width !== width) frame.width = width
+                        }
                         if (workspacePage) Qt.callLater(revealFocus)
                     }
                     // Several layout signals fire during a page change. Send only
@@ -2492,7 +2548,7 @@ ApplicationWindow {
                     function fitWorkspacePage() {
                         if (!workspacePage || !opened) return
                         desktop.repositionPopup(applicationDirectory, width, workspaceHeight)
-                        fitHeight()
+                        fitMenuFrame()
                     }
                     onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
                     // Exported application headers may arrive while the first
@@ -2504,19 +2560,21 @@ ApplicationWindow {
                     function fitCatalogPage() {
                         if (!systemMenu || !opened) return
                         desktop.repositionPopup(applicationDirectory, width, catalogHeight)
-                        fitHeight()
+                        fitMenuFrame()
                     }
                     Connections {
                         target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
-                        function onHeightChanged() {
-                            Qt.callLater(applicationDirectory.fitHeight)
-                            Qt.callLater(applicationDirectory.fitCatalogPage)
-                        }
+                        // A stale configure can change size without changing the anchor.
+                        function onWidthChanged() { Qt.callLater(applicationDirectory.fitCurrentPage) }
+                        function onHeightChanged() { Qt.callLater(applicationDirectory.fitCurrentPage) }
                         function onXChanged() {
                             Qt.callLater(topPanel.record)
-                            if (applicationDirectory.workspacePage) Qt.callLater(applicationDirectory.fitWorkspacePage)
-                            else Qt.callLater(applicationDirectory.fitCatalogPage)
+                            Qt.callLater(applicationDirectory.fitCurrentPage)
                         }
+                    }
+                    function fitCurrentPage() {
+                        if (workspacePage) fitWorkspacePage()
+                        else fitCatalogPage()
                     }
                     readonly property rect catalogGeometry: {
                         const dock = desktop.dockGeometry
@@ -2622,8 +2680,9 @@ ApplicationWindow {
                                     shellWindow.buttonGeometry(scopeButtons.itemAt(i), true, headerSurface)) : [],
                             result_focused: item !== null && item.activeFocus,
                             result_viewport: shellWindow.buttonGeometry(applicationList, opened),
-                            result_in_view: item !== null && item.y >= applicationList.contentY
-                                && item.y + item.height <= applicationList.contentY + applicationList.height,
+                            result_in_view: item !== null && (item.orderChoice ? cascading
+                                : item.y >= applicationList.contentY
+                                  && item.y + item.height <= applicationList.contentY + applicationList.height),
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
                             review_focused: reviewPlan.activeFocus,
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
@@ -2762,7 +2821,23 @@ ApplicationWindow {
                         if (query !== undefined) applicationSearch.text = query
                         open()
                     }
-                    background: PopupBackdrop { appearance: theme; desktopMenu: applicationDirectory.systemMenu }
+                    background: Item {
+                        PopupBackdrop {
+                            appearance: theme
+                            desktopMenu: applicationDirectory.systemMenu
+                            width: applicationDirectory.cascading ? applicationDirectory.columnWidth : parent.width
+                            height: applicationDirectory.cascading ? applicationDirectory.mainMenuHeight : parent.height
+                        }
+                        PopupBackdrop {
+                            visible: applicationDirectory.cascading
+                            appearance: theme
+                            desktopMenu: true
+                            x: applicationDirectory.columnWidth
+                            y: applicationDirectory.orderTop
+                            width: applicationDirectory.columnWidth
+                            height: parent.height - y
+                        }
+                    }
                     onOpened: {
                         if (workspacePage) Qt.callLater(fitWorkspacePage)
                         else startDirectory()
@@ -2786,6 +2861,8 @@ ApplicationWindow {
                         catalogFeedbackSpeech.queue()
                     }
                     onAboutToHide: {
+                        orderDelay.stop()
+                        orderOpen = false
                         if (!workspacePage) stopDirectory()
                         desktop.cancelLaunchMenu(applicationDirectory)
                     }
@@ -3252,6 +3329,10 @@ ApplicationWindow {
                         }
                         ListView {
                             id: applicationList
+                            // Keep both columns in one native grab and one activation model.
+                            interactive: applicationDirectory.orderStart < 0
+                            highlightFollowsCurrentItem: interactive
+                            displayMarginEnd: interactive ? 0 : count * applicationDirectory.menuRowHeight
                             readonly property int appRowHeight: {
                                 const stride = Math.max(1, Math.floor((height + spacing) / (54 + spacing)))
                                 return Math.max(54, Math.floor((height + spacing) / stride) - spacing)
@@ -3290,12 +3371,13 @@ ApplicationWindow {
                                 ? (desktop.directory.actionAppName ? qsTr("Actions for %1").arg(desktop.directory.actionAppName)
                                     : qsTr("Application actions")) : "Application results"
                             Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
-                            ScrollBar.vertical: ScrollBar {}
+                            ScrollBar.vertical: ScrollBar { policy: applicationList.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
                             onHeightChanged: Qt.callLater(revealFocusedResult)
                             function revealFocusedResult() {
                                 if (!activeFocus || !currentItem || !applicationDirectory.opened) return
                                 forceLayout()
-                                positionViewAtIndex(currentIndex, ListView.Contain)
+                                if (interactive) positionViewAtIndex(currentIndex, ListView.Contain)
+                                else contentY = originY
                                 Qt.callLater(shellWindow.recordSwitcherUi)
                             }
                             property string menuPrefix: ""
@@ -3320,7 +3402,8 @@ ApplicationWindow {
                                     for (let i = 0; i < count; ++i) {
                                         const index = (start + i) % count
                                         const row = itemAtIndex(index)
-                                        if (!row?.enabled || !row.displayName.toLocaleLowerCase().startsWith(query)) continue
+                                        if (!row?.enabled || row.orderChoice !== applicationDirectory.cascading
+                                                || !row.displayName.toLocaleLowerCase().startsWith(query)) continue
                                         focusResult(index)
                                         menuPrefix = query
                                         prefixTimeout.restart()
@@ -3338,14 +3421,18 @@ ApplicationWindow {
                                     else applicationSearch.forceActiveFocus()
                                     return
                                 }
-                                let next = Math.max(0, Math.min(index, count - 1))
+                                const first = applicationDirectory.cascading ? applicationDirectory.orderStart : 0
+                                const last = applicationDirectory.cascading ? count - 1 : applicationDirectory.mainCount - 1
+                                let next = Math.max(first, Math.min(index, last))
+                                if (applicationDirectory.orderStart >= 0 && wrapForward && (index > last || index < first)) next = first
                                 if (applicationDirectory.filesMenu && itemAtIndex(next)?.enabled === false) {
                                     // End and Up from the first row land on the last available action.
                                     if (wrapForward) next = 0
                                     else while (next > 0 && itemAtIndex(next)?.enabled === false) --next
                                 }
                                 currentIndex = next
-                                positionViewAtIndex(currentIndex, ListView.Contain)
+                                if (interactive) positionViewAtIndex(currentIndex, ListView.Contain)
+                                else contentY = originY
                                 forceActiveFocus()
                                 if (currentItem) currentItem.forceActiveFocus()
                                 applicationDirectory.identifyLauncher()
@@ -3359,6 +3446,7 @@ ApplicationWindow {
                                 if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                             }
                             function previousResult() {
+                                if (applicationDirectory.cascading && currentIndex <= applicationDirectory.orderStart) return focusResult(count - 1)
                                 if (applicationDirectory.systemMenu && currentIndex <= 0) return focusResult(count - 1)
                                 if (currentIndex <= 0) {
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
@@ -3406,7 +3494,9 @@ ApplicationWindow {
                                 id: applicationResult
                                 // Qt may keep removed rows in the content item
                                 // during a page switch. They no longer own an action.
-                                visible: index >= 0
+                                readonly property bool orderParent: launchTarget === "submenu:order"
+                                readonly property bool orderChoice: systemAction.startsWith("system:desktop_order.")
+                                visible: index >= 0 && (!orderChoice || applicationDirectory.cascading)
                                 required property var catalogInfo
                                 required property int index
                                 readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
@@ -3431,6 +3521,7 @@ ApplicationWindow {
                                     ? "" : catalogInfo.duplicate_name ? catalogInfo.desktop_id : catalogInfo.comment || appSummary)
                                 readonly property string menuShortcut: {
                                     if (!applicationDirectory.systemMenu) return ""
+                                    if (orderParent) return "›"
                                     switch (systemAction) {
                                     case "system:desktop.show":
                                     case "system:desktop.restore": return desktop.shortcutLabels.show_desktop
@@ -3442,7 +3533,13 @@ ApplicationWindow {
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
-                                width: ListView.view.width
+                                width: applicationDirectory.cascading ? applicationDirectory.columnWidth - 12 : ListView.view.width
+                                transform: Translate {
+                                    x: applicationResult.orderChoice ? applicationDirectory.columnWidth : 0
+                                    y: applicationResult.orderChoice ? applicationDirectory.orderTop
+                                        - applicationDirectory.mainCount * applicationDirectory.menuRowHeight
+                                        - applicationDirectory.sectionStarts.length * applicationDirectory.separatorHeight : 0
+                                }
                                 readonly property int sectionGap: applicationDirectory.sectionStarts.indexOf(index) >= 0
                                     ? applicationDirectory.separatorHeight : 0
                                 topInset: sectionGap
@@ -3510,6 +3607,7 @@ ApplicationWindow {
                                     desktop.invalidateLaunchItem(applicationResult, entryChanged === true)
                                 }
                                 function beginActivation(key) {
+                                    if (orderParent) return applicationDirectory.openOrder()
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     cancelActivation()
                                     if (!applicationDirectory.allowLaunch(applicationResult)) return
@@ -3525,6 +3623,7 @@ ApplicationWindow {
                                     applicationDirectory.finishInputActivation(original)
                                 }
                                 Accessible.onPressAction: {
+                                    if (orderParent) return applicationDirectory.openOrder()
                                     cancelActivation()
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     applicationList.currentIndex = index
@@ -3536,9 +3635,9 @@ ApplicationWindow {
                                 onPressed: {
                                     applicationList.currentIndex = index
                                     forceActiveFocus(Qt.MouseFocusReason)
-                                    beginActivation(0)
+                                    if (!orderParent) beginActivation(0)
                                 }
-                                onClicked: finishActivation()
+                                onClicked: orderParent ? applicationDirectory.openOrder() : finishActivation()
                                 onCanceled: cancelActivation()
                                 onActiveFocusChanged: {
                                     if (activeFocus) applicationList.currentIndex = index
@@ -3561,6 +3660,7 @@ ApplicationWindow {
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
+                                    if (orderParent) return applicationDirectory.openOrder()
                                     if (applicationDirectory.systemMenu)
                                         applicationDirectory.selectCatalogHeader(applicationDirectory.currentHeader === topPanel.systemAnchor
                                             && topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor
@@ -3571,6 +3671,7 @@ ApplicationWindow {
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
+                                    if (orderChoice) return applicationDirectory.closeOrder()
                                     if (applicationDirectory.desktopTitleMenu)
                                         applicationDirectory.selectCatalogHeader(topPanel.systemAnchor)
                                     else if (applicationDirectory.viewMenu)
@@ -3612,7 +3713,7 @@ ApplicationWindow {
                                     && !applicationDirectory.systemMenu && applicationDirectory.searchMode === "app"
                                     && !theme.highContrast && highlighted && enabled
                                     && !launchError.length && catalogInfo.state !== "failed"
-                                readonly property bool solidHighlight: (applicationDirectory.systemMenu && activeFocus) || searchHighlight
+                                readonly property bool solidHighlight: (applicationDirectory.systemMenu && (activeFocus || (orderParent && applicationDirectory.cascading))) || searchHighlight
                                 background: Rectangle {
                                     // Match the menu corner with a concentric inset highlight.
                                     radius: applicationDirectory.systemMenu && !theme.highContrast
@@ -3659,7 +3760,8 @@ ApplicationWindow {
                                             SystemMenuSymbol {
                                                 anchors.centerIn: parent
                                                 ink: resultTitle.color
-                                                action: applicationDirectory.goMenu && applicationResult.launchDesktopAction === "NewWindow"
+                                                action: applicationResult.orderParent ? "submenu:order"
+                                                    : applicationDirectory.goMenu && applicationResult.launchDesktopAction === "NewWindow"
                                                     ? "Home" : applicationResult.systemAction || applicationResult.launchDesktopAction
                                             }
                                         }
