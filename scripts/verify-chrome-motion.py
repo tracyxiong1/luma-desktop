@@ -30,6 +30,17 @@ def check(scheme, shape, key):
     if shape == 'close':
         button.setProperty('documentModified', True)
     view.show()
+    def check_first_frame(window, expected):
+        # Capture before the event loop can upload the first Canvas texture.
+        first = window.grabWindow()
+        scale = window.devicePixelRatio()
+        x = window.rootObject().property('centerX')
+        y = first.height() // 2
+        for dx in (-3, 3):
+            pixel = first.pixelColor(int((x + dx) * scale), y)
+            assert pixel.name() == expected.name(), (scheme, shape, pixel.name(), expected.name())
+
+    check_first_frame(view, neutral)
     QTest.qWait(30)
     assert button.property('fill') == neutral
     button.setProperty('groupHovered', True)
@@ -155,6 +166,14 @@ def check(scheme, shape, key):
             assert focus_pixel(sign * 9, 0), (scheme, shape, sign, scale)
             assert not focus_pixel(sign * 8, sign * 8)
     view.close()
+
+    focused = QQuickView()
+    focused.setInitialProperties(dict(indicatorColor=active, appearance=appearance, symbol=shape,
+                                      windowActive=True, opticalOffset=button.property('opticalOffset')))
+    focused.setSource(view.source())
+    focused.show()
+    check_first_frame(focused, active)
+    focused.close()
     print(scheme, shape, shade.name(), 'reversal and instant modes passed')
 
 

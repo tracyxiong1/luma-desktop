@@ -46,7 +46,23 @@ Button {
     Accessible.name: text
     Accessible.description: documentModified ? qsTr("Unsaved changes") : ""
     background: Item {
+        // The first scene graph frame can precede the Canvas texture upload.
+        // Keep the disc visible until the detailed rim is available.
+        Rectangle {
+            visible: !disc.paintedOnce
+            x: button.centerX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 12
+            height: width
+            radius: width / 2
+            color: disc.base
+            border.color: Qt.darker(color, disc.strongEdge ? 1.6 : 1.13)
+            opacity: disc.opacity
+        }
         Canvas {
+            id: disc
+            property bool paintedOnce: false
+            onPainted: paintedOnce = true
             x: button.centerX - width / 2
             anchors.verticalCenter: parent.verticalCenter
             // Sample the circular rim above logical resolution on fractional outputs.
