@@ -710,6 +710,10 @@ def check_tabs(desk, home, ui, expect, mode='light'):
             return targets
 
     first, second = wait(pair, 'two equal-width folder tabs')
+    viewport = ui()["tabs"]
+    for target in (first, second):
+        box = target["geometry"]
+        assert abs(2 * (box["y"] - viewport["y"]) + box["height"] - viewport["height"]) <= 1, (box, viewport)
     current = desk.window(FILES)
     scale = desk.state()['outputs'][0]['scale']
     def center(rect):

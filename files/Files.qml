@@ -5541,6 +5541,7 @@ ApplicationWindow {
                     }
                     Row {
                         id: tabRow
+                        y: Math.max(0, Math.floor((tabs.height - height) / 2))
                         spacing: 4
                         Repeater {
                             id: tabButtons
