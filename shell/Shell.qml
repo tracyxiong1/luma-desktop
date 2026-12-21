@@ -2145,9 +2145,10 @@ ApplicationWindow {
                 orientation: shellWindow.verticalDock ? Gradient.Horizontal : Gradient.Vertical
                 // The compositor follows the curved rim. Keep the inner wash
                 // broad so it does not draw a second line along the top edge.
-                GradientStop { position: 0; color: "#32ffffff" }
-                GradientStop { position: 0.22; color: "#10ffffff" }
-                GradientStop { position: 0.55; color: "#00ffffff" }
+                GradientStop { position: 0; color: "#48ffffff" }
+                GradientStop { position: 0.12; color: "#29e4f4ff" }
+                GradientStop { position: 0.32; color: "#1db3d7ff" }
+                GradientStop { position: 0.55; color: "#1791c4ff" }
                 // A shaded band below the icons separates their contact
                 // shadows from light reflected back through the lower lip.
                 GradientStop { position: 0.90; color: "#20081528" }

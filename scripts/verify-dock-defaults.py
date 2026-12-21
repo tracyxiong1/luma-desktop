@@ -170,7 +170,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 def glass_green(offset):
                     return frame.getpixel((gap_x, round((dock['y']+offset)*scale)))[1]
                 top, body, shade, lip = map(glass_green, (4, 38, 66, 73))
-                assert top > body+10 and body > shade+4 and lip > shade+10, (top, body, shade, lip)
+                assert top > body+10 and body > shade+14 and lip > shade+10, (top, body, shade, lip)
                 record(f'Dock glass top, body, shade and lower reflection: {top}, {body}, {shade}, {lip}')
                 # Sample inside each launcher cell, away from the bright gutters.
                 grid = ui()['buttons']['launcher']
