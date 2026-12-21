@@ -1360,7 +1360,8 @@ Window {
                 // Anchor the date independently when the localized hour gains a digit.
                 PanelLabel {
                     anchors.fill: parent
-                    horizontalAlignment: Text.AlignLeft
+                    anchors.rightMargin: Math.ceil(clock.widestTime)
+                    horizontalAlignment: Text.AlignRight
                     font: clockFace.font
                     text: clock.datePrefix
                     visible: clock.showDate

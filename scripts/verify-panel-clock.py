@@ -17,6 +17,7 @@ def main():
     font = QFont()
     font.setPixelSize(13)
     font.setWeight(QFont.Medium)
+    font.setFeature(QFont.Tag.fromString("tnum"), 1)
     assert clock.setProperty('displayFont', font)
     metrics = QFontMetricsF(font)
     initial_width = clock.property('reservedWidth')
@@ -100,8 +101,19 @@ def main():
                 assert text == prefix + time_text
                 assert metrics.horizontalAdvance(prefix) + metrics.horizontalAdvance(time_text) <= width
                 assert clock.property('reservedWidth') == width and metrics.horizontalAdvance(text) <= width, (name, text, width)
+        # Crossing midnight must not move the adjacent status targets.
+        for day in range(366):
+            today = QDate(2026, 1, 1).addDays(day)
+            clock.setProperty('instant', QDateTime(today, QTime(23, 59)))
+            actual = clock.property('reservedWidth')
+            assert actual == width, (name, today, actual, width)
+            assert metrics.horizontalAdvance(clock.property('text')) <= actual, (name, today)
+        clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(23, 59)))
         # A long localized date can exceed the panel allowance even above 720px.
-        clock.setProperty('dateTimeBudget', width - 1)
+        today_width = clock.property('datedWidth')
+        clock.setProperty('dateTimeBudget', today_width)
+        assert clock.property('showDate') and clock.property('reservedWidth') == today_width
+        clock.setProperty('dateTimeBudget', today_width - 1)
         assert not clock.property('showDate') and clock.property('fullDate') == date
         assert clock.property('text') == region.toString(QTime(23, 59), QLocale.ShortFormat)
         assert clock.property('reservedWidth') == localized_width

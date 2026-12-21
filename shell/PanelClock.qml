@@ -38,10 +38,33 @@ Timer {
     readonly property int reservedWidth: numericOnly ? Math.ceil(numeric.advanceWidth) + 1 : localizedWidth
     readonly property real widestTime: Math.max(morning.advanceWidth, evening.advanceWidth)
     readonly property int timeWidth: Math.ceil(widestTime) + 1
+    // Reserve the widest weekday and month once per locale/font. The panel
+    // uses tabular digits. Days 10–16 cover every weekday with two digits.
+    readonly property FontMetrics dateFont: FontMetrics { font: displayFont }
+    readonly property real widestDate: {
+        if (compact) return 0
+        const pattern = datePattern(region) + "  "
+        let width = 0
+        for (let month = 0; month < 12; ++month) {
+            for (let day = 10; day <= 16; ++day) {
+                const sampleDate = new Date(2026, month, day, 12)
+                width = Math.max(width, dateFont.advanceWidth(sampleDate.toLocaleDateString(region, pattern)))
+            }
+        }
+        return width
+    }
     readonly property int datedWidth: Math.ceil(dateMeasure.advanceWidth + widestTime) + 1
-    readonly property int localizedWidth: showDate ? datedWidth : timeWidth
+    // A short date can still fit on a panel narrower than the annual maximum.
+    readonly property int dateSlot: {
+        const ideal = Math.max(datedWidth, Math.ceil(widestDate + widestTime) + 1)
+        return dateTimeBudget > 0 ? Math.min(ideal, dateTimeBudget) : ideal
+    }
+    readonly property int localizedWidth: showDate ? dateSlot : timeWidth
 
     function calendarDate(now, locale) {
+        return now.toLocaleDateString(locale, datePattern(locale))
+    }
+    function datePattern(locale) {
         const language = locale.name.split("_")[0]
         let pattern
         if (language === "zh" || language === "ja")
@@ -53,7 +76,7 @@ Timer {
             pattern = locale.name !== "C" && order.indexOf("d") < order.indexOf("M")
                 ? "ddd d MMM" : "ddd MMM d"
         }
-        return now.toLocaleDateString(locale, pattern)
+        return pattern
     }
 
     repeat: true
