@@ -1299,13 +1299,14 @@ ApplicationWindow {
         id: dockButton
         property string dockKey: ""
         property bool dockEntry: false
+        property bool artworkPress: false
         property var keyboardMenu: null
         property var cancelDockPress: null
         focusPolicy: Qt.StrongFocus
         hoverEnabled: true
         background: Rectangle {
             radius: theme.tokens.radius.control
-            color: dockButton.artworkFocusInset > 1 || (shellWindow.iconStrip && !dockButton.down)
+            color: dockButton.artworkFocusInset > 1 || (shellWindow.iconStrip && (!dockButton.down || dockButton.artworkPress))
                 ? "transparent" : dockButton.down ? theme.tokens.colors.selection
                 : dockButton.hovered || theme.highContrast ? theme.tokens.colors.surface
                 : theme.tokens.colors.transparent
@@ -5078,6 +5079,7 @@ ApplicationWindow {
                                 // Center on the entire row regardless of the optional grip and chooser.
                                 readonly property bool sideArtwork: shellWindow.verticalDock && shellWindow.dockArtwork
                                     && !applicationEntry.compactRow
+                                artworkPress: shellWindow.iconStrip && !theme.highContrast
                                 artworkFocusInset: sideArtwork ? Math.round((applicationEntry.width - height) / 2)
                                     : shellWindow.iconStrip ? 1 : 0
                                 leftPadding: shellWindow.iconStrip || sideArtwork ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
@@ -5185,7 +5187,7 @@ ApplicationWindow {
                                         info: applicationInfo
                                         // Keep the context menu owner distinct after the pointer leaves.
                                         opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.windowMenu?.visible
-                                            || (applicationButton.sideArtwork && applicationButton.down))
+                                            || ((applicationButton.sideArtwork || applicationButton.artworkPress) && applicationButton.down))
                                             ? 0.72 : 1
                                         onOpacityChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                         // Reserve room for the running mark and hover lift even at 48px.

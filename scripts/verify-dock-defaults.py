@@ -170,6 +170,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     return frame.getpixel(at)[:3] == color
             wait(matches, name)
 
+        def top_edge(frame):
+            # Sample the glass between the Dock rim and the icon.
+            x, y = point
+            y -= round((box['height']/2 - 6)*scale)
+            with Image.open(frame) as image:
+                return ImageStat.Stat(image.crop((x-4, y, x+4, y+2))).mean[:3]
+
+        snapshot(desk, base/'before-hold.png')
         desk.send('mousemove', *point, 'mousedown', 1)
         try:
             wait(menu, 'primary hold opens the Files commands')
@@ -178,6 +186,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             wait(lambda: (item := menu()) and item['desktop_actions'][1]['focused'],
                  'held pointer enters Open Trash', 3)
             painted('hold-hover', 1, 'colors')
+            idle, held = map(top_edge, [base/'before-hold.png', base/'hold-hover.png'])
+            assert max(abs(a-b) for a, b in zip(idle, held)) < 24, (idle, held)
+            record('holding the icon keeps the glass above it clear')
         finally:
             desk.send('mouseup', 1)
         wait(menu, 'the opening press does not activate a command')
