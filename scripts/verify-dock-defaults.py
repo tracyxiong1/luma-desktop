@@ -1224,6 +1224,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     names = {row['name'] for row in shell()['top_panel']['menu']['actions']}
                     assert {'填充', '进入全屏幕'} <= names and not names & {'退出填充', '退出全屏幕', '退出平铺'}, names
                 write_private_json(base/'files-header-samples.json', header_samples)
+                def check_binding(menu, label, key):
+                    row = next(row for row in menu['actions'] if row['name'] == label)
+                    assert row.get('shortcut') == 'Ctrl+Super+' + key, row
+                    assert row.get('shortcut_text') == '⌃⌘ ' + key, row
+
+                active_menu = shell()['top_panel']['menu']
+                check_binding(active_menu, '填充' if chinese else 'Fill', 'F')
+                check_binding(active_menu, '居中' if chinese else 'Center Window', 'C')
+                record('Window displays the compositor Fill and Center bindings')
                 initial = shell()['top_panel']['window_button']['x']
                 assert initial == start, (initial, start)
                 record(f"Files menu follows the Window header at {start} → {initial}")
@@ -1253,6 +1262,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                     and not m['pointer_gesture'] else None, 'Window menu receives keyboard focus')
                         names = {row['name'] for row in menu['actions']}
                         assert names & {'填充', '退出填充'} == {command}, names
+                        check_binding(menu, command, 'F' if filled else 'R')
                         for label in ('最小化', command):
                             desk.send('key', 'Down')
                             wait(lambda: shell()['top_panel']['menu']['focused_action'] == label,
@@ -1280,6 +1290,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             green = sum(n for n, (r, g, b) in colors if g > 130 and g-r > 65)
                             return red > 20 and green > 20
                     wait(active_frame, 'Files regains colored window controls after Escape')
+                    for key, filled in [('f', True), ('r', False)]:
+                        desk.send('keydown', 'Control_L', 'keydown', 'Super_L', 'key', key,
+                                  'keyup', 'Super_L', 'keyup', 'Control_L')
+                        restored = wait(lambda: w if (w := desk.window('org.luma.Files')) and w['active']
+                                        and w['id'] == window['id'] and not w['layout_pending']
+                                        and w['maximized'] == filled else None, 'advertised Ctrl+Super+' + key)
+                    assert all(restored[k] == window[k] for k in ('x', 'y', 'width', 'height'))
+                    record('Ctrl+Super+F and Ctrl+Super+R fill and restore the original Files frame')
                     _, cell = target(entry)
                     desk.send('mousemove', round((dock['x'] + cell['x'] + cell['width']/2)*scale),
                               round((dock['y'] + cell['y'] + cell['height']/2)*scale), 'click', 3)

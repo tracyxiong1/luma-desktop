@@ -12,6 +12,15 @@ GridLayout {
     property var targetInfo: ({available: false})
     columnSpacing: 4
     rowSpacing: 2
+    // Mirror apply_window_shortcut in the compositor. Corner tiles have no chord.
+    readonly property var layoutKeys: ({
+        center: "Ctrl+Super+C", maximize: "Ctrl+Super+F",
+        unmaximize: "Ctrl+Super+R", untile: "Ctrl+Super+R",
+        tile_left: "Ctrl+Super+Left", tile_right: "Ctrl+Super+Right",
+        tile_top: "Ctrl+Super+Up", tile_bottom: "Ctrl+Super+Down",
+        arrange_left_right: "Ctrl+Super+Shift+Left", arrange_right_left: "Ctrl+Super+Shift+Right",
+        arrange_top_bottom: "Ctrl+Super+Shift+Up", arrange_bottom_top: "Ctrl+Super+Shift+Down"
+    })
     function showsCommand(operation) {
         if (!targetInfo.available) return false
         if (targetInfo.hidden_commands.includes(operation)) return false
@@ -130,7 +139,12 @@ GridLayout {
             text: qsTr(modelData.label)
             ToolTip.visible: diagram && hovered && !content.menu.pointerGestureActive
             ToolTip.delay: 500
-            ToolTip.text: text
+            readonly property string shortcut: enabled ? content.layoutKeys[operation] || "" : ""
+            readonly property alias shortcutText: hint.symbol
+            readonly property bool showShortcut: !diagram && !!shortcut
+                && contentItem.width >= command.implicitWidth + fullBinding.advanceWidth + 10
+            ToolTip.text: shortcut ? text + "   " + shortcut : text
+            TextMetrics { id: fullBinding; font: hint.font; text: action.shortcut }
             readonly property bool selected: enabled && (activeFocus || down)
             readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
             background: Rectangle {
@@ -164,8 +178,19 @@ GridLayout {
                     glyph: action.operation
                     ink: action.ink
                 }
+                MenuShortcutLabel {
+                    id: hint
+                    alignKey: true
+                    visible: action.showShortcut
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    shortcut: action.shortcut
+                    color: action.selected ? action.ink : action.colors.muted
+                }
                 Label {
+                    id: command
                     anchors.fill: parent
+                    anchors.rightMargin: action.showShortcut ? fullBinding.advanceWidth + 10 : 0
                     visible: !action.diagram
                     leftPadding: 26
                     text: action.text
@@ -192,7 +217,8 @@ GridLayout {
                 visible: action.activeFocus && theme.highContrast
             }
             Accessible.name: text
-            Accessible.description: arranging ? (content.targetInfo.arrangement_restrictions || {})[operation]
+            Accessible.description: shortcut ? operationDescription + ", " + shortcut : operationDescription
+            readonly property string operationDescription: arranging ? (content.targetInfo.arrangement_restrictions || {})[operation]
                 || qsTr("Arrange with %1").arg(content.targetInfo.companion?.title || qsTr("Untitled window"))
                 : tileRestriction
                 || (operation === "activate" ? content.targetInfo.tile_size_summary : "")
