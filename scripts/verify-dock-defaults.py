@@ -472,7 +472,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             return high-low >= 55
                     wait(control_frame, 'control center speaker is painted')
                 desk.send('key', 'Escape')
-                wait(lambda: not shell()['top_panel'][popup]['visible'], popup+' closes')
+                wait(lambda: not shell()['top_panel'][popup]['visible']
+                     and not desk.control.request('metrics').get('shell_popup_geometry'), popup+' unmaps')
             if chinese:
                 desk.send('mousemove', round((strip[-1]['x']+strip[-1]['width']/2)*scale), 0, 'click', 1)
                 center = wait(lambda: c if (c := shell()['top_panel']['notification_center'])['native_focused']
@@ -496,7 +497,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         return True
                 wait(clock_frame, 'clock header and week appear together')
                 desk.send('key', 'Escape')
-                wait(lambda: not shell()['top_panel']['notification_center']['visible'], 'clock panel closes')
+                wait(lambda: not shell()['top_panel']['notification_center']['visible']
+                     and not desk.control.request('metrics').get('shell_popup_geometry'), 'clock panel unmaps')
             record('status targets meet at the top edge and adjacent pixels open the correct center')
             desk.send('key', 'Super_L+F2')
             wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard enters the menu bar')
@@ -1031,11 +1033,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 assert origin == expected, (origin, expected, work)
                 record(f'first Files window centers at {origin} between menu bar and Dock')
 
-                def open_window_menu():
+                def open_window_menu(*, await_export=False):
                     button = wait(lambda: top['window_button'] if
                                   (top := shell()['top_panel'])['window'] == str(window['id']) else None,
                                   'panel targets the active Files window')
-                    desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0, 'click', 1)
+                    desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0)
+                    if await_export:
+                        aimed = wait(lambda: t if (t := shell()['top_panel'])['window_button']['hovered']
+                                     or t['application_menu']['visible'] else None, 'pointer reaches Window')
+                        if not aimed['application_menu']['visible']:
+                            wait(lambda: shell()['top_panel']['application_menu']['entries'], 'Files exports under pointer')
+                            held = shell()['top_panel']
+                            assert held['window_button']['x'] == button['x'] and not held['application_menu']['visible']
+                            record('Window stays under the pointer before the first click during Files export')
+                        elif aimed['window_button']['x'] != button['x']:
+                            # The export was already presented before the pointer reached the header.
+                            button = aimed['window_button']
+                            desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0)
+                    desk.send('click', 1)
                     wait(files_menu, 'window commands target Files')
                     return button['x'], shell()['top_panel']['menu']['opening']
 
@@ -1045,7 +1060,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     menu = shell()['top_panel']['menu']
                     return (menu.get('native_focused') and menu.get('window') == str(window['id'])
                             and expected <= {row['name'] for row in menu['actions']})
-                start, opening = open_window_menu()
+                start, opening = open_window_menu(await_export=not installed and not chinese)
 
                 def painted_files_menu(width=output['width'], loading=False):
                     bounds = desk.control.request('metrics').get('shell_popup_geometry')

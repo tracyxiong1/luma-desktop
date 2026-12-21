@@ -71,12 +71,24 @@ Window {
     readonly property var controlCenter: controlLoader.item
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
-    // A newly launched app can export its menus after the pointer grab.
-    // Keep the active Spaces/Window heading under the pointer until dismissal.
+    // A late export can arrive between aiming at a heading and pressing it.
+    // Keep that window's layout through the grab, then reveal the new roots.
     property string pendingHeaderWindow: ""
+    readonly property bool aimingAtWorkspace: desktopButton.hovered || windowButton.hovered
+        || desktopButton.down || windowButton.down
+    function holdWorkspaceHeaders() {
+        if (!bridge.gtkMenu.entries.length)
+            pendingHeaderWindow = bridge.menuInfo.window || ""
+    }
+    onAimingAtWorkspaceChanged: {
+        if (aimingAtWorkspace) holdWorkspaceHeaders()
+        else Qt.callLater(function() {
+            if (!aimingAtWorkspace && !desktopMenuOpen) pendingHeaderWindow = ""
+        })
+    }
     onDesktopMenuOpenChanged: {
-        pendingHeaderWindow = desktopMenuOpen && !bridge.gtkMenu.entries.length
-            ? (bridge.menuInfo.window || "") : ""
+        if (desktopMenuOpen) holdWorkspaceHeaders()
+        else pendingHeaderWindow = ""
     }
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, viewButton, goButton]
@@ -341,7 +353,7 @@ Window {
                 button: {x: appMenuButton.x + appMenuButton.parent.x,
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
-            window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
+            window_button: {hovered: windowButton.hovered, x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
             notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
                 width: notificationButton.width, height: notificationButton.height, focused: notificationButton.activeFocus},
             notification_center: {instantiated: !!notificationCenter, visible: notificationCenterOpen,
