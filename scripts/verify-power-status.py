@@ -168,6 +168,11 @@ def exercise(desk, a11y, power, record):
     close_controls()
     icon = wait(lambda: b if (b := panel()['battery'])['visible'] and b['percentage'] == 50 else None,
                 'live battery stays visible outside Controls')
+    strip = panel()
+    neighbor = strip["network"] if strip["network"]["visible"] else strip["search_button"]
+    gap = neighbor["x"] - icon["x"] - icon["width"]
+    assert gap == 0, (gap, icon, neighbor)
+    record("battery and adjacent status targets meet without a dead strip")
     scale = desk.state()['outputs'][0]['scale']
     def painted_power(charging):
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])

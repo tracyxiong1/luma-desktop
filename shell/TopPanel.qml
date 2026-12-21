@@ -259,7 +259,7 @@ Window {
         const gap = headerRow.spacing
         const status = searchButton.Layout.preferredWidth + controlButton.Layout.preferredWidth
             + notificationButton.Layout.preferredWidth + timeLabel.Layout.preferredWidth
-            + (batteryButton.visible ? batteryButton.Layout.preferredWidth + gap : 0)
+            + (batteryButton.visible ? batteryButton.Layout.preferredWidth : 0)
             + (networkButton.visible ? networkButton.Layout.preferredWidth : 0)
         const leading = headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
             + desktopButton.implicitWidth + windowButton.implicitWidth
@@ -1029,6 +1029,7 @@ Window {
         }
         ToolButton {
             id: batteryButton
+            Layout.rightMargin: -parent.spacing
             readonly property var supply: panel.bridge.panelPower.view
             readonly property bool charging: supply.state === 1
             visible: panel.width >= 720 && supply.status === "ready" && supply.percentage >= 0
