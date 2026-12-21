@@ -426,7 +426,7 @@ ApplicationWindow {
         documentModified: root.documentMode && noteDocument.dirty
         readonly property bool integrated: root.documentMode
         readonly property string noteTitle: !integrated ? "" : noteDocument.hasFile ? noteDocument.name : qsTr("Untitled")
-        readonly property bool meetsPaper: integrated && !root.findOpen && !messageRow.visible
+        readonly property bool meetsPaper: !root.findOpen && !messageRow.visible
             && (root.compact || (!root.draftPending && !reopenWindows.enabled))
         contentFill: meetsPaper ? theme.tokens.colors.surface : theme.tokens.colors.window
         contentTintAtTop: materialActive || targetWindow.visibility !== Window.Windowed ? 0 : 0.72
@@ -555,23 +555,10 @@ ApplicationWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.immersive ? 0 : chrome.integrated ? 1 : root.bodyInset
+        anchors.margins: root.immersive ? 0 : 1
         anchors.topMargin: root.immersive ? -chrome.height : chrome.meetsPaper && chrome.blended ? 0 : anchors.margins
         spacing: root.compact ? theme.tokens.space.sm : theme.tokens.space.xl
         // Keep auxiliary rows clear of the frame while the editor fills the body.
-        RowLayout {
-            visible: !root.immersive && !chrome.integrated && !root.findOpen
-            Layout.fillWidth: true
-            Label {
-                Layout.fillWidth: true
-                text: "A place to think."
-                textFormat: Text.PlainText
-                elide: Text.ElideMiddle
-                font.pixelSize: root.compact ? theme.tokens.font.subtitle : theme.tokens.font.hero
-                color: theme.tokens.colors.text
-            }
-        }
-        Label { visible: !root.immersive && !root.documentMode && !root.compact; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
         Button {
             Layout.leftMargin: theme.tokens.space.md
             id: recoverNoteWindows
@@ -668,7 +655,7 @@ ApplicationWindow {
                 Accessible.name: qsTr("Note text")
                 placeholderText: qsTr("Start writing…")
                 font: root.zoomSteps ? theme.scaledEditorFont(root.zoomSteps) : theme.editorFont
-                padding: root.immersive ? 24 : chrome.integrated && !root.compact ? 20 : 6
+                padding: root.immersive ? 24 : root.compact ? 6 : 20
                 topPadding: root.immersive ? chrome.height + 8 : padding
                 background: Rectangle {
                     color: theme.tokens.colors.surface
