@@ -25,6 +25,8 @@ def check(scheme, shape, key):
     view.setSource(QUrl.fromLocalFile(str(ROOT/'ui/Luma/ChromeButton.qml')))
     button = view.rootObject()
     assert button, view.errors()
+    # Drive group hover explicitly without opening a tooltip over the tiny test window.
+    button.setProperty("hoverEnabled", False)
     view.show()
     QTest.qWait(30)
     motion = next(child for child in button.children() if child.property('targetValue') is not None)
@@ -43,6 +45,35 @@ def check(scheme, shape, key):
     assert motion.property('startValue') == progress and button.property('fill') == shade
     QTest.qWait(tokens['motion']['control'] + 80)
     assert button.property('fill') == neutral
+    assert button.property('reflectionStrength') == 0
+    button.setProperty('windowActive', True)
+    assert button.property('reflectionStrength') == 1
+    button.setProperty('groupHovered', True)
+    for _ in range(50):
+        QTest.qWait(5)
+        shine = button.property('reflectionStrength')
+        if 0 < shine < 1:
+            break
+    assert 0 < shine < 1 and shine == 1 - motion.property('value')
+    button.setProperty('groupHovered', False)
+    assert button.property('reflectionStrength') == shine
+    QTest.qWait(tokens['motion']['control'] + 80)
+    assert button.property('reflectionStrength') == 1
+    def highlight():
+        image = view.grabWindow()
+        scale = image.devicePixelRatio()
+        return image.pixelColor(int(button.property('centerX') * scale),
+                                int((view.height() / 2 - 5) * scale)).lightness()
+
+    resting = highlight()
+    button.setProperty('groupHovered', True)
+    QTest.qWait(tokens['motion']['control'] + 80)
+    flat = highlight()
+    assert resting > flat, (shape, resting, flat)
+    button.setProperty('groupHovered', False)
+    QTest.qWait(tokens['motion']['control'] + 80)
+    assert highlight() == resting
+    button.setProperty('windowActive', False)
     for option in ('reduceMotion', 'highContrast'):
         button.setProperty('appearance', dict(appearance, **{option: True}))
         for hovered in (True, False):

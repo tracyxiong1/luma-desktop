@@ -25,6 +25,10 @@ Button {
         return Qt.tint(neutral, Qt.rgba(indicatorColor.r, indicatorColor.g,
                                        indicatorColor.b, symbolReveal.value))
     }
+    // Only the resting active disc reflects light. Follow the glyph through
+    // reversals so crossing the controls never switches the gradient abruptly.
+    readonly property real reflectionStrength: enabled && windowActive && !down && !appearance.highContrast
+        ? 1 - symbolReveal.value : 0
     readonly property alias symbolMotion: symbolReveal
     implicitWidth: 21
     implicitHeight: 28
@@ -42,7 +46,7 @@ Button {
             opacity: button.enabled ? 1 : 0.5
             readonly property color base: button.down ? Qt.darker(button.fill, 1.22) : button.fill
             readonly property bool strongEdge: button.down || button.appearance.highContrast
-            readonly property bool reflection: button.colored && !strongEdge && !button.groupHovered && !button.visualFocus
+            readonly property real reflection: button.reflectionStrength
             onBaseChanged: requestPaint()
             onStrongEdgeChanged: requestPaint()
             onReflectionChanged: requestPaint()
@@ -59,10 +63,10 @@ Button {
                 p.arc(6, 6, 5, 0, Math.PI * 2)
                 if (reflection) {
                     const light = p.createLinearGradient(0, 0, 0, 12)
-                    light.addColorStop(0, Qt.tint(base, "#60ffffff"))
+                    light.addColorStop(0, Qt.tint(base, Qt.rgba(1, 1, 1, reflection * 96 / 255)))
                     light.addColorStop(0.28, base)
                     light.addColorStop(0.72, base)
-                    light.addColorStop(1, Qt.darker(base, 1.16))
+                    light.addColorStop(1, Qt.darker(base, 1 + reflection * 0.16))
                     p.fillStyle = light
                 } else {
                     p.fillStyle = base
