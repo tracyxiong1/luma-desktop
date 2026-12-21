@@ -567,21 +567,30 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         desk.send('mousemove', round((popup['x'] + popup['width'] - 28)*scale),
                                   round((popup['y'] + 57)*scale), 'click', 1)
                     toggle_month()
-                    def month_frame():
+                    def month_frame(current=True):
                         box = desk.control.request('metrics').get('shell_popup_geometry')
-                        if not box or box['height'] - popup['height'] not in (90, 120, 150):
+                        if not box or box['height'] - popup['height'] not in (122, 152, 182):
                             return False
-                        snapshot(desk, base/'clock-month.png')
-                        with Image.open(base/'clock-month.png') as frame:
-                            rows = 1 + (box['height'] - popup['height']) // 30
+                        path = base/('clock-month.png' if current else 'clock-next.png')
+                        snapshot(desk, path)
+                        with Image.open(path) as frame:
+                            rows = 1 + (box['height'] - popup['height'] - 32) // 30
+                            red = 0
                             for row in range(rows):
-                                cy = box['y'] + 128 + row*30
+                                cy = box['y'] + 160 + row*30
                                 area = (box['x'] + 14, cy-10, box['x']+box['width']-14, cy+10)
-                                lo, hi = frame.crop(tuple(round(v*scale) for v in area)).convert('L').getextrema()
+                                strip = frame.crop(tuple(round(v*scale) for v in area))
+                                red += sum(r > 180 and g < 80 and b < 90
+                                           for r, g, b in strip.convert('RGB').get_flattened_data())
+                                lo, hi = strip.convert('L').getextrema()
                                 if hi-lo < 55:
                                     return False
-                        return True
+                        return red > 100 if current else red == 0
                     wait(month_frame, 'clock expands to a painted month')
+                    for inset, current in ((32, False), (75, True)):
+                        desk.send('mousemove', round((popup['x']+popup['width']-inset)*scale),
+                                  round((popup['y']+110)*scale), 'click', 1)
+                        wait(lambda: month_frame(current), 'only the current month marks today')
                     toggle_month()
                     wait(lambda: desk.control.request('metrics').get('shell_popup_geometry') == popup,
                          'month collapses to original week geometry')

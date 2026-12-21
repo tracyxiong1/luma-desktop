@@ -30,16 +30,31 @@ Popup {
     focus: true
     readonly property int widthLimit: Math.min(420, bridge.outputWidth - 24)
     width: widthLimit
-    readonly property var month: clockSource && visible ? desktopCalendar.panelMonth(clockSource.instant) : null
-    readonly property int monthExtra: month ? (month.weeks - 1) * 30 : 0
+    property int monthOffset: 0
+    readonly property var month: clockSource && visible ? desktopCalendar.panelMonth(clockSource.instant, monthOffset) : null
+    readonly property int monthHeader: 32
+    function calendarKey(event) {
+        if (!monthOpen || event.modifiers) return false
+        if (event.key === Qt.Key_Left) monthOffset--
+        else if (event.key === Qt.Key_Right) monthOffset++
+        else if (event.key === Qt.Key_Home) monthOffset = 0
+        else return false
+        return true
+    }
+    readonly property real popupHeightBudget: Math.min(bridge.outputHeight - 48,
+        bottomLimit - parentPosition.y - theme.tokens.space.sm)
+    // Reserve room for six weeks before exposing navigation. A longer month
+    // must not hide the controls that let the user get back.
+    readonly property int monthPitch: Math.min(30, Math.floor((popupHeightBudget - 204 - monthHeader) / 5))
+    readonly property int monthExtra: month ? monthHeader + (month.weeks - 1) * monthPitch : 0
     readonly property bool canExpand: month !== null && controller.centerAvailable && !controller.hasNotices
         && !controller.hasHistory && !searchOpen && controller.quietUntilMs <= 0
-        && Math.min(bridge.outputHeight - 48, bottomLimit - parentPosition.y - theme.tokens.space.sm) >= 204 + monthExtra
+        && monthPitch >= 24
     property bool monthOpen: false
+    onMonthOpenChanged: if (!monthOpen) monthOffset = 0
     onCanExpandChanged: if (!canExpand) monthOpen = false
     readonly property int preferredHeight: controller.hasNotices || searchOpen ? 500 : 204 + (monthOpen ? monthExtra : 0)
-    readonly property real heightLimit: Math.max(1, Math.min(preferredHeight, bridge.outputHeight - 48,
-        bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property real heightLimit: Math.max(1, Math.min(preferredHeight, popupHeightBudget))
     height: heightLimit
     readonly property bool scrollHeader: heightLimit < 180
     padding: theme.tokens.space.lg
@@ -427,6 +442,41 @@ Popup {
         }
     }
 
+    component MonthAction: ToolButton {
+        id: action
+        property int direction: 0
+        Layout.preferredWidth: direction ? 28 : Math.max(50, caption.implicitWidth + 16)
+        Layout.preferredHeight: 26
+        padding: 0
+        Accessible.name: text
+        Keys.onPressed: event => { event.accepted = center.calendarKey(event) }
+        onClicked: center.monthOffset = direction ? center.monthOffset + direction : 0
+        background: Rectangle {
+            radius: height / 2
+            color: action.down || action.hovered || action.visualFocus
+                ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: action.visualFocus ? 2 : theme.highContrast ? 1 : 0
+            border.color: action.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+        contentItem: Item {
+            PanelSymbol {
+                visible: action.direction !== 0
+                anchors.centerIn: parent
+                glyph: "disclosure"
+                rotation: action.direction < 0 ? 180 : 0
+                ink: theme.tokens.colors.text
+            }
+            Label {
+                id: caption
+                visible: !action.direction
+                anchors.centerIn: parent
+                text: action.text
+                color: theme.tokens.colors.text
+                font.pixelSize: theme.tokens.font.small
+            }
+        }
+    }
+
     component WeekStrip: Rectangle {
         id: week
         property bool expanded: false
@@ -444,10 +494,30 @@ Popup {
         readonly property var region: center.clockSource?.region ?? Qt.locale()
         readonly property int current: center.clockSource?.weekIndex ?? -1
         Accessible.role: Accessible.StaticText
-        Accessible.name: center.clockSource?.fullDate ?? ""
+        Accessible.name: expanded ? "" : center.clockSource?.fullDate ?? ""
+        RowLayout {
+            visible: week.expanded
+            x: 12
+            y: 5
+            width: parent.width - 20
+            spacing: 4
+            Label {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: center.month?.heading ?? ""
+                font.bold: true
+                color: theme.tokens.colors.text
+                elide: Text.ElideRight
+                Accessible.role: Accessible.Heading
+            }
+            MonthAction { direction: -1; text: qsTr("Previous month") }
+            MonthAction { text: qsTr("Today") }
+            MonthAction { direction: 1; text: qsTr("Next month") }
+        }
         Row {
             anchors.fill: parent
             anchors.margins: 4
+            anchors.topMargin: 4 + (week.expanded ? center.monthHeader : 0)
             Repeater {
                 model: 7
                 Item {
@@ -467,7 +537,7 @@ Popup {
                         elide: Text.ElideRight
                         text: parent.day.toLocaleDateString(week.region, "ddd")
                         font.pixelSize: theme.tokens.font.caption
-                        font.bold: parent.current
+                        font.bold: parent.current && !center.monthOffset
                         color: calendarColors.secondary
                         Accessible.ignored: true
                     }
@@ -479,8 +549,10 @@ Popup {
                             readonly property bool today: week.expanded && center.month
                                 ? center.month.days[offset] === center.month.day : weekCell.current
                             anchors.horizontalCenter: parent.horizontalCenter
-                            y: 20 + 30 * index
-                            width: 28; height: 28; radius: 14
+                            y: 20 + Math.floor((28 - height) / 2) + center.monthPitch * index
+                            width: week.expanded ? Math.min(28, center.monthPitch) : 28
+                            height: width
+                            radius: width / 2
                             color: today ? calendarColors.marker : "transparent"
                             Text {
                                 anchors.centerIn: parent
@@ -507,6 +579,9 @@ Popup {
         Keys.onPressed: event => { event.accepted = center.searchShortcut(event) }
         Item {
             id: fixedHeader
+            // Keep the header inside the native inset even when the two
+            // translated actions request more than a narrow output allows.
+            Layout.maximumWidth: center.widthLimit - center.leftPadding - center.rightPadding
             visible: !center.scrollHeader
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
@@ -577,6 +652,7 @@ Popup {
                     contentItem: Row {
                         spacing: 7
                         Item {
+                            visible: !center.canExpand || center.widthLimit >= 330
                             width: 18
                             height: 18
                             PanelSymbol {
@@ -628,7 +704,8 @@ Popup {
                     visible: center.canExpand
                     Layout.minimumWidth: 0
                     Layout.preferredHeight: 26
-                    text: center.month?.heading ?? ""
+                    text: center.monthOpen ? qsTr("Show week") : center.month?.heading ?? ""
+                    Keys.onPressed: event => { event.accepted = center.calendarKey(event) }
                     Accessible.name: text
                     Accessible.checkable: true
                     Accessible.checked: center.monthOpen

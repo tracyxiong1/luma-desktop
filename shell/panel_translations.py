@@ -126,6 +126,7 @@ class PanelTranslator(QTranslator):
         },
         'NotificationTime': {'now': '刚刚', '%1m ago': '%1 分钟前', 'Yesterday': '昨天'},
         'NotificationCenter': {
+            'Previous month': '上个月', 'Next month': '下个月', 'Today': '今天', 'Show week': '显示本周',
             'Notifications': '通知', 'No notifications': '没有通知', 'Notifications unavailable': '通知不可用',
             'Do Not Disturb': '勿扰模式', 'Quiet for 1 hour': '勿扰 1 小时',
             'Turn on Do Not Disturb for 1 hour': '开启勿扰模式 1 小时',

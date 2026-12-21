@@ -99,6 +99,14 @@ from desktop_calendar import month_view
 uk = month_view(QDate(2024, 2, 29), QLocale("en_GB"))
 us = month_view(QDate(2024, 2, 29), QLocale("en_US"))
 common = month_view(QDate(2100, 2, 28), QLocale("en_GB"))
+# A shorter adjacent month must not inherit a clamped today marker.
+anchor = QDate(2024, 1, 31)
+for offset, heading, last in [(-1, "December 2023", 31), (1, "February 2024", 29),
+                              (2, "March 2024", 31), (13, "February 2025", 28)]:
+    page = month_view(anchor, QLocale("en_GB"), offset)
+    assert page["heading"] == heading and max(page["days"]) == last
+    assert page["day"] not in page["days"]
+assert month_view(anchor, QLocale("en_GB"), 0)["day"] == 31
 assert uk["weekdays"][0] == "Mon" and uk["days"].index(1) == 3
 assert us["weekdays"][0] == "Sun" and us["days"].index(1) == 4
 assert uk["days"].count(29) == us["days"].count(29) == 1

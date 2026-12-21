@@ -442,6 +442,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 点击菜单栏 **Notifications** 打开通知中心。键盘可按 **Super+F2**，用左右方向键选中 **Notifications** 后按 **↓**，用 **Tab** 选择控件、**Space** 执行。通知按应用名称分组，仍有效的通知可在中心执行动作。**Do Not Disturb** 会收起横幅并保留可回看的通知。**Clear history** 清除所有已关闭的记录。应用组标题旁的 **Clear** 只清理该应用的已关闭记录。Shell 重启会恢复当前会话的通知与历史。复用同一会话 profile 时可恢复勿扰偏好。Orca 会读出横幅和勿扰状态。在中心按 **Tab** 可逐条听取通知摘要并选择动作。[通知中心验证](docs/verification/2026-11-19-m3-notification-center.md) · [通知恢复验证](docs/verification/2026-11-19-m3-notification-recovery.md) · [通知 Orca 验证](docs/verification/2026-11-19-m3-notification-orca.md)
 
+点击菜单栏时钟可在通知中心查看本周。通知与历史均为空、没有搜索或定时勿扰且高度足够时，点击年月展开日历。用左右箭头翻月，点 **今天** 或按 **Home** 返回当月。键盘操作时，从勿扰开关按 **Tab** 移到年月，再按 **Space** 展开或收起。[翻月与短屏验证](docs/verification/2026-12-21-clock-month-navigation.md)
+
 选择 **Quiet for 1 hour** 可开启一小时勿扰，通知中心会显示结束时间。到期后恢复新通知横幅。用 **Do Not Disturb** 开关可提前结束，复用同一会话配置时会沿用原到期时间。
 
 同一应用有多条通知时，点击组标题旁的数量按钮可折叠或展开，键盘可用 **Tab** 和 **Space** 操作。折叠的组继续接收新通知。

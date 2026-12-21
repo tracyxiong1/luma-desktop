@@ -414,6 +414,32 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
         raise AssertionError(f'Could not focus the full notification action {label}')
 
     resize(320, center_height)
+    if check_symbols and center_height == 480:
+        clock = panel()['clock_geometry']
+        desk.send('mousemove', round(clock['x'] + clock['width']/2), 1, 'click', 1)
+        a11y.node('Do Not Disturb', 'check box', focused=True)
+        desk.send('key', 'Tab', 'space')
+        a11y.node('Next month', 'push button')
+        # The English fixture starts its weeks on Monday. Visit a month
+        # that actually requires the sixth row before measuring the popup.
+        import calendar
+        now = time.localtime()
+        for offset in range(15):
+            year, month_index = divmod(now.tm_year * 12 + now.tm_mon - 1 + offset, 12)
+            if len(calendar.Calendar().monthdayscalendar(year, month_index + 1)) == 6:
+                break
+        if offset:
+            desk.send('key', *(['Right'] * offset))
+        a11y.node(f'{calendar.month_name[month_index+1]} {year}', 'heading')
+        expanded = wait(lambda: box if (box := popup()) and box['height'] >= 356 else None,
+                        'month fits on the compact primary output')
+        dock = next(row for row in desk.state()['windows'] if row.get('shell_panel') == 'dock' and row['visible'])
+        assert expanded['y'] + expanded['height'] <= dock['y'], (expanded, dock)
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-month.png',
+                desk.session['host_window'])
+        desk.send('key', 'Escape')
+        wait(note, 'clock returns focus to Notes')
+        record('compact clock includes month navigation above the Dock', month_popup=expanded)
     open_keyboard()
     dock = next(row for row in desk.state()['windows'] if row.get('shell_panel') == 'dock' and row['visible'])
     box = wait(popup, 'the notification center has a real popup geometry')
@@ -1405,11 +1431,16 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
             send('key', 'Tab', 'space')
             def expanded_month():
                 box = desk.control.request('metrics')['shell_popup_geometry']
-                return box if box and box['height'] - popup['height'] in (90, 120, 150) else None
+                return box if box and box['height'] - popup['height'] in (122, 152, 182) else None
             month = wait(expanded_month, 'Tab and Space expand the clock month')
             assert center()['opening'] == opening and month['x'] == popup['x'] and month['y'] == popup['y']
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'clock-month.png',
                     desk.session['host_window'])
+            now = time.localtime()
+            for key, offset in [('Left', -1), ('Right', 0), ('Right', 1), ('Home', 0)]:
+                send('key', key)
+                year, index = divmod(now.tm_year * 12 + now.tm_mon - 1 + offset, 12)
+                a11y.node(time.strftime('%B', (year, index+1, 1, 0, 0, 0, 0, 1, -1)) + f' {year}', 'heading')
             send('key', 'space')
             wait(lambda: desk.control.request('metrics')['shell_popup_geometry'] == popup,
                  'Space restores the original clock week')
