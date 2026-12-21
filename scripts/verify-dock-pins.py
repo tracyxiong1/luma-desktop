@@ -90,7 +90,7 @@ def resize_with_confirmation(desk, shell, key, size, ready, *, paused=False):
             desk.send('keyup', key)
 
 def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
-             drag_remove=None, drag_add=None, auto_hide=False, accessibility=None, resize_confirmation=False,
+             drag_remove=None, drag_add=None, side_chooser=None, auto_hide=False, accessibility=None, resize_confirmation=False,
              open_stopped=False, pin_edges=False):
     pin_file = profile/'config/luma/dock-pins.json'
 
@@ -773,6 +773,67 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         change_pin(settings_entry, False)
         saved([NOTES_ENTRY, PROBE_ENTRY])
 
+    if side_chooser:
+        saved([PROBE_ENTRY, NOTES_ENTRY])
+        if phase == 'reopen':
+            return
+        launch_entry_from_dock(PROBE_ENTRY, PROBE)
+        probe = running_probe()
+        focus_button(PROBE_ENTRY)
+        panel = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+        slot = next(b['geometry'] for b in view()['dock_buttons'] if b['key'] == f"application:{probe['id']}")
+        sx, sy = dock_point(panel, slot['x'] + slot['width']/2, slot['y'] + slot['height']/2)
+
+        def single_focus():
+            image = frame()
+            # Check both sides of the centered artwork, even with a chooser to its right.
+            for offset in (-26, 25):
+                r, g, b = image.getpixel((sx + offset, sy))
+                if b - r < 100:
+                    return None
+            return image
+
+        wait(single_focus, 'the keyboard outline surrounds the centered icon').save(desk.run/'single-focus.png')
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave single-window focus')
+        probe_command('new_window', instance=probe['instance'])
+        wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'two windows share a pinned side icon')
+        focus_button(PROBE_ENTRY)
+        desk.send('key', 'Tab')
+        key = f"chooser:{probe['id']}"
+        wait(lambda: view().get('dock_focus') == key, 'keyboard reaches the grouped chooser')
+        box = next(c['geometry'] for c in view()['dock_controls'] if c['key'] == key)
+        x, y = dock_point(panel, box['x'] + box['width']/2, box['y'])
+        mark_x = panel['x'] + (13 if side_chooser == 'left' else panel['width'] - 13)
+        mark_y = panel['y'] + round(box['y'] + box['height']/2)
+
+        def painted(focused):
+            image = frame()
+            def blue(px, py):
+                red, green, b = image.getpixel((px, py))
+                return b - red > 100 and b > green
+            if blue(x, y+1) != focused or not blue(x-4, y+10):
+                return None
+            if not any(min(image.getpixel((px, py))) > 205
+                       for px in range(x-3, x+4) for py in range(y+6, y+15)):
+                return None
+            # The running dot remains distinct from the chooser and grip.
+            if min(image.getpixel((mark_x, mark_y))) < 225:
+                return None
+            return image
+
+        wait(lambda: painted(True), 'the grouped badge has keyboard focus').save(desk.run/'chooser-focus.png')
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave keyboard navigation')
+        desk.send('mousemove', x, mark_y)
+        wait(lambda: painted(False), 'hover keeps the grouped badge and dot visible').save(desk.run/'chooser-hover.png')
+        desk.send('click', 1)
+        wait(lambda: any(m['dock_id'] == probe['id'] and m['native_focused'] and len(m['items']) == 2
+                         for m in view()['window_menus']), 'chooser presents both windows')
+        desk.send('key', 'Escape')
+        record('the side chooser opens the two windows of the pinned application')
+        return
+
     if drag_remove:
         remove_pins_by_drag(drag_remove)
         return
@@ -1413,6 +1474,7 @@ def main():
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
     mode.add_argument('--open-stopped', action='store_true', help='open a stopped app from its real Dock menu')
     mode.add_argument('--pin-edges', action='store_true', help='move a pin to either end of the fixed Dock list')
+    mode.add_argument('--side-chooser', choices=('left','right'), help='check grouped window controls on a side Dock')
     mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     mode.add_argument('--drag-add', choices=('bottom','left','right'), help='check pointer pinning on this Dock edge')
     parser.add_argument('--resize-confirmation', action='store_true', help='resize while holding a pin confirmation')
@@ -1420,7 +1482,7 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.resize_confirmation and (args.reorder or args.drag or args.drag_remove or args.drag_add
-                                     or args.open_stopped or args.pin_edges):
+                                     or args.open_stopped or args.pin_edges or args.side_chooser):
         parser.error('--resize-confirmation only combines with --from-launcher')
     if args.auto_hide and not (args.drag_remove or args.drag_add):
         parser.error('--auto-hide requires --drag-remove or --drag-add')
@@ -1428,7 +1490,7 @@ def main():
     print(target, flush=True)
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
                   from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag,
-                  drag_remove=args.drag_remove, drag_add=args.drag_add, auto_hide=args.auto_hide,
+                  drag_remove=args.drag_remove, drag_add=args.drag_add, side_chooser=args.side_chooser, auto_hide=args.auto_hide,
                   resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped,
                   pin_edges=args.pin_edges,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
@@ -1454,13 +1516,14 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
-            if args.drag_remove or args.drag_add:
+            if args.drag_remove or args.drag_add or args.side_chooser:
                 settings = profile/'config/luma'
                 settings.mkdir(mode=0o700)
                 write_private_json(settings/'appearance.json',
-                                   dict(version=1, scheme='light', dock_position=args.drag_remove or args.drag_add,
+                                   dict(version=1, scheme='light', dock_position=args.drag_remove or args.drag_add or args.side_chooser,
+                                        translucent_dock=bool(args.side_chooser),
                                         dock_auto_hide=args.auto_hide))
-                initial_pins = [PROBE_ENTRY, NOTES_ENTRY] if args.drag_remove else []
+                initial_pins = [PROBE_ENTRY, NOTES_ENTRY] if args.drag_remove or args.side_chooser else []
                 write_private_json(settings/'dock-pins.json', dict(version=1, entries=initial_pins))
             if args.resize_confirmation and not args.from_launcher:
                 settings = profile/'config/luma'
@@ -1490,7 +1553,7 @@ def main():
                             cleanup.callback(accessibility.close)
                         exercise(desk, profile, entry, phase, record, from_launcher=args.from_launcher,
                                  reorder=args.reorder, drag=args.drag, drag_remove=args.drag_remove,
-                                 drag_add=args.drag_add, auto_hide=args.auto_hide, accessibility=accessibility,
+                                 drag_add=args.drag_add, side_chooser=args.side_chooser, auto_hide=args.auto_hide, accessibility=accessibility,
                                  resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped,
                                  pin_edges=args.pin_edges)
                 assert process.returncode == 0

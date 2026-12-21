@@ -282,9 +282,10 @@ def main():
                         if focused:
                             # Check the rim toward the closest focus stroke.
                             if vertical:
-                                direction = -1 if prefix == 'left-' else 1
-                                rim = [image.getpixel((cx + direction*i, cy))[0] for i in range(1, 6)]
-                                if min(rim[:3]) >= 145 or max(rim[2:]) <= 235:
+                                # The ring surrounds the artwork now, inside the running mark.
+                                direction = 1 if prefix == 'left-' else -1
+                                rim = [image.getpixel((cx + direction*i, cy))[0] for i in range(1, 8)]
+                                if min(rim[:3]) >= 145 or max(rim[5:]) <= 235:
                                     return None
                             else:
                                 below = [image.getpixel((cx, cy+i))[0] for i in range(1, 5)]

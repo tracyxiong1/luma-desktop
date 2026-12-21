@@ -1305,7 +1305,7 @@ ApplicationWindow {
         hoverEnabled: true
         background: Rectangle {
             radius: theme.tokens.radius.control
-            color: shellWindow.iconStrip && !dockButton.down ? "transparent" : dockButton.down ? theme.tokens.colors.selection
+            color: dockButton.sideFocusInset ? "transparent" : shellWindow.iconStrip && !dockButton.down ? "transparent" : dockButton.down ? theme.tokens.colors.selection
                 : dockButton.hovered || theme.highContrast ? theme.tokens.colors.surface
                 : theme.tokens.colors.transparent
             border.width: theme.highContrast ? 1 : 0
@@ -1316,7 +1316,11 @@ ApplicationWindow {
         Keys.onReleased: event => {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
-        DockFocusRing {}
+        property int sideFocusInset: 0
+        DockFocusRing {
+            anchors.leftMargin: dockButton.sideFocusInset || 1
+            anchors.rightMargin: dockButton.sideFocusInset ? dockButton.sideFocusInset - dockButton.anchors.rightMargin : 1
+        }
     }
     component ApplicationIcon: Luma.PlatformIcon {
         id: appImage
@@ -1782,7 +1786,11 @@ ApplicationWindow {
         Keys.onReleased: event => {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
-        DockFocusRing {}
+        property bool sideBadge: false
+        DockFocusRing {
+            anchors.bottomMargin: dockToolButton.sideBadge ? parent.height - parent.width + 1 : 1
+            radius: dockToolButton.sideBadge ? width / 2 : theme.tokens.radius.medium
+        }
     }
     component DockActionLabel: Label {
         id: actionLabel
@@ -5048,6 +5056,7 @@ ApplicationWindow {
                                 // Center on the entire row regardless of the optional grip and chooser.
                                 readonly property bool sideArtwork: shellWindow.verticalDock && shellWindow.dockArtwork
                                     && !applicationEntry.compactRow
+                                sideFocusInset: sideArtwork ? Math.round((applicationEntry.width - height) / 2) : 0
                                 leftPadding: shellWindow.iconStrip || sideArtwork ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
                                     : shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
@@ -5152,7 +5161,8 @@ ApplicationWindow {
                                         id: dockIcon
                                         info: applicationInfo
                                         // Keep the context menu owner distinct after the pointer leaves.
-                                        opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.windowMenu?.visible)
+                                        opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.windowMenu?.visible
+                                            || (applicationButton.sideArtwork && applicationButton.down))
                                             ? 0.72 : 1
                                         onOpacityChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                         // Reserve room for the running mark and hover lift even at 48px.
@@ -5488,6 +5498,14 @@ ApplicationWindow {
                                     applicationEntry.ensureWindowMenu()?.openKey(windowChooser)
                                 }
                                 dockEntry: true
+                                sideBadge: applicationButton.sideArtwork
+                                // Keep the whole edge clickable without painting over the running mark.
+                                Binding {
+                                    target: windowChooser.background
+                                    property: "opacity"
+                                    when: windowChooser.sideBadge
+                                    value: 0
+                                }
                                 anchors.right: parent.right
                                 height: parent.height
                                 width: shellWindow.iconStrip ? shellWindow.stripEdgeTarget : shellWindow.compactBottom ? 24
@@ -5498,8 +5516,7 @@ ApplicationWindow {
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
-                                    rightPadding: applicationButton.sideArtwork && desktop.dockPosition === "right" ? shellWindow.dockMetric(6) : 0
-                                    text: shellWindow.stackedArtwork && !applicationEntry.showTools && applicationInfo.window_count <= 1 ? ""
+                                    text: windowChooser.sideBadge ? "" : shellWindow.stackedArtwork && !applicationEntry.showTools && applicationInfo.window_count <= 1 ? ""
                                         : shellWindow.verticalDock && shellWindow.dockArtwork && !applicationEntry.showTools ? ""
                                         : shellWindow.iconStrip ? (windowChooser.hovered || windowChooser.visualFocus ? "⋮" : "") : windowChooser.text
                                     color: applicationEntry.showTools || applicationInfo.window_count > 1
@@ -5507,6 +5524,30 @@ ApplicationWindow {
                                     font.pixelSize: Math.max(shellWindow.shortTools ? 11 : 0, shellWindow.dockMetric(theme.tokens.font.small))
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
+                                }
+                                Rectangle {
+                                    visible: windowChooser.sideBadge && applicationEntry.showTools
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: Math.round((parent.width - height) / 2)
+                                    width: parent.width - (windowChooser.activeFocus ? 8 : 4)
+                                    height: width
+                                    radius: width / 2
+                                    color: windowChooser.down ? theme.tokens.colors.accentPressed
+                                        : applicationInfo.window_count > 1 || windowChooser.hovered || windowChooser.activeFocus
+                                            ? theme.tokens.colors.accent : "#bf293343"
+                                    border.color: "#80ffffff"
+                                    Label {
+                                        anchors.fill: parent
+                                        text: applicationInfo.window_count > 1 ? String(applicationInfo.window_count) : "▾"
+                                        color: theme.tokens.colors.onAccent
+                                        font.pixelSize: shellWindow.dockMetric(11)
+                                        font.weight: Font.DemiBold
+                                        fontSizeMode: Text.Fit
+                                        minimumPixelSize: 7
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        Accessible.ignored: true
+                                    }
                                 }
                                 Accessible.name: applicationEntry.desktopActions.length > 0 || applicationInfo.pinned
                                     ? qsTranslate("Dock", "Menu for %1").arg(applicationInfo.name) : qsTranslate("Dock", "Choose window for %1").arg(applicationInfo.name)
