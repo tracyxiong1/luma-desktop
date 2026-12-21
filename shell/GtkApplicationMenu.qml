@@ -10,7 +10,7 @@ Popup {
     required property int bottomLimit
     required property int barHeight
     readonly property bool explicitPosition: true
-    readonly property bool trackNativePointer: cascade
+    readonly property bool trackNativePointer: cascade || !!directRoot
     readonly property var source: bridge.gtkMenu
     property string originalWindow: ""
     property string originalTopology: ""
@@ -194,6 +194,21 @@ Popup {
         if (opened && list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
     }
     property var directRoot: null
+    signal stepHeader(int direction)
+    function followHeader(root) {
+        if (!directRoot || !opened || awaitingFocus || !bridge.windowMenuFocused(menu)
+                || originalWindow !== root.window || root.index === directRoot.index) return
+        // Disarm the previous branch before replacing its delegates. A late
+        // preparation reply can refresh the model but cannot enter that branch.
+        branchDelay.stop()
+        parentDelay.stop()
+        list.currentItem?.cancel()
+        clearLabelPrefix()
+        pending = null
+        directRoot = root
+        path = []
+        enterRoot()
+    }
     function enterRoot() {
         if (!directRoot) { focusFirst(); return }
         const index = directRoot.menuId === undefined ? directRoot.index
@@ -676,7 +691,14 @@ Popup {
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
             Accessible.role: Accessible.List
             Keys.onLeftPressed: event => {
-                if ((menu.depth || menu.preparing) && !event.isAutoRepeat) menu.back()
+                if (event.isAutoRepeat) return
+                if (menu.directRoot && menu.depth === 1 && !menu.preparing) menu.stepHeader(-1)
+                else if (menu.depth || menu.preparing) menu.back()
+            }
+            Keys.onRightPressed: event => {
+                if (menu.directRoot && menu.depth === 1 && !menu.preparing && !currentItem?.submenu) {
+                    if (!event.isAutoRepeat) menu.stepHeader(1)
+                } else event.accepted = false
             }
             Keys.onUpPressed: menu.moveSelection(currentIndex < 0 ? count - 1 : currentIndex - 1, -1)
             Keys.onDownPressed: menu.moveSelection(currentIndex + 1, 1)

@@ -419,6 +419,15 @@ Window {
         // Mapping a keyboard popup can restore hover beneath a stationary
         // pointer. Switch pages only on motion routed to this popup.
         function onPopupPointerMoved(popup, x, y, held) {
+            if (popup && popup === panel.appMenu && popup.directRoot && !held) {
+                for (let i = 0; i < panel.rootLimit; ++i) {
+                    const button = exportedButtons.itemAt(i)
+                    if (button?.visible && button.enabled && button.contains(button.mapFromGlobal(x, y))) {
+                        popup.followHeader(button.target())
+                        return
+                    }
+                }
+            }
             if (popup && popup === desktopMenu && !held && !popup.editingName) {
                 for (const header of [systemButton, desktopTitle, fileButton, viewButton, goButton, desktopButton, windowButton]) {
                     if (header.visible && header.contains(header.mapFromGlobal(x, y))) {
@@ -748,6 +757,20 @@ Window {
                         parent: appMenuButton
                         bridge: panel.bridge
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        onStepHeader: direction => {
+                            const count = panel.rootLimit
+                            const current = panel.exportedRoots.findIndex(entry => entry.index === directRoot.index)
+                            if (current < 0) return
+                            for (let step = 1; step < count; ++step) {
+                                const slot = (current + direction * step + count) % count
+                                const button = exportedButtons.itemAt(slot)
+                                if (button?.visible && button.enabled) {
+                                    followHeader(button.target())
+                                    return
+                                }
+                            }
+                            if (direction < 0) back()
+                        }
                         // The application name can localize after its first mapped frame.
                         // Keep an open menu attached to the same moving header.
                         readonly property real headerLeft: {

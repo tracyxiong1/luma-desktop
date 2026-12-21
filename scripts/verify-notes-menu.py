@@ -72,9 +72,12 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
                 return x, y
         return wait(painted, name)
 
-    def open_menu(title):
+    def open_menu(title, opening=None):
         header = next(h for h in menu()['headers'] if h['label'] == title)
-        desk.click(bar, header)
+        if opening:
+            desk.send('mousemove', *desk.hit_point(bar, header))
+        else:
+            desk.click(bar, header)
         wait(lambda: (m := menu())['opened'] and m['title'] == title and m['focused']
              and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0, 'native '+title+' submenu')
         session = desk.session
@@ -109,10 +112,22 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
         assert labels == [['新建', '新建窗口', '打开…', '存储', '存储为…', '关闭窗口'],
                           ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…'],
                           ['放大', '缩小', '实际大小']], labels
-        for title in titles:
-            open_menu(title)
-            desk.send('key', 'Return' if title == titles[2] else 'Escape')
-            wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active'], 'editor focus')
+        open_menu(titles[0])
+        opening = menu()['opening']
+        assert opening
+        desk.send('keydown', 'Return')
+        open_menu(titles[1], opening)
+        desk.send('keyup', 'Return')
+        assert menu()['opening'] == opening and menu()['title'] == titles[1]
+        for title in (titles[0], titles[2]):
+            open_menu(title, opening)
+            assert menu()['opening'] == opening
+        for key, title in [('Right', titles[0]), ('Right', titles[1]), ('Left', titles[0]), ('Left', titles[2])]:
+            desk.send('key', key)
+            wait(lambda: (m := menu())['opening'] == opening and m['title'] == title
+                 and m['focused'] and not m['preparing'] and m['selection'] >= 0, 'arrow to '+title)
+        desk.send('key', 'Return')
+        wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active'], 'editor focus')
         wait(lambda: chrome().get('editorPixels') == 20, 'Chinese zoom command')
         return
 
