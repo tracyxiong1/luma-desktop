@@ -19,7 +19,7 @@ struct Shadow {
     element: PixelShaderElement,
     parameters: [f32; 4],
     profile: [f32; 4],
-    contact: [f32; 2],
+    contact: [f32; 3],
 }
 
 pub(super) enum Style {
@@ -62,7 +62,7 @@ pub(super) fn append(
                 &[
                     UniformName::new("params", UniformType::_4f),
                     UniformName::new("profile", UniformType::_4f),
-                    UniformName::new("contact_weights", UniformType::_2f),
+                    UniformName::new("contact_weights", UniformType::_3f),
                 ],
             )
             .map_err(|error| eprintln!("Window shadows unavailable: {error}"))
@@ -94,11 +94,13 @@ pub(super) fn append(
         }
     };
     // Split the near-edge shadow between a fine outline and a softer penumbra.
+    // The diffuse shadow rounds off sooner than the contact outline.
+    // Its extra radius (third component) leaves the straight edges unchanged.
     let contact = match style {
-        Style::Window(true, _) => [0.085, 0.045],
-        Style::Window(false, _) => [0.07, 0.025],
-        Style::HeaderHint(_) => [0.07, 0.0],
-        Style::Popup(_) | Style::Dock(..) => [0.13, 0.0],
+        Style::Window(true, _) => [0.085, 0.045, 12.0],
+        Style::Window(false, _) => [0.07, 0.025, 8.0],
+        Style::HeaderHint(_) => [0.07, 0.0, 0.0],
+        Style::Popup(_) | Style::Dock(..) => [0.13, 0.0, 0.0],
     };
     let parameters = [padding as f32, scale as f32, strength, offset];
     let uniforms = || {

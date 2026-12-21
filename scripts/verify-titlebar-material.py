@@ -47,7 +47,7 @@ def main():
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/ToolbarSurface.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
               'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/winit/render.rs',
-              'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
+              'scripts/verify-output-churn.py', 'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
               'crates/luma-compositor/src/winit/render/shadow.frag']
     protocol = ROOT/inputs[0]
@@ -201,6 +201,13 @@ def main():
         assert below[0] > below[1] > below[2] >= below[3], below
         bottom = below[-1]
         assert bottom > side[2] + 10, (bottom, side)
+        # The diffuse layer should roll off around the corner, even where
+        # the downward displacement keeps the straight bottom edge dark.
+        diagonal = [LEFT[2] - before.getpixel((x-d, y+height+d-1))[2]
+                    for d in (3, 6, 10, 12, 16, 20)]
+        assert all(a > b for a, b in zip(diagonal, diagonal[1:])), diagonal
+        assert diagonal[0] < bottom-8 and diagonal[3] < side[2]//2, (diagonal, bottom, side)
+        record('diffuse shadow softens around the lower corner', diagonal=diagonal)
         record('floating Settings casts a gradual shadow weighted below the window',
                distances=offsets, side=side, below_at_12=bottom, below_at_4_7_10_12=below)
         # Leave the probe point clear of both the new window and its shadow.
@@ -416,11 +423,18 @@ def main():
         record('fullscreen uses solid chrome and returning to floating reuses the live surface')
 
         if remote:
+            # Negotiate DesktopSize before the mode change. The requested
+            # strip extends beyond the original 1280px framebuffer.
+            display = runpy.run_path(str(ROOT/'scripts/verify-output-churn.py'))['FramebufferSample'](remote)
             remote.configure_output(1440, 960, 1.5)
             wait(lambda: output()['scale'] == 1.5, 'actual 1.5× output')
             wallpaper(NOTES)
             rendered = samples('fractional', NOTES, gradient)
             x, y, width, _ = bounds(NOTES)
+            info = output()
+            physical = [info['physical_width'], info['physical_height']]
+            wait(lambda: display.read(x+width//2-60, y+12) == rendered[0] and display.size == physical,
+                 'RFB reaches the resized framebuffer before the full title-bar read', 8)
             image = menu['remote_strip'](remote, x, width, 37, y=y)
             image.save(run/'decoded-rfb.png')
             decoded = [image.getpixel((width//2+offset, 12)) for offset in (-60, -3, 3, 60)]
