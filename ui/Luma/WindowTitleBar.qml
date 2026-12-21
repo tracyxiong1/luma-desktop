@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Shapes
 import QtQuick.Controls
 
 Rectangle {
@@ -197,26 +198,24 @@ Rectangle {
             // Round only the inner edge where the frame joins the list.
             Repeater {
                 model: 2
-                Canvas {
+                Shape {
+                    id: corner
                     required property int index
-                    readonly property color ink: chrome.appearance.tokens.colors.window
                     width: Math.max(0, parent.radius - parent.border.width)
                     height: width
                     x: parent.width - parent.radius
                     y: index ? parent.height - parent.radius : parent.border.width
                     rotation: index ? 90 : 0
-                    onInkChanged: requestPaint()
-                    onPaint: {
-                        const p = getContext("2d")
-                        p.reset()
-                        p.beginPath()
-                        p.moveTo(0, 0)
-                        p.lineTo(width, 0)
-                        p.lineTo(width, height)
-                        p.arc(0, height, width, 0, -Math.PI / 2, true)
-                        p.closePath()
-                        p.fillStyle = ink
-                        p.fill()
+                    ShapePath {
+                        strokeColor: "transparent"
+                        fillColor: chrome.appearance.tokens.colors.window
+                        PathLine { x: corner.width; y: 0 }
+                        PathLine { x: corner.width; y: corner.height }
+                        PathArc {
+                            x: 0; y: 0
+                            radiusX: corner.width; radiusY: corner.height
+                            direction: PathArc.Counterclockwise
+                        }
                     }
                 }
             }
@@ -595,44 +594,21 @@ Rectangle {
                 }
             }
         }
-        Canvas {
+        Shape {
             visible: row.kind === "fullscreen"
-            // Match the diagonal pair in the green window control.
-            x: 17.5 - width / 2
+            x: 10
             anchors.verticalCenter: parent.verticalCenter
-            width: 45
+            width: 15
             height: width
-            scale: 1 / 3
-            readonly property color ink: row.ink
-            readonly property bool expand: row.expand
-            onInkChanged: requestPaint()
-            onExpandChanged: requestPaint()
-            onVisibleChanged: if (visible) requestPaint()
-            onPaint: {
-                const pen = getContext("2d")
-                pen.reset()
-                pen.scale(3, 3)
-                pen.translate(7.5, 7.5)
-                pen.fillStyle = ink
-                pen.strokeStyle = ink
-                pen.lineWidth = 1.25
-                pen.lineJoin = "round"
-                pen.beginPath()
-                for (let i = 0; i < 2; ++i) {
-                    if (expand) {
-                        pen.moveTo(-6, -6)
-                        pen.lineTo(2, -6)
-                        pen.lineTo(-6, 2)
-                    } else {
-                        pen.moveTo(-1.5, -1.5)
-                        pen.lineTo(-1.5, -6.5)
-                        pen.lineTo(-6.5, -1.5)
-                    }
-                    pen.closePath()
-                    pen.rotate(Math.PI)
+            ShapePath {
+                fillColor: row.ink
+                strokeColor: row.ink
+                strokeWidth: 1.25
+                joinStyle: ShapePath.RoundJoin
+                PathSvg {
+                    path: row.expand ? "M1.5 1.5H9.5L1.5 9.5ZM13.5 13.5H5.5L13.5 5.5Z"
+                        : "M6 6V1L1 6ZM9 9V14L14 9Z"
                 }
-                pen.fill()
-                pen.stroke()
             }
         }
         Label {

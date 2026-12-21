@@ -224,11 +224,13 @@ Item {
         appearance: style
         emphasis: title.emphasis
     }
-    Window { id: inactive }
+    Window { id: inactive; width: 640; height: 400 }
     WindowTitleBar {
         id: title
         width: parent.width
         targetWindow: inactive
+        sidebarSize: Qt.size(170, 400)
+        radius: paletteData.radius.window
         appearance: QtObject {
             id: style
             property var tokens: paletteData
@@ -249,8 +251,19 @@ Item {
     item = probe.createWithInitialProperties(dict(paletteData=dict(tokens, colors=colors)))
     assert item, probe.errorString()
     view.setContent(source, probe, item)
+    view.setColor(QColor('#20242a'))
     view.show()
+    first = view.grabWindow()
     QTest.qWait(30)
+    settled = view.grabWindow()
+    scale = view.devicePixelRatio()
+    # The two inset corners must cover the sidebar right up to the white frame.
+    for y in (6, 393):
+        for frame in (first, settled):
+            edge = frame.pixelColor(int(163*scale), int(y*scale))
+            inside = frame.pixelColor(int(151*scale), int(y*scale))
+            assert edge == QColor(colors['window']) and edge != inside, (y, edge, inside)
+
     assert item.property('ink') == QColor(colors['muted'])
     assert item.property('groupOpacity') == 0.55
     resting = item.property('selection')
