@@ -218,6 +218,7 @@ def main():
     result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
     if not bundle:
         result['symbol_sha256'] = hashlib.sha256((product/'shell/PanelSymbol.qml').read_bytes()).hexdigest()
+        result['symbol_shape_sha256'] = hashlib.sha256((product/'shell/SymbolShape.qml').read_bytes()).hexdigest()
     try:
         with tempfile.TemporaryDirectory(prefix='luma-dock-menu-palette-') as directory:
             home, profile = (Path(directory)/name for name in ('home', 'profile'))

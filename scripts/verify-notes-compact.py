@@ -415,7 +415,7 @@ def main():
                         'launch','--bundle',name,'--']
         files = ('shell/Probe.qml','ui/Luma/WindowTitleBar.qml','shell/main.py','scripts/output_observer.py')
         if not args.installed_bundle:
-            files += ('ui/Luma/MenuSurface.qml', 'ui/Luma/qmldir', 'shell/PanelSymbol.qml')
+            files += ('ui/Luma/MenuSurface.qml', 'ui/Luma/qmldir', 'shell/PanelSymbol.qml', 'shell/SymbolShape.qml')
         result['sources'] = {file: hashlib.sha256((product/file).read_bytes()).hexdigest() for file in files}
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         with SESSION.launch(run,home,profile,demo=False,remote=args.remote_input,

@@ -815,9 +815,7 @@ Popup {
                         : theme.scheme === "dark" ? "#30ffffff" : "#abffffff"
                     PanelSymbol {
                         anchors.centerIn: parent
-                        // Two raster samples per logical pixel for a 27px symbol.
-                        density: 3
-                        scale: 0.5
+                        scale: 27 / width
                         glyph: center.controller.filtering ? "search" : "notifications"
                         quiet: center.controller.doNotDisturb
                         ink: theme.tokens.colors.muted

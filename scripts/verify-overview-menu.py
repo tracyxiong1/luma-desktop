@@ -1352,7 +1352,8 @@ def main():
                 'validation_shell_supervision.py', 'capture.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if not manifest:
-        sources.extend([ROOT/'shell/PanelClock.qml', ROOT/'shell/PopupBackdrop.qml'])
+        sources.extend([ROOT/'shell/PanelClock.qml', ROOT/'shell/PopupBackdrop.qml',
+                        ROOT/'shell/SymbolShape.qml', ROOT/'shell/WorkspaceSymbol.qml', ROOT/'shell/SystemMenuSymbol.qml'])
     product_sources = {'shell', 'crates'}
     source_sha256 = {}
     for path in sources:

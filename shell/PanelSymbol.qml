@@ -1,357 +1,104 @@
 import QtQuick
+import QtQuick.Shapes
 
-Canvas {
+SymbolShape {
+    id: icon
     required property string glyph
     required property color ink
     property bool quiet: false
     property bool filledBell: false
-    onFilledBellChanged: requestPaint()
-    onGlyphChanged: requestPaint()
-    // A fixed backing size survives output changes without a new Qt screen.
-    property int density: 2
-    width: 18 * density
-    height: width
-    scale: 1 / density
-    Accessible.ignored: true
-    onQuietChanged: requestPaint()
-    onInkChanged: requestPaint()
-    onVisibleChanged: if (visible) requestPaint()
-    onPaint: {
-        const pen = getContext("2d")
-        pen.reset()
-        pen.scale(density, density)
-        pen.strokeStyle = ink
-        pen.lineWidth = 1.4
-        pen.lineCap = "round"
-        pen.lineJoin = "round"
-        pen.beginPath()
+
+    readonly property string outline: {
         switch (glyph) {
-        case "luma":
-            // Four identical curved rays, independent of the text fallback font.
-            pen.translate(9, 9)
-            pen.moveTo(0, -8)
-            for (let i = 0; i < 4; ++i) {
-                pen.bezierCurveTo(1.35, -2.9, 2.9, -1.35, 8, 0)
-                pen.rotate(Math.PI / 2)
-            }
-            pen.closePath()
-            pen.fillStyle = ink
-            pen.fill()
-            return
-        case "compose":
-            pen.moveTo(9, 3.5); pen.lineTo(4.5, 3.5); pen.quadraticCurveTo(2, 3.5, 2, 6)
-            pen.lineTo(2, 13.5); pen.quadraticCurveTo(2, 16, 4.5, 16)
-            pen.lineTo(12, 16); pen.quadraticCurveTo(14.5, 16, 14.5, 13.5); pen.lineTo(14.5, 9)
-            pen.moveTo(6, 12); pen.lineTo(7, 9); pen.lineTo(14.5, 1.5); pen.lineTo(16.5, 3.5)
-            pen.lineTo(9, 11); pen.closePath()
-            break
+        case "compose": return "M9 3.5H4.5Q2 3.5 2 6V13.5Q2 16 4.5 16H12Q14.5 16 14.5 13.5V9M6 12L7 9L14.5 1.5L16.5 3.5L9 11Z"
         case "save":
-        case "save_as":
-            pen.moveTo(9, 2); pen.lineTo(9, 11)
-            pen.moveTo(5.5, 7.5); pen.lineTo(9, 11); pen.lineTo(12.5, 7.5)
-            pen.moveTo(3, 10); pen.lineTo(3, 13.5); pen.quadraticCurveTo(3, 15.5, 5, 15.5)
-            pen.lineTo(13, 15.5); pen.quadraticCurveTo(15, 15.5, 15, 13.5); pen.lineTo(15, 10)
-            if (glyph === "save_as") {
-                pen.moveTo(14.5, 1); pen.lineTo(14.5, 5); pen.moveTo(12.5, 3); pen.lineTo(16.5, 3)
-            }
-            break
-        case "undo":
-        case "redo":
-            if (glyph === "redo") {
-                pen.translate(18, 0)
-                pen.scale(-1, 1)
-            }
-            pen.moveTo(7, 2); pen.lineTo(2, 7); pen.lineTo(7, 12)
-            pen.moveTo(2, 7); pen.lineTo(12, 7)
-            pen.bezierCurveTo(17, 7, 17, 15, 12, 15)
-            pen.lineTo(9, 15)
-            break
-        case "select_all":
-            for (let i = 0; i < 4; ++i) {
-                pen.moveTo(2, 6); pen.lineTo(2, 2); pen.lineTo(6, 2)
-                pen.translate(18, 0)
-                pen.rotate(Math.PI / 2)
-            }
-            pen.rect(6, 6, 6, 6)
-            break
-        case "menu_check":
-            pen.lineWidth = 1.9
-            pen.moveTo(3.5, 9); pen.lineTo(7.5, 13); pen.lineTo(14.5, 5)
-            break
-        case "menu_radio":
-            pen.fillStyle = ink
-            pen.arc(9, 9, 3.5, 0, 2 * Math.PI)
-            pen.fill()
-            return
-        case "icon_view":
-            for (let x of [2, 10.5])
-                for (let y of [2, 10.5])
-                    pen.roundedRect(x, y, 5.5, 5.5, 1.3, 1.3)
-            break
-        case "list_view":
-            for (let y of [4.5, 9.5, 14.5]) {
-                pen.moveTo(2, y); pen.lineTo(3, y)
-                pen.moveTo(6, y); pen.lineTo(16, y)
-            }
-            break
-        case "show_hidden":
-            pen.moveTo(1, 9)
-            pen.bezierCurveTo(5, 2, 13, 2, 17, 9)
-            pen.bezierCurveTo(13, 16, 5, 16, 1, 9)
-            pen.moveTo(11.5, 9); pen.arc(9, 9, 2.5, 0, 2 * Math.PI)
-            break
-        case "sidebar":
-            pen.roundedRect(1.5, 3, 15, 12, 2.5, 2.5)
-            pen.moveTo(7, 3); pen.lineTo(7, 15)
-            pen.moveTo(4, 6.5); pen.lineTo(4.5, 6.5)
-            pen.moveTo(4, 9); pen.lineTo(4.5, 9)
-            break
-        case "refresh":
-            pen.arc(9, 9, 6.4, -0.72, 4.6)
-            pen.moveTo(6.5, 0.9); pen.lineTo(9, 2.7); pen.lineTo(7, 5)
-            break
-        case "new_tab":
-            pen.roundedRect(2, 2, 14, 14, 3, 3)
-            pen.moveTo(5, 9); pen.lineTo(13, 9)
-            pen.moveTo(9, 5); pen.lineTo(9, 13)
-            break
-        case "new_folder":
+        case "save_as": return "M9 2V11M5.5 7.5L9 11L12.5 7.5M3 10V13.5Q3 15.5 5 15.5H13Q15 15.5 15 13.5V10"
+            + (glyph === "save_as" ? "M14.5 1V5M12.5 3H16.5" : "")
+        case "undo": return "M7 2L2 7L7 12M2 7H12C17 7 17 15 12 15H9"
+        case "redo": return "M11 2L16 7L11 12M16 7H6C1 7 1 15 6 15H9"
+        case "select_all": return "M2 6V2H6M12 2H16V6M16 12V16H12M6 16H2V12M6 6H12V12H6Z"
+        case "menu_check": return "M3.5 9L7.5 13L14.5 5"
+        case "icon_view": return box(2, 2, 5.5, 5.5, 1.3) + box(10.5, 2, 5.5, 5.5, 1.3)
+            + box(2, 10.5, 5.5, 5.5, 1.3) + box(10.5, 10.5, 5.5, 5.5, 1.3)
+        case "list_view": return "M2 4.5H3M6 4.5H16M2 9.5H3M6 9.5H16M2 14.5H3M6 14.5H16"
+        case "show_hidden": return "M1 9C5 2 13 2 17 9C13 16 5 16 1 9Z" + circle(2.5)
+        case "sidebar": return box(1.5, 3, 15, 12, 2.5) + "M7 3V15M4 6.5H4.5M4 9H4.5"
+        case "refresh": return "M13.81 4.78A6.4 6.4 0 1 1 8.28 2.64M6.5 0.9L9 2.7L7 5"
+        case "new_tab": return box(2, 2, 14, 14, 3) + "M5 9H13M9 5V13"
         case "folder":
-            pen.moveTo(1.5, 4); pen.lineTo(7, 4); pen.lineTo(9, 6)
-            pen.lineTo(16.5, 6); pen.lineTo(16.5, 15); pen.lineTo(1.5, 15)
-            pen.closePath()
-            if (glyph === "new_folder") {
-                pen.moveTo(6.5, 10.5); pen.lineTo(11.5, 10.5)
-                pen.moveTo(9, 8); pen.lineTo(9, 13)
-            }
-            break
-        case "open_with":
-            pen.moveTo(7, 4); pen.lineTo(3, 4); pen.lineTo(3, 15)
-            pen.lineTo(14, 15); pen.lineTo(14, 11)
-            pen.moveTo(8, 10); pen.lineTo(15, 3)
-            pen.moveTo(10, 3); pen.lineTo(15, 3); pen.lineTo(15, 8)
-            break
-        case "info":
-            pen.arc(9, 9, 7, 0, 2 * Math.PI)
-            pen.moveTo(9, 5); pen.lineTo(9, 5.5)
-            pen.moveTo(8, 8); pen.lineTo(9, 8); pen.lineTo(9, 13)
-            pen.moveTo(8, 13); pen.lineTo(10, 13)
-            break
-        case "reopen":
-            pen.moveTo(2, 3); pen.lineTo(2, 8); pen.lineTo(7, 8)
-            pen.moveTo(2, 8); pen.bezierCurveTo(5, 0, 16, 1, 16, 9)
-            pen.bezierCurveTo(16, 16, 8, 18, 4, 13)
-            break
-        case "cut":
-            for (const y of [5, 13]) {
-                pen.moveTo(7, y); pen.arc(4.5, y, 2.5, 0, Math.PI * 2)
-            }
-            pen.moveTo(6.5, 6.5); pen.lineTo(16, 15)
-            pen.moveTo(6.5, 11.5); pen.lineTo(16, 3)
-            break
+        case "new_folder": return "M1.5 4H7L9 6H16.5V15H1.5Z" + (glyph === "new_folder" ? "M6.5 10.5H11.5M9 8V13" : "")
+        case "open_with": return "M7 4H3V15H14V11M8 10L15 3M10 3H15V8"
+        case "info": return circle(7) + "M9 5V5.5M8 8H9V13M8 13H10"
+        case "reopen": return "M2 3V8H7M2 8C5 0 16 1 16 9C16 16 8 18 4 13"
+        case "cut": return circle(2.5, 4.5, 5) + circle(2.5, 4.5, 13) + "M6.5 6.5L16 15M6.5 11.5L16 3"
         case "copy":
-        case "duplicate":
-            pen.roundedRect(2, 6, 10, 10, 2, 2)
-            pen.moveTo(6, 4); pen.lineTo(6, 2); pen.lineTo(16, 2)
-            pen.lineTo(16, 12); pen.lineTo(14, 12)
-            if (glyph === "duplicate") {
-                pen.moveTo(4.5, 11); pen.lineTo(9.5, 11)
-                pen.moveTo(7, 8.5); pen.lineTo(7, 13.5)
-            }
-            break
-        case "rename":
-            pen.moveTo(2, 16); pen.lineTo(3, 12); pen.lineTo(13, 2)
-            pen.lineTo(16, 5); pen.lineTo(6, 15); pen.closePath()
-            pen.moveTo(11, 4); pen.lineTo(14, 7)
-            break
-        case "back":
-            pen.moveTo(11, 5); pen.lineTo(7, 9); pen.lineTo(11, 13)
-            break
-        case "up":
-            pen.moveTo(3, 9); pen.lineTo(9, 3); pen.lineTo(15, 9)
-            pen.moveTo(9, 3); pen.lineTo(9, 16)
-            break
-        case "trash":
-            pen.moveTo(2, 5); pen.lineTo(16, 5)
-            pen.moveTo(7, 2); pen.lineTo(11, 2)
-            pen.moveTo(4, 5); pen.lineTo(5, 16); pen.lineTo(13, 16); pen.lineTo(14, 5)
-            pen.moveTo(7, 8); pen.lineTo(7.5, 13)
-            pen.moveTo(11, 8); pen.lineTo(10.5, 13)
-            break
-        case "clipboard":
-            pen.moveTo(6, 3.5)
-            pen.lineTo(3, 3.5)
-            pen.lineTo(3, 16)
-            pen.lineTo(15, 16)
-            pen.lineTo(15, 3.5)
-            pen.lineTo(12, 3.5)
-            pen.roundedRect(6, 1.5, 6, 4, 1.5, 1.5)
-            pen.moveTo(6, 9); pen.lineTo(12, 9)
-            pen.moveTo(6, 12); pen.lineTo(10, 12)
-            break
+        case "duplicate": return box(2, 6, 10, 10, 2) + "M6 4V2H16V12H14"
+            + (glyph === "duplicate" ? "M4.5 11H9.5M7 8.5V13.5" : "")
+        case "rename": return "M2 16L3 12L13 2L16 5L6 15ZM11 4L14 7"
+        case "back": return "M11 5L7 9L11 13"
+        case "up": return "M3 9L9 3L15 9M9 3V16"
+        case "trash": return "M2 5H16M7 2H11M4 5L5 16H13L14 5M7 8L7.5 13M11 8L10.5 13"
+        case "clipboard": return "M6 3.5H3V16H15V3.5H12M6 9H12M6 12H10" + box(6, 1.5, 6, 4, 1.5)
         case "disclosure":
-            pen.moveTo(7, 5); pen.lineTo(11, 9); pen.lineTo(7, 13)
-            break
-        case "more":
-            pen.fillStyle = ink
-            for (const x of [4, 9, 14]) {
-                pen.beginPath()
-                pen.arc(x, 9, 1.35, 0, 2 * Math.PI)
-                pen.fill()
-            }
-            return
+        case "disclose": return "M7 5L11 9L7 13"
         case "zoom_in":
         case "zoom_out":
         case "actual_size":
-        case "search":
-            pen.lineWidth = 1.65
-            pen.arc(7.5, 7.5, 5.1, 0, 2 * Math.PI)
-            pen.moveTo(11.4, 11.4)
-            pen.lineTo(15.5, 15.5)
-            if (glyph === "zoom_in" || glyph === "zoom_out") {
-                pen.moveTo(5.3, 7.5)
-                pen.lineTo(9.7, 7.5)
-                if (glyph === "zoom_in") {
-                    pen.moveTo(7.5, 5.3)
-                    pen.lineTo(7.5, 9.7)
-                }
-            } else if (glyph === "actual_size") {
-                pen.moveTo(6.5, 6.3)
-                pen.lineTo(7.8, 5.4)
-                pen.lineTo(7.8, 9.6)
-            }
-            break
-        case "desktops":
-            pen.rect(2.5, 3.5, 5, 4)
-            pen.rect(10.5, 3.5, 5, 4)
-            pen.rect(2.5, 10.5, 5, 4)
-            pen.rect(10.5, 10.5, 5, 4)
-            break
+        case "search": return circle(5.1, 7.5, 7.5) + "M11.4 11.4L15.5 15.5"
+            + (glyph === "zoom_in" ? "M5.3 7.5H9.7M7.5 5.3V9.7" : glyph === "zoom_out"
+                ? "M5.3 7.5H9.7" : glyph === "actual_size" ? "M6.5 6.3L7.8 5.4V9.6" : "")
+        case "desktops": return "M2.5 3.5H7.5V7.5H2.5ZM10.5 3.5H15.5V7.5H10.5ZM2.5 10.5H7.5V14.5H2.5ZM10.5 10.5H15.5V14.5H10.5Z"
         case "application_overview":
-        case "windows":
-            pen.rect(2.5, 6.5, 10, 8)
-            pen.moveTo(5.5, 4)
-            pen.lineTo(15.5, 4)
-            pen.lineTo(15.5, 11.5)
-            break
+        case "windows": return "M2.5 6.5H12.5V14.5H2.5ZM5.5 4H15.5V11.5"
         case "new_window":
-        case "activate":
-            pen.roundedRect(2, 3, 14, 12, 2, 2)
-            pen.moveTo(2, 6.5); pen.lineTo(16, 6.5)
-            if (glyph === "new_window") {
-                pen.moveTo(9, 9); pen.lineTo(9, 13); pen.moveTo(7, 11); pen.lineTo(11, 11)
-            }
-            break
+        case "activate": return box(2, 3, 14, 12, 2) + "M2 6.5H16" + (glyph === "new_window" ? "M9 9V13M7 11H11" : "")
         case "move_window_here":
         case "move_application_here":
-        case "move_window_to_workspace":
-            pen.roundedRect(1.5, 3, 15, 12, 2, 2)
-            pen.moveTo(5, 9); pen.lineTo(13, 9)
-            pen.moveTo(10, 6); pen.lineTo(13, 9); pen.lineTo(10, 12)
-            break
+        case "move_window_to_workspace": return box(1.5, 3, 15, 12, 2) + "M5 9H13M10 6L13 9L10 12"
         case "minimize_application":
-        case "restore_application":
-            pen.roundedRect(1.5, 5.5, 11, 10, 1.5, 1.5)
-            pen.moveTo(5, 3); pen.lineTo(16, 3); pen.lineTo(16, 12)
-            pen.moveTo(4.5, 10.5); pen.lineTo(9.5, 10.5)
-            if (glyph === "restore_application") {
-                pen.moveTo(7, 8); pen.lineTo(7, 13)
-            }
-            break
-        case "minimize":
-            pen.arc(9, 9, 7, 0, Math.PI * 2)
-            pen.moveTo(5.5, 9); pen.lineTo(12.5, 9)
-            break
-        case "maximize":
-            pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
-            pen.fillStyle = ink
-            pen.fillRect(4, 5, 10, 8)
-            break
+        case "restore_application": return box(1.5, 5.5, 11, 10, 1.5) + "M5 3H16V12M4.5 10.5H9.5"
+            + (glyph === "restore_application" ? "M7 8V13" : "")
+        case "minimize": return circle(7) + "M5.5 9H12.5"
+        case "maximize": return box(1.5, 2.5, 15, 13, 2)
         case "unmaximize":
-        case "untile":
-            pen.roundedRect(2, 6, 10, 10, 1.5, 1.5)
-            pen.moveTo(6, 4); pen.lineTo(6, 2); pen.lineTo(16, 2)
-            pen.lineTo(16, 12); pen.lineTo(14, 12)
-            break
-        case "fullscreen":
-        case "unfullscreen":
-            for (let side = 0; side < 2; ++side) {
-                pen.moveTo(3, 8)
-                if (glyph === "fullscreen") {
-                    pen.lineTo(3, 3); pen.lineTo(8, 3)
-                } else {
-                    pen.lineTo(8, 8); pen.lineTo(8, 3)
-                }
-                pen.moveTo(3, 3); pen.lineTo(8, 8)
-                pen.translate(18, 18); pen.rotate(Math.PI)
-            }
-            break
-        case "center":
-            pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
-            pen.roundedRect(5.5, 6.5, 7, 5, 1, 1)
-            break
-        case "move_to_other_display":
-            pen.roundedRect(1.5, 2.5, 15, 11, 1.5, 1.5)
-            pen.moveTo(6, 16); pen.lineTo(12, 16)
-            pen.moveTo(5.5, 8); pen.lineTo(12.5, 8)
-            pen.moveTo(10, 5.5); pen.lineTo(12.5, 8); pen.lineTo(10, 10.5)
-            break
-        case "disclose":
-            pen.moveTo(7, 5); pen.lineTo(11, 9); pen.lineTo(7, 13)
-            break
-        case "dismiss":
-            pen.moveTo(5, 5); pen.lineTo(13, 13)
-            pen.moveTo(13, 5); pen.lineTo(5, 13)
-            break
-        case "close":
-            pen.arc(9, 9, 7, 0, Math.PI * 2)
-            pen.moveTo(6.5, 6.5); pen.lineTo(11.5, 11.5)
-            pen.moveTo(11.5, 6.5); pen.lineTo(6.5, 11.5)
-            break
-        case "controls":
-            pen.fillStyle = ink
-            pen.roundedRect(1, 1.5, 16, 6.5, 3.25, 3.25)
-            pen.fill()
-            pen.globalCompositeOperation = "destination-out"
-            pen.beginPath()
-            pen.arc(4.5, 4.75, 2.1, 0, 2 * Math.PI)
-            pen.fill()
-            pen.globalCompositeOperation = "source-over"
-            pen.beginPath()
-            pen.roundedRect(1.7, 10.5, 14.6, 5.5, 2.75, 2.75)
-            pen.stroke()
-            pen.beginPath()
-            pen.arc(13.3, 13.25, 1.65, 0, 2 * Math.PI)
-            pen.fill()
-            return
-        case "notifications":
-            if (quiet) {
-                // The cutout is transparent on both solid and glass panels.
-                pen.fillStyle = ink
-                pen.moveTo(8, 1.5)
-                pen.bezierCurveTo(-1, 3, 0, 16.5, 9, 16.5)
-                pen.bezierCurveTo(12.5, 16.5, 15.5, 14, 16.5, 10.5)
-                pen.bezierCurveTo(10.5, 13, 5.5, 7.5, 8, 1.5)
-                pen.closePath()
-                pen.fill()
-                return
-            }
-            pen.lineWidth = 1.7
-            pen.moveTo(3, 13)
-            pen.quadraticCurveTo(4.5, 11, 4.5, 8)
-            pen.bezierCurveTo(4.5, 1, 13.5, 1, 13.5, 8)
-            pen.quadraticCurveTo(13.5, 11, 15, 13)
-            pen.closePath()
-            if (filledBell) {
-                pen.fillStyle = ink
-                pen.fill()
-            }
-            pen.moveTo(9, 2.5)
-            pen.lineTo(9, 1.5)
-            pen.moveTo(7.5, 15.5)
-            pen.quadraticCurveTo(9, 17, 10.5, 15.5)
-            break
+        case "untile": return box(2, 6, 10, 10, 1.5) + "M6 4V2H16V12H14"
+        case "fullscreen": return "M3 8V3H8M3 3L8 8M15 10V15H10M15 15L10 10"
+        case "unfullscreen": return "M3 8H8V3M3 3L8 8M15 10H10V15M15 15L10 10"
+        case "center": return box(1.5, 2.5, 15, 13, 2) + box(5.5, 6.5, 7, 5, 1)
+        case "move_to_other_display": return box(1.5, 2.5, 15, 11, 1.5) + "M6 16H12M5.5 8H12.5M10 5.5L12.5 8L10 10.5"
+        case "dismiss": return "M5 5L13 13M13 5L5 13"
+        case "close": return circle(7) + "M6.5 6.5L11.5 11.5M11.5 6.5L6.5 11.5"
+        case "controls": return box(1.7, 10.5, 14.6, 5.5, 2.75)
+        case "notifications": return quiet ? "" : bell + "M9 2.5V1.5M7.5 15.5Q9 17 10.5 15.5"
+        default: return ""
         }
-        pen.stroke()
+    }
+    readonly property string bell: "M3 13Q4.5 11 4.5 8C4.5 1 13.5 1 13.5 8Q13.5 11 15 13Z"
+    readonly property string solid: {
+        switch (glyph) {
+        case "luma": return "M9 1C10.35 6.1 11.9 7.65 17 9C11.9 10.35 10.35 11.9 9 17C7.65 11.9 6.1 10.35 1 9C6.1 7.65 7.65 6.1 9 1Z"
+        case "menu_radio": return circle(3.5)
+        case "more": return circle(1.35, 4, 9) + circle(1.35) + circle(1.35, 14, 9)
+        case "maximize": return "M4 5H14V13H4Z"
+        case "controls": return box(1, 1.5, 16, 6.5, 3.25) + circle(2.1, 4.5, 4.75) + circle(1.65, 13.3, 13.25)
+        case "notifications": return quiet ? "M8 1.5C-1 3 0 16.5 9 16.5C12.5 16.5 15.5 14 16.5 10.5C10.5 13 5.5 7.5 8 1.5Z"
+            : filledBell ? bell : ""
+        default: return ""
+        }
+    }
+    ShapePath {
+        strokeWidth: -1
+        fillColor: icon.ink
+        fillRule: ShapePath.OddEvenFill
+        PathSvg { path: icon.solid }
+    }
+    ShapePath {
+        strokeWidth: icon.glyph === "menu_check" ? 1.9 : icon.glyph === "notifications" ? 1.7
+            : ["zoom_in", "zoom_out", "actual_size", "search"].includes(icon.glyph) ? 1.65 : 1.4
+        strokeColor: icon.ink
+        fillColor: "transparent"
+        joinStyle: ShapePath.RoundJoin
+        capStyle: ShapePath.RoundCap
+        PathSvg { path: icon.outline }
     }
 }

@@ -1,29 +1,15 @@
 import QtQuick
 import QtQuick.Shapes
 
-Shape {
+SymbolShape {
     id: icon
     required property string action
     required property color ink
     property bool verticalDock: false
     property string desktopItemOrder: ""
-    width: 18
-    height: 18
-    Accessible.ignored: true
     rotation: action.startsWith("shift")
         ? (verticalDock ? 90 : 0) + (action.endsWith("Back") ? 180 : 0) : 0
 
-    function circle(r) {
-        return "M" + (9-r) + " 9a" + r + " " + r + " 0 1 0 " + (2*r)
-             + " 0a" + r + " " + r + " 0 1 0 " + (-2*r) + " 0Z"
-    }
-    function box(x, y, w, h, r) {
-        const arc = "a" + r + " " + r + " 0 0 1 "
-        return "M" + (x+r) + " " + y + "h" + (w-2*r) + arc + r + " " + r
-            + "v" + (h-2*r) + arc + (-r) + " " + r
-            + "h" + (2*r-w) + arc + (-r) + " " + (-r)
-            + "v" + (2*r-h) + arc + r + " " + (-r) + "Z"
-    }
     readonly property string outline: {
         switch (action) {
         case "Home": return "M1 8.5L9 1.5L17 8.5M3 7V16H7V11H11V16H15V7"
