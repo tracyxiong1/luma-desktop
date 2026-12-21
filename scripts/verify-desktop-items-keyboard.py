@@ -247,7 +247,8 @@ def exercise_dual(desk, actor, base, profile, folder, document, record):
 
     opened = desk.open_app('Output Probe', dual.APP)
     probe_id = opened['id']
-    dual.drag(desk, opened, seam + 160, 220)
+    wait(lambda: probe_id in desk.control.request("metrics")["presented_windows"], "probe painted")
+    dual.drag(desk, probe(), seam + 160, 220)
     wait(lambda: helpers.read(probe_report).get('window', {}).get('name') == secondary['name'],
          'real probe is on the secondary Wayland output')
     desk.send('key', 'F11')
@@ -283,6 +284,15 @@ def exercise_dual(desk, actor, base, profile, folder, document, record):
 
     desk.send('key', 'Tab')
     wait(lambda: focused(desk, document.name), 'Tab reaches the desktop document')
+    desk.send('key', 'shift+F10')
+    actor.node('Open…', 'menu item', focused=True)
+    popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'primary desktop menu')
+    assert 0 <= popup['x'] and popup['x'] + popup['width'] <= primary['width'], popup
+    assert fullscreen() and right_pixel('right-during-menu.png') == dual.COLOR
+    desk.send('key', 'Escape')
+    wait(lambda: focused(desk, document.name) and not desk.control.request('metrics')['shell_popup_geometry'],
+         'closing the primary menu returns to the document')
+    record('the desktop menu stays on the primary output while the secondary remains fullscreen', popup=popup)
     desk.send('key', 'Return')
     desktop_items.chooser(desk, document, documents.DESKTOP)
     assert fullscreen() and right_pixel('right-during-chooser.png') == dual.COLOR

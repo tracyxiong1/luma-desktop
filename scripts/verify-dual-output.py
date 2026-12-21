@@ -101,7 +101,8 @@ def rect(window):
 
 def drag(desk, window, x, y, *, release=True):
     desk.send('mousemove', window['x'] + 30, window['y'] + 15, 'mousedown', 1,
-              'sleep', '.12', 'mousemove', x, y)
+              'sleep', '.12', 'mousemove', window['x'] + 55, window['y'] + 15,
+              'sleep', '.12', 'mousemove', x, y, 'sleep', '.12')
     if release:
         desk.send('mouseup', 1)
 
