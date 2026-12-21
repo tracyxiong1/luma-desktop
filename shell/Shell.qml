@@ -446,21 +446,24 @@ ApplicationWindow {
                 : qsTranslate("Dock", "Drop files on an application icon"))
             : source === "trash-result" ? resultMessage : hintAnchor ? hintAnchor.text : ""
         readonly property Timer pointerDelay: Timer {
-            interval: 600
+            interval: 300
             onTriggered: dockHint.pointerReady = true
         }
-        // Hide in gaps without restarting the full hover delay between neighbours.
+        // Count the first dwell across neighbouring icons, even before a
+        // hint is shown. Gaps have no anchor, so never show a stale name.
         readonly property Timer crossingDelay: Timer {
             interval: 180
-            onTriggered: dockHint.pointerReady = false
+            onTriggered: {
+                dockHint.pointerDelay.stop()
+                dockHint.pointerReady = false
+            }
         }
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
-                if (!pointerReady) pointerDelay.restart()
+                if (!pointerReady && !pointerDelay.running) pointerDelay.start()
             } else {
-                pointerDelay.stop()
-                if (pointerReady) crossingDelay.restart()
+                crossingDelay.restart()
             }
         }
     }

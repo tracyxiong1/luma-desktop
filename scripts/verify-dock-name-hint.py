@@ -143,8 +143,20 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert ui()['dock_name_hint_instantiated'] is False
         record('the first painted Dock and Notes have no tooltip window yet')
     baseline = frame()
+    scan = expect_deferred_hint and worktree and position == 'bottom' and width == 640
+    if scan:
+        # Start browsing on one icon and cross to another before the first
+        # tooltip appears. Only the final name should be presented.
+        hover(SHORT[0])
+        time.sleep(.18)
+        assert not hint() and not ui()['dock_name_hint_instantiated']
+    started = time.monotonic()
     hover(LONG[0])
     shown = wait(lambda: box if (box := hint()).get('text') == LONG[1] else None, 'hover shows the full application name')
+    elapsed = time.monotonic() - started
+    if scan:
+        assert elapsed < .28, elapsed
+    record('first name hint follows the current pointer target', seconds=elapsed, crossed=scan)
     assert not shown['truncated'], shown
     if width == 320 and position != 'bottom':
         assert shown['lines'] >= 2, shown
@@ -255,7 +267,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     hover(SHORT[0])
     if short_label_visible():
         wait(lambda: not hint(), 'the truncated name hint closes when leaving its entry')
-        time.sleep(.7)  # Observe the short label beyond the tooltip's 600 ms delay.
+        time.sleep(.7)  # Observe beyond the hover delay, including older bundles.
         assert not hint(), hint()
         record('a bottom Dock label with room for its full name stays free of a tooltip')
     else:
@@ -642,6 +654,10 @@ def main():
                     if remote:
                         remote.close(control)
             assert process.returncode == 0
+            if not bundle:
+                errors = [line for line in (run/'shell.log').read_text(errors='replace').splitlines()
+                          if 'Shell.qml:' in line and 'ReferenceError:' in line]
+                assert not errors, errors[:3]
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
