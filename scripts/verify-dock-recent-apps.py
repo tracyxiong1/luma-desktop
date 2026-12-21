@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import signal
 import tempfile
+import time
 
 from PIL import Image, ImageColor
 
@@ -257,8 +258,22 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
 
     pixels, bounds, dock, divider_box = wait(separator_pixels, 'the separator is rendered at the group boundary')
     work_area = desk.state()['outputs'][0]['work_area']
-    desk.click(dock, divider_box)
-    assert recents() == latest and desk.state()['outputs'][0]['work_area'] == work_area
+    # Check every painted pixel across the divider, including the edge next
+    # to the first recent app. An accidental launch can arrive after mouse-up.
+    before = {entry['instance'] for entry in shell()['launches']}
+    x0, y0, x1, y1 = bounds
+    points = ([(x, (y0+y1)//2) for x in range(x0, x1)] if axis == 'x'
+              else [((x0+x1)//2, y) for y in range(y0, y1)])
+    for point in points:
+        desk.send('mousemove', *point, 'click', 1)
+    deadline = time.monotonic() + 0.5
+    while True:
+        launches = {entry['instance'] for entry in shell()['launches']}
+        assert launches <= before and recents() == latest, (points, before, launches, recents())
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.025)
+    assert desk.state()['outputs'][0]['work_area'] == work_area
     assert not any(window_for(entry) for entry in latest)
     desk.send('key', 'Super_L+F6')
     wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == 'launcher',
@@ -339,7 +354,7 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
                 assert not opened[name]['truncated'] and opened[name]['in_view'], opened[name]
             def mapped_bounds():
                 geometry = desk.control.request('metrics')['shell_popup_geometry']
-                return geometry if geometry['width'] and geometry['height'] else None
+                return geometry if geometry['width'] and geometry['height'] == 80 else None
 
             bounds = wait(mapped_bounds, 'the compositor maps the recent menu buffer')
             assert 168 <= bounds['width'] < 220 and bounds['height'] == 80, bounds

@@ -5286,7 +5286,12 @@ ApplicationWindow {
                                     border.color: theme.tokens.colors.focus
                                     radius: theme.tokens.radius.small
                                 }
+                                // The hover handler extends across gaps. Qt can also deliver
+                                // presses in that margin, including on the recent divider.
+                                readonly property bool pressInside: pressX >= 0 && pressX < width
+                                    && pressY >= 0 && pressY < height
                                 onPressed: {
+                                    if (!pressInside) return
                                     cancelActivation()
                                     applicationPopupPress.begin()
                                     if (applicationTarget.length)
@@ -5323,6 +5328,7 @@ ApplicationWindow {
                                     }
                                 }
                                 onPressAndHold: {
+                                    if (!pressInside) return
                                     const press = applicationPopupPress.take()
                                     cancelActivation()
                                     const menu = applicationEntry.hasMenu ? applicationEntry.ensureWindowMenu() : null
