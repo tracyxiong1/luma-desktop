@@ -1,6 +1,7 @@
 import Qt.labs.platform as Platform
 import QtQuick
 import QtQuick.Window
+import QtQuick.Shapes as Shapes
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml.Models
@@ -5570,6 +5571,16 @@ ApplicationWindow {
                                         source: visible ? "../ui/icons/folder.png" : ""
                                         mipmap: true
                                         Accessible.ignored: true
+                                        Shapes.Shape {
+                                            visible: tabEntry.home
+                                            anchors.fill: parent
+                                            Accessible.ignored: true
+                                            Shapes.ShapePath {
+                                                strokeColor: "transparent"
+                                                fillColor: theme.highContrast ? "#002d57" : "#bc07548b"
+                                                PathSvg { path: "M5 12 L10 7.5 L15 12 H13.5 V15.5 H11 V12.5 H9 V15.5 H6.5 V12 Z" }
+                                            }
+                                        }
                                     }
                                     text: tabEntry.home
                                         ? qsTr("Home") : tabButton.text

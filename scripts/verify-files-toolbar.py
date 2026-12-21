@@ -233,6 +233,19 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 def folder_blue(image):
                     icon = image.crop((tx, ty, tx+20, ty+round(title_box['height'])))
                     return max(b-r for count, (r, g, b) in icon.convert('RGB').getcolors(icon.width*icon.height))
+                # A Home folder has a shaded roof and a bright doorway between
+                # two posts. A plain folder only has horizontal gradients.
+                glyph = frame.crop((tx, ty, tx+20, ty+round(title_box['height']))).getchannel('G')
+                def house_contrast(x, y):
+                    roof = glyph.getpixel((x, y))
+                    door = glyph.getpixel((x, y+4))
+                    return min(glyph.getpixel((x+dx, y)) - roof for dx in (-5, 5)) if (
+                        door - max(glyph.getpixel((x+dx, y+4)) for dx in (-2, 2)) >= 45
+                    ) else 0
+                relief = max(house_contrast(x, y) for x in range(8, 13)
+                             for y in range(glyph.height//2-2, glyph.height//2+3))
+                assert relief >= 45, relief
+                record(f'Home folder roof and doorway are distinct (roof contrast {relief})')
                 active_blue = folder_blue(frame)
                 assert active_blue > 120
                 def toolbar_frame(active):
