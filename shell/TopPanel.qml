@@ -486,8 +486,28 @@ Window {
     Rectangle { visible: !panel.glass; anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
     // Keep the full panel height clickable, including the top screen edge.
     component HeaderHighlight: Item {
+        id: highlight
         required property color color
         property real trailingInset: 0
+        // Give pointer exit a short release, but never trail the active menu
+        // or delay feedback for a new hover, press or keyboard selection.
+        readonly property bool pointerOver: color.a > 0 && color === panel.hoverTint
+        property real hoverLevel: 0
+        onPointerOverChanged: {
+            release.stop()
+            if (!pointerOver && panel.glass && !theme.reduceMotion
+                    && color.a === 0 && panel.hoverTint.a > 0)
+                release.start()
+            else
+                hoverLevel = pointerOver ? 1 : 0
+        }
+        NumberAnimation on hoverLevel {
+            id: release
+            running: false
+            to: 0
+            duration: 100
+            easing.type: Easing.OutQuad
+        }
         Rectangle {
             anchors.fill: parent
             anchors.topMargin: 2
@@ -495,7 +515,8 @@ Window {
             anchors.rightMargin: parent.trailingInset
             radius: theme.highContrast ? theme.tokens.radius.medium : theme.tokens.radius.control
             id: headerFace
-            color: parent.color
+            opacity: highlight.color.a > 0 ? 1 : highlight.hoverLevel
+            color: highlight.color.a > 0 || opacity === 0 ? highlight.color : panel.hoverTint
             // Limit the reflection to the edges, outside the text baseline.
             gradient: panel.glass && !theme.highContrast && color.a > 0 ? reflection : null
             Gradient {

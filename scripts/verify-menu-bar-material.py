@@ -205,6 +205,24 @@ def main():
         def check_highlights(scene, background):
             desk.send('mousemove', 28, 14)
             hover = highlight(scene+'-hover', background)
+            if scene == 'white':
+                # Check the release separately from pressing a menu. An
+                # overloaded display can coalesce intermediate frames.
+                desk.send('mousemove', 640, 40)
+                release = []
+                def restored():
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    pixel = frame.getpixel((28, 5))[:3]
+                    if not release or release[-1] != pixel:
+                        release.append(pixel)
+                    return pixel == background
+                # Take a short burst before the normal 50 ms polling interval.
+                if not any(restored() for _ in range(8)):
+                    wait(restored, 'hover leaves no tint on the menu bar')
+                assert all(hover[0]-1 <= rgb[0] <= background[0]+1 for rgb in release), release
+                record('the system menu hover returns to bare wallpaper', pixels=release)
+                desk.send('mousemove', 28, 14)
+                hover = highlight(scene+'-restored-hover', background)
             desk.send('mousedown', 1)
             try:
                 pressed = highlight(scene+'-pressed', hover)
