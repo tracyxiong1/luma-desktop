@@ -10,8 +10,6 @@ Popup {
     property point parentPosition: Qt.point(0, 0)
     property bool workspacePage: true
     property bool dockMenu: false
-    readonly property var secondaryInk: theme.translucentPopups && !theme.highContrast
-        ? theme.tokens.material.glassMenuInk[theme.scheme] : theme.tokens.colors
     readonly property bool trackNativePointer: dockMenu
     readonly property bool trackNativeEnter: dockMenu || (navigationEnabled && !workspacePage)
     Connections {
@@ -360,7 +358,7 @@ Popup {
         property int confirmKey: 0
         Layout.fillWidth: true
         readonly property bool selected: enabled && (down || activeFocus)
-        readonly property color ink: !enabled ? menu.secondaryInk.disabled : selected ? theme.menuSelection.ink : colors.text
+        readonly property color ink: !enabled ? theme.tokens.menuInk.disabled : selected ? theme.menuSelection.ink : colors.text
         leftPadding: 32
         property string shortcut: ""
         readonly property alias shortcutText: hint.symbol
@@ -382,7 +380,7 @@ Popup {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             shortcut: desktopAction.shortcut
-            color: desktopAction.enabled && !desktopAction.selected ? menu.secondaryInk.muted : desktopAction.ink
+            color: desktopAction.enabled && !desktopAction.selected ? theme.tokens.menuInk.muted : desktopAction.ink
         }
         contentItem: Label {
             text: desktopAction.text
@@ -607,7 +605,7 @@ Popup {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 font.pixelSize: theme.tokens.font.small
-                                color: menu.secondaryInk.muted
+                                color: theme.tokens.menuInk.muted
                                 text: directionHint.modelData.title
                                 Accessible.description: directionHint.modelData.binding
                                 wrapMode: Text.WordWrap
@@ -618,7 +616,7 @@ Popup {
                                 Layout.preferredWidth: Math.ceil(bindingWidth.advanceWidth)
                                 shortcut: directionHint.modelData.binding
                                 font.pixelSize: theme.tokens.font.small
-                                color: menu.secondaryInk.muted
+                                color: theme.tokens.menuInk.muted
                                 TextMetrics {
                                     id: bindingWidth
                                     font: directionKeys.font

@@ -65,7 +65,7 @@ GridLayout {
         font.weight: content.targetInfo.available ? Font.DemiBold : Font.Normal
         font.pixelSize: content.targetInfo.available ? theme.tokens.font.small : theme.tokens.font.body
         bottomPadding: content.targetInfo.available ? 3 : 0
-        color: theme.tokens.colors.muted
+        color: theme.tokens.menuInk.muted
         PanelSymbol {
             visible: !content.targetInfo.available
             anchors.centerIn: parent
@@ -109,7 +109,7 @@ GridLayout {
         leftPadding: 8
         rightPadding: 8
         textFormat: Text.PlainText
-        color: theme.tokens.colors.muted
+        color: theme.tokens.menuInk.muted
         font.pixelSize: theme.tokens.font.small
         readonly property var companion: content.targetInfo.companion
         visible: !!companion
@@ -160,7 +160,7 @@ GridLayout {
             ToolTip.text: shortcut ? text + "   " + shortcut : text
             TextMetrics { id: fullBinding; font: hint.font; text: action.shortcut }
             readonly property bool selected: enabled && (activeFocus || down)
-            readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
+            readonly property color ink: !enabled ? theme.tokens.menuInk.disabled : selected ? theme.menuSelection.ink : colors.text
             background: Rectangle {
                 radius: action.diagram ? 6 : 10
                 color: action.selected ? theme.menuSelection.fill
@@ -199,7 +199,7 @@ GridLayout {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     shortcut: action.shortcut
-                    color: action.selected ? action.ink : action.colors.muted
+                    color: action.selected ? action.ink : theme.tokens.menuInk.muted
                 }
                 Label {
                     id: command

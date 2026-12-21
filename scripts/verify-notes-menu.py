@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Notes' native exported actions across two logins."""
 import argparse
+from collections import Counter
 import json
 import os
 import signal
@@ -125,11 +126,26 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
                     current = next(h for h in menu()['headers'] if h['label'] == title)
                     if abs(current['x'] - box['x']) > 1 or menu()['label'] != '备忘录':
                         return None
+                    if title == titles[2]:
+                        # Before zooming, Zoom Out is available and Actual Size is disabled.
+                        right = box['x'] + box['width']
+                        contrast = {}
+                        for index, minimum in ((1, 4.5), (2, 3)):
+                            cy = box['y'] + padding + pitch//2 + index*pitch
+                            patch = frame.crop((right-38, cy-8, right-8, cy+8)).convert('RGB')
+                            counts = Counter(patch.get_flattened_data())
+                            background = counts.most_common(1)[0][0]
+                            # Require three ink pixels, excluding isolated outliers.
+                            value = sorted(ratio(pixel, background) for pixel in counts.elements())[-3]
+                            contrast[labels[2][index]] = value
+                            assert value >= minimum, contrast
+                        write_private_json(desk.run/'zoom-contrast.json', contrast)
                 frame.save(desk.run/(title+'.png'))
                 return True
         wait(painted, 'painted '+title+' menu')
 
     if chinese:
+        ratio = runpy.run_path(str(ROOT/'scripts/verify-dock-menu-palette.py'))['ratio']
         labels = [[row['label'] for row in group['children']] for group in exported['entries']]
         assert labels == [['新建', '新建窗口', '打开…', '存储', '存储为…', '关闭窗口'],
                           ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…'],

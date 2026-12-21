@@ -1620,6 +1620,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     row = next(row for row in menu['actions'] if row['name'] == label)
                     assert row.get('shortcut') == 'Ctrl+Super+' + key, row
                     assert row.get('shortcut_text') == '⌃⌘ ' + key, row
+                    if not installed:
+                        box = row['geometry']
+                        right = box['x'] + box['width']
+                        with Image.open(base/'files-window-menu.png') as frame:
+                            patch = frame.crop(tuple(round(n*scale) for n in
+                                (right-50, box['y']+3, right, box['y']+box['height']-3))).convert('RGB')
+                        palette = json.loads((ROOT/'ui/tokens.json').read_text())
+                        ink = ImageColor.getrgb(palette['material']['glassMenuInk']['light']['muted'])
+                        assert sum(max(abs(a-b) for a, b in zip(color, ink)) <= 5
+                                   for color in patch.get_flattened_data()) >= 3, (label, box, ink)
 
                 active_menu = shell()['top_panel']['menu']
                 check_binding(active_menu, '填充' if chinese else 'Fill', 'F')

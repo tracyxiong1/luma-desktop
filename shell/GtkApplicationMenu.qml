@@ -487,7 +487,7 @@ Popup {
         checked: entry.checked === true
         highlighted: ListView.isCurrentItem && enabled
         property color ink: highlighted ? theme.tokens.colors.onAccent
-            : enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+            : enabled ? theme.tokens.colors.text : theme.tokens.menuInk.disabled
         // Inset the painted selection only. The entire row still
         // accepts pointer input, including the gap at a divider.
         topInset: 2
@@ -560,7 +560,7 @@ Popup {
             }
             MenuShortcutLabel {
                 alignKey: true
-                color: row.highlighted || !row.enabled ? row.ink : theme.tokens.colors.muted
+                color: row.highlighted || !row.enabled ? row.ink : theme.tokens.menuInk.muted
                 visible: row.shortcut.length > 0
                 Layout.maximumWidth: row.width * 0.45
                 shortcut: row.shortcut
@@ -597,7 +597,7 @@ Popup {
                     enabled: false
                     highlighted: index === menu.page.selected
                     ink: highlighted ? theme.tokens.colors.onAccent
-                        : menu.isSelectable(entry) ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                        : menu.isSelectable(entry) ? theme.tokens.colors.text : theme.tokens.menuInk.disabled
                 }
             }
         }
@@ -846,7 +846,7 @@ Popup {
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Loading menu…")
-                color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
+                color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.menuInk.muted
                 font.pixelSize: theme.tokens.font.small
                 elide: Text.ElideRight
                 Accessible.name: text

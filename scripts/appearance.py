@@ -277,7 +277,10 @@ class Appearance(QObject):
 
     @Property('QVariantMap', notify=changed)
     def tokens(self):
-        return dict(colors=palette_colors(self.source, self._preference, self._scheme),
+        colors = palette_colors(self.source, self._preference, self._scheme)
+        secondary = (self.source['material']['glassMenuInk'][self._scheme]
+                     if self.translucentPopups and not self.highContrast else colors)
+        return dict(colors=colors, menuInk={key: secondary[key] for key in ('disabled', 'muted')},
                     **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion', 'material')})
 
     @Slot()
