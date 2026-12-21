@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes as Shapes
 import QtQuick.Window
 import QtQml.Models
 import "../ui/Luma" as Luma
@@ -3682,11 +3683,18 @@ ApplicationWindow {
                                 && applicationDirectory.width >= 460 && applicationDirectory.height >= 400
                                 && !applicationSearch.text.length && !desktop.directory.message && !catalogFeedback.visible
                             onVisibleChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                            // Paths share the label's first scene-graph frame. Canvas
+                            // textures may arrive after the popup has already mapped.
                             readonly property var options: [
-                                {label: qsTr("Files"), symbol: "folder", prefix: "?", hint: qsTr("Search filenames")},
-                                {label: qsTr("Text"), symbol: "OpenDocuments", prefix: "??", hint: qsTr("Search document text")},
-                                {label: qsTr("System"), symbol: "", prefix: ">", hint: qsTr("Search desktop actions")},
-                                {label: qsTr("Plans"), symbol: "steps", prefix: ">>", hint: qsTr("Browse automation plans")}
+                                {label: qsTr("Files"), prefix: "?", hint: qsTr("Search filenames"),
+                                 path: "M1.5 4 Q1.5 2.5 3 2.5 H7 L9 5 H15 Q16.5 5 16.5 6.5 V14 Q16.5 15.5 15 15.5 H3 Q1.5 15.5 1.5 14 Z M2 7.5 H16"},
+                                {label: qsTr("Text"), prefix: "??", hint: qsTr("Search document text"),
+                                 path: "M4 1.5 H10 L14.5 6 V16.5 H4 Z M10 1.5 V6 H14.5 M6.5 9.5 H12 M6.5 12.5 H10.5"},
+                                {label: qsTr("System"), prefix: ">", hint: qsTr("Search desktop actions"),
+                                 path: "M14.5 9 A5.5 5.5 0 1 1 3.5 9 A5.5 5.5 0 1 1 14.5 9 Z M11 9 A2 2 0 1 1 7 9 A2 2 0 1 1 11 9 Z"
+                                     + " M9 2 V3.5 M9 14.5 V16 M2 9 H3.5 M14.5 9 H16 M4 4 L5.1 5.1 M12.9 12.9 L14 14 M4 14 L5.1 12.9 M12.9 5.1 L14 4"},
+                                {label: qsTr("Plans"), prefix: ">>", hint: qsTr("Browse automation plans"),
+                                 path: "M1.5 2.5 H4.5 V5.5 H1.5 Z M8 4 H16 M1.5 7.5 H4.5 V10.5 H1.5 Z M8 9 H16 M1.5 12.5 H4.5 V15.5 H1.5 Z M8 14 H16"}
                             ]
                             Repeater {
                                 id: scopeButtons
@@ -3721,13 +3729,17 @@ ApplicationWindow {
                                         Row {
                                             anchors.centerIn: parent
                                             spacing: theme.tokens.space.sm
-                                            Item {
+                                            Shapes.Shape {
                                                 width: 18
                                                 height: 18
-                                                SystemMenuSymbol {
-                                                    anchors.centerIn: parent
-                                                    action: scope.modelData.symbol
-                                                    ink: theme.tokens.colors.accent
+                                                Accessible.ignored: true
+                                                Shapes.ShapePath {
+                                                    strokeColor: theme.tokens.colors.accent
+                                                    strokeWidth: 1.4
+                                                    fillColor: "transparent"
+                                                    capStyle: Shapes.ShapePath.RoundCap
+                                                    joinStyle: Shapes.ShapePath.RoundJoin
+                                                    PathSvg { path: scope.modelData.path }
                                                 }
                                             }
                                             Label {

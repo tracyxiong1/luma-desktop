@@ -734,13 +734,21 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     return False
                 snapshot(desk, base/'launcher-search.png')
                 with Image.open(base/'launcher-search.png') as frame:
+                    # A capture may precede presentation. Once all four labels
+                    # are readable, missing symbols must fail on that same frame.
+                    for button in buttons:
+                        x, y = (popup[k] + button[k] for k in ('x', 'y'))
+                        label = frame.crop(tuple(round(v*scale) for v in
+                            (x+button['width']/2, y+7, x+button['width']-6, y+29))).convert('L')
+                        histogram = label.histogram()
+                        if sum(histogram[:130]) < 8 or sum(histogram[235:]) < label.width*label.height/2:
+                            return False
                     for button in buttons:
                         x, y = (popup[k] + button[k] for k in ('x', 'y'))
                         patch = frame.crop(tuple(round(v*scale) for v in
                             (x+4, y+7, x+button['width']/2, y+29))).convert('RGB')
                         colors = patch.getcolors(patch.width * patch.height)
-                        if sum(n for n, (r, g, b) in colors if b-r > 90) < 8:
-                            return False
+                        assert sum(n for n, (r, g, b) in colors if b-r > 90) >= 8, button
                 return True
             wait(scopes_painted, 'all four launcher category symbols are painted')
         desk.send('key', 'Escape')
