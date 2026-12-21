@@ -98,16 +98,33 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
                 def shot():
                     image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
                     values = [image.getpixel((x, round(y*scale)))[1] for y in (8, 11, 15)]
-                    if [v > 170 for v in values] == [level >= 67, level >= 34, True]:
-                        image.save(run/f'panel-wifi-{level}.png')
+                    dot = max(image.getpixel((x, round(y*scale)))[1] for y in (18, 19))
+                    if dot > 170 and [v > 170 for v in values] == [level >= 67, level >= 34, level >= 0]:
+                        image.save(run/(f'panel-wifi-{level}.png' if level >= 0 else 'panel-wifi-unknown.png'))
                         return values
                 return wait(shot, f'menu bar arcs at {level}%')
             signal_frame(42)
-            for level in (19, 82, 42):
+            for level in (19, 82, 255, 0, 42):
                 model = radio.current()
                 model['points'][AP+'1']['strength'] = level
                 radio.publish(**model)
-                signal_frame(level)
+                # 255 fits the D-Bus byte but lies outside the percentage range.
+                signal_frame(level if level <= 100 else -1)
+                if level == 255:
+                    button = status()['network']
+                    scale = desk.state()['outputs'][0]['scale']
+                    send('mousemove', round((button['x']+button['width']/2)*scale), round(14*scale))
+                    wait(lambda: status()['header_hint'].get('text') == '无线局域网已连接 · 信号强度未知',
+                         'the menu bar distinguishes missing signal from disconnection')
+                    capture(desk.session['display'], desk.session['xauthority'], run/'signal-unknown.png',
+                            desk.session['host_window'])
+                elif level == 0:
+                    hint = wait(lambda: h if (h := status()['header_hint']).get('text') ==
+                                '无线局域网已连接 · 信号 0%' else None, 'live signal returns under a stationary pointer')
+                    assert abs(hint['x'] + hint['width']/2 - button['x'] - button['width']/2) <= 1, hint
+                    send('mousemove', round(500*scale), round(220*scale))
+                    wait(lambda: not status()['header_hint'], 'recovered signal hint closes')
+            record('an invalid signal leaves the connection dot visible and zero restores the first arc')
             record('menu bar follows the connected access point across all three signal levels')
             activate_status(desk, status, 'network', '无线局域网已连接 · 信号 42%')
             a11y.node('Wi-Fi 网络', 'heading')

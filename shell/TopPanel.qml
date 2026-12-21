@@ -1053,10 +1053,11 @@ Window {
             hoverEnabled: true
             padding: 0
             Accessible.name: kind === "wifi" ? qsTr("Wi-Fi connected") : qsTr("Ethernet connected")
-            readonly property string hintText: kind === "wifi" && strength >= 0
-                ? qsTr("Wi-Fi connected · Signal %1%").arg(strength) : Accessible.name
+            readonly property string hintText: kind !== "wifi" ? Accessible.name
+                : strength >= 0 ? qsTr("Wi-Fi connected · Signal %1%").arg(strength)
+                : qsTr("Wi-Fi connected · Signal unavailable")
             Accessible.description: kind === "wifi"
-                ? (strength >= 0 ? qsTr("Wi-Fi Networks · Signal %1%").arg(strength) : qsTr("Wi-Fi Networks"))
+                ? (strength >= 0 ? qsTr("Wi-Fi Networks · Signal %1%").arg(strength) : qsTr("Wi-Fi Networks · Signal unavailable"))
                 : qsTr("Open Control Center")
             PopupTrigger { id: networkPress; bridge: panel.bridge }
             onPressed: networkPress.begin()
@@ -1076,13 +1077,13 @@ Window {
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: 1
                 glyph: networkButton.kind
-                signalPercent: networkButton.strength < 0 ? 100 : networkButton.strength
+                signalPercent: networkButton.strength
                 ink: panel.glyphShadow
             }
             PanelSymbol {
                 anchors.centerIn: parent
                 glyph: networkButton.kind
-                signalPercent: networkButton.strength < 0 ? 100 : networkButton.strength
+                signalPercent: networkButton.strength
                 ink: panel.foreground
             }
         }

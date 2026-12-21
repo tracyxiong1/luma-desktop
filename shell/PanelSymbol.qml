@@ -44,13 +44,15 @@ Canvas {
             pen.lineWidth = 2
             for (const radius of [11, 7.5, 4]) {
                 pen.beginPath()
-                pen.globalAlpha = radius === 11 && signalPercent < 67
+                pen.globalAlpha = signalPercent < 0 || radius === 11 && signalPercent < 67
                     || radius === 7.5 && signalPercent < 34 ? 0.28 : 1
                 pen.moveTo(9 - radius * Math.SQRT1_2, 14 - radius * Math.SQRT1_2)
                 pen.arc(9, 14, radius, 1.25 * Math.PI, 1.75 * Math.PI)
                 pen.stroke()
             }
             pen.beginPath()
+            // A connection without a reading keeps its dot but lights no arcs.
+            pen.globalAlpha = 1
             pen.moveTo(8.9, 14); pen.lineTo(9.1, 14)
             break
         case "ethernet":
