@@ -202,6 +202,7 @@ Rectangle {
     }
     WindowResizeFrame {
         id: resizeHandles
+        decoratedActive: chrome.decoratedActive
         parent: chrome.parent
         targetWindow: chrome.targetWindow
         appearance: chrome.appearance

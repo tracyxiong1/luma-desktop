@@ -116,7 +116,8 @@ def main():
                 def pixel(dx, dy):
                     return image.getpixel((x+round(dx*scale), y+round(dy*scale)))
                 return (all(pixel(10, dy) == expected for dy in (14, 32, 39, 45))
-                        and all(pixel(2, dy) == rim for dy in (32, 45)))
+                        # At 1.5× the two one-unit strokes occupy four device pixels.
+                        and all(pixel(3, dy) == rim for dy in (32, 45)))
             wait(continuous, name+' solid sidebar wraps the window controls')
             record(name+' keeps the inset sidebar continuous across the title bar', sidebar=expected)
 
@@ -270,6 +271,11 @@ def main():
                               x + 80 - other['x'], 0, window=other)
         wait(lambda: (note := desk.window(NOTES)) and note['active'] and note['x'] >= x + 60,
              'Notes takes focus clear of the Settings shadow')
+        def bevel(image):
+            return [image.getpixel((x+40, y+i))[1] for i in range(3)]
+        focused_edge = bevel(before)
+        assert focused_edge[1] > focused_edge[2]+2, focused_edge
+        edges = {}
         def focus_frame(label, active):
             # Compositor shadow and client selection can change on separate frames.
             if window(SETTINGS)['active'] != active:
@@ -277,6 +283,7 @@ def main():
             frame = shot(label)
             loss = LEFT[2] - frame.getpixel((x-12, y+height//2))[2]
             fill = frame.getpixel(point)
+            edges[label] = bevel(frame)
             if active:
                 if loss == side[2] and fill == active_fill and settings_ready():
                     return loss, fill
@@ -337,6 +344,10 @@ def main():
              'refocusing Settings restores the original section accent and shadow')
         record('the selected sidebar section softens behind Notes and regains the accent on return',
                point=point, active=active_fill, inactive=muted_fill)
+        muted_edge = edges['settings-inactive']
+        assert muted_edge[0] > focused_edge[0]+20 and muted_edge[1] == muted_edge[2], edges
+        assert edges['settings-refocused'] == focused_edge, edges
+        record('inner highlight disappears behind Notes and returns with the stronger outer edge', edges=edges)
         record('focus changes shadow strength on the same surface', active=side[2], inactive=inactive)
         body = (x+width-24, y+height-55)
         assert clear_corner(before.getpixel((x+2, y+2)), LEFT), before.getpixel((x+2, y+2))
@@ -388,7 +399,18 @@ def main():
 
         desk.open_app('Files', FILES)
         wallpaper(FILES)
-        files_pixels = samples('files-blurred', FILES, gradient)
+        # Files blends the header into the list, starting at 72% opacity.
+        # At row 8 of 44 the remaining wallpaper span is ~23% of Settings.
+        # Check both directions so static toolbar shading cannot pass.
+        span = settings_pixels[-1][0] - settings_pixels[0][0]
+        def list_header(pixels):
+            a, l, r, b = [p[0] for p in pixels]
+            return a < l < r < b and abs((b-a) - span*0.28*(1-8/44)) <= 2
+        files_pixels = samples('files-blurred', FILES, list_header)
+        wallpaper(FILES, RIGHT, LEFT)
+        flipped = samples('files-blurred-flipped', FILES, lambda p: list_header(p[::-1]))
+        record('Files header retains the subdued wallpaper transition in both directions',
+               normal=files_pixels, flipped=flipped, reference_span=span)
         x, y, width, height = bounds(FILES)
         scale = output()['scale']
         mid = round(85 * scale)
@@ -489,10 +511,14 @@ def main():
             physical = [info['physical_width'], info['physical_height']]
             wait(lambda: display.read(x+width//2-60, y+12) == rendered[0] and display.size == physical,
                  'RFB reaches the resized framebuffer before the full title-bar read', 8)
-            image = menu['remote_strip'](remote, x, width, 37, y=y)
-            image.save(run/'decoded-rfb.png')
-            decoded = [image.getpixel((width//2+offset, 12)) for offset in (-60, -3, 3, 60)]
-            assert decoded == rendered
+            # A resized framebuffer can already match the first solid
+            # sample while the wallpaper boundary still belongs to the old mode.
+            def matching_strip():
+                image = menu['remote_strip'](remote, x, width, 37, y=y)
+                image.save(run/'decoded-rfb.png')
+                decoded = [image.getpixel((width//2+offset, 12)) for offset in (-60, -3, 3, 60)]
+                return decoded if decoded == rendered else None
+            decoded = wait(matching_strip, 'all four RFB samples match one rendered frame', 8)
             record('authenticated RFB decodes the same Qt title-bar pixels at 1.5×', pixels=decoded)
 
         first_pid = window(NOTES)['pid']

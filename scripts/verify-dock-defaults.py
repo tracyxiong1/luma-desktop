@@ -1309,8 +1309,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             colors = area.getcolors(area.width * area.height)
                             red = sum(n for n, (r, g, b) in colors if r > 200 and r-g > 90)
                             green = sum(n for n, (r, g, b) in colors if g > 130 and g-r > 65)
+                            # The compositor can restore the bounds before Qt
+                            # replaces its square maximized frame.
+                            for cx in (x+2, x+current['width']-3):
+                                for cy in (y+2, y+current['height']-3):
+                                    if max(frame.getpixel((round(cx*scale), round(cy*scale)))[:3]) > 160:
+                                        return False
                             return red > 20 and green > 20
-                    wait(active_frame, 'Files regains colored window controls after Escape')
+                    wait(active_frame, 'Files regains four rounded corners and colored controls after Restore')
                     for key, filled in [('f', True), ('r', False)]:
                         desk.send('keydown', 'Control_L', 'keydown', 'Super_L', 'key', key,
                                   'keyup', 'Super_L', 'keyup', 'Control_L')
