@@ -458,6 +458,10 @@ Rectangle {
             revealPointer.point.position.x - controls.x - fullscreenControl.x,
             revealPointer.point.position.y - controls.y - fullscreenControl.y))
         : fullscreenControl.hovered
+    // Keep the travel delay for the gap to the popup, but yield immediately
+    // when the pointer settles on another window control.
+    readonly property bool neighboringControlHovered: closeControl.hovered || minimizeControl.hovered
+    onNeighboringControlHoveredChanged: if (neighboringControlHovered && layoutPopup.visible) layoutPopup.close()
     onGreenHoveredChanged: {
         if (greenHovered && layoutAllowed) layoutDelay.restart()
         else layoutDelay.stop()

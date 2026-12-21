@@ -353,6 +353,17 @@ def main():
             wait(lambda: not actions(), 'leaving the menu cancels without selecting')
             mode(False, False, original_rect)
             if not args.installed_bundle:
+                for neighbor in ('minimize', 'close'):
+                    open_layout(floating_actions)
+                    wait(painted_layout, 'menu shadow visible before moving to '+neighbor)
+                    ev('mousemove', *position(chrome()['chrome'][neighbor]), 'sleep', .12)
+                    frame = capture(session['display'], session['xauthority'], run/('green-to-'+neighbor+'.png'),
+                                    session['host_window']).convert('L')
+                    assert abs(frame.getpixel((left-15, ty)) - frame.getpixel((left-8, ty))) < 5, neighbor
+                    first = wait(lambda: title if (title := chrome()['chrome'])[neighbor]['hovered'] else None,
+                                 'pointer reaches '+neighbor)
+                    assert not first['layoutActions'], (neighbor, first['layoutActions'])
+                record('moving onto yellow or red dismisses the green menu before the pointer travel delay')
                 alt = 'alt' if remote else 'Alt_L'
                 for fill in (True, False):
                     ev('mousemove', *position(chrome()['chrome']['fullscreen']), 'keydown', alt)
