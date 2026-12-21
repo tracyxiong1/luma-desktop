@@ -401,69 +401,13 @@ Popup {
             border.width: desktopAction.activeFocus && theme.highContrast ? 2 : 0
             border.color: desktopAction.colors.focusContrast
         }
-        Canvas {
+        WorkspaceSymbol {
             anchors.left: parent.left
+            anchors.leftMargin: (desktopAction.leftPadding - width) / 2
             anchors.verticalCenter: parent.verticalCenter
-            width: 32
-            height: 32
-            scale: 0.5
-            Accessible.ignored: true
-            readonly property color ink: desktopAction.ink
-            readonly property string glyph: desktopAction.operation
-            readonly property bool checkedDesktop: glyph === "switch"
-                && desktopAction.destination === menu.bridge.workspaces.active
-            onCheckedDesktopChanged: requestPaint()
-            onInkChanged: requestPaint()
-            onGlyphChanged: requestPaint()
-            onPaint: {
-                const p = getContext("2d")
-                p.reset()
-                p.scale(2, 2)
-                p.strokeStyle = ink
-                p.lineWidth = 1.35
-                p.lineJoin = "round"
-                p.lineCap = "round"
-                p.beginPath()
-                function line(x, y, u, v) { p.moveTo(x, y); p.lineTo(u, v) }
-                switch (glyph) {
-                case "create":
-                    line(2.5,8,13.5,8); line(8,2.5,8,13.5)
-                    break
-                case "edit_desktop_name":
-                    p.moveTo(2,14); p.lineTo(3,10); p.lineTo(11,2)
-                    p.lineTo(14,5); p.lineTo(6,13); p.closePath()
-                    line(9,4,12,7)
-                    break
-                case "show_desktop":
-                case "hide_desktop":
-                    p.roundedRect(1,2,14,10,2,2)
-                    line(6,14,10,14)
-                    if (glyph === "hide_desktop") p.rect(4,5,7,4)
-                    break
-                case "show_window_overview":
-                    p.roundedRect(1,2,6,12,1,1)
-                    p.roundedRect(9,2,6,5,1,1)
-                    p.roundedRect(9,9,6,5,1,1)
-                    break
-                case "show_application_overview":
-                    p.roundedRect(1,6,10,8,1,1)
-                    p.moveTo(5,3); p.lineTo(15,3); p.lineTo(15,10)
-                    break
-                case "move":
-                    line(2,8,14,8); line(9,3,14,8); line(9,13,14,8)
-                    break
-                case "close":
-                case "cancel_desktop_name":
-                    line(4,4,12,12); line(4,12,12,4)
-                    break
-                case "rename":
-                case "switch":
-                    if (glyph === "switch" && !checkedDesktop) break
-                    line(2,8,6,12); line(6,12,14,4)
-                    break
-                }
-                p.stroke()
-            }
+            glyph: desktopAction.operation
+            ink: desktopAction.ink
+            currentDesktop: glyph === "switch" && desktopAction.destination === menu.bridge.workspaces.active
         }
         enabled: menu.currentOpening && !menu.pendingAction.length
         function cancel() {

@@ -251,7 +251,9 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
             result['checks'].append('Spaces follows three remapped bindings')
             if not keyboard_top:
                 panel = shell()['top_panel']
-                strip = [panel[key] for key in ('file_button', 'go_button', 'desktop_button', 'window_button')]
+                strip = [panel[key] for key in ('file_button', 'view_button', 'go_button',
+                                                 'desktop_button', 'window_button')
+                         if key != 'view_button' or panel[key]['visible']]
                 assert all(a['x'] + a['width'] == b['x'] for a, b in zip(strip, strip[1:])), strip
                 seam = round(strip[-1]['x'] * scale)
                 for dx, page in ((1, 'window'), (-1, 'desktops')):
