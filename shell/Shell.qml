@@ -2602,7 +2602,7 @@ ApplicationWindow {
                             clear_search: headerSurface && opened
                                 ? shellWindow.buttonGeometry(clearSearch, true, headerSurface) : null,
                             scope_hint: scopeHint.visible ? scopeHint.text : "",
-                            search_scopes: headerSurface && opened && scopes.visible
+                            search_scopes: headerSurface && opened && scopes.visible && scopes.enabled
                                 ? Array.from({length: scopeButtons.count}, (_, i) =>
                                     shellWindow.buttonGeometry(scopeButtons.itemAt(i), true, headerSurface)) : [],
                             result_focused: item !== null && item.activeFocus,
@@ -3060,7 +3060,7 @@ ApplicationWindow {
                                 }
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onPressed: event => {
-                                    if (scopes.visible && !applicationSearch.inputMethodComposing
+                                    if (scopes.visible && scopes.enabled
                                             && event.modifiers === Qt.ControlModifier
                                             && event.key >= Qt.Key_1 && event.key <= Qt.Key_4) {
                                         event.accepted = true
@@ -3720,6 +3720,10 @@ ApplicationWindow {
                         }
                         RowLayout {
                             id: scopes
+                            // Keep results stationary while the input method owns candidate selection.
+                            enabled: !applicationSearch.composing
+                            opacity: enabled ? 1 : applicationDirectory.fromPanel ? 0 : 0.48
+                            onEnabledChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                             function selectCategory(index) {
                                 applicationSearch.text = options[index].prefix + " "
                                 applicationSearch.cursorPosition = applicationSearch.length

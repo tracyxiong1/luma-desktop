@@ -36,7 +36,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise_ime(desk, record):
+def exercise_ime(desk, record, panel_search=False, installed=False):
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
@@ -55,10 +55,15 @@ def exercise_ime(desk, record):
     dock = wait(lambda: next((w for w in desk.state()['windows']
                               if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
                 'Dock has a visible buffer before keyboard entry')
-    desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
-    wait(lambda: shell()['switcher_ui'].get('dock_focus') == 'launcher', 'Dock Launcher focus')
-    desk.send('key', 'space')
-    wait(lambda: ready(''), 'empty Launcher search field')
+    if panel_search:
+        root = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        desk.click(root, wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search'))
+    else:
+        root = dock
+        desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+        wait(lambda: shell()['switcher_ui'].get('dock_focus') == 'launcher', 'Dock Launcher focus')
+        desk.send('key', 'space')
+    wait(lambda: ready(''), 'empty search field')
     desk.send('type', '--', 'ab')
     wait(lambda: ready('ab'), 'committed prefix shows Clear')
     wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'Launcher IME grab', 4)
@@ -70,14 +75,14 @@ def exercise_ime(desk, record):
         field = ready('ab', True)['search']
         # Search field geometry is relative to the Shell root, while the
         # candidate and popup geometry use output coordinates.
-        bottom = dock['y'] - dock['geometry_offset']['y'] + field['y'] + field['height']
+        bottom = root['y'] - root['geometry_offset']['y'] + field['y'] + field['height']
 
         def candidate():
             return next((item for window in desk.state()['windows']
-                         if window.get('shell_panel') == 'dock'
+                         if window.get('shell_panel') == root['shell_panel']
                          for item in window['input_popups']), None)
 
-        box = wait(candidate, 'visible candidate list in the Dock popup')
+        box = wait(candidate, 'visible candidate list in the search popup')
         assert panel['x'] <= box['x'] < panel['x'] + panel['width'], (box, panel)
         gap = box['y'] - bottom
         assert 2 <= gap <= 8, (gap, box, field, panel)
@@ -97,10 +102,27 @@ def exercise_ime(desk, record):
     record('Pinyin composition protects the committed prefix and Clear removes the mixed query')
     desk.send('type', '--', 'ni')
     wait(lambda: (ready('', True) or {}).get('preedit_length') == 2, 'second composition')
+    if not installed:
+        before = ready('', True)
+        desk.send('key', 'ctrl+1')
+        during = wait(lambda: ui if (ui := ready('', True)) and not ui['search_scopes'] else None,
+                      'Ctrl+1 does not change category during preedit', 4)
+        assert during['result_viewport'] == before['result_viewport'], (before['result_viewport'], during['result_viewport'])
+        shot('composing-empty')
     desk.send('key', 'Escape')
     wait(lambda: shell()['catalog_popup_visible'] and ready(''), 'Escape cancels only Pinyin')
+    if not installed:
+        restored = wait(lambda: ui if (ui := ready('')) and len(ui['search_scopes']) == 4 else None,
+                        'categories return after preedit')
+        assert restored['result_viewport'] == during['result_viewport'], (restored, during)
     record('Escape cancels composition and leaves the search field focused')
     desk.send('key', 'ctrl+space')
+    if not installed:
+        desk.send('key', 'ctrl+1')
+        wait(lambda: shell()['catalog_query'].strip() == '?', 'Ctrl+1 works after composition ends')
+        desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+        wait(lambda: ready(''), 'clear the category prefix')
+        record('Ctrl+1 leaves Pinyin intact and selects file search after cancellation')
     desk.send('type', '--', 'shezhi')
     wait(lambda: ready('shezhi'), 'English input after Chinese composition')
     desk.send('key', 'Return')
@@ -1400,6 +1422,7 @@ def main():
     parser.add_argument('--dark', action='store_true', help='test dark desktop menus')
     parser.add_argument('--contrast', action='store_true', help='test high-contrast desktop menus')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--ime-panel', action='store_true', help='compose Chinese in menu bar Search')
     modes.add_argument('--ime', action='store_true', help='compose Chinese in the Dock search field')
     modes.add_argument('--panel-placement', action='store_true', help='check same-name apps beside both side Docks')
     modes.add_argument('--menu-bar', action='store_true', help='launch via menu bar Search then reopen via Dock')
@@ -1427,7 +1450,7 @@ def main():
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
     result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast, dark=args.dark,
-                  layout='panel-placement' if args.panel_placement else 'menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
+                  layout='ime-panel' if args.ime_panel else 'panel-placement' if args.panel_placement else 'menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
                   else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST', right_dock=args.right_dock)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -1444,7 +1467,7 @@ def main():
             product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         flags = ('--profile', bundle['profile'] if bundle else args.profile)
-        if args.ime:
+        if args.ime or args.ime_panel:
             flags += ('--with-ime',)
         if args.compact:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
@@ -1460,8 +1483,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
-                    if args.ime:
-                        exercise_ime(desk, record)
+                    if args.ime or args.ime_panel:
+                        exercise_ime(desk, record, args.ime_panel, bool(bundle))
                     elif args.panel_placement:
                         exercise_panel_placement(desk, record)
                     elif args.compact or live_resize:
