@@ -221,7 +221,8 @@ ApplicationWindow {
         readonly property bool unified: root.width >= 760 && !root.shortBrowser
         // The action groups fit before there is room for inline navigation.
         readonly property bool mediumHeader: headerTabs && root.width >= 640 && !unified
-        readonly property bool denseHeader: mediumHeader && root.width < 720
+        readonly property bool denseHeader: (mediumHeader && root.width < 720)
+            || (tabbedNavigation && root.width < 820)
         // Reserve the traffic lights, at least 144px of tabs, a 96px drag target
         // and the full group of tab commands before lifting the strip.
         readonly property bool headerTabs: !root.shortBrowser && root.width >= 560
@@ -810,14 +811,17 @@ ApplicationWindow {
         implicitHeight: 28
         property int labelWidth: 100
         property bool sizePicker: false
+        // Leave the current folder readable next to the icon-size picker.
+        readonly property bool symbolOnly: chrome.packed
+            || (sizePicker && chrome.tabbedNavigation && root.width < 880)
         palette.buttonText: !enabled ? theme.tokens.colors.disabled
-            : chrome.packed && !hovered ? chrome.captionInk : theme.tokens.colors.text
+            : picker.symbolOnly && !hovered ? chrome.captionInk : theme.tokens.colors.text
         Accessible.description: displayText
-        implicitWidth: chrome.packed ? chrome.commandWidth : labelWidth
+        implicitWidth: picker.symbolOnly ? chrome.commandWidth : labelWidth
         popup.width: Math.max(labelWidth, width)
         hoverEnabled: true
-        leftPadding: chrome.packed ? 0 : 9
-        rightPadding: chrome.packed ? 0 : 24
+        leftPadding: picker.symbolOnly ? 0 : 9
+        rightPadding: picker.symbolOnly ? 0 : 24
         Luma.WindowHint {
             appearance: theme
             visible: picker.hovered && !picker.down
@@ -827,14 +831,14 @@ ApplicationWindow {
             radius: 8
             color: picker.down ? theme.tokens.colors.sidebar
                 : picker.hovered ? theme.tokens.colors.surface
-                : chrome.packed || chrome.navigationOnly && viewTools.inlineTools ? "transparent" : theme.tokens.colors.panel
+                : picker.symbolOnly || chrome.navigationOnly && viewTools.inlineTools ? "transparent" : theme.tokens.colors.panel
             border.width: picker.visualFocus ? 2 : theme.highContrast ? 1 : 0
             border.color: picker.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
         contentItem: Label {
-            text: chrome.packed ? "" : picker.displayText
+            text: picker.symbolOnly ? "" : picker.displayText
             Row {
-                visible: chrome.packed
+                visible: picker.symbolOnly
                 anchors.centerIn: parent
                 spacing: 2
                 Column {
@@ -873,7 +877,7 @@ ApplicationWindow {
             elide: Text.ElideRight
         }
         indicator: Item {
-            visible: !chrome.packed
+            visible: !picker.symbolOnly
             x: picker.width - width - 8
             y: (picker.height - height) / 2
             width: 10

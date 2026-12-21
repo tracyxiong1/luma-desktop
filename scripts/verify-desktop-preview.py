@@ -130,6 +130,66 @@ def main():
                                     min(image.getpixel((edge+12, y_mid))[:3]) < 210):
                                 return image
                         wait(medium_frame, '760px window edge and controls').save(base/'medium.png')
+                    finally:
+                        desk.send('mouseup', 1)
+
+                    def click_tool(key):
+                        desk.click(desk.window('org.luma.Files'), files_ui()[key])
+
+                    def both_tabs():
+                        ui = files_ui()
+                        strip = ui['tabs']
+                        targets = [row['geometry'] for row in ui['tabTargets']]
+                        if (len(targets) != 2 or ui['trailBox']['width'] < 100
+                                or ui['chrome']['drag']['width'] < 96
+                                or targets[0]['x'] < strip['x']
+                                or targets[-1]['x'] + targets[-1]['width'] > strip['x'] + strip['width']):
+                            return None
+                        image = medium_frame()
+                        if image is None:
+                            return None
+                        for target in targets:
+                            cx, cy = desk.hit_point(window, target)
+                            label = image.crop((cx-20, cy-7, cx+20, cy+7)).convert('L')
+                            if sum(label.histogram()[:130]) < 30:
+                                return None
+                        return image
+
+                    click_tool('changeView')
+                    wait(lambda: files_ui()['iconView'], 'medium icon view')
+                    click_tool('newTab')
+                    wait(both_tabs, 'both tab labels presented before closing')
+                    click_tool('closeTab')
+
+                    def restore_button():
+                        ui = files_ui()
+                        box = ui['reopenTab']
+                        if not box or ui['tabPicker'] or box['x'] < ui['chrome']['drag']['x'] + 96:
+                            return None
+                        if box['x'] + box['width'] + 2 != ui['newTab']['x']:
+                            return None
+                        image = medium_frame()
+                        if image is None:
+                            return None
+                        cx, cy = desk.hit_point(window, box)
+                        icon = image.crop((cx-9, cy-9, cx+9, cy+9)).convert('L')
+                        return box if sum(icon.histogram()[:145]) >= 20 else None
+
+                    desk.click(window, wait(restore_button, 'restore icon painted before New Tab'))
+                    wait(lambda: files_ui().get('tabPicker'), 'two tabs after restoring the closed tab')
+                    desk.send('mousemove', 30, 40)
+
+                    wait(both_tabs, 'two complete Home tabs and a readable path').save(base/'tabs.png')
+                    click_tool('iconSizeControl')
+                    wait(lambda: files_ui()['iconSizePopup'], 'icon sizes open from the compact button')
+                    desk.send('key', 'Escape')
+                    wait(lambda: not files_ui()['iconSizePopup'], 'dismiss the icon size menu')
+                    click_tool('closeTab')
+                    wait(lambda: not files_ui().get('tabPicker'), 'one tab')
+                    desk.send('mousemove', x + 760 - resize['width'], y, 'mousedown', 1)
+                    try:
+                        wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
+                             'grab the medium Files resize handle')
                         desk.send('mousemove', x + 700 - resize['width'], y)
                         wait(lambda: files_ui()['chrome']['height'] == 44,
                              'switch to compact toolbar')
