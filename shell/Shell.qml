@@ -3060,7 +3060,12 @@ ApplicationWindow {
                                 }
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onPressed: event => {
-                                    if (applicationDirectory.shortPlanLayout && planPreview.visible
+                                    if (scopes.visible && !applicationSearch.inputMethodComposing
+                                            && event.modifiers === Qt.ControlModifier
+                                            && event.key >= Qt.Key_1 && event.key <= Qt.Key_4) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) scopes.selectCategory(event.key - Qt.Key_1)
+                                    } else if (applicationDirectory.shortPlanLayout && planPreview.visible
                                             && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
                                         event.accepted = true
                                         planPreview.scrollPage(event.key === Qt.Key_PageUp ? -1 : 1)
@@ -3715,7 +3720,12 @@ ApplicationWindow {
                         }
                         RowLayout {
                             id: scopes
-                            Layout.row: 4
+                            function selectCategory(index) {
+                                applicationSearch.text = options[index].prefix + " "
+                                applicationSearch.cursorPosition = applicationSearch.length
+                                applicationSearch.forceActiveFocus()
+                            }
+                            Layout.row: applicationDirectory.fromPanel ? 2 : 4
                             Layout.columnSpan: 2
                             Layout.fillWidth: true
                             spacing: theme.tokens.space.md
@@ -3741,6 +3751,7 @@ ApplicationWindow {
                                 model: scopes.options
                                 delegate: ToolButton {
                                     id: scope
+                                    required property int index
                                     required property var modelData
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
@@ -3752,12 +3763,8 @@ ApplicationWindow {
                                     Accessible.name: modelData.hint
                                     ToolTip.visible: hovered && !down
                                     ToolTip.delay: 500
-                                    ToolTip.text: modelData.hint + "  " + modelData.prefix
-                                    onClicked: {
-                                        applicationSearch.text = modelData.prefix + " "
-                                        applicationSearch.cursorPosition = applicationSearch.length
-                                        applicationSearch.forceActiveFocus()
-                                    }
+                                    ToolTip.text: modelData.hint + "  " + modelData.prefix + "   Ctrl+" + (index + 1)
+                                    onClicked: scopes.selectCategory(index)
                                     background: Rectangle {
                                         radius: height / 2
                                         color: scope.down ? theme.tokens.colors.selection

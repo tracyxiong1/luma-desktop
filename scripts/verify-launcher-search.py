@@ -775,6 +775,12 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     below = dock['y'] - popup['y'] - popup['height']
                     assert 12 < above < below < 2*above, (popup, above, below)
                     record(f'menu bar Search floats above the center of the free desktop {popup}')
+                first = wait(lambda: shell()['switcher_ui']['catalog_actions'].get('result_popup_geometry'),
+                             'first application result has native geometry')
+                if menu_bar:
+                    assert all(66 <= b['y'] and b['y'] + b['height'] <= first['y'] for b in buttons), (buttons, first)
+                else:
+                    assert all(first['y'] + first['height'] <= b['y'] for b in buttons), (buttons, first)
                 def categories_frame():
                     frame = capture(desk.session['display'], desk.session['xauthority'], None,
                                     desk.session['host_window'])
@@ -785,7 +791,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                             return None
                         if frame.getpixel((x, y+66))[:3] == panel_rgb:
                             return None
-                        if frame.getpixel((x, y+96))[:3] != selected_rgb:
+                        if frame.getpixel((x, round(y+first['y']+first['height']/2)))[:3] != selected_rgb:
                             return None
                     return frame
                 wait(categories_frame, 'search header, divider and selected application are painted').save(
@@ -810,6 +816,13 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             desk.send('key', 'ctrl+a', 'key', 'BackSpace')
         wait(scope_buttons, 'clearing the last category restores application search')
         record('four clickable categories select files, text, system and plans without closing Search')
+        for number, prefix in enumerate(('?', '??', '>', '>>'), 1):
+            wait(scope_buttons, 'category shortcuts are available in empty Search')
+            desk.send('key', f'ctrl+{number}')
+            wait(switched, 'Ctrl+'+str(number)+' selects '+prefix+' without losing focus')
+            desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+        wait(scope_buttons, 'application search returns after using category shortcuts')
+        record('Ctrl+1 through Ctrl+4 choose the visible categories in order')
 
     def search(query, expected):
         desk.send('key', 'ctrl+a')
