@@ -377,17 +377,34 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         wait(lambda: not (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == wide['listing']['x'],
              'Ctrl+Alt+S restores the sidebar')
         record('sidebar toggle and shortcut reclaim and restore the full column without moving navigation')
+    def same_targets(before, after):
+        return all(before[name][k] == after[name].get(k)
+                   for name in ('fileActionsButton', 'nameFilterButton')
+                   for k in ('x', 'y', 'width', 'height'))
+
     if wide.get('singleToolbar'):
-        click(wide['locationButton'])
-        wait(lambda: view()['addressVisible'] and view()['address']['focused'], 'path button opens editor')
-        key('Escape')
-        # Focus returns before RowLayout has moved the buttons back from the address row.
-        def restored_toolbar():
-            ui = view()
-            return (ui['singleToolbar'] and ui['listingFocused']
-                    and all(ui['fileActionsButton'].get(k) == wide['fileActionsButton'][k]
-                            for k in ('x', 'y', 'width', 'height')))
-        wait(restored_toolbar, 'Escape restores the one-row toolbar and Actions target')
+        for attempt in range(4 if check_hints else 1):
+            click(wide['locationButton'])
+            editing = wait(lambda: ui if (ui := view())['addressVisible'] and ui['address']['focused'] else None,
+                           'path button opens editor')
+            if check_hints:
+                assert same_targets(wide, editing), (wide['fileActionsButton'], editing['fileActionsButton'])
+            if screenshot and attempt == 0:
+                capture(desk.session['display'], desk.session['xauthority'], desk.run/'address-open.png',
+                        desk.session['host_window'])
+            key('Escape')
+            if attempt == 0:
+                wait(lambda: (ui := view())['singleToolbar'] and ui['listingFocused'] and (not check_hints or same_targets(wide, ui)),
+                     'Escape restores the one-row toolbar and list focus')
+                continue
+            # Use the original target without waiting for a new layout snapshot.
+            click(wide['fileActionsButton'])
+            wait(lambda: view()['compactActionsOpen'], 'immediate Actions click after Escape')
+            key('Escape')
+            wait(lambda: not (ui := view())['compactActionsOpen'] and ui['fileActionsButton']['focused'],
+                 'dismiss Actions back to its button')
+        if check_hints:
+            record('Search and Actions stay fixed and three immediate Actions clicks after Escape open the menu')
     simplified = wide.get('singleToolbar') and not wide['newTab']
     if simplified:
         if not wide['hidden']:
@@ -658,6 +675,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                           '880px list returns to a single row')
             click(narrow['locationButton'])
             wait(lambda: view()['addressVisible'] and view()['address']['focused'], '880px address editor opens')
+            assert same_targets(narrow, view()), '880px address editing moves the trailing buttons'
             key('Escape')
             wait(lambda: compact_header() and view()['listingFocused'], '880px address editor closes')
             if screenshot:

@@ -217,14 +217,15 @@ ApplicationWindow {
         // Grouping history in the sidebar frees 62px before the 940px split.
         // Reserve the same 96px drag region and command sizes at both thresholds.
         // Pool the three 2px gaps in the icon-view group for the Search separator.
-        readonly property int extraWidth: packed ? root.width - (splitNavigation ? 940 : 880)
+        // Opening the address editor must not move the trailing actions or Search.
+        readonly property int extraWidth: single ? root.width - (splitNavigation ? 940 : 880)
             + (browser.hasClosedTabs ? 0 : 30) + 6 : 0
         readonly property int taskCount: browser.hasClosedTabs ? 7 : 6
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
         // Keep the right gap fixed too, so the view switch stays under the pointer.
         readonly property int spareWidth: extraWidth - taskCount * (taskWidth - 28)
         readonly property int taskGap: Math.min(4, spareWidth)
-        readonly property bool separateFilter: packed && spareWidth - taskGap >= 8
+        readonly property bool separateFilter: single && spareWidth - taskGap >= 8
         // List view releases the 28px size picker and has one fewer expanding control.
         readonly property int commandSpace: packed ? Math.min(6, Math.floor(
             (spareWidth - taskGap - (separateFilter ? 8 : 0) + (fileWindows.iconView ? 0 : 28)) / (fileWindows.iconView ? 8 : 7))) : 0
@@ -570,8 +571,8 @@ ApplicationWindow {
         implicitWidth: root.shortBrowser ? 26
             : chrome.denseHeader && (parent === tabToolbar || parent === restoreSlot) ? 26
             : chrome.denseHeader && (parent === taskToolbar || parent === fileActionsSlot) ? 28
-            : !chrome.packed ? 32
-            : parent === taskToolbar || parent === fileActionsSlot ? chrome.taskWidth : chrome.commandWidth
+            : chrome.single && (parent === taskToolbar || parent === fileActionsSlot) ? chrome.taskWidth
+            : chrome.packed ? chrome.commandWidth : 32
         implicitHeight: root.shortBrowser ? 24 : 28
         padding: 0
         hoverEnabled: true
@@ -5273,7 +5274,7 @@ ApplicationWindow {
                 }
                 Item {
                     id: inlineFilter
-                    visible: !chrome.packed
+                    visible: !chrome.single
                     implicitWidth: nameFilterButton.implicitWidth
                     implicitHeight: nameFilterButton.implicitHeight
                     ToolbarSymbol {
@@ -5281,7 +5282,7 @@ ApplicationWindow {
                         glyphInk: root.nameFilterOpen ? theme.tokens.colors.accent
                             : chrome.headerTabs && !hovered ? chrome.captionInk : theme.tokens.colors.text
                         id: nameFilterButton
-                        parent: chrome.packed ? trailingFilter : inlineFilter
+                        parent: chrome.single ? trailingFilter : inlineFilter
                         anchors.fill: parent
                         // Keep the tab strip in the keyboard path when it moves into the header.
                         Keys.onTabPressed: event => {
@@ -6261,7 +6262,7 @@ ApplicationWindow {
             ToolbarSymbol { glyph: "history"; id: taskHistory; visible: !root.compactWidth; action: historyAction }
             Item {
                 id: trailingFilter
-                visible: chrome.packed
+                visible: chrome.single
                 Layout.leftMargin: chrome.separateFilter ? 10 : 2
                 implicitWidth: chrome.taskWidth
                 implicitHeight: nameFilterButton.implicitHeight
