@@ -30,6 +30,7 @@ ScrollView {
                 selected_output: outputChoice.currentValue || "", output_popup: outputChoice.popup.visible,
                 fit_choice: settingsWindow.box(fitChoice), image_fit: wallpaper ? wallpaper.imageFit : "",
                 visible_fit: fitChoice.currentValue, fit_popup_opened: fitChoice.popup.opened,
+                visible_click: wallpaperClick.currentValue, visible_order: itemOrder.currentValue,
                 wallpaper_click: theme.wallpaperClick, wallpaper_click_control: settingsWindow.box(wallpaperClick),
                 wallpaper_click_popup: wallpaperClick.popup.visible, wallpaper_click_highlighted: wallpaperClick.highlightedIndex,
                 preview: settingsWindow.box(previewFrame),
@@ -53,6 +54,19 @@ ScrollView {
             target = null
         }
         onRejected: target = null
+    }
+
+    component WallpaperButton: Button {
+        implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
+        horizontalPadding: 10
+        opacity: enabled || theme.highContrast ? 1 : 0.58
+        background: Rectangle {
+            radius: 7
+            color: parent.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: parent.visualFocus ? 2 : 1
+            border.color: parent.visualFocus ? theme.tokens.colors.focus
+                : theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.17)
+        }
     }
 
     ColumnLayout {
@@ -108,10 +122,14 @@ ScrollView {
                 }
             }
         }
-        RowLayout {
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.availableWidth - 2 * theme.tokens.space.page >= chooseButton.implicitWidth + clearButton.implicitWidth
+                + fitChoice.implicitWidth + 2 * columnSpacing ? 3 : 2
+            columnSpacing: theme.tokens.space.md
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            Button {
+            WallpaperButton {
                 id: chooseButton
                 text: "Choose Image…"
                 enabled: !!root.wallpaper && !root.wallpaper.busy
@@ -120,19 +138,21 @@ ScrollView {
                     chooser.open()
                 }
             }
-            Button {
+            WallpaperButton {
                 id: clearButton
                 text: "Use Default"
                 enabled: !!root.wallpaper && !root.wallpaper.busy && root.wallpaper.configured
                 onClicked: root.wallpaper.clear()
             }
-            ComboBox {
+            PreferenceChoice {
                 id: fitChoice
+                Layout.alignment: Qt.AlignRight
+                opacity: enabled || theme.highContrast ? 1 : 0.58
                 textRole: "label"
                 valueRole: "value"
                 model: [{label: "Fill", value: "fill"}, {label: "Fit", value: "fit"},
                         {label: "Stretch", value: "stretch"}]
-                currentIndex: indexOfValue(root.wallpaper ? root.wallpaper.imageFit : "fill")
+                currentIndex: savedIndex(root.wallpaper ? root.wallpaper.imageFit : "fill")
                 enabled: !!root.wallpaper && root.wallpaper.configured && !preview.usingDefault
                          && !root.wallpaper.busy && !chooser.visible
                 Accessible.name: "Wallpaper scaling"
@@ -153,129 +173,143 @@ ScrollView {
             color: root.wallpaper && root.wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage
         }
-        GridLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: theme.tokens.space.page
-            Layout.rightMargin: theme.tokens.space.page
-            columns: width >= wallpaperClickLabel.implicitWidth + wallpaperClick.implicitWidth + columnSpacing ? 2 : 1
-            columnSpacing: theme.tokens.space.md
+        PreferenceGroup {
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.topMargin: 8
+                Layout.bottomMargin: 8
+                columns: width >= wallpaperClickLabel.implicitWidth + wallpaperClick.implicitWidth + columnSpacing ? 2 : 1
+                columnSpacing: theme.tokens.space.md
+                Label {
+                    id: wallpaperClickLabel
+                    Layout.fillWidth: true
+                    text: qsTr("Click wallpaper to show desktop")
+                }
+                PreferenceChoice {
+                    id: wallpaperClick
+                    Layout.alignment: Qt.AlignRight
+                    model: [{text: qsTr("Off"), value: "off"},
+                            {text: qsTr("Always"), value: "always"},
+                            {text: qsTr("Only in Grouped Work"), value: "grouped_work"}]
+                    textRole: "text"
+                    valueRole: "value"
+                    currentIndex: savedIndex(theme.wallpaperClick)
+                    Accessible.name: wallpaperClickLabel.text
+                    Accessible.description: qsTr("Click an empty part of the desktop again to restore the hidden windows.")
+                    Accessible.onPressAction: popup.open()
+                    onHighlightedIndexChanged: if (popup.visible) Qt.callLater(root.settingsWindow.record)
+                    onActivated: index => {
+                        if (!theme.chooseWallpaperClick(valueAt(index)))
+                            currentIndex = Qt.binding(() => savedIndex(theme.wallpaperClick))
+                    }
+                    Connections {
+                        target: wallpaperClick.popup
+                        function onOpened() { root.settingsWindow.record() }
+                        function onClosed() { root.settingsWindow.record() }
+                    }
+                    Connections {
+                        target: theme
+                        function onChanged() { Qt.callLater(root.settingsWindow.record) }
+                    }
+                }
+            }
             Label {
-                id: wallpaperClickLabel
-                text: qsTr("Click wallpaper to show desktop")
+                visible: theme.error.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                text: theme.error
+                wrapMode: Text.WordWrap
+                color: theme.tokens.colors.errorStrong
+                Accessible.role: Accessible.AlertMessage
             }
-            ComboBox {
-                id: wallpaperClick
-                model: [{text: qsTr("Off"), value: "off"},
-                        {text: qsTr("Always"), value: "always"},
-                        {text: qsTr("Only in Grouped Work"), value: "grouped_work"}]
-                textRole: "text"
-                valueRole: "value"
-                currentIndex: indexOfValue(theme.wallpaperClick)
-                Accessible.name: wallpaperClickLabel.text
-                Accessible.description: qsTr("Click an empty part of the desktop again to restore the hidden windows.")
-                Accessible.onPressAction: popup.open()
-                onHighlightedIndexChanged: if (popup.visible) Qt.callLater(root.settingsWindow.record)
-                onActivated: index => {
-                    if (!theme.chooseWallpaperClick(valueAt(index)))
-                        currentIndex = Qt.binding(() => indexOfValue(theme.wallpaperClick))
-                }
-                Connections {
-                    target: wallpaperClick.popup
-                    function onOpened() { root.settingsWindow.record() }
-                    function onClosed() { root.settingsWindow.record() }
-                }
-                Connections {
-                    target: theme
-                    function onChanged() { Qt.callLater(root.settingsWindow.record) }
+            PreferenceToggle {
+                id: showItems
+                text: "Show Desktop Items"
+                checkable: true
+                checked: desktopItemsPreference.shown
+                nextCheckState: function() {
+                    desktopItemsPreference.setShown(!desktopItemsPreference.shown)
+                    return desktopItemsPreference.shown ? Qt.Checked : Qt.Unchecked
                 }
             }
-        }
-        Label {
-            visible: theme.error.length > 0
-            Layout.fillWidth: true
-            Layout.leftMargin: theme.tokens.space.page
-            Layout.rightMargin: theme.tokens.space.page
-            text: theme.error
-            wrapMode: Text.WordWrap
-            color: theme.tokens.colors.errorStrong
-            Accessible.role: Accessible.AlertMessage
-        }
-        CheckBox {
-            id: showItems
-            Layout.leftMargin: theme.tokens.space.page
-            text: "Show Desktop Items"
-            checkable: true
-            checked: desktopItemsPreference.shown
-            nextCheckState: function() {
-                desktopItemsPreference.setShown(!desktopItemsPreference.shown)
-                return desktopItemsPreference.shown ? Qt.Checked : Qt.Unchecked
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                implicitHeight: 1
+                color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.10)
             }
-        }
-        GridLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: theme.tokens.space.page
-            Layout.rightMargin: theme.tokens.space.page
-            columns: width >= itemOrderLabel.implicitWidth + itemOrder.implicitWidth + columnSpacing ? 2 : 1
-            columnSpacing: theme.tokens.space.sm
-            Label { id: itemOrderLabel; text: qsTr("Sort Desktop Items") }
-            ComboBox {
-                id: itemOrder
-                model: [{text: qsTr("Name"), value: "name"},
-                        {text: qsTr("Newest first"), value: "modified"},
-                        {text: qsTr("Largest first"), value: "size"},
-                        {text: qsTr("File extension"), value: "extension"}]
-                textRole: "text"
-                valueRole: "value"
-                currentIndex: indexOfValue(theme.desktopItemOrder)
-                Accessible.name: itemOrderLabel.text
-                Accessible.onPressAction: popup.open()
-                onHighlightedIndexChanged: if (popup.visible) Qt.callLater(root.settingsWindow.record)
-                onActivated: index => {
-                    if (!theme.chooseDesktopItemOrder(valueAt(index)))
-                        currentIndex = Qt.binding(() => indexOfValue(theme.desktopItemOrder))
-                }
-                Connections {
-                    target: itemOrder.popup
-                    function onOpened() { root.settingsWindow.record() }
-                    function onClosed() { root.settingsWindow.record() }
-                }
-                Connections {
-                    target: theme
-                    function onChanged() { Qt.callLater(root.settingsWindow.record) }
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.topMargin: 8
+                Layout.bottomMargin: 8
+                columns: width >= itemOrderLabel.implicitWidth + itemOrder.implicitWidth + columnSpacing ? 2 : 1
+                columnSpacing: theme.tokens.space.sm
+                Label { id: itemOrderLabel; Layout.fillWidth: true; text: qsTr("Sort Desktop Items") }
+                PreferenceChoice {
+                    id: itemOrder
+                    Layout.alignment: Qt.AlignRight
+                    model: [{text: qsTr("Name"), value: "name"},
+                            {text: qsTr("Newest first"), value: "modified"},
+                            {text: qsTr("Largest first"), value: "size"},
+                            {text: qsTr("File extension"), value: "extension"}]
+                    textRole: "text"
+                    valueRole: "value"
+                    currentIndex: savedIndex(theme.desktopItemOrder)
+                    Accessible.name: itemOrderLabel.text
+                    Accessible.onPressAction: popup.open()
+                    onHighlightedIndexChanged: if (popup.visible) Qt.callLater(root.settingsWindow.record)
+                    onActivated: index => {
+                        if (!theme.chooseDesktopItemOrder(valueAt(index)))
+                            currentIndex = Qt.binding(() => savedIndex(theme.desktopItemOrder))
+                    }
+                    Connections {
+                        target: itemOrder.popup
+                        function onOpened() { root.settingsWindow.record() }
+                        function onClosed() { root.settingsWindow.record() }
+                    }
+                    Connections {
+                        target: theme
+                        function onChanged() { Qt.callLater(root.settingsWindow.record) }
+                    }
                 }
             }
-        }
-        Label {
-            visible: text.length > 0
-            Layout.fillWidth: true
-            Layout.leftMargin: theme.tokens.space.page
-            Layout.rightMargin: theme.tokens.space.page
-            text: desktopItemsPreference.message
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
-            color: theme.tokens.colors.errorStrong
-            Accessible.role: Accessible.AlertMessage
-        }
-        CheckBox {
-            id: showCalendar
-            Layout.leftMargin: theme.tokens.space.page
-            text: "Show Calendar Widget"
-            checked: desktopCalendarPreference.shown
-            nextCheckState: function() {
-                desktopCalendarPreference.setShown(!desktopCalendarPreference.shown)
-                return desktopCalendarPreference.shown ? Qt.Checked : Qt.Unchecked
+            Label {
+                visible: text.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                text: desktopItemsPreference.message
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: theme.tokens.colors.errorStrong
+                Accessible.role: Accessible.AlertMessage
             }
-        }
-        Label {
-            visible: text.length > 0
-            Layout.fillWidth: true
-            Layout.leftMargin: theme.tokens.space.page
-            Layout.rightMargin: theme.tokens.space.page
-            text: desktopCalendarPreference.message
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
-            color: theme.tokens.colors.errorStrong
-            Accessible.role: Accessible.AlertMessage
+            PreferenceToggle {
+                id: showCalendar
+                text: "Show Calendar Widget"
+                checked: desktopCalendarPreference.shown
+                nextCheckState: function() {
+                    desktopCalendarPreference.setShown(!desktopCalendarPreference.shown)
+                    return desktopCalendarPreference.shown ? Qt.Checked : Qt.Unchecked
+                }
+            }
+            Label {
+                visible: text.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                text: desktopCalendarPreference.message
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: theme.tokens.colors.errorStrong
+                Accessible.role: Accessible.AlertMessage
+            }
         }
         Item { Layout.preferredHeight: theme.tokens.space.section }
     }

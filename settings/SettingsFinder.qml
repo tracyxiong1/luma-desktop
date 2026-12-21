@@ -6,6 +6,7 @@ ColumnLayout {
     id: root
     required property var entries
     required property var settingsWindow
+    required property Item sidebarSearchSlot
     property bool sectionsAvailable: false
     readonly property alias sectionsButton: sections
     signal sectionsRequested()
@@ -95,10 +96,18 @@ ColumnLayout {
             speechStatus.announce(message)
         }
     }
-    RowLayout {
+    // Keep a stable first row when the editor returns from the sidebar.
+    ColumnLayout {
+        id: compactSearch
+        visible: root.sectionsAvailable
         Layout.fillWidth: true
-        Layout.leftMargin: theme.tokens.space.page
-        Layout.rightMargin: theme.tokens.space.page
+    }
+    RowLayout {
+        // Move the existing editor so its query and selection survive resizing.
+        parent: root.sectionsAvailable ? compactSearch : root.sidebarSearchSlot
+        Layout.fillWidth: true
+        Layout.leftMargin: root.sectionsAvailable ? theme.tokens.space.page : 8
+        Layout.rightMargin: Layout.leftMargin
         Layout.topMargin: settingsWindow.height < 180 ? theme.tokens.space.hairline : theme.tokens.space.sm
         Layout.bottomMargin: Layout.topMargin
         ToolButton {
@@ -110,13 +119,15 @@ ColumnLayout {
         }
         TextField {
             id: field
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
             leftPadding: 28
             rightPadding: 9
             background: Rectangle {
                 implicitHeight: root.settingsWindow.height < 180 ? 24 : 29
-                radius: 9
-                color: theme.tokens.colors.surface
+                radius: theme.highContrast ? 9 : height / 2
+                color: field.activeFocus || theme.highContrast || root.sectionsAvailable
+                    ? theme.tokens.colors.surface : theme.scheme === "dark" ? "#38000000" : "#aaffffff"
                 border.width: field.activeFocus ? 2 : 1
                 border.color: field.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
                 Rectangle {
@@ -143,6 +154,7 @@ ColumnLayout {
             placeholderText: "Find a setting"
             Accessible.name: "Find a setting"
             selectByMouse: true
+            KeyNavigation.tab: list.visible ? list : null
             onAccepted: if (!inputMethodComposing) root.choose(root.matches[list.currentIndex])
             Keys.onDownPressed: event => {
                 event.accepted = !inputMethodComposing && list.count > 0

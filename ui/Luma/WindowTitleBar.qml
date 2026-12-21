@@ -735,11 +735,14 @@ Rectangle {
     Label {
         id: captionLabel
         Accessible.role: chrome.sectionHeading ? Accessible.Heading : Accessible.StaticText
-        x: chrome.stackedCaption ? 10 : chrome.sectionHeading ? chrome.sidebarSize.width + 24
+        // Keep width independent of x when crossing the centred/section breakpoint.
+        readonly property int sectionInset: chrome.sidebarSize.width + 24
+        readonly property int stackedInset: 10
+        x: chrome.stackedCaption ? stackedInset : chrome.sectionHeading ? sectionInset
             : chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: chrome.stackedCaption ? (parent.height - chrome.captionBand) / 2 - 2 : 0
-        width: chrome.stackedCaption ? parent.width - 2 * x : chrome.sectionHeading ? Math.max(0, parent.width - x - 24)
+        width: chrome.stackedCaption ? parent.width - 2 * stackedInset : chrome.sectionHeading ? Math.max(0, parent.width - sectionInset - 24)
             : chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
         text: chrome.displayCaption; textFormat: Text.PlainText
         elide: chrome.stackedCaption ? Text.ElideMiddle : Text.ElideRight

@@ -424,12 +424,26 @@ def exercise_compact(desk, result, record, accessibility=None):
     assert ui()['section'] == 'appearance'
     record('widening from the closed Sections button transfers focus to the selected category')
 
+    if 'bundle' not in result:
+        state = ui()
+        field, sidebar = state['finder']['field'], state['sections_viewport']
+        assert sidebar['x'] <= field['x'] and field['x']+field['width'] <= sidebar['x']+sidebar['width']
+        assert field['y']+field['height'] <= sidebar['y'], (field, sidebar)
+        desk.click(desk.window(APP_ID), field)
+        wait(lambda: ui()['finder']['field']['focused'], 'click focuses the search above sidebar categories')
+        record('the fixed sidebar search has its own target above the scrollable categories')
     desk.send('key', 'ctrl+f')
     wait(lambda: ui()['finder']['field']['focused'], 'Settings focus moves to the actual search field')
     desk.send('type', '--clearmodifiers', '--', 'display')
     resize(320, 480)
     wait(lambda: (state := ui())['compact_width'] and state['finder']['field']['focused']
          and state['finder']['query'] == 'display', 'narrowing keeps the active search and its query')
+    if 'bundle' not in result:
+        def search_above_results():
+            search = ui()['finder']
+            field = search['field']
+            return search['rows'] and field['y'] + field['height'] <= search['rows'][0]['box']['y']
+        wait(search_above_results, 'compact search stays above its results after moving out of the sidebar')
     resize(640, 800)
     wait(lambda: not ui()['compact_width'] and ui()['finder']['field']['focused']
          and ui()['finder']['query'] == 'display', 'widening keeps focus in the same active search')
@@ -508,6 +522,10 @@ def main():
             warnings = [line for path in logs for line in path.read_text().splitlines()
                         if 'Binding loop detected for property' in line]
             result['binding_warnings'] = warnings
+            if not bundle:
+                title_warnings = [line for line in warnings if 'WindowTitleBar.qml:' in line and 'property "width"' in line]
+                assert not title_warnings, title_warnings
+                record('the window heading changes layout without a width binding loop')
             draft_warnings = [line for line in warnings if 'property "displayState"' in line]
             assert not draft_warnings, draft_warnings
             record('host resizing synchronizes the display draft without a displayState binding loop')

@@ -225,137 +225,6 @@ ApplicationWindow {
         }
     }
 
-    component PreferenceChoice: ComboBox {
-        id: choice
-        // indexOfValue can run before ComboBox has populated its delegate
-        // model. Resolve the saved value directly on the first binding pass.
-        function savedIndex(value) {
-            return model.findIndex(item => item.value === value)
-        }
-        implicitWidth: Math.max(130, contentItem.implicitWidth + leftPadding + rightPadding)
-        implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
-        leftPadding: 10
-        rightPadding: 30
-        contentItem: Label {
-            text: choice.displayText
-            color: theme.tokens.colors.text
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            Accessible.ignored: true
-        }
-        background: Rectangle {
-            radius: 7
-            color: choice.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
-            border.width: choice.visualFocus ? 2 : 1
-            border.color: choice.visualFocus ? theme.tokens.colors.focus
-                : theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.17)
-        }
-        indicator: Rectangle {
-            x: choice.width - width - 4
-            anchors.verticalCenter: parent.verticalCenter
-            width: 18
-            height: 18
-            radius: 5
-            color: choice.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
-            Repeater {
-                model: 4
-                Rectangle {
-                    required property int index
-                    x: index % 2 ? 8 : 5
-                    y: index < 2 ? 5 : 11
-                    width: 5
-                    height: 2
-                    radius: 1
-                    rotation: index === 0 || index === 3 ? -42 : 42
-                    color: theme.tokens.colors.onAccent
-                }
-            }
-        }
-    }
-
-    component PreferenceGroup: Pane {
-        default property alias rows: stack.data
-        Layout.fillWidth: true
-        Layout.leftMargin: theme.tokens.space.page
-        Layout.rightMargin: theme.tokens.space.page
-        padding: 1
-        contentItem: ColumnLayout {
-            id: stack
-            spacing: 0
-        }
-        background: Rectangle {
-            radius: 11
-            color: theme.tokens.colors.surface
-            border.color: theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.10)
-        }
-    }
-
-    // Keep native keyboard and accessibility behavior. Only the saved
-    // preference drives the switch, including after a rejected write.
-    component PreferenceToggle: CheckBox {
-        id: toggle
-        Layout.fillWidth: true
-        implicitHeight: Math.max(42, label.implicitHeight + 16)
-        leftPadding: 14
-        rightPadding: 58
-        nextCheckState: function() { return checkState }
-        background: Rectangle {
-            radius: 10
-            color: toggle.down ? theme.tokens.colors.selection : "transparent"
-            border.width: toggle.visualFocus ? 2 : 0
-            border.color: theme.tokens.colors.focus
-            Rectangle {
-                visible: toggle !== toggle.parent.children[0]
-                x: 14
-                width: parent.width - 28
-                height: 1
-                color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.10)
-            }
-        }
-        contentItem: Label {
-            id: label
-            text: toggle.text
-            wrapMode: Text.WordWrap
-            verticalAlignment: Text.AlignVCenter
-            color: theme.tokens.colors.text
-            Accessible.ignored: true
-        }
-        indicator: Rectangle {
-            width: 32
-            height: 20
-            radius: 10
-            x: toggle.width - width - 14
-            anchors.verticalCenter: parent.verticalCenter
-            color: toggle.checked ? theme.tokens.colors.accent
-                : Qt.alpha(theme.tokens.colors.text, toggle.hovered ? 0.32 : 0.23)
-            border.width: theme.highContrast ? 2 : 0
-            border.color: theme.tokens.colors.text
-            Luma.MotionValue {
-                id: slide
-                targetValue: toggle.checked ? 12 : 0
-                duration: theme.tokens.motion.control
-                animated: !theme.reduceMotion && toggle.visible
-            }
-            Rectangle {
-                x: 2 + slide.value
-                y: 3
-                width: 16
-                height: 16
-                radius: 8
-                color: "#30000000"
-                Rectangle {
-                    y: -1
-                    width: parent.width
-                    height: width
-                    radius: width / 2
-                    color: "white"
-                    border.width: theme.highContrast ? 1 : 0
-                    border.color: "black"
-                }
-            }
-        }
-    }
-
     function selectedNavigation() {
         const entry = finder.entries.find(candidate => candidate.section === section)
         return entry ? entry.navigation : null
@@ -789,6 +658,13 @@ ApplicationWindow {
             Layout.rowSpan: 2
             Layout.fillHeight: true
             Layout.preferredWidth: 160
+            ColumnLayout {
+                id: sidebarSearch
+                z: 1
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+            }
         }
         Rectangle {
             parent: window.compactNavigation ? sectionsDrawer.contentItem : sidebarSlot
@@ -805,6 +681,7 @@ ApplicationWindow {
             Flickable {
                 id: sidebar
                 anchors.fill: parent
+                anchors.topMargin: window.compactNavigation ? 0 : sidebarSearch.height
                 clip: true
                 contentWidth: width
                 contentHeight: Math.max(height, sidebarNavigation.implicitHeight + 2 * sidebarNavigation.anchors.margins)
@@ -926,6 +803,7 @@ ApplicationWindow {
             id: finder
             settingsWindow: window
             sectionsAvailable: window.compactNavigation
+            sidebarSearchSlot: sidebarSearch
             onSectionsRequested: sectionsDrawer.open()
             Layout.row: 0
             Layout.column: 1

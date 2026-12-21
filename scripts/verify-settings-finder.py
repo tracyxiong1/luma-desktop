@@ -229,6 +229,12 @@ def exercise_menu(desk, args, record):
             return frame
 
     wait(wallpaper_frame, 'Wallpaper preview replaces search results').save(desk.run/'settings-heading.png')
+    if not args.installed_bundle:
+        page = ui()['wallpaper']
+        assert page['visible_click'] == page['wallpaper_click'], page
+        assert page['visible_order'] == page['desktop_item_order'], page
+        assert page['visible_fit'] == page['image_fit'], page
+        record('Wallpaper displays all three saved choices before any picker opens')
     if desk.remote:
         width, height = 640, 480
         desk.remote.configure_output(width, height, 1)
@@ -409,6 +415,12 @@ def exercise(desk, args, record, orca, qt_libraries=None):
     assert ui['current'] == 0
     desk.send('key', 'Tab')
     wait(lambda: finder()['list_focused'], 'Tab reaches the actual result list')
+    if not args.installed_bundle:
+        desk.send('key', 'shift+Tab')
+        wait(lambda: finder()['field']['focused'], 'Backtab returns to the same search field')
+        assert finder()['query'] == 'translucent'
+        desk.send('key', 'Tab')
+        wait(lambda: finder()['list_focused'], 'Tab returns to the unchanged results')
     desk.send('key', 'Down')
     wait(lambda: finder()['current'] == 1, 'Down highlights next matching control')
     desk.send('key', 'Return')
@@ -605,7 +617,8 @@ def main():
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
         if args.expect_stock_qt:
             qt_libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
-    product_sources = [p.relative_to(ROOT) for p in sources if p.parent == ROOT/'settings']
+    product_sources = [p.relative_to(product) for p in sorted((product/'settings').glob('*.qml'))]
+    product_sources.extend(p.relative_to(ROOT) for p in sources if p.parent == ROOT/'settings' and p.suffix == '.py')
     if args.expect_stock_qt:
         product_sources.extend(Path(p) for p in ('scripts/atspi_announcements.py', 'scripts/run-session.py'))
     result['product_sha256'] = {str(p): hashlib.sha256((product/p).read_bytes()).hexdigest() for p in product_sources}
