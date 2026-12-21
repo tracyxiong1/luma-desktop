@@ -164,6 +164,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             middle = frame.crop((0, frame.height//4, frame.width, 3*frame.height//4))
             assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
             if not installed:
+                # Between Terminal and Settings, clear of the divider and artwork.
+                gap_x = round((dock['x'] + (centers[1]+centers[2])/2)*scale)
+                def glass_green(offset):
+                    return frame.getpixel((gap_x, round((dock['y']+offset)*scale)))[1]
+                top, body, shade, lip = map(glass_green, (4, 38, 66, 73))
+                assert top > body+10 and body > shade+4 and lip > shade+10, (top, body, shade, lip)
+                record(f'Dock glass top, body, shade and lower reflection: {top}, {body}, {shade}, {lip}')
                 # Sample inside each launcher cell, away from the bright gutters.
                 grid = ui()['buttons']['launcher']
                 cx = dock['x'] + grid['x'] + grid['width']/2

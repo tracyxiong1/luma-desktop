@@ -2119,7 +2119,7 @@ ApplicationWindow {
         border.color: glass ? "#32ffffff" : theme.tokens.colors.border
         Rectangle {
             visible: parent.glass
-            opacity: theme.scheme === "dark" ? 0.65 : 1
+            opacity: theme.scheme === "dark" ? 0.45 : 1
             anchors.fill: parent
             anchors.margins: 1
             radius: parent.radius - 1
@@ -2127,10 +2127,14 @@ ApplicationWindow {
                 orientation: shellWindow.verticalDock ? Gradient.Horizontal : Gradient.Vertical
                 // The compositor follows the curved rim. Keep the inner wash
                 // broad so it does not draw a second line along the top edge.
-                GradientStop { position: 0; color: "#20ffffff" }
-                GradientStop { position: 0.28; color: "#09ffffff" }
-                GradientStop { position: 0.64; color: "#00ffffff" }
-                GradientStop { position: 1; color: "#18081528" }
+                GradientStop { position: 0; color: "#32ffffff" }
+                GradientStop { position: 0.22; color: "#10ffffff" }
+                GradientStop { position: 0.55; color: "#00ffffff" }
+                // A shaded band below the icons separates their contact
+                // shadows from light reflected back through the lower lip.
+                GradientStop { position: 0.90; color: "#20081528" }
+                GradientStop { position: 0.965; color: "#40081528" }
+                GradientStop { position: 1; color: "#45d8efff" }
             }
         }
         Repeater {
