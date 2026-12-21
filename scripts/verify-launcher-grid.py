@@ -58,6 +58,7 @@ def exercise(desk, result):
     wait(lambda: ui()['catalog_popup_native_focused'] and actions()['search_focused'], 'Applications')
     first = selected(0)
     opening = first['opening']
+    wait(lambda: shell()['popup_material_radius'] == 24, 'blur follows launcher corners')
     painted('grid', first)
     desk.send('key', 'Down')
     wait(lambda: actions()['result_focused'], 'keyboard enters first tile')
@@ -75,8 +76,10 @@ def exercise(desk, result):
     if desk.remote:
         desk.remote.configure_output(640, 480, 1)
         wait(lambda: actions()['grid_columns'] == 0, 'compact list')
+        wait(lambda: shell()['popup_material_radius'] == 16, 'compact launcher corners')
         assert selected(1, 0)['result_focused']
         desk.remote.configure_output(1280, 800, 1)
+        wait(lambda: shell()['popup_material_radius'] == 24, 'restored launcher corners')
         assert selected(1)['result_focused']
     desk.send('key', 'ctrl+g')
     row = selected(1, 0)
@@ -94,6 +97,7 @@ def exercise(desk, result):
     assert first['opening'] == opening
     click(first['result_popup_geometry'])
     wait(lambda: desk.window('org.luma.Files') and desk.window('org.luma.Files')['active'], 'grid opens Files')
+    wait(lambda: shell()['popup_material_radius'] == 16, 'launcher releases the menu blur mask')
     result.update(columns=4, keyboard=True, toggle=True, search=True, launch=True)
 
 

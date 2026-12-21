@@ -2484,6 +2484,11 @@ ApplicationWindow {
                 }
                 property Component launcherComponent: WorkspaceMenu {
                     id: applicationDirectory
+                    // Keep the compositor mask on the same arc as the search surface.
+                    readonly property bool roundedLauncher: !barMenu && !theme.highContrast
+                        && !compactLayout && height >= 420
+                    readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
+                    onLauncherRadiusChanged: desktop.setLauncherRadius(launcherRadius)
                     bridge: desktop
                     title: workspacePage ? (alternatePage ? "Window" : "Desktops") : showingActions
                         ? desktop.directory.actionAppName || qsTr("Application actions")
@@ -3007,6 +3012,8 @@ ApplicationWindow {
                         PopupBackdrop {
                             appearance: theme
                             desktopMenu: applicationDirectory.systemMenu
+                            radius: applicationDirectory.launcherRadius || theme.tokens.radius.panel
+                            reflectedEdge: desktopMenu || applicationDirectory.roundedLauncher
                             width: applicationDirectory.cascading ? applicationDirectory.columnWidth : parent.width
                             height: applicationDirectory.cascading ? applicationDirectory.mainMenuHeight : parent.height
                         }
@@ -3987,7 +3994,9 @@ ApplicationWindow {
                                     // Match the menu corner with a concentric inset highlight.
                                     radius: applicationDirectory.systemMenu && !theme.highContrast
                                         ? theme.tokens.radius.panel - applicationDirectory.padding
-                                        : applicationDirectory.systemMenu ? theme.tokens.radius.small : theme.tokens.radius.control
+                                        : applicationDirectory.systemMenu ? theme.tokens.radius.small
+                                        : applicationResult.tile && !theme.highContrast ? theme.tokens.radius.window
+                                        : theme.tokens.radius.control
                                     color: applicationResult.solidHighlight ? theme.menuSelection.fill
                                         : applicationDirectory.systemMenu ? "transparent"
                                         : applicationResult.highlighted ? theme.tokens.colors.selection
