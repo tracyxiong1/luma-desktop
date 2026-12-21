@@ -452,7 +452,9 @@ ApplicationWindow {
             readonly property int verticalPadding: theme.tokens.space.sm
             readonly property int shadowInset: theme.highContrast ? 0 : 5
             readonly property int tipSize: 6
-            readonly property int tipHeight: shellWindow.verticalDock || width - 2 * shadowInset < 40 ? 0 : tipSize
+            // Leave room for the tip between rounded corners even for a one-letter name.
+            readonly property int minimumTipWidth: 40
+            readonly property int tipHeight: shellWindow.verticalDock || width - 2 * shadowInset < minimumTipWidth ? 0 : tipSize
             readonly property int leftTip: desktop.dockPosition === "left" ? tipSize : 0
             readonly property int rightTip: desktop.dockPosition === "right" ? tipSize : 0
             readonly property real tipCenter: {
@@ -475,8 +477,9 @@ ApplicationWindow {
                                 pos.y + (shellWindow.verticalDock ? 0 : shadowInset))
             }
             visible: dockHint.requested
-            width: shellWindow.dockPopupWidth(Math.min(280,
-                Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1) + leftTip + rightTip + 2 * shadowInset)
+            readonly property int faceWidth: Math.max(shellWindow.verticalDock ? 0 : minimumTipWidth,
+                Math.min(280, Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
+            width: shellWindow.dockPopupWidth(faceWidth + leftTip + rightTip + 2 * shadowInset)
             height: hintText.implicitHeight + 2 * verticalPadding + tipHeight + 2 * shadowInset
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,

@@ -26,8 +26,13 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, check_side_tools, check_shadow, glass):
+def short_label(position, worktree):
+    return 'Q' if position == 'bottom' and worktree else SHORT[1]
+
+
+def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, worktree, check_shadow, glass):
     width, height = size
+    short_name = short_label(position, worktree)
 
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
@@ -244,7 +249,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         row = entry(SHORT[0])
         if 'inline_label' not in row:
             return position == 'bottom' and width > 320
-        assert row['inline_label'] in ('', SHORT[1])
+        assert row['inline_label'] in ('', short_name)
         return bool(row['inline_label'])
 
     hover(SHORT[0])
@@ -254,10 +259,22 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert not hint(), hint()
         record('a bottom Dock label with room for its full name stays free of a tooltip')
     else:
-        short = wait(lambda: box if (box := hint()).get('text') == SHORT[1] else None,
+        short = wait(lambda: box if (box := hint()).get('text') == short_name else None,
                      'the hint follows the newly hovered icon')
         assert not short['truncated'], short
         assert sample_logical(short) != crop
+        if position == 'bottom' and worktree:
+            assert short.get('tip_x') is not None, short
+            assert short['height'] == shown['height'] or shown['lines'] > 1, (short, shown)
+            tip_x = round((dock()['x'] + short['tip_x']) * scale)
+            tip_y = sample_logical(short)[3] - round(9 * scale)
+            def painted_tip():
+                image = frame()
+                # The tip extends below the rounded face, between its shadow and the Dock.
+                pixel = image.getpixel((tip_x, tip_y))
+                original = baseline.getpixel((tip_x, tip_y))
+                return image if max(abs(a-b) for a, b in zip(pixel, original)) >= 10 else None
+            wait(painted_tip, 'one-letter label paints a tip below its face').save(report/'short-tip.png')
         record('the compact Dock hint follows the pointer to a different icon', geometry=short)
 
     original_point = hover(LONG[0])
@@ -322,7 +339,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if short_label_visible():
         assert not hint(), hint()
     else:
-        sample_logical(keyboard_hint(SHORT[1]))
+        sample_logical(keyboard_hint(short_name))
     before_keyboard_hint = frame()
     key = focus_entry(LONG[0])
     shown = keyboard_hint(LONG[1])
@@ -408,14 +425,19 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if expect_deferred_hint:
         assert ui()['dock_name_hint_instantiated'] is True
     record('Escape clears the keyboard hint and returns to the original Notes window')
-    if width == 320 and position != 'bottom' and check_side_tools:
+    if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):
             tool = next(c for c in ui()['dock_controls'] if c['key'] == key)
             box = tool['geometry']
             center = box['y'] + box['height']/2
             move(panel['x']+box['x']+box['width']/2, panel['y']+center)
-            shown = wait(lambda: h if (h := hint()).get('text') == tool['name'] and not h['truncated']
+            # The compact display labels intentionally differ from the spoken names.
+            labels = {'windows': ('App Windows', 'Switch windows in current application'),
+                      'top-menus': ('Spaces Menu', 'Menu bar desktops')}
+            title, spoken = labels.get(key, (tool['name'], tool['name']))
+            assert tool['name'] == spoken, tool
+            shown = wait(lambda: h if (h := hint()).get('text') == title and not h['truncated']
                          else None, 'full side tool name for '+key)
             sample_logical(shown)
             assert abs(shown['y'] + shown['height']/2 - center) <= 1, (key, shown, box)
@@ -445,7 +467,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             assert rows[edge] > rows[-edge-1] + 45, (identity, rows)
         record('monogram highlights fade into darker lower edges')
         record('two iconless entries use distinct colored initials')
-        record('all four compact side tools show their full names on the matching row')
+        record('all four compact side tools show their display labels on the matching row')
 
 
 def minimized_apps(desk, scale, report, record):
@@ -584,7 +606,7 @@ def main():
                 write_private_json(config/'appearance.json',
                                    {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position, 'translucent_popups': args.glass})
                 write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
-                for identity, name in (SHORT, LONG):
+                for identity, name in ((SHORT[0], short_label(args.dock_position, not bundle)), LONG):
                     install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
             run = base/'session'
             flags = ('--profile', profile_name)
@@ -612,7 +634,7 @@ def main():
                     else:
                         exercise(desk, args.dock_position, size, args.scale, base, record,
                                  cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,
-                                 expect_deferred_hint=args.expect_deferred_hint, check_side_tools=not bundle,
+                                 expect_deferred_hint=args.expect_deferred_hint, worktree=not bundle,
                                  check_shadow=not bundle and args.scheme == 'light', glass=args.glass)
                 finally:
                     if remote:
