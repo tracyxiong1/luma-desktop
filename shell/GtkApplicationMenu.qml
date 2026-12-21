@@ -63,6 +63,9 @@ Popup {
             case "Ctrl+Shift+S": return "save_as"
             case "Ctrl+Z": return "undo"
             case "Ctrl+Shift+Z": return "redo"
+            case "Ctrl+=": return "zoom_in"
+            case "Ctrl+-": return "zoom_out"
+            case "Ctrl+0": return "actual_size"
             case "Ctrl+A": return "select_all"
             }
         }

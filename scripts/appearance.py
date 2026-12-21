@@ -258,6 +258,12 @@ class Appearance(QObject):
     def editorFont(self):
         return self.fonts['editor']
 
+    @Slot(int, result=QFont)
+    def scaledEditorFont(self, steps):
+        font = QFont(self.fonts['editor'])
+        font.setPixelSize(max(1, font.pixelSize() + 2 * steps))
+        return font
+
     @Property(QFont, constant=True)
     def codeFont(self):
         return self.fonts['code']

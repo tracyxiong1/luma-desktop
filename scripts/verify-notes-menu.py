@@ -28,16 +28,17 @@ def exercise(desk, first, *, contrast_save=None):
 
     def ready():
         current = menu()
-        if current.get('window') == str(note['id']) and [h['label'] for h in current['headers']] == ['File', 'Edit']:
+        if current.get('window') == str(note['id']) and [h['label'] for h in current['headers']] == ['File', 'Edit', 'View']:
             return current
 
-    exported = wait(ready, 'Notes exports File and Edit for the active surface')
+    exported = wait(ready, 'Notes exports File, Edit and View for the active surface')
     assert desk.window(NOTES['APP'])['dbus_menu']['menu']
     assert not exported['entries'][1]['children'][0]['enabled']
     shortcuts = [[row.get('shortcut') for row in group['children']] for group in exported['entries']]
     assert shortcuts == [
         ['Ctrl+N', 'Ctrl+Shift+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+W'],
         ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F'],
+        ['Ctrl+=', 'Ctrl+-', 'Ctrl+0'],
     ], shortcuts
     assert [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')] == [
         'Save', 'Close Window']
@@ -76,7 +77,7 @@ def exercise(desk, first, *, contrast_save=None):
         session = desk.session
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
-            if not box or box['height'] < 192:
+            if not box or box['height'] < (96 if title == 'View' else 192):
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             # Require the enabled selection, not the cached layout shown during preparation.
@@ -109,8 +110,18 @@ def exercise(desk, first, *, contrast_save=None):
         def panel():
             return SESSION.read(desk.run/'shell-state.json')['top_panel']
         desk.click(bar, panel()['control_button'])
+        wait(lambda: panel()['control_center']['native_focused'] and chrome()['chrome']['menuBarOwner'],
+             'Control Center preserves the menu owner decoration')
+        check_close('menu-owner', True)
+        desk.send('key', 'Escape')
+        wait(lambda: desk.window(NOTES['APP'])['active'], 'Notes regains focus after Control Center')
+        settings = desk.open_app('System Settings', 'org.luma.Settings')
+        placement = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['placement']
+        drag = wait(lambda: SESSION.read(desk.run/'display-settings.json').get('ui', {}).get('chrome', {}).get('drag'),
+                    'Settings drag area')
+        placement['drag'](desk, drag, x+80-settings['x'], 0, window=settings)
         def inactive_mark():
-            if not panel()['control_center']['native_focused'] or desk.window(NOTES['APP'])['active']:
+            if not desk.window('org.luma.Settings')['active'] or desk.window(NOTES['APP'])['active']:
                 return False
             session = desk.session
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
@@ -123,8 +134,8 @@ def exercise(desk, first, *, contrast_save=None):
             frame.save(desk.run/'inactive-unsaved.png')
             return True
         wait(inactive_mark, 'unsaved dot contrasts with the inactive gray disc')
-        desk.send('key', 'Escape')
-        wait(lambda: desk.window(NOTES['APP'])['active'], 'Notes regains focus after Control Center')
+        desk.click(desk.window('org.luma.Settings'), dict(x=11, y=8, width=21, height=28))
+        wait(lambda: desk.window(NOTES['APP'])['active'] and ready(), 'Notes regains focus after Settings')
         check_close('reactivated', True)
         if contrast_save is not None:
             desk.send('key', 'ctrl+s')
@@ -134,6 +145,23 @@ def exercise(desk, first, *, contrast_save=None):
             desk.send('mousemove', x+100, y+60)
             check_close('saved', False)
             return
+        assert not menu()['entries'][2]['children'][2]['enabled']
+        desk.send('key', 'ctrl+a')
+        wait(lambda: chrome()['editorView']['anchor'] != chrome()['editorView']['cursor'], 'select note text')
+        selection = chrome()['editorView']
+        open_menu('View')
+        desk.send('key', 'Return')
+        wait(lambda: chrome().get('editorPixels') == 20, 'View enlarges the current note')
+        assert chrome()['editorView'] == selection
+        desk.send('key', 'ctrl+equal')
+        wait(lambda: chrome().get('editorPixels') == 22, 'keyboard zoom in')
+        desk.send('key', 'ctrl+minus')
+        wait(lambda: chrome().get('editorPixels') == 20, 'keyboard zoom out')
+        desk.send('key', 'ctrl+0')
+        wait(lambda: chrome().get('editorPixels') == 18, 'restore original type size')
+        NOTES['note_state'](desk.run, note, 'D', dirty=True)
+        assert chrome()['editorView'] == selection
+        desk.send('key', 'Right')
         open_menu('File')
         desk.send('key', 'Return')
         wait(lambda: chrome().get('cancelDiscard'), 'New prompts before discarding edits')

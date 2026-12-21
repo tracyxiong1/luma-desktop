@@ -223,11 +223,26 @@ Canvas {
                 pen.fill()
             }
             return
+        case "zoom_in":
+        case "zoom_out":
+        case "actual_size":
         case "search":
             pen.lineWidth = 1.65
             pen.arc(7.5, 7.5, 5.1, 0, 2 * Math.PI)
             pen.moveTo(11.4, 11.4)
             pen.lineTo(15.5, 15.5)
+            if (glyph === "zoom_in" || glyph === "zoom_out") {
+                pen.moveTo(5.3, 7.5)
+                pen.lineTo(9.7, 7.5)
+                if (glyph === "zoom_in") {
+                    pen.moveTo(7.5, 5.3)
+                    pen.lineTo(7.5, 9.7)
+                }
+            } else if (glyph === "actual_size") {
+                pen.moveTo(6.5, 6.3)
+                pen.lineTo(7.8, 5.4)
+                pen.lineTo(7.8, 9.6)
+            }
             break
         case "desktops":
             pen.rect(2.5, 3.5, 5, 4)

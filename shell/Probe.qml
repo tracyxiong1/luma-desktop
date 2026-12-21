@@ -27,6 +27,14 @@ ApplicationWindow {
     property bool approvedClose: false
     property bool applyingEditorView: false
     property int editorViewGeneration: 0
+    property int zoomSteps: 0
+    function zoomTo(steps) {
+        zoomSteps = Math.max(-4, Math.min(12, steps))
+        if (findMatch) Qt.callLater(revealFindMatch)
+    }
+    Shortcut { enabled: root.documentMode; sequences: ["Ctrl+=", "Ctrl++"]; onActivated: root.zoomTo(root.zoomSteps + 1) }
+    Shortcut { enabled: root.documentMode; sequence: "Ctrl+-"; onActivated: root.zoomTo(root.zoomSteps - 1) }
+    Shortcut { enabled: root.documentMode; sequence: "Ctrl+0"; onActivated: root.zoomTo(0) }
     property bool findOpen: false
     property bool findMissing: false
     property var findMatch: null
@@ -282,6 +290,15 @@ ApplicationWindow {
                 Platform.MenuSeparator {}
                 NoteMenuItem { label: findInNote.text; keyHint: StandardKey.Find; enabled: findInNote.enabled; onTriggered: findInNote.trigger() }
             }
+            Platform.Menu {
+                id: exportedViewMenu
+                onAboutToShow: chrome.presentedMenu = exportedViewMenu
+                onAboutToHide: if (chrome.presentedMenu === exportedViewMenu) chrome.presentedMenu = null
+                title: qsTr("View")
+                NoteMenuItem { label: qsTr("Zoom In"); keyHint: "Ctrl+="; enabled: root.zoomSteps < 12; onTriggered: root.zoomTo(root.zoomSteps + 1) }
+                NoteMenuItem { label: qsTr("Zoom Out"); keyHint: "Ctrl+-"; enabled: root.zoomSteps > -4; onTriggered: root.zoomTo(root.zoomSteps - 1) }
+                NoteMenuItem { label: qsTr("Actual Size"); keyHint: "Ctrl+0"; enabled: root.zoomSteps !== 0; onTriggered: root.zoomTo(0) }
+            }
         }
     }
     Action {
@@ -519,6 +536,7 @@ ApplicationWindow {
                 }
             }
             if (documentMode) {
+                state.editorPixels = editor.font.pixelSize
                 state.noteEditor = buttonGeometry(noteScroll)
                 state.editorView = currentEditorView()
                 if (findOpen) {
@@ -649,7 +667,7 @@ ApplicationWindow {
                 readOnly: root.draftPending
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
-                font: theme.editorFont
+                font: root.zoomSteps ? theme.scaledEditorFont(root.zoomSteps) : theme.editorFont
                 padding: root.immersive ? 24 : chrome.integrated && !root.compact ? 20 : 6
                 topPadding: root.immersive ? chrome.height + 8 : padding
                 background: Rectangle {
