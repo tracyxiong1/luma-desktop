@@ -11,13 +11,21 @@ Item {
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
     // The default strip can be mapped before Canvas uploads its first texture.
     // Use the same 2x artwork, including the shadow margin, synchronously.
-    // Pick the launcher's detail level by physical size. Keep the same grid
-    // during hover, including the frame before a Canvas could upload.
+    // Select fine details from the resting physical size, independent of hover.
     property bool usePrerendered: true
     readonly property bool defaultSize: width === (glyph === "trash" || glyph === "full" ? 53 : 48)
-    readonly property bool compactGrid: glyph === "launcher" && width * Screen.devicePixelRatio < 40
+    readonly property real physicalSize: width * Screen.devicePixelRatio
+    readonly property bool compactGrid: glyph === "launcher" && physicalSize < 40
+    readonly property int gearTeeth: physicalSize < 36 ? 12 : physicalSize < 46 ? 16 : 20
+    readonly property int textureSize: {
+        if (glyph === "trash" || glyph === "full") return 53
+        if (compactGrid) return 32
+        if (glyph === "Settings" && gearTeeth < 20)
+            return gearTeeth === 12 ? 32 : physicalSize < 40 ? 36 : 44
+        return 48
+    }
     readonly property bool exactTexture: (defaultSize && Screen.devicePixelRatio === 1)
-        || (glyph === "launcher" && width < 40)
+        || (glyph === "launcher" && width < 40) || (glyph === "Settings" && width < 46)
     readonly property bool ready: !supported || monogram.status === Loader.Ready || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
     Accessible.ignored: true
@@ -32,16 +40,21 @@ Item {
     }
     Image {
         id: tileImage
-        anchors.centerIn: parent
+        // Avoid rounding odd-width fitted tiles half a pixel off the gear axis.
+        // Other textures must match the pixel-aligned Canvas they replace.
+        readonly property bool fitted: artwork.glyph === "Settings" || artwork.glyph === "launcher"
+        x: fitted ? (parent.width - width) / 2 : Math.round((parent.width - width) / 2)
+        y: fitted ? (parent.height - height) / 2 : Math.round((parent.height - height) / 2)
         // Match the texture's native geometry, including the rounded Trash margin.
-        readonly property bool bin: artwork.glyph === "trash" || artwork.glyph === "full"
-        width: bin ? 134 : artwork.compactGrid ? 80 : 120
+        readonly property string variant: artwork.compactGrid ? "-compact"
+            : artwork.glyph === "Settings" && artwork.textureSize < 48 ? "-" + artwork.textureSize : ""
+        width: 2 * Math.ceil(artwork.textureSize * 1.25)
         height: width
-        scale: artwork.width / (bin ? 106 : artwork.compactGrid ? 64 : 96)
+        scale: artwork.width / (2 * artwork.textureSize)
         readonly property bool alternate: artwork.dark && ["launcher", "Files", "Notes", "Settings", "Terminal"].includes(artwork.glyph)
         source: artwork.usePrerendered && artwork.supported && artwork.glyph !== "monogram"
             && (artwork.exactTexture || !raster.paintedOnce)
-            ? "../ui/icons/dock-" + artwork.glyph.toLowerCase() + (artwork.compactGrid ? "-compact" : "")
+            ? "../ui/icons/dock-" + artwork.glyph.toLowerCase() + variant
                 + (alternate ? "-dark" : "") + ".png" : ""
         asynchronous: false
     }
@@ -511,7 +524,7 @@ Item {
                 function wheel(offset, finish, edge) {
                     p.beginPath()
                     // Keep the tooth pitch near five pixels on small and fitted strips.
-                    const teeth = artwork.width < 36 ? 12 : artwork.width < 46 ? 16 : 20
+                    const teeth = artwork.gearTeeth
                     for (let tooth = 0; tooth < teeth; ++tooth) {
                         for (const [angle, radius] of [[-9,18],[-5,18.3],[-3.5,22],
                                                        [3.5,22],[5,18.3]]) {
@@ -557,7 +570,7 @@ Item {
                 dot(32,32,8.6,steel)
                 dot(32,32,6.8,gradient("#495261","#ffffff",25,39))
                 dot(32,32,5.7,gradient("#0a0f19","#485361",26,38))
-                if (artwork.width >= 40) {
+                if (artwork.physicalSize >= 40) {
                     dot(32,32,3.9,gradient("#909bab","#303a49",28,36))
                     dot(32,32,3,gradient("#3b4453","#111724",29,35))
                 }

@@ -1,5 +1,6 @@
 """Export the default Dock's 2x Canvas textures and verify synchronous first frames."""
 import argparse
+import math
 import os
 from base64 import b64decode
 from pathlib import Path
@@ -97,19 +98,35 @@ def check_monograms():
     print('Monogram colors and folds match the first frame at 36 and 48 px')
 
 
-def check_launcher():
+def check_compact_icons():
+    # Include fitted desktop widths as well as both sides of detail changes.
+    cases = [('launcher', n) for n in (24, 32, 36, 39)]
+    cases.extend(('Settings', n) for n in (24, 25, 29, 32, 33, 35, 36, 37, 39, 40, 41, 45))
     for dark in (False, True):
-        for size in (24, 32, 36, 39):
-            view = open_tile('launcher', dark, True, size)
+        for glyph, size in cases:
+            view = open_tile(glyph, dark, True, size)
             try:
                 first = view.grabWindow()
                 tile = view.rootObject().childItems()[0]
                 scale = view.devicePixelRatio()
-                assert tile.property('compactGrid') == (size * scale < 40), (size, scale)
+                pixels = size * scale
+                if glyph == 'launcher':
+                    assert tile.property('compactGrid') == (pixels < 40), (size, scale)
+                else:
+                    expected = 32 if pixels < 36 else 36 if pixels < 40 else 44 if pixels < 46 else 48
+                    assert tile.property('textureSize') == expected, (size, scale)
+                    # Sample each tooth and gap around the intended optical center.
+                    teeth = 12 if pixels < 36 else 16 if pixels < 46 else 20
+                    axis = (12 + size / 2) * scale
+                    radius = pixels * 20 / 64
+                    ring = [first.pixelColor(int(axis + radius * math.sin(i * math.pi / teeth)),
+                                             int(axis - radius * math.cos(i * math.pi / teeth))).green()
+                            for i in range(2 * teeth)]
+                    assert min(ring[::2]) > max(ring[1::2]) + 55, (size, scale, ring)
                 center = int((12 + size / 2) * scale)
                 assert first.pixelColor(center, center).alpha() == 255
                 QTest.qWait(60)
-                assert first == view.grabWindow(), (size, dark, 'launcher changed after first frame')
+                assert first == view.grabWindow(), (glyph, size, dark, 'changed after first frame')
             finally:
                 view.close()
 
@@ -139,15 +156,18 @@ def main():
     app = QGuiApplication([])
     if not args.check and app.devicePixelRatio() != 1:
         parser.error('export the default textures with QT_SCALE_FACTOR=1')
-    for dark in (False, True):
-        path = ROOT / 'ui/icons' / ('dock-launcher-compact' + ('-dark' if dark else '') + '.png')
-        if app.devicePixelRatio() == 1:
-            image, _ = render('launcher', dark, 32)
-            if args.check:
-                assert image == QImage(str(path)).convertToFormat(image.format()), path
-            else:
-                assert image.save(str(path)), path
-                print(path.name)
+    if app.devicePixelRatio() == 1:
+        for glyph, size, suffix in [('launcher', 32, 'compact'), ('Settings', 32, '32'),
+                                    ('Settings', 36, '36'), ('Settings', 44, '44')]:
+            for dark in (False, True):
+                stem = f'dock-{glyph.lower()}-{suffix}'
+                path = ROOT / 'ui/icons' / (stem + ('-dark' if dark else '') + '.png')
+                image, _ = render(glyph, dark, size)
+                if args.check:
+                    assert image == QImage(str(path)).convertToFormat(image.format()), path
+                else:
+                    assert image.save(str(path)), path
+                    print(path.name)
     for name in GLYPHS:
         light = None
         for dark in (False, True):
@@ -175,7 +195,7 @@ def main():
                 assert image.save(str(path)), path
                 print(path.name)
     if args.check:
-        check_launcher()
+        check_compact_icons()
         check_resize()
         check_monograms()
         print(f'{len(GLYPHS)} default Dock icons visible immediately and match the settled scene in both schemes')
