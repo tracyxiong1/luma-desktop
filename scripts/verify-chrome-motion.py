@@ -31,9 +31,9 @@ def check(scheme, shape, key):
         button.setProperty('documentModified', True)
     view.show()
     QTest.qWait(30)
-    motion = next(child for child in button.children() if child.property('targetValue') is not None)
     assert button.property('fill') == neutral
     button.setProperty('groupHovered', True)
+    motion = next(child for child in button.children() if child.property('targetValue') == 1)
     for _ in range(50):
         QTest.qWait(5)
         progress = motion.property('value')
@@ -61,7 +61,30 @@ def check(scheme, shape, key):
     QTest.qWait(tokens['motion']['control'] + 80)
     assert button.property('fill') == neutral
     assert button.property('reflectionStrength') == 0
+    if shape == 'close':
+        button.setProperty('documentModified', True)
     button.setProperty('windowActive', True)
+    for _ in range(50):
+        QTest.qWait(5)
+        strength = button.property('reflectionStrength')
+        if 0 < strength < 1:
+            break
+    assert 0 < strength < 1
+    intermediate = button.property('fill')
+    assert intermediate != active and intermediate != neutral
+    if shape == 'close':
+        marker_ink = marker.property('color')
+        assert marker_ink not in (marker.property('neutralInk'), button.property('symbolInk'))
+    button.setProperty('windowActive', False)
+    assert button.property('fill') == intermediate
+    assert button.property('reflectionStrength') == strength
+    if shape == 'close':
+        assert marker.property('color') == marker_ink
+        button.setProperty('documentModified', False)
+    QTest.qWait(tokens['motion']['control'] + 80)
+    assert button.property('fill') == neutral
+    button.setProperty('windowActive', True)
+    QTest.qWait(tokens['motion']['control'] + 80)
     assert button.property('reflectionStrength') == 1
     button.setProperty('groupHovered', True)
     for _ in range(50):
@@ -92,6 +115,10 @@ def check(scheme, shape, key):
     button.setProperty('windowActive', False)
     for option in ('reduceMotion', 'highContrast'):
         button.setProperty('appearance', dict(appearance, **{option: True}))
+        button.setProperty('windowActive', True)
+        assert button.property('fill') == active
+        button.setProperty('windowActive', False)
+        assert button.property('fill') == neutral
         for hovered in (True, False):
             button.setProperty('groupHovered', hovered)
             assert not motion.property('running')

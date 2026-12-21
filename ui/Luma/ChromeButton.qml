@@ -15,20 +15,29 @@ Button {
     property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false
+    MotionValue {
+        id: activation
+        targetValue: button.windowActive ? 1 : 0
+        duration: button.appearance.tokens.motion.control
+        animated: button.visible && button.enabled && !button.appearance.reduceMotion
+            && !button.appearance.highContrast
+    }
+    // A fully revealed glyph keeps its disc colored across focus changes.
+    readonly property real colorAmount: activation.value + (1 - activation.value) * symbolReveal.value
     readonly property color fill: {
         const neutral = appearance.tokens.colors.chromeInactive
         if (!enabled) return neutral
-        if (windowActive || visualFocus || down) return indicatorColor
+        if (activation.value === 1 || visualFocus || down) return indicatorColor
         if (appearance.highContrast || appearance.reduceMotion)
             return groupHovered ? indicatorColor : neutral
         // Use the glyph's clock in both directions, including a mid-hover reversal.
         return Qt.tint(neutral, Qt.rgba(indicatorColor.r, indicatorColor.g,
-                                       indicatorColor.b, symbolReveal.value))
+                                       indicatorColor.b, colorAmount))
     }
     // Only the resting active disc reflects light. Follow the glyph through
     // reversals so crossing the controls never switches the gradient abruptly.
-    readonly property real reflectionStrength: enabled && windowActive && !down && !appearance.highContrast
-        ? 1 - symbolReveal.value : 0
+    readonly property real reflectionStrength: enabled && !down && !appearance.highContrast
+        ? activation.value * (1 - symbolReveal.value) : 0
     readonly property alias symbolMotion: symbolReveal
     implicitWidth: 21
     implicitHeight: 28
@@ -83,9 +92,9 @@ Button {
             // Fade the inactive dot towards the cross ink on the same clock
             // as the disc, including when the pointer reverses direction.
             readonly property color neutralInk: button.appearance.scheme === "dark" ? "#f4f4f6" : "#45454a"
-            color: button.windowActive || button.appearance.highContrast ? button.symbolInk
+            color: button.appearance.highContrast ? button.symbolInk
                 : Qt.tint(neutralInk, Qt.rgba(button.symbolInk.r, button.symbolInk.g,
-                                              button.symbolInk.b, symbolReveal.value))
+                                              button.symbolInk.b, button.colorAmount))
         }
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
