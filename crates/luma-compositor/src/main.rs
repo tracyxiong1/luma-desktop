@@ -179,6 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_client_activation();
         data.refresh_x11_startups();
         data.refresh_external_startups();
+        data.refresh_menu_decorations();
         if let Err(error) = data.display_handle.flush_clients() {
             tracing::warn!(%error, "Wayland client flush failed");
         }

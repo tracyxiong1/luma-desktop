@@ -11,7 +11,8 @@ Rectangle {
     // Menu focus belongs to the Shell. Only the decoration follows the
     // exported menu, never keyboard shortcuts, resize or layout actions.
     property QtObject presentedMenu: null
-    readonly property bool decoratedActive: targetWindow.active || presentedMenu !== null
+    property bool menuBarOwner: false
+    readonly property bool decoratedActive: targetWindow.active || menuBarOwner || presentedMenu !== null
     Connections {
         target: chrome.targetWindow
         function onActiveChanged() {
@@ -186,6 +187,9 @@ Rectangle {
     onMaterialRequestedChanged: Qt.callLater(updateMaterial)
     Connections {
         target: chrome.appearance
+        function onMenuDecorationChanged(window, presented) {
+            if (window === chrome.targetWindow) chrome.menuBarOwner = presented
+        }
         function onTitleAltChanged(window, held) {
             if (window === chrome.targetWindow) chrome.altHeld = held
         }
@@ -241,7 +245,7 @@ Rectangle {
             ? windowMenu.itemAt(windowMenu.currentIndex) : null
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
-            materialActive: materialActive,
+            materialActive: materialActive, menuBarOwner: menuBarOwner, decoratedActive: decoratedActive,
             layoutHeading: layoutPopup.opened && moveHeading.visible ? moveHeading.text : "",
             tileActions: layoutPopup.opened && tileGrid.visible ? Array.from({length: tileButtons.count}, (_, index) => {
                 const button = tileButtons.itemAt(index)

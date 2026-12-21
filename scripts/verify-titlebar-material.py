@@ -49,6 +49,7 @@ def main():
               'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/winit/render.rs',
               'scripts/verify-output-churn.py', 'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
+              'protocols/luma-window-placement-v1.xml', 'crates/luma-compositor/src/placement_protocol.rs',
               'crates/luma-compositor/src/dock_keyboard.rs', 'crates/luma-compositor/src/focus.rs',
               'crates/luma-compositor/src/winit/render/shadow.frag']
     protocol = ROOT/inputs[0]
@@ -214,9 +215,18 @@ def main():
         def panel():
             return helpers.read(run/'shell-state.json')['top_panel']
 
+        def discs(image):
+            return [image.getpixel((x+dx, y+20)) for dx in (22, 42, 62)]
+
+        active_discs = discs(before)
+        assert active_discs == [tuple(bytes.fromhex(tokens['colors']['light'][key][1:]))
+                                for key in ('chromeClose', 'chromeMinimize', 'chromeFullscreen')], active_discs
+
         def menu_shadow(name, popup=False):
             def presented():
                 image = shot(name)
+                if not popup and (discs(image) != active_discs or image.getpixel(point) != active_fill):
+                    return None
                 if popup:
                     # Focus can arrive before the first frame. Check for the
                     # menu surface over the blue wallpaper above Settings.
@@ -270,7 +280,8 @@ def main():
             if active:
                 if loss == side[2] and fill == active_fill and settings_ready():
                     return loss, fill
-            elif 10 <= loss <= 20 and max(fill)-min(fill) < 40:
+            elif (10 <= loss <= 20 and max(fill)-min(fill) < 40
+                  and all(max(rgb)-min(rgb) < 16 for rgb in discs(frame))):
                 return loss, fill
 
         inactive, muted_fill = wait(lambda: focus_frame('settings-inactive', False),

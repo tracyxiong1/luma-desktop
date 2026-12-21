@@ -1131,6 +1131,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     snapshot(desk, image)
                     with Image.open(image) as frame:
                         x, y = bounds['x'], bounds['y']
+                        # The late-export and compact menus can cover the controls.
+                        if width == output['width'] and not loading and x >= origin[0]+72:
+                            discs = [frame.getpixel((round((origin[0]+dx)*scale),
+                                                     round((origin[1]+22)*scale)))[:3]
+                                     for dx in (22, 42, 62)]
+                            if discs != [(255, 95, 87), (254, 188, 46), (40, 200, 64)]:
+                                return False
                         area = frame.crop(tuple(round(v*scale) for v in (x+10, y+8, x+100, y+80)))
                         colors = area.convert('RGB').getcolors(area.width * area.height)
                         return sum(n for n, (r, g, b) in colors if b-r > 100) > 500

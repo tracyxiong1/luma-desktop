@@ -26,7 +26,7 @@ ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
 def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu, hotplug_menu,
-             dual_resize_menu=False, scale_menu_return=False, right_dock=False):
+             dual_resize_menu=False, scale_menu_return=False, right_dock=False, check_decoration=False):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -167,6 +167,18 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
         record('the minimized Notes window offers Close and keeps both drafts after cancellation', reply=reply)
 
     focus_top_close(first['id'])
+    if check_decoration:
+        def chrome(window, slot):
+            return NOTES.diagnostic(desk.run, window, slot)[1].get('chrome', {}).get('chrome', {})
+
+        def only_original_decorated():
+            owner, other = chrome(first, 1), chrome(second, 2)
+            return (owner.get('menuBarOwner') and owner['decoratedActive']
+                    and other.get('menuBarOwner') is False and not other['decoratedActive']
+                    and top_menu()['native_focused'] and not find_window(first['id'])['active'])
+
+        wait(only_original_decorated, 'only the menu owner stays decorated across two Notes windows')
+        record('the menu holds input while only its original Notes document stays decorated')
     previous = shell()['window_actions']['last']
     desk.send('keydown', 'Return')
     wait(lambda: shell()['window_actions']['pending'] == 1, 'the original Close Window button holds its real press')
@@ -182,6 +194,8 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     if destination == 'panel':
         desk.send('key', 'Escape')
     wait(lambda: find_window(first['id'])['active'], 'the original Notes retains actual focus')
+    if check_decoration:
+        wait(lambda: chrome(first, 1).get('menuBarOwner') is False, 'menu decoration released')
     assert shell()['window_actions']['last'] == previous and not discard_visible()
     NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
     record('Escape cancels a held Close Window confirmation and the original draft remains editable')
@@ -850,7 +864,8 @@ def main():
                 try:
                     exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
                              args.shell_recovery, args.minimized, args.resize_menu or args.dual_resize_menu,
-                             args.hotplug_menu, args.dual_resize_menu, args.scale_menu_return, args.right_dock)
+                             args.hotplug_menu, args.dual_resize_menu, args.scale_menu_return, args.right_dock,
+                             check_decoration=not bundle)
                 finally:
                     if remote:
                         remote.close(control)

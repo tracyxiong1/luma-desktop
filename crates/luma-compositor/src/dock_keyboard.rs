@@ -182,7 +182,7 @@ impl Luma {
 
     /// Retain visual depth while the menu borrows focus. A fallback for
     /// future keyboard restoration never owns the current menu.
-    pub(crate) fn menu_shadow_owner(&self) -> Option<Window> {
+    pub(crate) fn menu_decoration_owner(&self) -> Option<Window> {
         if let Some(saved) = self.dock_keyboard.current.as_ref() {
             if saved.kind == ShellEntryTarget::MenuBar && self.dock_context_valid(saved) {
                 if let DockReturn::Original(window) = &saved.target {

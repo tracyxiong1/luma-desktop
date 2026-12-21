@@ -115,3 +115,75 @@ class WindowMaterial(QObject):
             self.surfaces.clear()
             self._disconnect(self.context)
             self.context, self.available = None, False
+
+
+MenuCallback = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32)
+
+
+class MenuDecorations(QObject):
+    """Receive visual ownership on the Qt window's own Wayland connection."""
+    received = Signal(int, bool)
+    changed = Signal(QObject, bool)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.context = None
+        self.windows = {}
+        self.serial = 0
+        native = app.nativeInterface()
+        if not isinstance(native, QNativeInterface.QWaylandApplication) or not native.display():
+            return
+        try:
+            library = ctypes.CDLL(str(ROOT/'.local/files-placement/libfiles-placement.so'))
+            library.luma_menu_connect.argtypes = (ctypes.c_void_p, MenuCallback)
+            library.luma_menu_connect.restype = ctypes.c_void_p
+            library.luma_menu_watch.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+            library.luma_menu_watch.restype = None
+            library.luma_menu_disconnect.argtypes = (ctypes.c_void_p,)
+            library.luma_menu_disconnect.restype = None
+        except (OSError, AttributeError):
+            return
+        self.library = library
+        self.received.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+        self.notify = MenuCallback(lambda cookie, value: self.received.emit(cookie, bool(value)))
+        self.context = library.luma_menu_connect(int(native.display()), self.notify)
+        app.aboutToQuit.connect(self.close)
+
+    def observe(self, window):
+        if not self.context or window in self.windows:
+            return
+        self.windows[window] = None
+        window.installEventFilter(self)
+        window.destroyed.connect(lambda _object=None, key=window: self.windows.pop(key, None))
+        if window.isVisible():
+            self._watch(window)
+
+    def _watch(self, window):
+        if self.windows.get(window) is None and (surface := window.winId()):
+            self.serial += 1
+            self.windows[window] = self.serial
+            self.library.luma_menu_watch(self.context, surface, self.serial)
+
+    def eventFilter(self, window, event):
+        if self.context and window in self.windows:
+            if event.type() == QEvent.Type.Show:
+                self._watch(window)
+            elif event.type() == QEvent.Type.PlatformSurface:
+                if event.surfaceEventType() == QPlatformSurfaceEvent.SurfaceEventType.SurfaceAboutToBeDestroyed:
+                    self.windows[window] = None
+                    self.changed.emit(window, False)
+        return False
+
+    def _deliver(self, cookie, presented):
+        # A recycled wl_surface or a queued event from a closed document must
+        # never affect the next window, even when the QWindow was reused.
+        for window, current in self.windows.items():
+            if current == cookie:
+                self.changed.emit(window, presented)
+                return
+
+    def close(self):
+        self.windows.clear()
+        if self.context:
+            self.library.luma_menu_disconnect(self.context)
+            self.context = None

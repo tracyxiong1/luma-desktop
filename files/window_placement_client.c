@@ -373,3 +373,46 @@ void luma_titlebar_blur_disconnect(struct titlebar_blur *blur)
     wl_compositor_destroy(blur->compositor);
     free(blur);
 }
+
+/* Keep this listener separate from the short-lived layout query binding. */
+struct menu_watch {
+    struct luma_window_placement_v1 *manager;
+    void (*notify)(uint32_t cookie, uint32_t presented);
+};
+
+static void menu_state(void *data, struct luma_window_placement_v1 *manager,
+                       uint32_t cookie, uint32_t presented)
+{
+    (void)manager;
+    ((struct menu_watch *)data)->notify(cookie, presented);
+}
+
+struct menu_watch *luma_menu_connect(struct wl_display *display,
+                                     void (*notify)(uint32_t, uint32_t))
+{
+    static const struct luma_window_placement_v1_listener listener = { .menu_state = menu_state };
+    struct luma_window_placement_v1 *manager = files_placement_connect(display);
+    if (!manager) return NULL;
+    if (luma_window_placement_v1_get_version(manager) >= LUMA_WINDOW_PLACEMENT_V1_WATCH_MENU_SINCE_VERSION) {
+        struct menu_watch *watch = calloc(1, sizeof(*watch));
+        if (watch) {
+            watch->manager = manager;
+            watch->notify = notify;
+            if (!luma_window_placement_v1_add_listener(manager, &listener, watch)) return watch;
+            free(watch);
+        }
+    }
+    files_placement_disconnect(manager);
+    return NULL;
+}
+
+void luma_menu_watch(struct menu_watch *watch, struct wl_surface *surface, uint32_t cookie)
+{
+    luma_window_placement_v1_watch_menu(watch->manager, surface, cookie);
+}
+
+void luma_menu_disconnect(struct menu_watch *watch)
+{
+    files_placement_disconnect(watch->manager);
+    free(watch);
+}

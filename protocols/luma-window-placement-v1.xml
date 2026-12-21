@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_window_placement_v1">
-  <interface name="luma_window_placement_v1" version="3">
+  <interface name="luma_window_placement_v1" version="4">
     <description summary="stable positions for profiled application windows">
       The compositor uses a slot and its saved identity to look up placement.
       It only admits root windows from the registered Files and Notes profile instances.
@@ -39,5 +39,20 @@
       <arg name="surface" type="object" interface="wl_surface"/>
       <arg name="choice" type="uint" enum="layout"/>
     </request>
+    <request name="watch_menu" since="4">
+      <description summary="follow the decoration of one local surface">
+        The last cookie supplied by this binding for the surface is used until
+        the surface or binding is destroyed. The initial state is false.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="cookie" type="uint"/>
+    </request>
+    <event name="menu_state" since="4">
+      <description summary="the menu bar temporarily holds this window's focus">
+        This is a decoration hint only. It grants no input or action authority.
+      </description>
+      <arg name="cookie" type="uint"/>
+      <arg name="presented" type="uint"/>
+    </event>
   </interface>
 </protocol>

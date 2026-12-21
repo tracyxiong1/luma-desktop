@@ -20,6 +20,39 @@ mod protocol {
 }
 use protocol::luma_window_placement_v1::{Layout, LumaWindowPlacementV1, Request};
 
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
+pub(crate) struct MenuWatch {
+    manager: LumaWindowPlacementV1,
+    surface: WlSurface,
+    cookie: u32,
+    presented: bool,
+}
+
+impl Luma {
+    pub(crate) fn refresh_menu_decorations(&mut self) {
+        if self.menu_watches.is_empty() {
+            return;
+        }
+        let owner = self.menu_decoration_owner();
+        let surface = owner
+            .as_ref()
+            .and_then(|window| window.toplevel())
+            .map(|top| top.wl_surface());
+        self.menu_watches.retain_mut(|watch| {
+            if !watch.manager.is_alive() || !watch.surface.is_alive() {
+                return false;
+            }
+            let presented = Some(&watch.surface) == surface;
+            if watch.presented != presented {
+                watch.manager.menu_state(watch.cookie, u32::from(presented));
+                watch.presented = presented;
+            }
+            true
+        });
+    }
+}
+
 pub(crate) const MAX_PROFILE_SLOTS: u32 = 8;
 
 pub(crate) fn valid_identity(identity: &str) -> bool {
@@ -35,7 +68,7 @@ pub(crate) struct ProfileSlot {
 }
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaWindowPlacementV1, _>(3, ());
+    display.create_global::<Luma, LumaWindowPlacementV1, _>(4, ());
 }
 
 impl GlobalDispatch<LumaWindowPlacementV1, ()> for Luma {
@@ -61,6 +94,18 @@ impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        if let Request::WatchMenu { surface, cookie } = request {
+            state
+                .menu_watches
+                .retain(|w| w.manager != *manager || w.surface != surface);
+            state.menu_watches.push(MenuWatch {
+                manager: manager.clone(),
+                surface,
+                cookie,
+                presented: false,
+            });
+            return;
+        }
         // Wayland resolves the surface argument in the requesting client's
         // object namespace. Only the active, keyboard-focused root qualifies.
         if let Request::QueryLayout { surface } | Request::ApplyLayout { surface, .. } = &request {

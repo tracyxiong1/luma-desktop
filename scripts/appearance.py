@@ -19,7 +19,7 @@ from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SI
                                     palette_colors, preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from preference_watch import PreferenceWatch
 from typography import configure
-from window_material import WindowMaterial
+from window_material import MenuDecorations, WindowMaterial
 
 
 class WindowTranslator(QTranslator):
@@ -49,12 +49,17 @@ class WindowTranslator(QTranslator):
 class Appearance(QObject):
     changed = Signal()
     windowMaterialChanged = Signal()
+    menuDecorationChanged = Signal(QObject, bool)
     titleAltChanged = Signal(QObject, bool)
 
     @Slot(QObject)
     def observeTitleKeys(self, window):
         if isinstance(window, QWindow):
             window.installEventFilter(self)
+            if self._menu_decorations is None:
+                self._menu_decorations = MenuDecorations(self.app)
+                self._menu_decorations.changed.connect(self.menuDecorationChanged)
+            self._menu_decorations.observe(window)
 
     def eventFilter(self, window, event):
         kind = event.type()
@@ -76,6 +81,7 @@ class Appearance(QObject):
             self._window_translator = WindowTranslator(app)
             app.installTranslator(self._window_translator)
         self._window_material = None
+        self._menu_decorations = None
         raw = TOKENS_PATH.read_bytes()
         self.source = json.loads(raw)
         self.digest = hashlib.sha256(raw).hexdigest()

@@ -649,7 +649,7 @@ fn output_elements(
             }
         }
     }
-    let menu_owner = state.menu_shadow_owner();
+    let menu_owner = state.menu_decoration_owner();
     let mut materials = Vec::new();
     for window in window_scene.windows.iter().rev().filter(|w| {
         !window_scene.omits(w)
