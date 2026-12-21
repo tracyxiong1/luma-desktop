@@ -1646,7 +1646,15 @@ asyncio.run(probe())
                         w=window();scale=state()['outputs'][0]['scale']
                         image=capture(session['display'],session['xauthority'],shot,session['host_window'])
                         origin=(w['x']-w['geometry_offset']['x'],w['y']-w['geometry_offset']['y'])
-                        roles={(6, 22): 'header', (6, 65): 'window'}
+                        # Sample above the fade, then check the join with the body.
+                        roles={(100, 6): 'header', (6, 65): 'window'}
+                        if contrast:
+                            roles[(6, 22)] = 'header'
+                        else:
+                            roles[(100, 43)] = 'window'
+                            middle = image.getpixel((round((origin[0]+100)*scale), round((origin[1]+22)*scale)))[0]
+                            if not int(palette['window'][1:3], 16) < middle < int(palette['header'][1:3], 16):
+                                return False
                         return all(image.getpixel((round((origin[0]+x)*scale),round((origin[1]+y)*scale)))[:3]
                                    == tuple(bytes.fromhex(palette[role][1:])) for (x,y),role in roles.items())
 

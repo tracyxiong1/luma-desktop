@@ -11,6 +11,8 @@ from qt_runtime import preload_python_gui
 
 
 def main():
+    # Luma draws the title bar and resize frame inside the window.
+    os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     parent = os.getppid()
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != parent:
         return 2

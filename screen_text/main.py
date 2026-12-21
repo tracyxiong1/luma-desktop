@@ -123,6 +123,8 @@ class ScreenText(QObject):
 
 
 def main():
+    # Luma draws the title bar and resize frame inside the window.
+    os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     for_assistant = sys.argv[1:] == ['--assistant']
     app = QGuiApplication(sys.argv[:1] if for_assistant else sys.argv)
     app.setApplicationName('Context Assistant' if for_assistant else 'Screen Text')

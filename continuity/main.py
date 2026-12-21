@@ -157,6 +157,8 @@ class Transfer(QObject):
 
 
 def main():
+    # Luma draws the title bar and resize frame inside the window.
+    os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     app = QGuiApplication(sys.argv)
     app.setApplicationName('Luma Transfer')
     app.setApplicationDisplayName('Luma Transfer')

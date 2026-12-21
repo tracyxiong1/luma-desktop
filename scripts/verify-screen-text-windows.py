@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tempfile
 
+from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -66,6 +67,16 @@ def exercise(desk, a11y, commands, result, record):
             app = wait(lambda: w if (w := desk.window(APP)) and w['active'] else None,
                        'original Screen Text window receives focus')
         retarget(app_pid)
+        if result['compact_chooser']:
+            # A second Qt decoration shifts the content below the click target.
+            def single_frame():
+                current = desk.window(APP)
+                bounds = SHARED['frame_rect'](a11y, 'Screen Text')
+                return current and list(bounds[2:]) == [current['width'], current['height']]
+            wait(single_frame, 'Screen Text has one client-drawn frame')
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'screen-text.png',
+                    desk.session['host_window'])
+            record('Screen Text window and accessible frame have the same dimensions')
         SHARED['click'](desk, a11y, app, 'Screen Text', 'Read Window…')
         window = portal(CHOOSER)
         pid = wait(lambda: SHARED['review_pid'](desk.run), 'trusted window list process')
