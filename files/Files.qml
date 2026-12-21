@@ -193,9 +193,8 @@ ApplicationWindow {
         }
         HeaderGroup {
             visible: chrome.headerTabs && !chrome.packed && !theme.highContrast
-            x: tabToolbar.x + (restoreSlot.visible ? restoreSlot.x : newTab.x) - 3
-            readonly property Item lastCommand: windowButton.visible ? windowButton
-                : tabPicker.visible ? tabPicker : closeTab
+            x: tabToolbar.x + (restoreSlot.visible ? restoreSlot.x : tabPicker.visible ? tabPicker.x : newTab.x) - 3
+            readonly property Item lastCommand: windowButton.visible ? windowButton : closeTab
             width: tabToolbar.x + lastCommand.x + lastCommand.width + 3 - x
         }
         HeaderGroup {
@@ -5576,8 +5575,10 @@ ApplicationWindow {
                                 readonly property bool accented: grouped && selected && theme.highContrast
                                 readonly property color tabInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 readonly property alias closeControl: tabClose
+                                // Two tabs still fit when Reopen takes a slot next to the picker.
+                                readonly property int minimumTabWidth: chrome.unified && tabButtons.count === 2 ? 96 : 112
                                 width: grouped
-                                    ? Math.min(tabs.width, 220, Math.max(112,
+                                    ? Math.min(tabs.width, 220, Math.max(minimumTabWidth,
                                         Math.floor((tabs.width + tabRow.spacing) / tabButtons.count) - tabRow.spacing))
                                     : Math.min(tabs.width, 220, Math.max(100, implicitWidth))
                                 height: root.compactHeight && !chrome.headerTabs ? 28 : 36
@@ -5806,24 +5807,6 @@ ApplicationWindow {
                         hintText: qsTr("Reopen Closed Tab (Ctrl+Shift+T)")
                         onClicked: root.reopenTab(true)
                     }
-                }
-                ToolbarSymbol {
-                    id: newTab
-                    visible: !chrome.packed
-                    glyph: "addTab"
-                    text: "+"
-                    Accessible.name: qsTr("New Tab")
-                    hintText: Accessible.name + " (Ctrl+T)"
-                    onClicked: browser.newTab()
-                }
-                ToolbarSymbol {
-                    id: closeTab
-                    visible: !chrome.packed
-                    glyph: "closeTab"
-                    text: "×"
-                    Accessible.name: root.closeCommandLabel
-                    hintText: Accessible.name + " (Ctrl+W)"
-                    onClicked: root.closeCurrentTab()
                 }
                 ToolbarSymbol {
                     id: tabPicker
@@ -6081,6 +6064,26 @@ ApplicationWindow {
                         visible: tabMenu.visible && !tabMenu.matches.length
                         text: qsTr("No matching tabs")
                     }
+                }
+                // Keep New and Close anchored to the trailing commands as
+                // the tab picker appears or disappears on their left.
+                ToolbarSymbol {
+                    id: newTab
+                    visible: !chrome.packed
+                    glyph: "addTab"
+                    text: "+"
+                    Accessible.name: qsTr("New Tab")
+                    hintText: Accessible.name + " (Ctrl+T)"
+                    onClicked: browser.newTab()
+                }
+                ToolbarSymbol {
+                    id: closeTab
+                    visible: !chrome.packed
+                    glyph: "closeTab"
+                    text: "×"
+                    Accessible.name: root.closeCommandLabel
+                    hintText: Accessible.name + " (Ctrl+W)"
+                    onClicked: root.closeCurrentTab()
                 }
                 ToolbarSymbol {
                     id: windowButton

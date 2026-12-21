@@ -140,7 +140,7 @@ def main():
                         ui = files_ui()
                         strip = ui['tabs']
                         targets = [row['geometry'] for row in ui['tabTargets']]
-                        if (len(targets) != 2 or ui['trailBox']['width'] < 100
+                        if (ui['busy'] or len(targets) != 2 or ui['trailBox']['width'] < 100
                                 or ui['chrome']['drag']['width'] < 96
                                 or targets[0]['x'] < strip['x']
                                 or targets[-1]['x'] + targets[-1]['width'] > strip['x'] + strip['width']):
@@ -157,8 +157,12 @@ def main():
 
                     click_tool('changeView')
                     wait(lambda: files_ui()['iconView'], 'medium icon view')
-                    click_tool('newTab')
-                    wait(both_tabs, 'both tab labels presented before closing')
+                    add_point = desk.hit_point(window, files_ui()['newTab'])
+                    desk.send('mousemove', *add_point, 'click', '--repeat', 2, '--delay', 120, 1)
+                    wait(lambda: len(files_ui()['tabTargets']) == 3, 'repeat New Tab at the same point', 3)
+                    click_tool('closeTab')
+                    wait(both_tabs, 'return to two tabs with Reopen visible')
+                    assert desk.hit_point(window, files_ui()['newTab']) == add_point
                     click_tool('closeTab')
 
                     def restore_button():

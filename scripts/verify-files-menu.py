@@ -464,7 +464,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         lights = view['chrome']['fullscreen']
         if bool(view['tabPicker']) != (count > 1):
             return None
-        commands = [view[k] for k in ('reopenTab', 'newTab', 'closeTab', 'tabPicker', 'newWindowButton') if view[k]]
+        commands = [view[k] for k in ('reopenTab', 'tabPicker', 'newTab', 'closeTab', 'newWindowButton') if view[k]]
         if width >= 640:
             actions = [view[k] for k in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')
                        if k != 'undoTask' or view.get('undoTaskVisible', True)]
@@ -473,7 +473,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                 gaps = [b['x'] - a['x'] - a['width'] for a, b in zip(actions, actions[1:])]
                 if gaps != ([0, 10, 0, 0] if view.get('undoTaskVisible', True) else [0, 10, 0]):
                     return None
-        if (not commands or any(b['width'] < 26 or b['y'] + b['height']/2 != 22 for b in commands)
+        if (not commands or any(b['width'] < 26 or b['y'] + b['height']/2 != lights['y'] + lights['height']/2 for b in commands)
                 or any(a['x'] + a['width'] > b['x'] for a, b in zip(commands, commands[1:]))
                 or commands[-1]['x'] + commands[-1]['width'] > width - 6):
             return None
@@ -564,6 +564,13 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                                        'nameFilterButton', 'sort', 'descending', 'hidden', 'changeView')]
             if view['addressVisible'] or not all(tools):
                 return None
+            if width >= 760:
+                # History shares the title bar with the sidebar toggle.
+                if not view['unifiedToolbar'] or any(b['y'] != view['sidebarButton']['y'] for b in tools[:2]):
+                    return None
+                if tools[0]['x'] + tools[0]['width'] > tools[1]['x'] or tools[1]['y'] >= tools[2]['y']:
+                    return None
+                tools = tools[2:]
             if (all(abs(b['y'] - tools[0]['y']) <= 2 for b in tools)
                     and all(a['x'] + a['width'] <= b['x'] for a, b in zip(tools, tools[1:]))
                     and tools[-1]['x'] + tools[-1]['width'] <= width - 6):
