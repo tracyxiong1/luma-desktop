@@ -576,6 +576,10 @@ Item {
                 p.clip()
                 p.fillStyle = gradient("#987f95ac", "#acc7d4e0", 14, 59)
                 p.fillRect(8, 12, 48, 48)
+                // The empty basket shows its recessed floor through the front mesh.
+                // Keep it behind the scraps when the basket fills.
+                oval(32,54,17.5,5,gradient("#a0f3faff","#77547490",49,59))
+                oval(32,54.5,16,4,gradient("#bb465f77","#85e9f6ff",50,58))
                 if (filled) {
                     // Overlapping scraps stay legible through the wire at rest.
                     for (const [x,y,angle,light,shade] of [
@@ -592,6 +596,15 @@ Item {
                         line(-10,-8,9,-8,"#99ffffff",1)
                         p.restore()
                     }
+                }
+                // Cast the curved lip onto the contents, leaving the wire lit.
+                for (let dy = 1; dy <= 6; ++dy) {
+                    p.beginPath()
+                    p.moveTo(9,11 + dy)
+                    p.bezierCurveTo(9,20 + dy,55,20 + dy,55,11 + dy)
+                    p.strokeStyle = Qt.rgba(0.07,0.17,0.27,(7 - dy) * 0.12)
+                    p.lineWidth = 1.1
+                    p.stroke()
                 }
                 // Project crossed wires onto the front half of the tapered
                 // basket. The weave tightens at the sides and near the foot.
