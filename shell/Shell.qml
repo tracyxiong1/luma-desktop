@@ -7121,6 +7121,7 @@ ApplicationWindow {
             }
             DockButton {
                 id: trashButton
+                artworkPress: shellWindow.iconStrip
                 // Clear the drag-generated hover before normal pointer input resumes.
                 hoverEnabled: stripPointer.motionReady && !trashDrop.containsDrag
                 readonly property real toolScale: trashButtonArtwork.scale
@@ -7167,6 +7168,7 @@ ApplicationWindow {
                 }
                 PopupPress { id: trashMenuPress }
                 TapHandler {
+                    id: trashContextTap
                     acceptedButtons: Qt.RightButton
                     onPressedChanged: {
                         if (pressed) {
@@ -7410,6 +7412,7 @@ ApplicationWindow {
                 contentItem: Item {
                     ToolArtwork {
                         id: trashButtonArtwork
+                        opacity: trashButton.down || (trashButton.artworkPress && (trashContextTap.pressed || trashMenuLoader.item?.visible)) ? 0.72 : 1
                         button: trashButton
                         // The compact glyph also needs an input-transparent hint outside the Dock.
                         hintEnabled: trashButton.visible && !trashDrop.containsDrag && !trashMenuLoader.item?.visible

@@ -8,7 +8,7 @@ from pathlib import Path
 import runpy
 import tempfile
 
-from PIL import Image, ImageColor, ImageStat
+from PIL import Image, ImageChops, ImageColor, ImageStat
 
 from capture import capture
 from control_client import ControlClient
@@ -151,7 +151,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         def row_point(index, right=False):
             popup = desk.control.request('metrics').get('shell_popup_geometry')
             item = menu()
-            if not popup or not item:
+            if not popup or not item or dock['y'] - popup['y'] - popup['height'] != 8:
                 return None
             row = item['desktop_actions'][index]['popup_geometry']
             x = row['width'] - 16 if right else row['width']/2
@@ -178,6 +178,30 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 return ImageStat.Stat(image.crop((x-4, y, x+4, y+2))).mean[:3]
 
         snapshot(desk, base/'before-hold.png')
+        trash = next(b['geometry'] for b in ui()['dock_controls'] if b['key'] == 'trash')
+        tx, ty = desk.hit_point(dock, trash)
+        edge = tx - round((trash['width']/2 - 4)*scale)
+
+        def trash_feedback(name):
+            snapshot(desk, base/name)
+            with Image.open(base/'before-hold.png') as idle, Image.open(base/name) as frame:
+                diff = ImageChops.difference(idle.convert('RGB'), frame.convert('RGB')).convert('L')
+                center = ImageStat.Stat(diff.crop((tx-10, ty-10, tx+10, ty+10))).mean[0]
+                rim = ImageStat.Stat(diff.crop((edge, ty-6, edge+2, ty+6))).mean[0]
+                return center > 6 and rim < 12
+
+        desk.send('mousemove', tx, ty, 'mousedown', 1)
+        try:
+            wait(lambda: trash_feedback('trash-held.png'), 'Trash dims without a button plate', 3)
+        finally:
+            desk.send('mousemove', tx, ty-120, 'mouseup', 1)
+        desk.send('mousemove', tx, ty, 'click', 3)
+        wait(lambda: ui()['trash_menu'].get('native_focused'), 'Trash menu opens')
+        wait(lambda: trash_feedback('trash-menu.png'), 'Trash remains dimmed under its menu', 3)
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['trash_menu'].get('visible'), 'Trash menu closes')
+        record('Trash press and context menu dim the icon without painting the button')
+
         desk.send('mousemove', *point, 'mousedown', 1)
         try:
             wait(menu, 'primary hold opens the Files commands')
