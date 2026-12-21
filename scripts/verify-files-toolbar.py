@@ -138,6 +138,19 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 return frame if previous == strip else None
             frame = wait(ready_for_capture, 'Files headers are painted and the launcher hint is gone')
             frame.save(desk.run/'files-window.png')
+            if check_hints:
+                volumes = [row for row in wide['visiblePlaces'] if row.get('volumeHeading')]
+                assert len(volumes) == 1 and volumes[0]['path'] == '/', volumes
+                volume = volumes[0]['geometry']
+                window = desk.window(FILES)
+                vx, vy = (round(window[k] - window['geometry_offset'][k] + volume[k]) for k in ('x', 'y'))
+                heading = frame.crop((vx+6, vy-23, vx+74, vy-3)).convert('L')
+                low, high = heading.getextrema()
+                assert high-low >= 55, (low, high)
+                click(dict(volume, y=volume['y']-36, height=36))
+                desk.send('mousemove', 100, 100)
+                assert state()['path'] == str(home)
+                record('one non-interactive Volumes heading separates folders from mounted locations')
             if 'vividSelection' in wide:
                 window = desk.window(FILES)
                 x = window['x'] - window['geometry_offset']['x'] + wide['listing']['x']

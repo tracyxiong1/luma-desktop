@@ -546,6 +546,7 @@ ApplicationWindow {
             text: visible || control.hovered ? control.hintText : ""
         }
         background: Rectangle {
+            id: symbolBackground
             readonly property bool capsule: chrome.headerTabs && !theme.highContrast
             readonly property bool dark: theme.scheme === "dark"
             radius: capsule ? height / 2 : 7
@@ -557,7 +558,7 @@ ApplicationWindow {
                 : control.down ? theme.tokens.colors.sidebar
                 : control.hovered ? theme.tokens.colors.surface : "transparent"
             Behavior on strength {
-                enabled: capsule && !theme.reduceMotion && !control.down
+                enabled: symbolBackground.capsule && !theme.reduceMotion && !control.down
                 NumberAnimation { duration: 85; easing.type: Easing.OutQuad }
             }
             border.width: control.visualFocus ? 2 : 0
@@ -6624,10 +6625,12 @@ ApplicationWindow {
                             destinationKind: "place"
                             rowAt: function(event) {
                                 const point = places.mapToItem(places.contentItem, event.x, event.y)
-                                return places.indexAt(point.x, point.y)
+                                const index = places.indexAt(point.x, point.y)
+                                const row = places.itemAtIndex(index)
+                                return row && point.y >= row.y + row.button.y ? index : -1
                             }
                             rowBounds: function(index) {
-                                const item = places.itemAtIndex(index)
+                                const item = places.itemAtIndex(index)?.button
                                 return item ? item.mapToItem(placesDrop, 0, 0, item.width, item.height) : null
                             }
                         }
@@ -6639,7 +6642,7 @@ ApplicationWindow {
                                 positionViewAtIndex(index, ListView.Contain)
                                 forceLayout()
                                 if (!currentItem) return false
-                                currentItem.forceActiveFocus(reason)
+                                currentItem.button.forceActiveFocus(reason)
                                 return true
                             }
                             return false
@@ -6653,7 +6656,36 @@ ApplicationWindow {
                                 event.accepted = true
                             }
                         }
-                        delegate: ItemDelegate {
+                        delegate: Item {
+                            id: locationRow
+                            required property int index
+                            required property var modelData
+                            readonly property alias button: locationButton
+                            width: ListView.view.width
+                            height: locationButton.y + locationButton.height
+                            Label {
+                                id: volumeHeading
+                                visible: !root.compactHeight && locationRow.modelData.mount
+                                    && locationRow.index > 0 && !places.model[locationRow.index - 1]?.mount
+                                width: parent.width
+                                height: visible ? 36 : 0
+                                leftPadding: 8
+                                bottomPadding: 6
+                                verticalAlignment: Text.AlignBottom
+                                font.pixelSize: theme.tokens.font.caption
+                                font.weight: Font.DemiBold
+                                color: theme.tokens.colors.muted
+                                text: qsTr("Volumes")
+                            }
+                            LocationButton {
+                                id: locationButton
+                                index: locationRow.index
+                                modelData: locationRow.modelData
+                                y: volumeHeading.height
+                                width: parent.width
+                            }
+                        }
+                        component LocationButton: ItemDelegate {
                             id: placeRow
                             objectName: "place-row-" + index
                             required property int index
@@ -6661,7 +6693,6 @@ ApplicationWindow {
                             readonly property string dropMode: placesDrop.showingTarget && placesDrop.row === index
                                 ? placesDrop.mode : ""
                             readonly property bool readOnlyLocation: modelData.available && modelData.read_only
-                            width: ListView.view.width
                             text: modelData.standard ? qsTr(modelData.label) : modelData.label
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
@@ -7970,9 +8001,11 @@ ApplicationWindow {
                     favoriteRows.push({path: item.favoriteEntry.path, open: box(item.openButton), handle: box(item.dragHandle),
                                        remove: box(item.removeButton), mode: item.dropMode});
             }
-            for (let item of places.contentItem.children) {
-                if (item.visible && item.objectName && item.objectName.indexOf("place-row-") === 0)
-                    locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode, geometry: box(item)});
+            for (let row of places.contentItem.children) {
+                const item = row.button
+                if (item?.visible && item.objectName.indexOf("place-row-") === 0)
+                    locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode,
+                                    volumeHeading: item.y > 0, geometry: box(item)});
             }
             let contextEntries = [];
             if (fileMenu.opened) {

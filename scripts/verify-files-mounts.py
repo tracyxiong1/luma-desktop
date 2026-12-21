@@ -127,7 +127,17 @@ def exercise(base, remote_input, launch, record, report):
                 assert state()['worker_pid'] == loaded['worker_pid'] and state()['generation'] == loaded['generation']
                 record('changing mode on an existing mount withdraws a held drop without replacing the current reader')
 
-                drag_to_mount()
+                destination = drag_to_mount()
+                if 'installed_bundle' not in report:
+                    volume = next(item for item in state()['ui']['visiblePlaces'] if item.get('volumeHeading'))
+                    box = volume['geometry']
+                    heading = point(dict(box, y=box['y']-36, height=36))
+                    desk.send('mousemove', *heading)
+                    wait(lambda: not any(row['mode'] for row in state()['ui']['visiblePlaces']),
+                         'the Volumes heading clears every drop highlight')
+                    desk.send('mousemove', *destination)
+                    wait(lambda: mounted_row().get('mode') == 'copy', 'moving back restores the mount target')
+                    record('a drag crossing the Volumes heading leaves it inert and can return to the mount')
                 desk.send('mouseup', 1)
                 copied = source/payload.name
                 wait(lambda: copied.is_file() and not state()['task_busy'], 'a new drag copies to the same mount')

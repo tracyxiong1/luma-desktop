@@ -704,7 +704,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         for name, colors in appearances():
             expected = tuple(bytes.fromhex(colors['text' if enabled else 'disabled'][1:]))
             alternate = tuple(bytes.fromhex(colors['disabled' if enabled else 'text'][1:]))
-            background = tuple(bytes.fromhex(colors['surface'][1:]))
+            # FileActionMenu paints the panel token behind unselected rows.
+            background = tuple(bytes.fromhex(colors['panel'][1:]))
 
             def painted():
                 view = ui()

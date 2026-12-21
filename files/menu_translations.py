@@ -27,7 +27,7 @@ class FilesTranslator(QTranslator):
         'Sort ascending': '升序排列', 'Sort descending': '降序排列',
         'Hide hidden files (Ctrl+H)': '隐藏隐藏文件 (Ctrl+H)', 'Show hidden files (Ctrl+H)': '显示隐藏文件 (Ctrl+H)',
         'Name': '名称', 'Size': '大小', 'Modified': '修改日期', 'Kind': '种类',
-        'Favorites': '个人收藏', 'Locations': '位置', 'Home': '个人', 'Desktop': '桌面',
+        'Favorites': '个人收藏', 'Locations': '位置', 'Volumes': '宗卷', 'Home': '个人', 'Desktop': '桌面',
         'Documents': '文稿', 'Downloads': '下载', 'Filesystem': '文件系统', 'Trash': '废纸篓',
         ', unavailable location': '，位置不可用', ', read-only location': '，只读位置',
         'File': '文件', 'Edit': '编辑', 'View': '显示', 'Go': '前往',
