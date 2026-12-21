@@ -825,6 +825,9 @@ ApplicationWindow {
             }
         }
         function onNativeFocusChanged() {
+            // QML focus can precede the native grab. Register this opening
+            // before the first edit, even if a retiring app resizes the Dock.
+            if (launcherLoader.item?.visible) Qt.callLater(launcherLoader.item.identifyLauncher)
             // A panel popup can take native focus without repainting the Dock.
             if (shellWindow.launcherPopup?.visible) Qt.callLater(shellWindow.recordSwitcherUi)
             // An Escape return belongs to the next native focus change.
@@ -2850,7 +2853,7 @@ ApplicationWindow {
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
                         // Each surface owns its text field, but the directory is shared.
                         desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu, desktopTitleMenu, viewMenu)
-                        desktop.directory.popup(true)
+                        desktop.directory.popup(true, !fromPanel)
                         if (filesMenu && !desktop.directory.showFilesMenu(goMenu)) {
                             close()
                             return
@@ -2875,7 +2878,7 @@ ApplicationWindow {
                         catalogFeedbackSpeech.visible = false
                         openingKey = ""
                         desktop.directory.backToApplications()
-                        desktop.directory.popup(false)
+                        desktop.directory.popup(false, false)
                     }
                     Connections {
                         target: desktop

@@ -53,12 +53,18 @@ pub(crate) struct PopupGrant {
     context_id: u64,
     binding: Option<Binding>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockPopup {
+    Window,
+    Launcher,
+    Workspace,
+}
+
 struct Context {
     id: u64,
     binding: Binding,
     focus_order: u64,
-    dock_resizable: bool,
-    dock_space_confirmation: bool,
+    dock_popup: Option<DockPopup>,
 }
 const MAX_CONTEXTS: usize = 64;
 // Actual host observations only: cancellation may race the Shell's queued arm.
@@ -152,6 +158,17 @@ impl Luma {
         }
     }
 
+    pub(crate) fn launcher_has_keyboard(&self) -> bool {
+        self.active_shell_popup_context().is_some_and(|context| {
+            context.dock_popup == Some(DockPopup::Launcher)
+                && self
+                    .seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .is_some_and(|focus| focus.surface() == context.binding.popup.wl_surface())
+        })
+    }
+
     pub(crate) fn dock_resize_popup_root(
         &self,
         single_output: bool,
@@ -160,12 +177,12 @@ impl Luma {
         let context = self.active_shell_popup_context()?;
         if let Some(key) = held_confirmation {
             let focus = self.seat.get_keyboard()?.current_focus()?;
-            return (context.dock_resizable
-                && (key != 57 || context.dock_space_confirmation)
+            return (context.dock_popup.is_some()
+                && (key != 57 || context.dock_popup == Some(DockPopup::Workspace))
                 && focus.surface() == context.binding.popup.wl_surface())
-                .then(|| context.binding.root.wl_surface());
+            .then(|| context.binding.root.wl_surface());
         }
-        (single_output || context.dock_resizable).then(|| context.binding.root.wl_surface())
+        (single_output || context.dock_popup.is_some()).then(|| context.binding.root.wl_surface())
     }
 
     fn active_shell_popup_context(&self) -> Option<&Context> {
@@ -718,8 +735,7 @@ impl Luma {
             id: grant.context_id,
             binding,
             focus_order: order,
-            dock_resizable: false,
-            dock_space_confirmation: false,
+            dock_popup: None,
         });
     }
     pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
@@ -1001,7 +1017,7 @@ impl Luma {
         peer: u64,
         pid: i32,
         request: &Value,
-        workspace_menu: bool,
+        command: &str,
     ) -> Result<(), &'static str> {
         if !self
             .shell_identity
@@ -1032,8 +1048,12 @@ impl Luma {
             .iter_mut()
             .find(|context| context.id == id)
             .ok_or("popup_context_unavailable")?;
-        context.dock_resizable = true;
-        context.dock_space_confirmation = workspace_menu;
+        context.dock_popup = Some(match command {
+            "dock_launcher" => DockPopup::Launcher,
+            "dock_workspace_menu" => DockPopup::Workspace,
+            "dock_window_menu" => DockPopup::Window,
+            _ => return Err("dock_popup_unavailable"),
+        });
         Ok(())
     }
 

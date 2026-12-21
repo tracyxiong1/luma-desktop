@@ -292,6 +292,7 @@ class ApplicationDirectory(QObject):
         self.unavailable_places = set()
         self.files_menu = ''
         self.popup_visible = False
+        self.dock_launcher_visible = False
         self.assistant_draft = None
         self.seen_assistant_draft = ''
         self.catalog_errors = []
@@ -524,9 +525,10 @@ class ApplicationDirectory(QObject):
             self.parent()._automation.edit(query.lstrip()[2:].strip())
         self.sync_search()
 
-    @Slot(bool)
-    def popup(self, visible):
+    @Slot(bool, bool)
+    def popup(self, visible, dock_launcher):
         self.popup_visible = visible
+        self.dock_launcher_visible = visible and dock_launcher
         self.assistant_draft = read_draft() if visible else None
         self.sync_search()
 
@@ -2913,6 +2915,12 @@ class Desktop(QObject):
 
     def sync_dock_items(self):
         count = len(self._applications.rows) + len(self._minimized_dock_windows.rows)
+        # The process can exit after its last window is gone, between the
+        # user's key press and release. Keep the launcher anchor stationary
+        # until dismissal. Rows still retire immediately and growth is live.
+        if (self._directory.dock_launcher_visible and self._dock_items is not None
+                and count < self._dock_items):
+            return
         if self.ready and count != self._dock_items:
             self._dock_items = count
             self.command("set_dock_items", count=count)

@@ -1033,17 +1033,12 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
-                        "dock_window_menu" | "dock_launcher" | "dock_workspace_menu" => {
-                            match state.dock_popup_resize_command(
-                                peer.id,
-                                peer.pid,
-                                &request,
-                                command == "dock_workspace_menu",
-                            ) {
-                                Ok(()) => reply["status"] = json!("accepted"),
-                                Err(reason) => reply["reason"] = json!(reason),
-                            }
-                        }
+                        "dock_window_menu" | "dock_launcher" | "dock_workspace_menu" => match state
+                            .dock_popup_resize_command(peer.id, peer.pid, &request, command)
+                        {
+                            Ok(()) => reply["status"] = json!("accepted"),
+                            Err(reason) => reply["reason"] = json!(reason),
+                        },
                         "dock_folder_reserve" | "dock_folder_deliver" | "dock_trash_accept" => {
                             reply["action_id"] = request["action_id"].clone();
                             match state.dock_folder_command(peer.id, peer.pid, &request) {
@@ -1801,7 +1796,19 @@ impl Luma {
                 .filter(|keys| old.single == layout.single && keys.len() == 1)
                 .and_then(|keys| keys.iter().next())
                 .map(|key| key.raw().saturating_sub(8))
-                .filter(|key| matches!(key, 28 | 57 | 96)); // Enter, Space or keypad Enter
+                .filter(|key| matches!(key, 28 | 57 | 96));
+
+            // A Dock item update can reach the compositor while a query
+            // is being typed. Preserve the focused launcher on this output.
+            // Never carry a held command through this text-input exception.
+            let typing = width_only
+                && pressed_keys.as_ref().is_some_and(|keys| {
+                    !keys.is_empty()
+                        && keys
+                            .iter()
+                            .all(|key| !matches!(key.raw().saturating_sub(8), 28 | 57 | 96))
+                })
+                && self.launcher_has_keyboard();
             let preserve = old.primary == layout.primary
                 && old.geometry.loc == geometry.loc
                 && old.scale == layout.scale
@@ -1809,7 +1816,8 @@ impl Luma {
                 && old.size == layout.size
                 && old.edge == layout.edge
                 && self.pressed_pointer_buttons.is_empty()
-                && (held_confirmation.is_some()
+                && (typing
+                    || held_confirmation.is_some()
                     || pressed_keys.as_ref().is_some_and(|keys| keys.is_empty()))
                 && self
                     .dock_resize_popup_root(old.single || layout.single, held_confirmation)
