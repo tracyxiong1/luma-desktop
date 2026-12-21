@@ -49,7 +49,9 @@ Button {
         Canvas {
             x: button.centerX - width / 2
             anchors.verticalCenter: parent.verticalCenter
-            width: 12; height: 12
+            // Sample the circular rim above logical resolution on fractional outputs.
+            width: 24; height: 24
+            scale: 0.5
             antialiasing: true
             opacity: button.enabled ? 1 : 0.5
             readonly property color base: button.down ? Qt.darker(button.fill, 1.22) : button.fill
@@ -62,6 +64,7 @@ Button {
             onPaint: {
                 const p = getContext("2d")
                 p.reset()
+                p.scale(2, 2)
                 // Paint the rim first so the face meets it without a gap.
                 p.beginPath()
                 p.arc(6, 6, 6, 0, Math.PI * 2)
