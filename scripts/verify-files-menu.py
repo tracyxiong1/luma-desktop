@@ -216,7 +216,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         return wait(laid_out, 'four Files menus laid out after the app name')
 
     expect(home)
-    ready_menu(window)
+    initial_menu = ready_menu(window)
     if chinese:
         wait(lambda: ui().get('listingStatus') == '已选择 1 项，共 1 项', 'localized selection count')
         wait(lambda: any(row['name'] == 'Documents' and row['typeLabel'] == '文件夹'
@@ -238,7 +238,25 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         desk.send('mousemove', 100, 100)
         wait(lambda: not SESSION.read(desk.run/'shell-state.json')['switcher_ui'].get('dock_name_hint'),
              'the launcher hint disappears')
-        baseline = snapshot()
+        # Shell state precedes presentation. Check the last exported header
+        # and both sidebar glyphs, then let the Dock finish its animation.
+        go = initial_menu['headers'][-1]
+        x, y = window['x'], window['y']
+        previous = None
+        def presented():
+            nonlocal previous
+            frame = snapshot()
+            gray = frame.convert('L')
+            for box in [(go['x'], 5, go['x']+go['width'], 23),
+                        (x+14, y+96, x+31, y+112), (x+14, y+128, x+31, y+144)]:
+                low, high = gray.crop(box).getextrema()
+                if high - low < 35:
+                    return None
+            dock = gray.crop((0, gray.height-130, gray.width, gray.height))
+            stable = previous is not None and not ImageChops.difference(previous, dock).getbbox()
+            previous = dock
+            return frame if stable else None
+        baseline = wait(presented, 'Go menu, Home and Documents symbols and settled Dock')
         baseline.save(desk.run/'files-chinese.png')
         queue = current['queueButton']
         hover_control(queue)
