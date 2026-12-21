@@ -650,14 +650,6 @@ Popup {
                 Accessible.role: Accessible.Heading
             }
         }
-        Label {
-            visible: menu.showLoading
-            Layout.preferredHeight: 20
-            text: qsTr("Loading menu…")
-            Accessible.name: text
-            Accessible.role: Accessible.Notification
-            Accessible.focusable: false
-        }
         ListView {
             id: list
             enabled: !menu.previewRoot
@@ -784,6 +776,53 @@ Popup {
                 Accessible.onPressAction: submit()
             }
             ScrollBar.vertical: ScrollBar { visible: size < 1 }
+        }
+        // Keep the first command anchored when the delayed notice appears.
+        RowLayout {
+            visible: menu.showLoading
+            Layout.fillWidth: true
+            Layout.preferredHeight: 20
+            Layout.leftMargin: theme.tokens.space.md
+            Layout.rightMargin: theme.tokens.space.md
+            spacing: theme.tokens.space.sm
+            Item {
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 16
+                Accessible.ignored: true
+                Repeater {
+                    model: menu.showLoading ? 8 : 0
+                    delegate: Item {
+                        required property int index
+                        anchors.fill: parent
+                        rotation: 45 * index
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 2
+                            height: 5
+                            radius: 1
+                            color: theme.tokens.colors.text
+                            opacity: theme.reduceMotion ? 0.7 : (index + 2) / 9
+                        }
+                    }
+                }
+                RotationAnimator on rotation {
+                    running: menu.showLoading && menu.opened && !theme.reduceMotion
+                    from: 0
+                    to: 360
+                    duration: 900
+                    loops: Animation.Infinite
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Loading menu…")
+                color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
+                font.pixelSize: theme.tokens.font.small
+                elide: Text.ElideRight
+                Accessible.name: text
+                Accessible.role: Accessible.Notification
+                Accessible.focusable: false
+            }
         }
     }
 }

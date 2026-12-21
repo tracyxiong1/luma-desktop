@@ -23,7 +23,10 @@ class PanelTranslator(QTranslator):
             'Files': '文件管理器', 'Luma Terminal': '终端',
             'System Settings': '系统设置', 'Luma Notes': '备忘录',
         },
-        'GtkApplicationMenu': {'Open Trash…': '打开废纸篓…'},
+        'GtkApplicationMenu': {
+            'Open Trash…': '打开废纸篓…', 'Loading menu…': '正在载入菜单…',
+            'Application actions': '应用操作', '%1, submenu': '%1，子菜单',
+        },
         'Shell': {
             'Applications': '应用程序', 'Application': '应用程序', 'Application actions': '应用程序操作',
             'Search applications': '搜索应用程序', 'Clear search': '清除搜索',

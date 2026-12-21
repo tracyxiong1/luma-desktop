@@ -7,6 +7,7 @@ import signal
 from pathlib import Path
 import runpy
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
@@ -20,7 +21,7 @@ NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
 SESSION = NOTES['helpers']
 
 
-def exercise(desk, first, *, contrast_save=None, chinese=False):
+def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
     note = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
 
     def menu():
@@ -146,6 +147,7 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
 
         wait(lambda: ready_page(2), 'keyboard opens View')
         opening = menu()['opening']
+        ready_box = desk.control.request('metrics')['shell_popup_geometry']
         # Delay only the private Notes exporter, below its 3 s AboutToShow timeout.
         os.kill(note['pid'], signal.SIGSTOP)
         try:
@@ -153,6 +155,31 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
                 desk.send('key', key)
                 wait(lambda: (m := menu())['opening'] == opening and m['preparing']
                      and m['title'] == titles[index], 'preview '+titles[index], timeout=.6)
+            def notice():
+                box = desk.control.request('metrics').get('shell_popup_geometry')
+                if not menu()['loading'] or not box or box['height'] != ready_box['height'] + 24:
+                    return False
+                assert (box['x'], box['y'], box['width']) == (ready_box['x'], ready_box['y'], ready_box['width'])
+                session = desk.session
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                x, y = box['x'], box['y']
+                def dark(left, top, width, height):
+                    area = frame.crop((x+left, y+top, x+left+width, y+top+height))
+                    return sum(area.convert('L').histogram()[:160])
+                # The first three icons stay at their usual centers. The activity
+                # indicator and translated notice occupy a separate fourth band.
+                if any(dark(11, 13 + 32*i, 18, 18) < 12 for i in range(3)):
+                    return False
+                if dark(14, 108, 16, 16) < 14 or dark(36, 108, 84, 16) < 30:
+                    return False
+                frame.save(desk.run/'loading.png')
+                region = (x+14, y+108, x+30, y+124)
+                time.sleep(.16)
+                later = capture(session['display'], session['xauthority'], None, session['host_window'])
+                unchanged = frame.crop(region).tobytes() == later.crop(region).tobytes()
+                assert unchanged == reduced, (unchanged, reduced)
+                return True
+            wait(notice, 'loading footer under the final preview', timeout=1)
             desk.send('key', 'Return')
         finally:
             os.kill(note['pid'], signal.SIGCONT)
@@ -288,7 +315,10 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--chinese', action='store_true')
+    parser.add_argument('--reduce-motion', action='store_true')
     args = parser.parse_args()
+    if args.reduce_motion and not args.chinese:
+        parser.error('--reduce-motion requires the --chinese preview test')
     base = Path(tempfile.mkdtemp(prefix='notes-menu-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home = base/'home'
@@ -300,10 +330,13 @@ def main():
                             extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             client = RemoteInput(session, run, control)
             try:
-                exercise(SESSION.Desktop(run, session, control, client), False, chinese=True)
+                if args.reduce_motion:
+                    prefs = base/'profile/config/luma/appearance.json'
+                    write_private_json(prefs, dict(SESSION.read(prefs), reduce_motion=True))
+                exercise(SESSION.Desktop(run, session, control, client), False, chinese=True, reduced=args.reduce_motion)
             finally:
                 client.close(control)
-        (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['chinese']))+'\n')
+        (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['chinese'], reduce_motion=args.reduce_motion))+'\n')
         return
     for name in ('fresh', 'relogin'):
         run = base/name
