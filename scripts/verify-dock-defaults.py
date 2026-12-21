@@ -366,6 +366,25 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             desk.send('key', 'Escape')
                             wait(lambda: not shell()['catalog_popup_visible'], 'compact View closes')
                             record('528px desktop exposes View directly at the top edge')
+                            if shell()['top_panel']['native_focused']:
+                                desk.send('key', 'Escape')
+                            desk.send('mousemove', 250, 200, 'key', 'Super_L+F2')
+                            wait(lambda: shell()['top_panel']['desktop_focused'], 'Spaces has keyboard focus')
+                            desk.send('key', 'Left', 'Left')
+                            wait(lambda: shell()['top_panel']['selected_menu'] == 'view', 'keyboard reaches View')
+                            desk.send('key', 'Return')
+                            wait(painted_view, 'keyboard opens View')
+                            desk.send('windowsize', '--sync', desk.session['host_window'], 320, height)
+                            wait(lambda: (t := shell()['top_panel'])['width'] == 320 and not t['view_button']['visible']
+                                 and not shell()['catalog_popup_visible'], 'hidden View dismisses its popup', 4)
+                            wait(lambda: (t := shell()['top_panel'])['native_focused'] and t['selected_menu'] == 'go',
+                                 'keyboard focus follows the next visible header', 3)
+                            desk.send('key', 'Left')
+                            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'Left skips hidden View')
+                            desk.send('key', 'Escape')
+                            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+                            wait(lambda: shell()['top_panel']['view_button']['visible'], 'View returns after resizing')
+                            record('hiding View returns keyboard focus to Go and Left reaches File')
                         record(f'{width}px desktop keeps File and Go without overlapping the status strip')
                     if width in (320, 432):
                         star = wait(lambda: t['system_button'] if (t := shell()['top_panel'])['width'] == width

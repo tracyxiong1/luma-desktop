@@ -316,9 +316,12 @@ Window {
         } else focusHeader(next, direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
     }
     function restoreAvailableHeader() {
-        if (selectedMenu !== 4 || appMenuButton.visible || !bridge.panelRootFocused(panel))
-            return
-        focusHeader(2, Qt.BacktabFocusReason)
+        if (!bridge.panelRootFocused(panel)) return
+        // Closing a native popup can return focus after its header disappeared.
+        if (selectedMenu === viewIndex && !viewButton.visible)
+            focusHeader(goButton.visible ? goIndex : 0, Qt.TabFocusReason)
+        else if (selectedMenu === 4 && !appMenuButton.visible)
+            focusHeader(2, Qt.BacktabFocusReason)
     }
     function pressMenu(index, button, trigger) {
         const same = selectedMenu === index
@@ -685,7 +688,9 @@ Window {
         onVisibleChanged: if (!visible) {
             catalogPress.cancel()
             if (panel.activeCatalogPopup?.currentHeader === catalogHeader) panel.activeCatalogPopup.close()
-            if (panel.selectedMenu === catalogHeader.menuIndex && panel.bridge.panelRootFocused(panel))
+            if (catalogHeader === viewButton && panel.selectedMenu === panel.viewIndex)
+                Qt.callLater(panel.restoreAvailableHeader)
+            else if (panel.selectedMenu === catalogHeader.menuIndex && panel.bridge.panelRootFocused(panel))
                 panel.focusHeader(0, Qt.TabFocusReason)
         }
         Keys.onLeftPressed: panel.selectMenu(-1)
