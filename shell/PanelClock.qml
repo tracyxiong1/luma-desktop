@@ -21,14 +21,15 @@ Timer {
     // Keep adjacent status targets stationary through 9:59 → 10:00 and noon.
     // Measure both localized day periods with the same font as the visible clock.
     property font displayFont
-    readonly property FontMetrics metrics: FontMetrics { font: displayFont }
-    readonly property int reservedWidth: numericOnly
-        ? Math.ceil(metrics.advanceWidth("00:00")) + 1 : localizedWidth
-    readonly property int localizedWidth: {
-        const widthAt = hour => metrics.advanceWidth(datePrefix
-            + new Date(2026, 0, 1, hour, 0).toLocaleTimeString(region, Locale.ShortFormat))
-        return Math.ceil(Math.max(widthAt(10), widthAt(22))) + 1
+    // TextMetrics notifies bindings when the panel changes font without a date change.
+    function sample(hour: int): string {
+        return datePrefix + new Date(2026, 0, 1, hour, 0).toLocaleTimeString(region, Locale.ShortFormat)
     }
+    readonly property TextMetrics morning: TextMetrics { font: displayFont; text: sample(10) }
+    readonly property TextMetrics evening: TextMetrics { font: displayFont; text: sample(22) }
+    readonly property TextMetrics numeric: TextMetrics { font: displayFont; text: "00:00" }
+    readonly property int reservedWidth: numericOnly ? Math.ceil(numeric.advanceWidth) + 1 : localizedWidth
+    readonly property int localizedWidth: Math.ceil(Math.max(morning.advanceWidth, evening.advanceWidth)) + 1
 
     function calendarDate(now, locale) {
         const language = locale.name.split("_")[0]

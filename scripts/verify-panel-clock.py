@@ -19,6 +19,13 @@ def main():
     font.setWeight(QFont.Medium)
     assert clock.setProperty('displayFont', font)
     metrics = QFontMetricsF(font)
+    initial_width = clock.property('reservedWidth')
+    larger = QFont(font)
+    larger.setPixelSize(14)
+    clock.setProperty('displayFont', larger)
+    assert clock.property('reservedWidth') > initial_width, 'clock must remeasure when only the font changes'
+    clock.setProperty('displayFont', font)
+    assert clock.property('reservedWidth') == initial_width
     history_component = QQmlComponent(engine, QUrl.fromLocalFile(str(source.with_name('NotificationTime.qml'))))
     history = history_component.create()
     assert history and not history.property('running'), history_component.errorString()
@@ -60,6 +67,10 @@ def main():
         assert clock.property('text') == '15:07'
         compact_width = clock.property('reservedWidth')
         assert metrics.horizontalAdvance('15:07') <= compact_width
+        clock.setProperty('displayFont', larger)
+        assert clock.property('reservedWidth') > compact_width, (name, 'numeric clock did not grow')
+        clock.setProperty('displayFont', font)
+        assert clock.property('reservedWidth') == compact_width
         clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(9, 59)))
         assert clock.property('text') == '09:59' and clock.property('reservedWidth') == compact_width
         clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(15, 7)))

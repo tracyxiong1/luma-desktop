@@ -42,6 +42,7 @@ Window {
     // A popup grab can leave a sibling's last hover latched.
     readonly property color hoverTint: headerMenuOpen || (active && keyboardHint) ? "transparent" : glass ? "#6050545b" : theme.tokens.colors.panel
     readonly property color selectedTint: glass ? "#c850545b" : theme.tokens.colors.selection
+    readonly property int headerSize: width >= 1024 ? theme.tokens.font.control : theme.tokens.font.body
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
     // Keep room for the status strip while the clock uses its time-only form.
@@ -496,7 +497,7 @@ Window {
         }
         palette.buttonText: panel.foreground
         palette.windowText: panel.foreground
-        font.pixelSize: theme.tokens.font.body
+        font.pixelSize: panel.headerSize
         Layout.fillHeight: true
         Layout.maximumHeight: panel.height
         // Keep the status strip contiguous all the way to the clock.
@@ -639,6 +640,9 @@ Window {
         }
         PanelLabel {
             id: currentApp
+            // Match the button content height to avoid rounding the text baseline twice.
+            Layout.fillHeight: true
+            font.pixelSize: panel.headerSize
             // Match the exported application button before GTK publishes its roots.
             leftPadding: panel.inlineMenus && panel.bridge.menuInfo.window && !panel.bridge.tileMessage
                 ? appMenuButton.leftPadding - appMenuButton.extension : 0
