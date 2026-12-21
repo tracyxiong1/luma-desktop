@@ -674,6 +674,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     # Bottom insets of Files, Settings and the launcher are
                     # unpainted by the face, gear and nine application glyphs.
                     if not installed:
+                        # The one-pixel divider sits between Filesystem and Trash.
+                        # It should darken light glass and lighten dark glass.
+                        def divider_delta(dx):
+                            row = [frame.getpixel((x+dx, y+dy))[1] for dy in (61, 62, 63)]
+                            return (row[1] - (row[0]+row[2])/2) * (1 if dark else -1)
+                        if not 18 <= divider_delta(120) <= 42 or abs(divider_delta(10)) > 3:
+                            return False
                         cy = dock['y'] + dock['height']/2
                         def green(i, dy):
                             cx = dock['x'] + centers[i]

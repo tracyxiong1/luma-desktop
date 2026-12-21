@@ -8,6 +8,8 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: shellWindow
+    readonly property color menuDivider: theme.highContrast ? theme.tokens.colors.border
+        : Qt.alpha(theme.tokens.colors.text, 0.18)
     palette: Luma.ControlPalette { appearance: theme }
     Instantiator {
         model: wallpapers.displays
@@ -3720,7 +3722,7 @@ ApplicationWindow {
                                     y: 4
                                     width: Math.max(0, parent.width - 16)
                                     height: 1
-                                    color: theme.tokens.colors.border
+                                    color: shellWindow.menuDivider
                                     Accessible.ignored: true
                                 }
                                 height: tile ? appGrid.cellHeight - 4 : applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight + sectionGap : applicationDirectory.compactResultRows ? implicitHeight
@@ -6552,7 +6554,7 @@ ApplicationWindow {
                                                         y: 4
                                                         width: Math.max(0, parent.width - 16)
                                                         height: 1
-                                                        color: theme.tokens.colors.border
+                                                        color: shellWindow.menuDivider
                                                         Accessible.ignored: true
                                                     }
                                                     enabled: desktop.directory.ready && (!review || (trashButton.hasItems && !desktop.dockTrash.busy))
@@ -7000,7 +7002,7 @@ ApplicationWindow {
                                 Layout.topMargin: 2
                                 Layout.bottomMargin: 2
                                 implicitHeight: 1
-                                color: theme.tokens.colors.border
+                                color: shellWindow.menuDivider
                                 Accessible.ignored: true
                             }
                             DockMenuLaunchItem {

@@ -543,12 +543,15 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
                 desk.send('keyup', 'Return')
             if screenshot and other_pid is None:
                 box = desk.control.request('metrics')['shell_popup_geometry']
-                border = tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']['border'][1:]))
+                ink = tuple(bytes.fromhex(json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']['text'][1:]))
                 def painted():
                     frame = capture(desk.session['display'], desk.session['xauthority'], None,
                                     desk.session['host_window'])
                     x, y = box['x'] + box['width']//2, box['y'] + box['height']//2
-                    return frame if frame.getpixel((x, y))[:3] == border else None
+                    background = frame.getpixel((x, y-1))[:3]
+                    expected = [round(a*0.82 + b*0.18) for a, b in zip(background, ink)]
+                    actual = frame.getpixel((x, y))[:3]
+                    return frame if all(abs(a-b) <= 2 for a, b in zip(actual, expected)) else None
                 wait(painted, 'the Trash menu paints its center divider').save(desk.run/'trash-actions.png')
             record('Home cancels a held review before Return is released')
         desk.send('key', 'Down')
