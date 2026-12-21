@@ -204,6 +204,7 @@ Popup {
         devicesExpanded = false
         lockRequest = ""
         lockRejected = false
+        appearanceError.visible = false
         audio.watch(false)
         bluetooth.watch(false)
         network.watch(false)
@@ -318,7 +319,7 @@ Popup {
         onTextChanged: hintAllowed = false
         Luma.WindowHint {
             appearance: theme
-            // Use the free end of the panel heading above the device picker.
+            // Keep the device hint clear of the volume track.
             y: toggle.operation === "devices" ? -height - 8 : toggle.height + 5
             visible: controls.opened && toggle.hovered && toggle.hintAllowed
             text: visible || toggle.hovered ? toggle.text : ""
@@ -430,6 +431,13 @@ Popup {
         powerTitle.text, networkTitle.text, bluetoothButton.text, clipboardButton.text]
     background: PopupBackdrop { appearance: theme; reflectedEdge: true }
     contentItem: Item {
+        // Keep the first Tab on audio when available. Subsequent Tab presses
+        // follow the normal focus chain, including the appearance choices.
+        Keys.onTabPressed: event => {
+            event.accepted = activeFocus && controlPage.visible && volumeSlider.visible
+            if (event.accepted)
+                (volumeDown.enabled ? volumeDown : volumeSlider).forceActiveFocus(Qt.TabFocusReason)
+        }
         implicitWidth: viewport.implicitWidth
         implicitHeight: viewport.implicitHeight
         Flickable {
@@ -1910,14 +1918,114 @@ Popup {
         width: viewport.width
         visible: !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
             && !controls.savedNetworksOpen
-        Label {
+        RowLayout {
             Layout.columnSpan: controlPage.columns
-            id: controlTitle
-            text: qsTr("Control Center")
-            color: theme.tokens.colors.text
-            font.pixelSize: theme.tokens.font.subtitle
-            font.bold: true
-            Accessible.role: Accessible.Heading
+            Layout.fillWidth: true
+            Label {
+                id: controlTitle
+                Layout.fillWidth: true
+                text: qsTr("Control Center")
+                color: theme.tokens.colors.text
+                font.pixelSize: theme.tokens.font.subtitle
+                font.bold: true
+                elide: Text.ElideRight
+                Accessible.role: Accessible.Heading
+            }
+            Rectangle {
+                visible: controlPage.width >= 240
+                implicitWidth: 106
+                implicitHeight: 30
+                radius: 15
+                color: theme.scheme === "dark" ? "#44000000" : "#140b1730"
+                border.width: theme.highContrast ? 1 : 0
+                border.color: theme.tokens.colors.border
+                Row {
+                    anchors.centerIn: parent
+                    Repeater {
+                        id: modes
+                        model: ["light", "dark", "auto"]
+                        delegate: ToolButton {
+                            id: option
+                            required property string modelData
+                            readonly property bool current: theme.mode === modelData
+                            width: 34
+                            height: 26
+                            padding: 0
+                            hoverEnabled: true
+                            text: modelData === "light" ? qsTr("Light appearance")
+                                : modelData === "dark" ? qsTr("Dark appearance") : qsTr("Automatic appearance")
+                            Accessible.name: text
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checkable: true
+                            Accessible.checked: current
+                            property bool hintAllowed: false
+                            onHoveredChanged: hintAllowed = hovered
+                            onDownChanged: if (down) hintAllowed = false
+                            Luma.WindowHint {
+                                appearance: theme
+                                visible: controls.opened && option.hovered && option.hintAllowed
+                                text: option.text
+                            }
+                            required property int index
+                            function selectMode() {
+                                hintAllowed = false
+                                appearanceError.visible = !theme.choose(modelData)
+                            }
+                            function move(step) {
+                                const target = modes.itemAt((index + step + modes.count) % modes.count)
+                                target.forceActiveFocus(Qt.TabFocusReason)
+                                target.selectMode()
+                            }
+                            Keys.onLeftPressed: move(-1)
+                            Keys.onRightPressed: move(1)
+                            onClicked: {
+                                forceActiveFocus(Qt.MouseFocusReason)
+                                selectMode()
+                            }
+                            background: Rectangle {
+                                radius: height / 2
+                                color: option.current ? theme.tokens.colors.accent
+                                    : option.hovered ? theme.tokens.colors.surface : "transparent"
+                                border.width: option.visualFocus ? 2 : 0
+                                border.color: option.current ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
+                            }
+                            contentItem: Item {
+                                Shapes.Shape {
+                                    anchors.centerIn: parent
+                                    width: 18
+                                    height: 18
+                                    Shapes.ShapePath {
+                                        readonly property color ink: option.current
+                                            ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                                        strokeColor: ink
+                                        strokeWidth: 1.5
+                                        capStyle: Shapes.ShapePath.RoundCap
+                                        joinStyle: Shapes.ShapePath.RoundJoin
+                                        fillColor: option.modelData === "auto" ? ink : "transparent"
+                                        PathSvg {
+                                            path: option.modelData === "light"
+                                                ? "M13 9a4 4 0 1 1-8 0a4 4 0 1 1 8 0 M9 1v1.5 M9 15.5V17 M1 9h1.5 M15.5 9H17 M3.3 3.3l1.1 1.1 M13.6 13.6l1.1 1.1 M3.3 14.7l1.1-1.1 M13.6 4.4l1.1-1.1"
+                                                : option.modelData === "dark"
+                                                ? "M7 2A7.2 7.2 0 1 0 16 11A7.3 7.3 0 0 1 7 2Z"
+                                                : "M9 2a7 7 0 1 0 0 14a7 7 0 1 0 0-14Z M9 2v14a7 7 0 0 0 0-14Z"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Label {
+            id: appearanceError
+            Layout.columnSpan: controlPage.columns
+            Layout.fillWidth: true
+            visible: false
+            text: qsTr("Couldn’t save appearance. Try again.")
+            color: theme.tokens.colors.error
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.AlertMessage
         }
         ReceiptButton {
             Layout.columnSpan: controlPage.columns
@@ -2011,6 +2119,7 @@ Popup {
                     visible: controls.sound.available
                     Layout.fillWidth: true
                     SoundButton {
+                        id: volumeDown
                         text: "−"
                         Layout.preferredWidth: 28
                         Layout.preferredHeight: 28

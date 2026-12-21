@@ -442,6 +442,28 @@ def verify_status_tiles(desk, a11y, record, contrast):
     record('status headings fit inside the native popup', headings=boxes, popup=popup)
 
 
+def verify_appearance_picker(desk, a11y, record, preference, initial):
+    def choose(mode):
+        name = mode.title() + ' appearance' if mode != 'auto' else 'Automatic appearance'
+        x, y, width, height = a11y.node(name, 'radio button')['rect']
+        if mode == 'auto':
+            desk.send('key', 'Right' if initial.startswith('light') else 'Left')
+        else:
+            desk.send('mousemove', round(x+width/2), round(y+height/2), 'click', 1)
+        wait(lambda: (node := a11y.find(name, 'radio button', focused=True)) and 'checked' in node['states'],
+             'appearance selected: ' + mode)
+        saved = json.loads(preference.read_text())
+        assert saved['scheme'] == mode, saved
+        assert (saved['light_at'], saved['dark_at']) == ('06:15', '20:45'), saved
+        assert saved.get('high_contrast', False) == initial.endswith('contrast')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/('picker-'+mode+'.png'),
+                desk.session['host_window'])
+    start = initial.split('-')[0]
+    for mode in ('dark' if start == 'light' else 'light', 'auto', start):
+        choose(mode)
+    record('Control Center saves appearance without closing or changing schedule and contrast')
+
+
 def exercise_settings(desk, a11y, audio, record, configured):
     app_id = 'org.luma.Settings'
     if desk.remote:
@@ -876,7 +898,7 @@ def main():
         preference = base/'profile/config/luma/appearance.json'
         preference.parent.mkdir(mode=0o700, exist_ok=True)
         write_private_json(preference, dict(version=1, scheme=args.status_appearance.split('-')[0],
-                                            high_contrast=args.status_appearance.endswith('contrast')))
+                                            high_contrast=args.status_appearance.endswith('contrast'), light_at='06:15', dark_at='20:45'))
     paths = [Path(__file__), ROOT/'ui/tokens.json', ROOT/'ui/Luma/PowerStatusLabel.qml', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
@@ -954,6 +976,8 @@ def main():
                                         exercise(desk, a11y, audio, record, configured, check_audio_layout=not bundle)
                                 if args.status_panel:
                                     verify_status_tiles(desk, a11y, record, (args.status_appearance or "").endswith("contrast"))
+                                    if args.status_appearance and not bundle:
+                                        verify_appearance_picker(desk, a11y, record, preference, args.status_appearance)
                                 if args.expect_deferred_services:
                                     wait(lambda: services_initialized(not settings_mode),
                                          'Control Center services initialize only if its popup was used')
