@@ -7,6 +7,7 @@ import runpy
 import tempfile
 
 from capture import capture
+from profile_record import read_private_json, write_private_json
 from control_client import ControlClient
 from validation import wait
 from validation_remote import RemoteInput
@@ -77,6 +78,27 @@ def exercise(desk, result):
     opening = first['opening']
     wait(lambda: shell()['popup_material_radius'] == 24, 'blur follows launcher corners')
     painted('grid', first)
+    # The first pin is Files. Its left cheek and eye swap contrast
+    # without remapping the popup or changing the search focus.
+    preference = Path(desk.session['session_profile'])/'config/luma/appearance.json'
+    appearance = read_private_json(preference, 4096)
+    def files_face(scheme):
+        state = selected(0)
+        assert state['opening'] == opening and state['search_focused']
+        box = state['result_popup_geometry']
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        x = round(popup['x'] + box['x'] + (box['width'] - 48)/2)
+        y = round(popup["y"] + box["y"] + 10)
+        frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/('grid-'+scheme+'.png'),
+                        desk.session['host_window'])
+        cheek = frame.getpixel((x+9, y+22))[1]
+        eye = frame.getpixel((x+13, y+16))[1]
+        result['files_'+scheme] = [cheek, eye]
+        return eye - cheek > 100 if scheme == 'dark' else cheek - eye > 100
+
+    for scheme in ('dark', 'light'):
+        write_private_json(preference, dict(appearance, scheme=scheme))
+        wait(lambda: files_face(scheme), 'Files in the open grid follows '+scheme+' appearance')
     desk.send('key', 'Down')
     wait(lambda: actions()['result_focused'], 'keyboard enters first tile')
     for key, index in [('Right', 1), ('Down', 5), ('Left', 4), ('Up', 0),

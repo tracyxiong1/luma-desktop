@@ -4110,9 +4110,10 @@ ApplicationWindow {
                                         ApplicationIcon {
                                             anchors.fill: parent
                                             info: catalogInfo
-                                            // Built-in PNGs are exported from DockArtwork. Load them
-                                            // with the labels instead of waiting for a new Canvas.
-                                            useArtwork: !catalogInfo.artwork
+                                            // Show the bundled PNG until the themed Dock
+                                            // artwork paints. External icons keep their source.
+                                            useArtwork: true
+                                            source: monogram || (glyph && artworkReady) ? "" : info.icon_url
                                         }
                                     }
                                     Loader {

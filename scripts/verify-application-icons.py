@@ -152,18 +152,22 @@ def exercise(desk, external, record):
             if grid:
                 x = round(popup['x'] + first['x'] + (index % columns)*(first['width'] + gap)
                           + (first['width'] - 48)/2)
-                y = round(popup['y'] + first['y'] + 6 + (index // columns)*stride)
-                icon = picture.crop((x, y, x+48, y+48)).resize((36, 36)).convert('RGB')
+                y = round(popup['y'] + first['y'] + 10 + (index // columns)*stride)
+                icon = picture.crop((x, y, x+48, y+48)).convert('RGB')
             else:
                 y = top + index * stride
                 icon = picture.crop((left, y, left+36, y+36)).convert('RGB')
             if name == 'Terminal':
                 # The recessed metal bezel and upper reflection are not screen
                 # pixels. Check the two strokes and cursor inside the display.
+                display = icon.resize((36, 36))
                 for region, minimum in (((6, 9, 18, 16), 7), ((6, 16, 18, 24), 7), ((18, 20, 29, 26), 5)):
-                    if sum(icon.crop(region).convert('L').histogram()[180:]) < minimum:
+                    if sum(display.crop(region).convert('L').histogram()[180:]) < minimum:
                         return False
-            colors = icon.getcolors(36*36)
+            # Count colors before resampling blends the metal bezel into
+            # the dark display. Normalize area to the 36px list icon.
+            area = icon.width * icon.height
+            colors = [(n * 36**2 / area, rgb) for n, rgb in icon.getcolors(area)]
             counts[name] = (sum(n for n, (r, g, b) in colors if b-r > 90),
                             sum(n for n, (r, g, b) in colors if r-b > 100),
                             sum(n for n, rgb in colors if max(rgb) < 80),
