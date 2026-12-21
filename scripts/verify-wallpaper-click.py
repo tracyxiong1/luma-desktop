@@ -97,6 +97,24 @@ def exercise(desk, preference, phase, record):
     wait(lambda: active(note_id), 'the original Notes window receives focus before the empty-desktop click')
     if phase == 'fresh':
         wait(lambda: state()['wallpaper_click'] == 'always', 'first login enables wallpaper clicks')
+        outputs = state()['outputs']
+        if len(outputs) == 2:
+            # Span the 1x/1.5x seam while leaving the wallpaper click point clear.
+            w = window(note_id)
+            x, y = w['x']+150, w['y']+15
+            seam = outputs[1]['x']
+            desk.send('mousemove', x-12, y, 'mousemove', x, y, 'mousedown', 1)
+            try:
+                for dx in (16, 32, 52, 80):
+                    desk.send('sleep', .08, 'mousemove', x+dx, y)
+                moved = window(note_id)
+                target = seam + 130 - moved['width']
+                desk.send('mousemove', x+80+target-moved['x'], y+40, 'sleep', .12)
+            finally:
+                desk.send('mouseup', 1)
+            record(f'dragged Notes from {w["x"]} through {moved["x"]} to {window(note_id)["x"]}')
+            wait(lambda: (w := window(note_id))['x'] < seam-100
+                 and w['x']+w['width'] > seam+80, 'Notes straddles the output seam')
         original = geometry(note_id)
         def screenshot():
             session = desk.session
@@ -116,8 +134,8 @@ def exercise(desk, preference, phase, record):
                 x += output['physical_width']
             return frame
 
-        # The single-output fixture places the white editor on the left.
-        # Follow its right edge on the host, independent of logical geometry.
+        # Follow the white editor across the physical framebuffer. A single
+        # window must not pull apart at the seam between different scales.
         scale = state()['outputs'][0]['scale']
         editor = window(note_id)
         row = round((editor['y']+editor['height']*0.65)*scale)
@@ -126,9 +144,6 @@ def exercise(desk, preference, phase, record):
                          if min(frame.getpixel((x, row))) > 220), -1)
 
         def transition(outgoing, reduced=False):
-            if len(state()['outputs']) != 1:
-                click_blank()
-                return
             press_blank()
             desk.send('mouseup', 1)
             samples = []
@@ -137,6 +152,14 @@ def exercise(desk, preference, phase, record):
             while time.monotonic() < deadline:
                 frame = screenshot()
                 pos = right_edge(frame)
+                if len(outputs) == 2 and pos > 10:
+                    left = next(x for x in range(pos+1) if min(frame.getpixel((x, row))) > 220)
+                    seam = outputs[0]['physical_width']
+                    right = min(pos+1, seam) + max(0, pos+1-seam)/outputs[1]['scale']
+                    expected = max(0, right-editor['width'])
+                    if abs(left-expected) > 3:
+                        frame.save(desk.run/'split.png')
+                        raise AssertionError((left, expected, pos, editor['width']))
                 if not samples or samples[-1] != pos:
                     samples.append(pos)
                 if 10 < pos < initial-10 and intermediate is None:
@@ -154,6 +177,9 @@ def exercise(desk, preference, phase, record):
             intermediate.save(desk.run/('sliding-out.png' if outgoing else 'sliding-in.png'))
             record(f'editor edge during {"exit" if outgoing else "return"}: {samples}')
 
+        if len(outputs) == 2:
+            wait(lambda: right_edge(screenshot()) > outputs[0]['physical_width']+80,
+                 'the editor is painted across both outputs')
         initial = right_edge(screenshot())
         transition(True)
         wait_shown(True)

@@ -38,33 +38,45 @@ impl Luma {
         if !self.desktop_motion_allowed() {
             return travel;
         }
-        for output in self.space.outputs() {
-            if self.foreground_fullscreen_on(output).is_some() {
+        let outputs: Vec<_> = self
+            .space
+            .outputs()
+            .filter(|o| self.foreground_fullscreen_on(o).is_none())
+            .filter_map(|o| Some((o, self.space.output_geometry(o)?)))
+            .collect();
+        for w in self.space.elements() {
+            if self.is_shell(w)
+                || self.is_trusted_portal_window(w)
+                || self.presentation_fit(w).is_some()
+            {
                 continue;
             }
-            let Some(area) = self.space.output_geometry(output) else {
+            let (Some(id), Some(rect)) = (self.window_ids.get(w), self.space.element_bbox(w))
+            else {
                 continue;
             };
-            for w in self.space.elements() {
-                if self.is_shell(w)
-                    || self.is_trusted_portal_window(w)
-                    || self.presentation_fit(w).is_some()
-                    || !self.window_is_presented_on(w, output, None)
-                {
-                    continue;
-                }
-                let (Some(id), Some(rect)) = (self.window_ids.get(w), self.space.element_bbox(w))
-                else {
-                    continue;
-                };
-                let left = rect.loc.x + rect.size.w - area.loc.x;
-                let right = area.loc.x + area.size.w - rect.loc.x;
-                let dx = if left <= right {
-                    -left - 48
-                } else {
-                    right + 48
-                };
-                travel.insert((*id, output.clone()), dx);
+            // A spanning window has one logical position. Choose its exit
+            // against the outer edges of the outputs on which it is visible,
+            // then let each output apply its own scale to the same offset.
+            let visible = outputs
+                .iter()
+                .filter(|(o, _)| self.window_is_presented_on(w, o, None));
+            let Some(area) = visible
+                .clone()
+                .map(|(_, area)| *area)
+                .reduce(|a, b| a.merge(b))
+            else {
+                continue;
+            };
+            let left = rect.loc.x + rect.size.w - area.loc.x;
+            let right = area.loc.x + area.size.w - rect.loc.x;
+            let dx = if left <= right {
+                -left - 48
+            } else {
+                right + 48
+            };
+            for (output, _) in visible {
+                travel.insert((*id, (*output).clone()), dx);
             }
         }
         travel
