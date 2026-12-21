@@ -69,7 +69,9 @@ Rectangle {
     // Reserve a second, draggable caption line when the tools crowd out the title.
     property bool stackedCaption: false
     readonly property int captionBand: stackedCaption ? 20 : 0
-    implicitHeight: 44 + captionBand
+    // Keep horizontal control placement independent of caption wrapping.
+    property int controlBandHeight: 44
+    implicitHeight: controlBandHeight + captionBand
     readonly property color tint: appearance.tokens.colors.header
     // Standard window bodies share the backdrop fill. Split toolbars opt out where needed.
     property bool blendIntoContent: true
@@ -396,7 +398,7 @@ Rectangle {
         anchors.left: parent.left
         // The red disc sits 11 px into the group. Match its left and top
         // insets even when a unified toolbar grows from 44 to 52 px.
-        anchors.leftMargin: Math.max(chrome.minimumControlCenter, (chrome.height - chrome.captionBand) / 2) - 11
+        anchors.leftMargin: Math.max(chrome.minimumControlCenter, chrome.controlBandHeight / 2) - 11
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -chrome.captionBand / 2
         width: 63; height: 28

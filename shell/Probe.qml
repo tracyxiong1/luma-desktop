@@ -395,8 +395,8 @@ ApplicationWindow {
 
     component ToolGroup: Item {
         default property alias buttons: groupRow.data
-        width: groupRow.width + 4
-        height: face.height
+        implicitWidth: groupRow.width + 4
+        implicitHeight: face.height
         Luma.ToolbarSurface {
             id: face
             width: parent.width
@@ -548,6 +548,8 @@ ApplicationWindow {
                     const rect = selected ? editor.positionToRectangle(findMatch.start) : null
                     const flick = noteScroll.contentItem
                     state.find = {field: buttonGeometry(findQuery), focused: findQuery.activeFocus,
+                        previous: buttonGeometry(previousMatch), next: buttonGeometry(nextMatch),
+                        dismiss: buttonGeometry(dismissFind),
                         missing: findMissing, inView: !!rect &&
                             editor.y + rect.y >= flick.contentY &&
                             editor.y + rect.y + rect.height <= flick.contentY + flick.height}
@@ -598,6 +600,27 @@ ApplicationWindow {
                 id: findQuery
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                Layout.preferredHeight: 32
+                leftPadding: width >= 112 ? 33 : rightPadding
+                rightPadding: width < 100 ? 8 : 10
+                font.pixelSize: theme.tokens.font.body
+                color: theme.tokens.colors.text
+                placeholderTextColor: theme.tokens.colors.muted
+                verticalAlignment: TextInput.AlignVCenter
+                background: Rectangle {
+                    radius: height / 2
+                    color: theme.tokens.colors.surface
+                    border.width: findQuery.activeFocus ? 2 : 1
+                    border.color: findQuery.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                    PanelSymbol {
+                        visible: findQuery.width >= 112
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyph: "search"
+                        ink: theme.tokens.colors.muted
+                    }
+                }
                 placeholderText: qsTr("Find in note")
                 Accessible.name: placeholderText
                 selectByMouse: true
@@ -614,22 +637,33 @@ ApplicationWindow {
                     event.accepted = true
                 }
             }
-            ToolButton {
-                text: "‹"
-                Accessible.name: qsTr("Find previous")
-                enabled: root.canStepFind
-                onClicked: root.stepFind(true)
-            }
-            ToolButton {
-                text: "›"
-                Accessible.name: qsTr("Find next")
-                enabled: root.canStepFind
-                onClicked: root.stepFind(false)
-            }
-            ToolButton {
-                text: "×"
-                Accessible.name: qsTr("Close find")
-                onClicked: root.closeFind()
+            ToolGroup {
+                id: findTools
+                // Match the compact title-bar targets so short queries remain readable.
+                readonly property int buttonWidth: root.width < 220 ? 26 : 32
+                NoteTool {
+                    id: previousMatch
+                    width: findTools.buttonWidth
+                    symbol: "back"
+                    text: qsTr("Find previous")
+                    enabled: root.canStepFind
+                    onClicked: root.stepFind(true)
+                }
+                NoteTool {
+                    id: nextMatch
+                    width: findTools.buttonWidth
+                    symbol: "disclosure"
+                    text: qsTr("Find next")
+                    enabled: root.canStepFind
+                    onClicked: root.stepFind(false)
+                }
+                NoteTool {
+                    id: dismissFind
+                    width: findTools.buttonWidth
+                    symbol: "close"
+                    text: qsTr("Close find")
+                    onClicked: root.closeFind()
+                }
             }
         }
         Label {

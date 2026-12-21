@@ -181,8 +181,13 @@ def exercise(desk, result, record, directory, accent):
 
     painted_selection(menu, 'Fill work area', 'notes-compact-window-menu.png')
     desk.send('key','Down')
+    center = wait(lambda: focused_window_action('Center'), 'Center follows Fill in the compact menu')
+    assert contained(center['menuSelectionRect'], 184, 212), center
+    desk.send('key','Down')
     next_action = wait(lambda: focused_window_action('Enter fullscreen'), 'the next compact window action receives focus')
     assert contained(next_action['menuSelectionRect'],184,212), next_action
+    desk.send('key','Up')
+    wait(lambda: focused_window_action('Center'), 'Up returns to Center')
     desk.send('key','Up')
     wait(lambda: focused_window_action('Fill work area'), 'the compact keyboard selection returns to the first row')
     box = next_action['menuSelectionRect']
@@ -243,6 +248,8 @@ def exercise(desk, result, record, directory, accent):
     second_draft = 'Second draft'
 
     def select_minimize():
+        # Keep the pointer outside the opening popup during keyboard navigation.
+        desk.send('mousemove', 2, 2)
         desk.send('key', 'alt+space')
         wait(lambda: focused_window_action('Fill work area', second, slot=2), 'the second window opens its own menu')
         desk.send('key', 'End')
@@ -348,7 +355,7 @@ def exercise(desk, result, record, directory, accent):
     edit(short_draft)
     NOTES['note_state'](desk.run, first, short_draft, dirty=True)
     desk.send('key', 'alt+space')
-    for label in ('Fill work area', 'Enter fullscreen', 'Minimize', 'Close'):
+    for label in ('Fill work area', 'Center', 'Enter fullscreen', 'Minimize', 'Close'):
         row = wait(lambda: focused_window_action(label), 'the short window focuses '+label)
         result.setdefault('short_window_menu', {})[label] = row['menuSelectionRect']
         assert contained(row['menuSelectionRect'], 184, 152), row

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from appearance_preferences import Preferences
+from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from releasectl import Releases
@@ -51,6 +52,16 @@ def exercise(desk, note, record, *, bottom_dock):
         wait(lambda: state().get('selection') == [start, start + len(term)] and find().get('inView'),
              'the original literal match is selected and inside the editor viewport')
 
+    def check_bar(name):
+        bar = find()
+        boxes = [bar[key] for key in ('field', 'previous', 'next', 'dismiss')]
+        assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(boxes, boxes[1:])), boxes
+        target = 26 if desk.window(NOTES['APP'])['width'] < 220 else 32
+        assert boxes[0]['width'] >= 72 and boxes[0]['height'] == 32, boxes
+        assert all(b['width'] == target and b['height'] == 30 for b in boxes[1:]), boxes
+        assert boxes[-1]['x'] + boxes[-1]['width'] <= desk.window(NOTES['APP'])['width'], boxes
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/name, desk.session['host_window'])
+
     desk.send('key', 'ctrl+f')
     type_query(term.lower())
     desk.send('key', 'Return')
@@ -61,6 +72,14 @@ def exercise(desk, note, record, *, bottom_dock):
     match(body.index(term))
     desk.send('key', 'shift+Return')
     match(body.index(term.upper()))
+    check_bar('find.png')
+    desk.click(desk.window(NOTES['APP']), find()['next'])
+    match(body.index(term))
+    desk.click(desk.window(NOTES['APP']), find()['previous'])
+    match(body.index(term.upper()))
+    desk.click(desk.window(NOTES['APP']), find()['dismiss'])
+    wait(lambda: not find() and state().get('focused'), 'Close find returns to the editor')
+    desk.send('key', 'ctrl+f')
     record('literal search preserves UTF-16 offsets, ignores case, scrolls and wraps in both directions')
 
     missing = '[never appears in the note]'
@@ -74,6 +93,8 @@ def exercise(desk, note, record, *, bottom_dock):
     assert note.read_bytes() == original
     record('no-match feedback and Escape leave document bytes, dirty state and private diagnostics intact')
 
+    # Keep the pointer away from the new Dock bounds during both output resizes.
+    desk.send("mousemove", 140, 110)
     height = 240
     subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320',str(height)],
                    env=desk.env, check=True, timeout=5)
@@ -106,11 +127,14 @@ def exercise(desk, note, record, *, bottom_dock):
     activate_window_menu(desk.control, desk.run, narrow['id'], desk.send)
     button = wait(lambda: state().get('chrome', {}).get('compactFind'), 'Notes exposes Find at compact size')
     desk.click(desk.window(NOTES['APP']), button)
+    wait(lambda: not HELPERS.read(desk.run/"shell-state.json")["switcher_ui"].get("dock_name_hint"),
+         "Dock hint clears the small editor")
     type_query(term)
     desk.send('key', 'Return')
     match(body.index(term.upper()))
     desk.send('key', 'Return')
     match(body.index(term))
+    check_bar('compact-find.png')
     assert find()['field']['width'] > 0 and desk.window(NOTES['APP'])['id'] == window['id']
     record('the compact Find button opens search on the original editor and scrolls both matches into view')
     if bottom_dock:

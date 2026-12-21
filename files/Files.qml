@@ -88,7 +88,7 @@ ApplicationWindow {
     header: Luma.WindowTitleBar {
         id: chrome
         // Give the unified controls 10px above and below their 32px surfaces.
-        implicitHeight: (unified && !root.compactHeight ? 52 : 44) + captionBand
+        controlBandHeight: unified && !root.compactHeight ? 52 : 44
         // Keep the close disc above the Home icon when navigation wraps.
         minimumControlCenter: 22 + (sidebar.parent === sidebarSlot && !collapsed ? sidebarFrameWidth : 0)
         blendIntoContent: headerTabs
