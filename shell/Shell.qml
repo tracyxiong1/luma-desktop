@@ -899,6 +899,7 @@ ApplicationWindow {
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
                     recent_separator: buttonGeometry(item.recentSeparator, !switcherState.active),
+                    hovered: item.activationButton.hovered, icon_opacity: item.icon.opacity,
                     icon_scale: item.icon.scale, icon_spread: item.icon.spread, icon_size: item.icon.width,
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
@@ -4789,6 +4790,7 @@ ApplicationWindow {
                                     ? shellWindow.dockMetric(10) : 0
                                 readonly property int iconHeadroom: applicationEntry.compactRow ? 0 : magnificationHeadroom
                                 onHoveredChanged: {
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
                                     if (hovered) dockHint.anchorItem = applicationButton
                                     else if (dockHint.anchorItem === applicationButton) dockHint.anchorItem = null
                                 }
@@ -4913,6 +4915,10 @@ ApplicationWindow {
                                     ApplicationIcon {
                                         id: dockIcon
                                         info: applicationInfo
+                                        // Keep the context menu owner distinct after the pointer leaves.
+                                        opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.windowMenu?.visible)
+                                            ? 0.72 : 1
+                                        onOpacityChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                         // Reserve room for the running mark and hover lift even at 48px.
                                         readonly property int preferredSize: shellWindow.shortTools ? 25
                                             : shellWindow.iconStrip ? shellWindow.stripIconSize
@@ -5174,6 +5180,7 @@ ApplicationWindow {
                                     else desktop.releasePopupCapture(press)
                                 }
                                 TapHandler {
+                                    id: contextTap
                                     acceptedButtons: Qt.RightButton
                                     onPressedChanged: {
                                         if (pressed) {

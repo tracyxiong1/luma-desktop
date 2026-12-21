@@ -310,12 +310,23 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     quit_app(latest[0], reopened)
 
     def choose_recent_action(action):
-        row, button, dock = wait(lambda: recent_target(desk, latest[0]), 'the app has a recent Dock entry')
-        scale = desk.state()['outputs'][0]['scale']
-        offset = dock['geometry_offset']
-        x, y = dock['x']-offset['x'], dock['y']-offset['y']
-        desk.send('mousemove', round((x+button['x']+button['width']/2)*scale),
-                  round((y+button['y']+button['height']/2)*scale), 'click', 3)
+        row, _, _ = wait(lambda: recent_target(desk, latest[0]), 'the app has a recent Dock entry')
+        points = []
+
+        def hovered():
+            target = recent_target(desk, latest[0])
+            if not target or target[0]['id'] != row['id']:
+                return False
+            point = desk.hit_point(target[2], target[1])
+            if not points or points[-1] != point:
+                points.append(point)
+                desk.send('mousemove', *point)
+                return False
+            owner = next((item for item in view()['dock_buttons'] if item['desktop_id'] == latest[0]), None)
+            return owner and owner.get('hovered', True)
+
+        wait(hovered, 'the pointer settles on the intended recent application')
+        desk.send('click', 3)
 
         def menu():
             return next((item for item in view().get('window_menus', [])
@@ -323,6 +334,17 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
 
         opened = wait(menu, 'the recent app menu opens')
         assert opened['open_action']['visible'] and opened['pin_action']['visible']
+        def marked():
+            return [item['desktop_id'] for item in view()['dock_buttons'] if item.get('icon_opacity', 1) < 1]
+
+        if 'icon_opacity' in view()['dock_buttons'][0]:
+            # Move off the Dock entirely to distinguish menu ownership from hover.
+            desk.send('mousemove', 640, 200)
+            wait(lambda: marked() == [latest[0]] and not any(item['hovered'] for item in view()['dock_buttons']),
+                 'only the application owning the menu stays pressed')
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/(action+'.png'),
+                    desk.session['host_window'])
+            record('one right click marks the intended menu owner', action=action, pointer_path=points)
         for _ in range(4):
             current = menu()
             if current and current[action]['focused']:
@@ -332,6 +354,7 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
                  for key in ('open_action', 'pin_action')), 'the next menu action gets focus')
         wait(lambda: (item := menu()) and item[action]['focused'], f'{action} has focus')
         desk.send('key', 'Return')
+        wait(lambda: not menu() and not marked(), 'closing the menu restores the Dock artwork')
 
     choose_recent_action('open_action')
     opened = wait(lambda: window_for(latest[0]), 'Open in the original recent menu starts the application')
