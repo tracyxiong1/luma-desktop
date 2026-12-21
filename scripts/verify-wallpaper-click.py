@@ -22,7 +22,7 @@ FRAME = ('workspace', 'x', 'y', 'width', 'height', 'tile', 'fullscreen', 'minimi
 LABEL = 'Click wallpaper to show desktop'
 
 
-def exercise(desk, preference, restart, record):
+def exercise(desk, preference, phase, record):
     def state():
         return desk.state()
 
@@ -81,7 +81,7 @@ def exercise(desk, preference, restart, record):
     note = wait(lambda: next((w for w in state()['windows'] if w['pid'] == desk.session['demo_pid']
                               and w['visible'] and w['buffer']), None), 'the same real Notes demo window')
     note_id = note['id']
-    if restart:
+    if phase == 'restart':
         wait(lambda: state().get('wallpaper_click') == 'always', 'Shell reapplies the saved wallpaper click mode')
         click_blank()
         wait_shown(True)
@@ -94,13 +94,28 @@ def exercise(desk, preference, restart, record):
 
     desk.click(window(note_id), dict(x=92, y=170, width=2, height=2))
     wait(lambda: active(note_id), 'the original Notes window receives focus before the empty-desktop click')
-    click_blank()
-    wait(lambda: not any(w['active'] for w in state()['windows']),
-         'the empty desktop clears the previous window activation')
-    stays_visible('legacy profiles keep wallpaper clicks off')
-    assert note_id in metrics()['presented_windows']
-    assert 'wallpaper_click' not in SESSION['read'](preference)
-    record('an empty-desktop click clears focus while the original window remains visible')
+    if phase == 'fresh':
+        wait(lambda: state()['wallpaper_click'] == 'always', 'first login enables wallpaper clicks')
+        original = geometry(note_id)
+        click_blank()
+        wait_shown(True)
+        wait(lambda: note_id not in metrics()['presented_windows'], 'Notes leaves the scene')
+        click_blank()
+        wait(lambda: not shown() and active(note_id) and note_id in metrics()['presented_windows'],
+             'the second click restores the focused Notes window')
+        assert geometry(note_id) == original
+        record('first login reveals the desktop and restores the original focused window')
+    else:
+        click_blank()
+        wait(lambda: not any(w['active'] for w in state()['windows']),
+             'the empty desktop clears the previous window activation')
+        stays_visible('profiles without a wallpaper click setting keep the action off')
+        assert note_id in metrics()['presented_windows']
+        assert 'wallpaper_click' not in SESSION['read'](preference)
+        if phase == 'disabled':
+            record('a new user who switches wallpaper clicks off stays opted out after login')
+            return
+        record('an empty-desktop click clears focus while the original window remains visible')
 
     settings = desk.open_app('System Settings', 'org.luma.Settings')
     settings_id = settings['id']
@@ -141,7 +156,15 @@ def exercise(desk, preference, restart, record):
         wait(lambda: wallpaper()['wallpaper_click'] == mode and state()['wallpaper_click'] == mode,
              'Settings and compositor apply the same saved mode')
         saved = SESSION['read'](preference)
-        assert saved.get('wallpaper_click', 'off') == mode and saved['reduce_motion'] is True
+        assert saved.get('wallpaper_click', 'off') == mode
+        if phase == 'fresh':
+            assert saved['translucent_dock'] and saved['translucent_menu_bar']
+        else:
+            assert saved['reduce_motion'] is True
+
+    if phase == 'fresh':
+        choose('off')
+        return
 
     choose('always')
     assert desk.control.request('set_wallpaper_click', mode='off')['reason'] == 'shell_registration_required'
@@ -277,7 +300,13 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        for phase in ('change', 'restart'):
+        phases = ['change', 'restart']
+        if not args.installed_bundle:
+            phases.extend(['fresh', 'disabled'])
+        for phase in phases:
+            if phase == 'fresh':
+                profile = target / 'first-profile'
+                preference = profile / 'config/luma/appearance.json'
             run = target / phase
             with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (_, session):
                 assert Path('/proc', str(session['compositor_pid']), 'exe').resolve().is_relative_to(product)
@@ -289,7 +318,7 @@ def main():
                         if remote and not args.dual_output:
                             remote.configure_output(1080, 720, 1.5)
                             wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'the primary commits 1.5×')
-                        exercise(desk, preference, phase == 'restart', record)
+                        exercise(desk, preference, phase, record)
                     finally:
                         if desk.remote:
                             desk.remote.close(control)

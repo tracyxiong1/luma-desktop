@@ -1412,7 +1412,8 @@ def launch_generation(parser, args, core_recovery=None):
         if new_profile:
             from appearance_preferences import Preferences
             appearance = Preferences(translucent_menu_bar=True, translucent_dock=True,
-                                     translucent_popups=True, application_blur=True, dock_magnification=True)
+                                     translucent_popups=True, application_blur=True, dock_magnification=True,
+                                     wallpaper_click='always')
             pins = ['org.luma.Files.desktop']
             if (Path(env['XDG_DATA_HOME'])/'applications/org.luma.Terminal.desktop').is_file():
                 pins.append('org.luma.Terminal.desktop')
