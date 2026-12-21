@@ -822,7 +822,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             record(entry+' shows its name and launches in place without a duplicate')
             if entry == PINS[0] and not installed:
                 def open_window_menu():
-                    button = shell()['top_panel']['window_button']
+                    button = wait(lambda: top['window_button'] if
+                                  (top := shell()['top_panel'])['window'] == str(window['id']) else None,
+                                  'panel targets the active Files window')
                     desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0, 'click', 1)
                     wait(files_menu, 'window commands target Files')
                     return button['x'], shell()['top_panel']['menu']['opening']
@@ -876,6 +878,22 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 wait(lambda: not shell()['top_panel']['menu']['visible']
                      and not desk.control.request('metrics').get('shell_popup_geometry'), 'Window closes')
                 if chinese:
+                    assert window['title'] == '个人 — Files', window['title']
+                    def active_frame():
+                        current = desk.window(entry.removesuffix('.desktop'))
+                        if not current or not current['active']:
+                            return False
+                        x, y = current['x'], current['y']
+                        image = base/'files-active.png'
+                        snapshot(desk, image)
+                        with Image.open(image) as frame:
+                            box = tuple(round(v*scale) for v in (x, y, x+78, y+40))
+                            area = frame.crop(box).convert('RGB')
+                            colors = area.getcolors(area.width * area.height)
+                            red = sum(n for n, (r, g, b) in colors if r > 200 and r-g > 90)
+                            green = sum(n for n, (r, g, b) in colors if g > 130 and g-r > 65)
+                            return red > 20 and green > 20
+                    wait(active_frame, 'Files regains colored window controls after Escape')
                     _, cell = target(entry)
                     desk.send('mousemove', round((dock['x'] + cell['x'] + cell['width']/2)*scale),
                               round((dock['y'] + cell['y'] + cell['height']/2)*scale), 'click', 3)

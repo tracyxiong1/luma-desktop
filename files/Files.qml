@@ -98,7 +98,12 @@ ApplicationWindow {
     height: 620
     minimumWidth: 320
     minimumHeight: 88
-    title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
+    title: {
+        const tab = browser.tabs[browser.activeTab]
+        if (!tab) return "Files"
+        return tab.home ? qsTr("%1 — Files", "home folder").replace("%1", () => tab.title)
+                        : tab.title + " — Files"
+    }
     color: "transparent"
     readonly property bool compactHeight: height < 400
     readonly property bool shortBrowser: height < 262
