@@ -467,8 +467,16 @@ def main():
         alpha = tokens['material']['titleBarTintAlpha']
         expected = tuple(round(a*alpha + b*(1-alpha)) for a, b in zip(header, LEFT))
         # The 32px Notes toolbar groups occupy y=6..37 in a 44px title.
-        # Sample the new strip below the controls and above the divider.
-        added = shot('notes-new-edge').getpixel((x+note['width']+24, y+40))
+        # Check the untinted-by-paper band above the tools and the fade below them.
+        edge = shot('notes-new-edge')
+        column = x + note['width'] + 24
+        added = edge.getpixel((column, y+4))
+        paper = tuple(bytes.fromhex(tokens['colors']['light']['surface'][1:]))
+        for dy in (40, 43, 44, 52):
+            fade = min(1, ((dy + .5) / 44 - .2) / .8)
+            target_color = tuple(round(a*(1-fade) + b*fade) for a,b in zip(expected, paper))
+            actual = edge.getpixel((column, y+dy))
+            assert all(abs(a-b) <= 3 for a,b in zip(actual, target_color)), (dy, actual, target_color)
         assert all(abs(a-b) <= 3 for a, b in zip(added, expected)), (added, expected)
         record('resizing moves the region boundary to the new logical title-bar edge', new_pixel=added)
 

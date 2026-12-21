@@ -412,7 +412,7 @@ ApplicationWindow {
         readonly property bool meetsPaper: integrated && !root.findOpen && !messageRow.visible
             && (root.compact || (!root.draftPending && !reopenWindows.enabled))
         contentFill: meetsPaper ? theme.tokens.colors.surface : theme.tokens.colors.window
-        contentTintAtTop: 0.72
+        contentTintAtTop: materialActive || targetWindow.visibility !== Window.Windowed ? 0 : 0.72
         stackedCaption: integrated && root.compact && dragEnd - dragStart - 4 < 70
         displayCaption: stackedCaption ? noteDocument.name : integrated ? "" : caption
         dragEnd: integrated ? tools.x - 6 : width - resizeFrame.corner

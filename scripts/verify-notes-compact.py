@@ -97,11 +97,15 @@ def exercise(desk, result, record, directory, accent):
         state = desk.state()
         return state['outputs'][0] if state['dock_size'] == 'large' and state['dock_position'] != 'bottom' else None
 
-    initial = wait(large_output, 'the Large side Dock is applied')
+    initial = desk.state()['outputs'][0] if result['default_desktop'] else wait(
+        large_output, 'the Large side Dock is applied')
     wide = initial['work_area']
     first = desk.open_app('Luma Notes',NOTES['APP'],desktop_id=NOTES['DESKTOP'])
     first = wait(lambda: fits(first['id'],wide,'wide',(600,400)), 'the original Notes buffer is presented')
     wait(lambda: NOTES['diagnostic'](desk.run,first)[1].get('focused'), 'the original Notes editor is focused')
+    if result['default_desktop']:
+        wait(lambda: geometry(first, 'materialActive', title_bar=True), 'fresh profile enables title-bar blur')
+        desk.send('mousemove', 40, 80, 'sleep', .4)
     shot('notes-wide.png')
     if not result['high_contrast']:
         with Image.open(directory/'notes-wide.png') as frame:
@@ -109,6 +113,9 @@ def exercise(desk, result, record, directory, accent):
             seam = [frame.getpixel((x, y + dy)) for dy in (-1, 0, 1, 8)]
             assert all(max(channel) - min(channel) <= 2 for channel in zip(*seam)), seam
         record('the document title bar meets the paper without a separator')
+    if result['default_desktop']:
+        record('new profile opens a floating document with a live glass title bar')
+        return
     edit('Original text')
     NOTES['note_state'](desk.run,first,'Original text',dirty=True)
     saved = directory/'home/A.txt'
@@ -373,20 +380,25 @@ def main():
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--installed-bundle',nargs=2,metavar=('STORE','NAME'))
+    parser.add_argument('--default-desktop', action='store_true',
+                        help='Check the initial document on a fresh desktop instead of compact layout')
     args = parser.parse_args()
+    if args.default_desktop and (args.high_contrast or args.scheme != 'light'):
+        parser.error('a new profile supplies its own appearance')
     directory = Path(tempfile.mkdtemp(prefix='notes-compact-',dir=ROOT/'.local/verification'))
     print(directory,flush=True)
     home, run, profile = directory/'home', directory/'live', directory/'profile'
     home.mkdir(mode=0o700)
-    SessionProfile(profile).close()
-    config = profile/'config/luma'
-    config.mkdir(mode=0o700)
-    write_private_json(config/'appearance.json',dict(version=1,scheme=args.scheme,dock_size='large',
-                                                    high_contrast=args.high_contrast,
-                                                    dock_position='right' if args.remote_input else 'left'))
+    if not args.default_desktop:
+        SessionProfile(profile).close()
+        config = profile/'config/luma'
+        config.mkdir(mode=0o700)
+        write_private_json(config/'appearance.json',dict(version=1,scheme=args.scheme,dock_size='large',
+                                                        high_contrast=args.high_contrast,
+                                                        dock_position='right' if args.remote_input else 'left'))
     refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
-    result = dict(passed=False,remote_input=args.remote_input,scheme=args.scheme,
+    result = dict(passed=False,default_desktop=args.default_desktop,remote_input=args.remote_input,scheme=args.scheme,
                   high_contrast=args.high_contrast,checks=[])
 
     def record(name):
