@@ -100,9 +100,14 @@ void main() {
         // Leave dark scenes intact. Limit bright backgrounds under white text
         // before applying the panel tint, preserving the sampled hue.
         const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
-        float brightness = dot(color * color, weights);
-        const float limit = 0.45;
-        color *= limit * inversesqrt(max(brightness, limit * limit));
+        // Compress highlights smoothly instead of flattening every pale
+        // wallpaper to one shade. The slope starts at 1 and white maps to
+        // the original 0.45 limit. Scale all three channels together.
+        float brightness = sqrt(dot(color * color, weights));
+        const float knee = 0.30;
+        const float compression = 1.0 / (0.45 - knee) - 1.0 / (1.0 - knee);
+        float excess = max(0.0, brightness - knee);
+        color *= (knee + excess / (1.0 + compression * excess)) / max(knee, brightness);
         // A saturated channel can still approach 1.0 after the neutral cap.
         // This cubic underestimates linear sRGB by at most 0.0023 and
         // decreases at least quadratically when dimmed. Reserve headroom

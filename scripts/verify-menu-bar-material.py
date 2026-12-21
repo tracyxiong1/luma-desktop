@@ -222,6 +222,17 @@ def main():
                    pixels=[hover, pressed], ratios=ratios, steps=steps)
 
         check_highlights('white', neutral[0])
+        # Both halves used to hit the same brightness cap. Require a visible
+        # difference under the text, including across the filtered seam.
+        wallpaper(target, (128, 128, 128), white)
+        def highlight_detail(points):
+            levels = [p[0] for p in points]
+            return (all(max(p)-min(p) <= 2 for p in points)
+                    and levels[-1] - levels[0] >= 10
+                    and levels[0] < levels[1] < levels[2] < levels[3])
+        tones = sampled('highlight-detail', highlight_detail)
+        assert min(map(contrast, tones)) >= 4.5, tones
+        record('mid-gray and white retain separate tones through the menu bar', pixels=tones)
         # Saturated reds expose the error in a squared-channel approximation.
         for name, rgb in [('red', (255, 0, 0)), ('magenta', (255, 0, 255))]:
             wallpaper(target, rgb, rgb)
