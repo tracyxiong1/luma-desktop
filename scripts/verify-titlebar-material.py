@@ -90,6 +90,9 @@ def main():
             info = output()
             image = Image.new('RGB', (info['physical_width'], info['physical_height']), left)
             ImageDraw.Draw(image).rectangle((x+(width//2 if split is None else split), 0, image.width-1, image.height-1), fill=right)
+            publish(image)
+
+        def publish(image):
             file = target.with_suffix('.next')
             image.save(file, format='PNG')
             file.chmod(0o600)
@@ -462,6 +465,22 @@ def main():
                header_span=span, sidebar_spans=sidebar_spans)
         record('Files sidebar blurs a moving color boundary while the list stays opaque and the corner clear',
                before=first, after=second)
+        # A diagonal stripe repeating along the old (5,-1) and (1,5)
+        # sample vectors reached the sidebar with its contrast intact.
+        info = output()
+        size = (info['physical_width'], info['physical_height'])
+        rows = [bytes(255 if (5*i-j) % 26 < 13 else 0 for i in range(size[0])) for j in range(26)]
+        stripes = Image.frombytes('L', size, b''.join(rows[j % 26] for j in range(size[1]))).convert('RGB')
+        publish(stripes)
+        def stripe_sample():
+            frame = shot('files-sidebar-stripes')
+            area = frame.crop((x+mid-30, row-8, x+mid+30, row+8))
+            if any(max(pixel)-min(pixel) > 3 for _, pixel in area.getcolors(area.width * area.height)):
+                return None
+            return area.getchannel('R').getextrema()
+        low, high = wait(stripe_sample, 'neutral stripe pattern reaches the sidebar')
+        record('diagonal line contrast through window glass', low=low, high=high)
+        assert high-low <= 48, (low, high)
         close(FILES)
         assert not desk.window(SETTINGS)
         record('an independently launched Files window negotiates blur on its own Wayland surface',

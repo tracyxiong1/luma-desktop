@@ -23,6 +23,7 @@ uniform vec2 texture_size;
 uniform vec4 shape;
 uniform float corner_radius;
 uniform float menu_bar;
+uniform float application;
 uniform float dock_scale;
 varying vec2 v_coords;
 
@@ -73,7 +74,14 @@ void main() {
             if (dock_scale == 0.0) {
                 // Rotate the lattice so each axis has 25 distinct offsets.
                 // The extremes remain +/-2 steps inside the existing sample pad.
-                tap = mat2(5.0, -1.0, 1.0, 5.0) * tap / 6.0;
+                vec2 offset = tap.yx;
+                if (application > 0.5) {
+                    // Permute the five offsets within each column and row.
+                    // Avoid locking onto diagonal strokes without changing
+                    // the 25 distinct positions per axis or the sample pad.
+                    offset = mod(offset * (1.0 + abs(tap)) + 2.0, 5.0) - 2.0;
+                }
+                tap = (5.0 * tap + vec2(offset.x, -offset.y)) / 6.0;
                 // Spread a horizontal window edge over all 25 rows of
                 // the bar kernel instead of repeating it in five bands.
                 w = menu_bar > 0.5 ? 14.0 - abs(5.0 * float(y) - float(x))
