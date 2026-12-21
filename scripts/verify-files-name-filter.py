@@ -22,7 +22,7 @@ HELPERS, FILES = APP['helpers'], APP['FILES']
 REVIEW = ('Review folder', 'Review 2.txt', 'Review 10.txt')
 
 
-def exercise(desk, home, record, *, screenshot):
+def exercise(desk, home, record, *, screenshot, worktree):
     destination = home/'Drop'
     destination.mkdir()
     (home/REVIEW[0]).mkdir()
@@ -72,6 +72,17 @@ def exercise(desk, home, record, *, screenshot):
         return ready(query, ordered)
 
     initial = ready('')
+    if worktree:
+        filter_names('Review', REVIEW)
+        field, clear = box('nameFilterInput'), box('clearQuery')
+        assert field['x'] < clear['x'] and clear['x'] + clear['width'] <= field['x'] + field['width']
+        desk.click(desk.window(FILES), clear)
+        ready('', names(initial))
+        wait(lambda: view()['nameFilterInput'].get('focused') and not view()['clearQuery'],
+             'clearing the query keeps the field ready for typing')
+        desk.send('key', 'Escape')
+        wait(lambda: not view()['nameFilterOpen'], 'Escape dismisses the cleared filter')
+        record('inline clear restores all rows without closing the filter')
     desk.send('key', 'Home', 'key', 'ctrl+a')
     wait(lambda: len(state()['selected_rows']) == len(initial['rows']), 'the original list selects all items')
     filtered = filter_names('rEvIeW', REVIEW)
@@ -306,7 +317,7 @@ def main():
                     product/'target'/bundle['profile']/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot, worktree=not args.installed_bundle)
             finally:
                 if remote:
                     remote.close(control)

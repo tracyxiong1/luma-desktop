@@ -749,6 +749,12 @@ ApplicationWindow {
                         circle(8.5, 8.5, 6, false)
                         line(13, 13, 18, 18)
                         break
+                    case "clearText":
+                        circle(10, 10, 7, true)
+                        p.strokeStyle = theme.tokens.colors.panel
+                        line(7.5, 7.5, 12.5, 12.5)
+                        line(7.5, 12.5, 12.5, 7.5)
+                        break
                     case "clear":
                         circle(10, 10, 8, false)
                         line(7, 7, 13, 13)
@@ -5267,7 +5273,9 @@ ApplicationWindow {
                     implicitWidth: nameFilterButton.implicitWidth
                     implicitHeight: nameFilterButton.implicitHeight
                     ToolbarSymbol {
-                        glyph: root.nameFilterOpen ? "clear" : "search"
+                        glyph: "search"
+                        glyphInk: root.nameFilterOpen ? theme.tokens.colors.accent
+                            : chrome.headerTabs && !hovered ? chrome.captionInk : theme.tokens.colors.text
                         id: nameFilterButton
                         parent: chrome.packed ? trailingFilter : inlineFilter
                         anchors.fill: parent
@@ -6989,7 +6997,51 @@ ApplicationWindow {
                     TextField {
                         id: nameFilterInput
                         parent: root.shortBrowser ? addressToolbar : nameFilterSlot
-                        anchors.fill: parent === nameFilterSlot ? nameFilterSlot : undefined
+                        anchors.right: parent === nameFilterSlot ? parent.right : undefined
+                        width: Math.min(304, parent.width)
+                        implicitHeight: root.shortBrowser ? 24 : 30
+                        leftPadding: width >= 140 ? 30 : 6
+                        rightPadding: clearQuery.visible ? 30 : 8
+                        color: theme.tokens.colors.text
+                        placeholderTextColor: theme.tokens.colors.muted
+                        background: Rectangle {
+                            radius: height / 2
+                            color: theme.tokens.colors.panel
+                            border.width: nameFilterInput.activeFocus ? 2 : 1
+                            border.color: nameFilterInput.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                            Rectangle {
+                                visible: nameFilterInput.width >= 140
+                                x: 10
+                                y: Math.round(parent.height / 2) - 7
+                                width: 11; height: 11; radius: 6
+                                color: "transparent"
+                                border.width: 1.5
+                                border.color: theme.tokens.colors.muted
+                                Rectangle {
+                                    x: 9; y: 8
+                                    width: 6; height: 2; radius: 1
+                                    rotation: 45
+                                    transformOrigin: Item.Left
+                                    color: theme.tokens.colors.muted
+                                }
+                            }
+                        }
+                        ToolbarSymbol {
+                            id: clearQuery
+                            anchors.right: parent.right
+                            anchors.rightMargin: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: height
+                            height: Math.min(24, parent.height - 4)
+                            visible: nameFilterInput.length > 0 && nameFilterInput.width >= 80
+                            glyph: "clearText"
+                            glyphInk: hovered ? theme.tokens.colors.text : theme.tokens.colors.muted
+                            Accessible.name: qsTr("Clear search text")
+                            onClicked: {
+                                browser.setNameFilter("")
+                                nameFilterInput.forceActiveFocus(Qt.OtherFocusReason)
+                            }
+                        }
                         Layout.fillWidth: true
                         visible: root.nameFilterOpen
                         placeholderText: qsTr("Filter folder names")
@@ -8226,6 +8278,7 @@ ApplicationWindow {
             addressPending: browser.addressPending, addressError: browser.addressError,
             addressVisible: address.visible, nameFilterOpen: root.nameFilterOpen, nameFilterText: browser.nameFilter,
             nameFilterInput: nameFilterInput.visible ? box(nameFilterInput) : ({}), nameFilterButton: box(nameFilterButton),
+            clearQuery: clearQuery.visible ? box(clearQuery) : ({}),
             nameFilterSelection: nameFilterInput.selectedText, nameFilterHovered: nameFilterButton.hovered,
             emptyListingText: emptyListingStatus.visible ? emptyListingStatus.text : "",
             generation: browser.generation, path: browser.path, busy: browser.busy,
