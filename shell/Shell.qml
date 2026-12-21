@@ -4107,7 +4107,7 @@ ApplicationWindow {
                                         font.pixelSize: theme.tokens.font.small
                                         Accessible.ignored: true
                                     }
-                                    SubmenuChevron {
+                                    Luma.SubmenuChevron {
                                         visible: applicationResult.orderParent
                                         Layout.row: 0
                                         Layout.column: 2
@@ -5488,7 +5488,7 @@ ApplicationWindow {
                                         : applicationInfo.window_count > 1 || windowChooser.hovered || windowChooser.activeFocus
                                             ? theme.tokens.colors.accent : "#bf293343"
                                     border.color: "#80ffffff"
-                                    SubmenuChevron {
+                                    Luma.SubmenuChevron {
                                         visible: applicationInfo.window_count <= 1
                                         anchors.centerIn: parent
                                         rotation: 90

@@ -1512,6 +1512,7 @@ def main():
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
                ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
+               ROOT/'ui/Luma/ShortcutLabel.qml', ROOT/'ui/Luma/SubmenuChevron.qml',
                ROOT/'shell/SystemMenuSymbol.qml', ROOT/'shell/WorkspaceSymbol.qml', ROOT/'shell/SymbolShape.qml',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}

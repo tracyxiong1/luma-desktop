@@ -278,8 +278,23 @@ def main():
                     if sum(b-r > 100 for r, g, b in sample.get_flattened_data()) > 500:
                         return image
 
-                wait(highlighted_layout, 'left tile highlighted with shortcut').save(base/'layouts.png')
-                fullscreen = files_ui()['chrome']['layoutActions'][-1]
+                layout = wait(highlighted_layout, 'left tile highlighted with shortcut')
+                layout.save(base/'layouts.png')
+                actions = files_ui()['chrome']['layoutActions']
+                # Fill and Center use different final letters. Their Control
+                # marks must share a column and sit on the row center line.
+                starts = []
+                for action in actions[:2]:
+                    right, cy = desk.hit_point(window, dict(action, width=2*action['width']))
+                    band = layout.crop((right-50, cy-7, right-27, cy+7)).convert('L')
+                    ink = band.point(lambda v: 255 if v < 173 else 0)
+                    bounds = ink.getbbox()
+                    assert bounds, action
+                    starts.append(right-50 + bounds[0])
+                    mark = ink.crop((bounds[0], 0, bounds[0]+8, 14)).getbbox()
+                    assert abs(mark[1] + mark[3] - 14) <= 2, (action, mark)
+                assert len(starts) == 2 and starts[0] == starts[1], starts
+                fullscreen = actions[-1]
                 desk.send('mousemove', *desk.hit_point(window, fullscreen))
 
                 def fullscreen_highlight():

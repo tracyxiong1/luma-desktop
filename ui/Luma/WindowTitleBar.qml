@@ -312,7 +312,7 @@ Rectangle {
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive, menuBarOwner: menuBarOwner, decoratedActive: decoratedActive,
-            layoutShortcut: layoutPopup.opened && moveHeading.visible ? directionKey.text : "",
+            layoutShortcut: layoutPopup.opened && moveHeading.visible ? directionKey.symbol : "",
             layoutHeading: layoutPopup.opened && moveHeading.visible ? moveHeading.text : "",
             tileActions: layoutPopup.opened && tileGrid.visible ? Array.from({length: tileButtons.count}, (_, index) => {
                 const button = tileButtons.itemAt(index)
@@ -611,13 +611,14 @@ Rectangle {
                 }
             }
         }
-        Label {
+        ShortcutLabel {
             id: accelerator
+            alignKey: true
             visible: !!row.bindingText && row.width >= Math.max(178, actionCaption.implicitWidth + implicitWidth + 53)
             anchors.right: parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            text: row.kind === "center" ? "⌃⌘ C" : row.kind === "fill" ? (row.expand ? "⌃⌘ F" : "⌃⌘ R") : row.bindingText
+            shortcut: row.bindingText
             color: row.selected ? row.ink : chrome.appearance.tokens.colors.muted
             font.pixelSize: chrome.appearance.tokens.font.small
             Accessible.ignored: true
@@ -689,13 +690,14 @@ Rectangle {
                 }
                 text: hoveredTile?.modelData ?? qsTr("Move & Resize")
                 rightPadding: directionKey.visible ? directionKey.implicitWidth + 16 : 0
-                Label {
+                ShortcutLabel {
                     id: directionKey
+                    alignKey: true
                     anchors.right: parent.right
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: !!text
-                    text: moveHeading.hoveredTile?.binding ? "⌃⌘ " + ["←", "→", "↑", "↓"][moveHeading.hoveredTile.index] : ""
+                    visible: !!shortcut
+                    shortcut: moveHeading.hoveredTile?.binding ?? ""
                     color: moveHeading.color
                     font.pixelSize: moveHeading.font.pixelSize
                     Accessible.ignored: true

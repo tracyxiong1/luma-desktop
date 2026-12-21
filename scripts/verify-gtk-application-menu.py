@@ -565,7 +565,7 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in refs]
     sources = ('scripts/verify-gtk-application-menu.py', 'scripts/gtk_menu_worker.py', 'tests/clients/gtk_probe.py',
-               'shell/SubmenuChevron.qml', 'shell/gtk_menu.py', 'shell/main.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
+               'ui/Luma/SubmenuChevron.qml', 'ui/Luma/ShortcutLabel.qml', 'shell/MenuShortcutLabel.qml', 'shell/gtk_menu.py', 'shell/main.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
                'shell/WorkspaceMenu.qml', 'shell/NotificationCenter.qml', 'shell/ControlCenter.qml', 'scripts/capture.py',
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',

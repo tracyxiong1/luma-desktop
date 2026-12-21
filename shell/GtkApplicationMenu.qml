@@ -1,3 +1,4 @@
+import "../ui/Luma" as Luma
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -566,7 +567,7 @@ Popup {
                 shortcut: row.shortcut
                 elide: Text.ElideRight
             }
-            SubmenuChevron {
+            Luma.SubmenuChevron {
                 ink: row.ink
                 visible: row.submenu
             }
