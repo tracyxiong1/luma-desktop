@@ -2105,11 +2105,20 @@ ApplicationWindow {
             pressedSelection = shellWindow.switcherState.selected
         }
     }
+    component DividerFade: Gradient {
+        required property color ink
+        GradientStop { position: 0; color: "transparent" }
+        GradientStop { position: 0.18; color: ink }
+        GradientStop { position: 0.82; color: ink }
+        GradientStop { position: 1; color: "transparent" }
+    }
     component StripDivider: Rectangle {
         width: theme.tokens.space.hairline
         height: shellWindow.dockMetric(42)
         color: theme.highContrast ? theme.tokens.colors.border
              : dockSurface.glass || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
+        gradient: dockSurface.glass ? highlightFade : null
+        DividerFade { id: highlightFade; ink: "#55ffffff" }
         // The highlight disappears on white wallpaper. Pair it with
         // a shadow on the glass without changing the icon spacing.
         Rectangle {
@@ -2117,7 +2126,7 @@ ApplicationWindow {
             anchors.right: parent.left
             width: parent.width
             height: parent.height
-            color: "#40081829"
+            gradient: DividerFade { ink: "#40081829" }
             Accessible.ignored: true
         }
         Accessible.ignored: true

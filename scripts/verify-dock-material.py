@@ -284,6 +284,14 @@ def main():
                         center = x + width//2
                         edges = [[image.getpixel((center+offset+i, y+height//2))[0]
                                   for i in range(-3, 3)] for offset in (-62, 190)]
+                        for offset in (-62, 190):
+                            for sign in (-1, 1):
+                                contrasts = []
+                                for distance in (10, 17, 20):
+                                    row_y = y + height//2 + sign*distance
+                                    strip = [image.getpixel((center+offset+i, row_y))[0] for i in range(-3, 3)]
+                                    contrasts.append(max(strip)-min(strip))
+                                assert contrasts[0] > contrasts[1] > contrasts[2], (offset, sign, contrasts)
                         return line, edges
                 line, edges = wait(painted, kind+' indicator over wallpaper '+str(value))
                 assert min(line[5:7]) >= 240 and max(min(line[:5]), min(line[7:])) < 145, line
