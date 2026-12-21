@@ -57,9 +57,19 @@ def create_workspace(desk):
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
     desk.click(bar, wait(lambda: panel().get('desktop_button'), 'native Desktops button'))
     wait(lambda: panel().get('menu', {}).get('native_focused'), 'actual workspace menu focus')
-    action = wait(lambda: next((row['geometry'] for row in panel()['menu']['actions']
-                               if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None),
-                  'new desktop menu item')
+    def presented_action():
+        bounds = desk.control.request('metrics').get('shell_popup_geometry')
+        if not bounds:
+            return None
+        for row in panel()['menu']['actions']:
+            if row['name'] != 'New Desktop' or not row['visible'] or not row['enabled']:
+                continue
+            box = row['geometry']
+            if all(bounds[k] <= bar[k] + box[k] and
+                   bar[k] + box[k] + box[size] <= bounds[k] + bounds[size]
+                   for k, size in [('x', 'width'), ('y', 'height')]):
+                return box
+    action = wait(presented_action, 'new desktop item inside the committed popup')
     desk.click(bar, action)
     wait(lambda: not panel()['menu']['visible'] and desk.state()['workspaces']['active'] == '2',
          'new Desktop 2 becomes active')

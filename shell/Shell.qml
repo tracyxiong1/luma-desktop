@@ -918,6 +918,8 @@ ApplicationWindow {
             top_menu: topMenusButton.menuSnapshot(),
             workspace_menu: workspaceButton.menuSnapshot(),
             desktop_indicator: {text: workspaceButton.text,
+                number: workspaceButton.spaceNumber.visible ? workspaceButton.spaceNumber.text : "",
+                number_box: buttonGeometry(workspaceButton.spaceNumber, !switcherState.active),
                 fits: workspaceButton.visible && workspaceButtonMetrics.advanceWidth <= workspaceButton.availableWidth},
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_magnification: theme.dockMagnification,
@@ -1495,6 +1497,7 @@ ApplicationWindow {
     component DockUtilityButton: DockButton {
         id: utility
         readonly property real toolScale: utilityArtwork.scale
+        readonly property alias spaceNumber: spaceLabel
         padding: 0
         ToolArtwork {
             id: utilityArtwork
@@ -1503,6 +1506,30 @@ ApplicationWindow {
             width: Math.min(parent.width, parent.height, shellWindow.spaciousSidebar ? shellWindow.sideIconSize : shellWindow.stripIconSize)
             height: width
             glyph: shellWindow.toolArtworkEnabled ? utility.dockKey : ""
+            // The pictorial button hides the compact D1 label. Show the
+            // position, never the persistent workspace ID, on the seascape.
+            Rectangle {
+                visible: utility.dockKey === "desktops" && workspaceButton.entries.length > 1
+                    && workspaceButton.activeIndex >= 0
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Math.round(parent.height * 0.12)
+                height: Math.max(12, Math.round(parent.height * 0.38))
+                width: Math.max(height, Math.ceil(spaceLabel.implicitWidth) + 6)
+                radius: height / 2
+                color: "#e009254a"
+                border.color: "#bbffffff"
+                Accessible.ignored: true
+                Text {
+                    id: spaceLabel
+                    anchors.centerIn: parent
+                    text: parent.visible ? String(workspaceButton.activeIndex + 1) : ""
+                    font.pixelSize: Math.max(9, Math.round(parent.height * 0.7))
+                    font.bold: true
+                    color: "white"
+                    Accessible.ignored: true
+                }
+            }
         }
         background: Rectangle {
             radius: theme.tokens.radius.medium

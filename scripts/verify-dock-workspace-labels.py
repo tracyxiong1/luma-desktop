@@ -29,7 +29,7 @@ create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))
 LONG_WORKSPACES = (9000000000000000001, 9000000000000000002)
 
 
-def exercise(desk, accessibility, record, compact, long_labels=False):
+def exercise(desk, accessibility, record, compact, long_labels=False, check_number=False):
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'desktop presents fractional scale')
@@ -100,9 +100,24 @@ def exercise(desk, accessibility, record, compact, long_labels=False):
         desk.send('key', 'Super_L+Right')
         wait(lambda: active_workspace(first_space), 'focus enters the first saved desktop')
     else:
+        def check_indicator(number):
+            def indicator():
+                return HELPERS.read(desk.run/'shell-state.json')['switcher_ui']['desktop_indicator']
+            if not check_number:
+                return
+            wait(lambda: indicator()['number'] == number, 'visible Dock workspace number '+number)
+            if number:
+                box = indicator()['number_box']
+                assert box['visible'] and box['width'] > 0, box
+                capture(desk.session['display'], desk.session['xauthority'], desk.run.parent/('space-'+number+'.png'),
+                        desk.session['host_window'])
+
+        check_indicator('')
         create_workspace(desk)
+        check_indicator('2')
         desk.send('key', 'Super_L+Left')
         wait(lambda: active_workspace(1), 'return to Desktop 1')
+        check_indicator('1')
     FOCUS_NOTES(desk, second, 2)
     desk.send('key', 'Super_L+Shift_L+Right')
     wait(lambda: window(second_id)['workspace'] == str(second_space) and not window(second_id)['visible'],
@@ -343,7 +358,7 @@ def main():
                         cleanup.callback(orca.close)
                     exercise_minimized_recovery(desk, accessibility, cleanup, record, orca)
                 else:
-                    exercise(desk, accessibility, record, args.compact, args.long_workspace_labels)
+                    exercise(desk, accessibility, record, args.compact, args.long_workspace_labels, not bundle)
             assert process.returncode == 0
         result['passed'] = True
     except Exception as error:
