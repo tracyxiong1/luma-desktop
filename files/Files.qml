@@ -5277,7 +5277,7 @@ ApplicationWindow {
                     id: tabs
                     // Delegate widths are clipped to this viewport, so its size must
                     // not depend on their combined contentWidth.
-                    readonly property int desiredWidth: chrome.packed ? Math.max(150, Math.min(220, tabButtons.itemAt(0)?.implicitWidth ?? 150))
+                    readonly property int desiredWidth: chrome.packed ? Math.max(150, Math.min(254, tabButtons.itemAt(0)?.implicitWidth ?? 150))
                         : tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220
                     Layout.preferredWidth: chrome.headerTabs ? desiredWidth : -1
                     Layout.minimumWidth: chrome.denseHeader ? 144 : chrome.headerTabs ? 150 : 0
@@ -6109,7 +6109,13 @@ ApplicationWindow {
                         included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward History…")
                         onTriggered: actionsMenu.historyDirection = 1
                     }
-                    CompactMenuItem { included: root.shortBrowser; text: browser.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files"); onTriggered: browser.setHidden(!browser.showHidden) }
+                    CompactMenuItem {
+                        objectName: "hidden"
+                        included: root.shortBrowser || chrome.packed
+                        hint: "Ctrl+H"
+                        text: browser.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files")
+                        onTriggered: browser.setHidden(!browser.showHidden)
+                    }
                     MenuSeparator { visible: root.shortBrowser; height: visible ? implicitHeight : 0 }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Name"); onTriggered: browser.setSort(0) }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Size"); onTriggered: browser.setSort(1) }
@@ -6755,6 +6761,7 @@ ApplicationWindow {
                     Item { Layout.fillWidth: true }
                     ToolbarSymbol {
                         id: hidden
+                        visible: !chrome.packed
                         glyph: checked ? "visible" : "hidden"
                         checkable: true
                         checked: browser.showHidden
@@ -8090,7 +8097,7 @@ ApplicationWindow {
             propertiesScroll: propertiesDialog.visible ? propertiesScroll.contentY : 0,
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
-            up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: box(hidden),
+            up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: hidden.visible ? box(hidden) : {},
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),

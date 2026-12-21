@@ -336,6 +336,13 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         wait(lambda: view()['singleToolbar'] and view()['listingFocused'], 'Escape restores the one-row toolbar')
     simplified = wide.get('singleToolbar') and not wide['newTab']
     if simplified:
+        if not wide['hidden']:
+            initial_hidden = state()['hidden']
+            action('hidden')
+            wait(lambda: state()['hidden'] != initial_hidden and not state()['busy'], 'Actions toggles hidden files')
+            key('ctrl+h')
+            wait(lambda: state()['hidden'] == initial_hidden and not state()['busy'], 'Ctrl+H restores hidden files')
+            record('hidden files are available through Actions and Ctrl+H in the single toolbar')
         previous = state()['generation']
         action('refresh')
         wait(lambda: state()['generation'] > previous and not state()['busy'], 'Refresh reloads the directory')
@@ -523,7 +530,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             controls = [restored[name] for name in (
                 'up', 'locationButton', 'refresh', 'nameFilterButton', 'sort', 'descending', 'hidden',
                 'iconSizeControl', 'changeView', 'reopenTab', 'newTab', 'newFolderTask', 'fileActionsButton',
-                'undoTask', 'queueButton', 'taskHistory') if name not in ('refresh', 'newTab') or restored[name]]
+                'undoTask', 'queueButton', 'taskHistory') if name not in ('refresh', 'newTab', 'hidden') or restored[name]]
             assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
             assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
             assert restored['chrome']['drag']['width'] >= 96

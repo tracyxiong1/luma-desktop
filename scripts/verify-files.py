@@ -658,7 +658,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             def click_box(box):
                 ev('mousemove', *box_point(box), 'click', 1)
             def click(name):
-                if name in {'copyTask', 'moveTask', 'renameTask', 'trashTask', 'undoTask', 'taskHistory',
+                if name in {'hidden', 'copyTask', 'moveTask', 'renameTask', 'trashTask', 'undoTask', 'taskHistory',
                             'newFolderTask', 'copyFiles', 'cutFiles', 'pasteFiles'}:
                     invoke_file_action(name, lambda: files()['ui'], click_box, lambda key: ev('key', key))
                     return
