@@ -327,6 +327,7 @@ Window {
             notification_center: {instantiated: !!notificationCenter, visible: notificationCenterOpen,
                 native_focused: notificationCenter ? bridge.windowMenuFocused(notificationCenter) : false,
                 opening: notificationCenter ? bridge.windowMenuOpening(notificationCenter) : "",
+                labels: notificationCenter?.headerLabels ?? [],
                 quiet: notifications.doNotDisturb, count: notificationCenter?.recentCount ?? 0,
                 fold_animations: notificationCenter?.foldAnimations ?? 0,
                 quiet_until_ms: notifications.quietUntilMs,

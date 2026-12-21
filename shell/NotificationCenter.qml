@@ -5,6 +5,7 @@ import QtQuick.Window
 
 Popup {
     id: center
+    readonly property var headerLabels: [centerTitle.text, quietHour.text, quietButton.text, emptyState.text]
     required property var bridge
     required property var controller
     property var clockSource: null
@@ -482,6 +483,7 @@ Popup {
             id: fixedHeader
             visible: !center.scrollHeader
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
             Layout.preferredHeight: header.implicitHeight
             Layout.fillHeight: emptyState.visible
         }
@@ -495,6 +497,7 @@ Popup {
                 Label {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
+                    id: centerTitle
                     text: qsTr("Notifications")
                     elide: Text.ElideRight
                     Accessible.role: Accessible.Heading
@@ -504,6 +507,7 @@ Popup {
                 }
                 CenterButton {
                     visible: !center.searchOpen
+                    id: quietHour
                     text: qsTr("Quiet for 1 hour")
                     Accessible.name: qsTr("Turn on Do Not Disturb for 1 hour")
                     revealOnFocus: center.scrollHeader
@@ -676,7 +680,10 @@ Popup {
                 }
                 Layout.fillWidth: true
                 Layout.fillHeight: visible && !center.scrollHeader
-                visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
+                // The controller knows an empty inbox before the native grab.
+                // Do not wait for the deferred history model to lay out the week.
+                visible: !center.controller.centerAvailable || !center.controller.hasNotices
+                    || (center.historyMounted && history.count === 0)
                 text: !center.controller.centerAvailable ? qsTr("Notifications unavailable")
                     : center.controller.filtering ? qsTr("No matching notifications") : qsTr("No notifications")
                 color: theme.tokens.colors.muted

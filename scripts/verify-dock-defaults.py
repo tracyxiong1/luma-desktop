@@ -409,6 +409,30 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 wait(lambda: shell()['top_panel'][popup]['native_focused'], popup+' opens at the seam')
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel'][popup]['visible'], popup+' closes')
+            if chinese:
+                desk.send('mousemove', round((strip[-1]['x']+strip[-1]['width']/2)*scale), 0, 'click', 1)
+                center = wait(lambda: c if (c := shell()['top_panel']['notification_center'])['native_focused']
+                              else None, 'clock opens the Chinese notification center')
+                assert center['labels'] == ['通知', '勿扰 1 小时', '勿扰模式', '没有通知'], center
+                popup = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
+                             'mapped clock popup')
+                def clock_frame():
+                    snapshot(desk, base/'clock-week.png')
+                    with Image.open(base/'clock-week.png') as frame:
+                        def contrast(x, y, w, h):
+                            box = tuple(round(v*scale) for v in (x, y, x+w, y+h))
+                            low, high = frame.crop(box).convert('L').getextrema()
+                            return high-low
+                        x, y = popup['x'], popup['y']
+                        if contrast(x+10, y+12, 42, 24) < 55:
+                            return False
+                        for day in range(7):
+                            cx = x + 14 + (day + .5) * (popup['width']-28)/7
+                            assert contrast(cx-12, y+118, 24, 20) >= 55, day
+                        return True
+                wait(clock_frame, 'clock header and week appear together')
+                desk.send('key', 'Escape')
+                wait(lambda: not shell()['top_panel']['notification_center']['visible'], 'clock panel closes')
             record('status targets meet at the top edge and adjacent pixels open the correct center')
             desk.send('key', 'Super_L+F2')
             wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard enters the menu bar')
