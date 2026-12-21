@@ -654,9 +654,20 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     y = round((dock['y'] + dock['height']/2)*scale)
                     def pixel(dx):
                         return image.getpixel((round((dock['x'] + centers[0] + dx)*scale), y))[:3]
+                    # Terminal scales around the bottom center of the 48px artwork.
+                    zoom = 1.2 if enlarged else 1
+                    def screen(u, v):
+                        px = dock['x'] + centers[1] + (u-32)*0.75*zoom
+                        py = dock['y'] + dock['height']/2 + 24 + (v-64)*0.75*zoom
+                        return image.getpixel((round(px*scale), round(py*scale)))[:3]
+                    prompt = [screen(19, 22), screen(19, 36), screen(40, 40)]
+                    assert all(min(rgb) > 165 for rgb in prompt), (name, prompt)
+                    assert max(screen(38, 33)) < 65, name
+                    assert screen(40, 13)[0] - screen(40, 49)[0] > 42, name
                     porcelain, profile, edge = pixel(-13), pixel(10), pixel(21)
                     assert min(porcelain) > 205 and profile[2] - profile[0] > 155, (name, porcelain, profile)
                     assert (edge[2] - edge[0] > 155 if enlarged else min(edge) > 175), (name, edge)
+            record('Terminal keeps both chevron strokes and cursor bright under the glass reflection')
             record('Files keeps its white base and the blue inset expands into the resting rim')
             record('the pointer crosses between Files and Terminal without shrinking both')
             tools = ['launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash']

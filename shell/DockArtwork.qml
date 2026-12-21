@@ -398,26 +398,50 @@ Item {
                 for (let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,"#b4b9c1",1)
                 p.restore()
                 break
-            case "Terminal":
-                tile("#c3cbd5","#454a55")
+            case "Terminal": {
+                tile("#dfe7ef", "#697589")
+                outline()
+                const metal = p.createLinearGradient(2, 20, 62, 44)
+                metal.addColorStop(0, "#68ffffff")
+                metal.addColorStop(0.22, "#560c1c34")
+                metal.addColorStop(0.6, "#70ffffff")
+                metal.addColorStop(1, "#34102540")
+                p.fillStyle = metal
+                p.fill()
                 // Recess the display inside a narrow brushed-metal bezel.
                 p.save()
                 p.translate(32,32)
-                p.scale(0.91,0.91)
+                p.scale(0.895, 0.895)
                 p.translate(-32,-32)
                 outline()
-                const screen = gradient("#383b43","#08090d")
+                const screen = gradient("#242936", "#05060a")
                 screen.addColorStop(0.52,"#17181e")
                 p.fillStyle = screen
                 p.fill()
-                p.lineWidth = 1.25
-                p.strokeStyle = gradient("#12151c","#8a94a3")
+                p.lineWidth = 1.3
+                p.strokeStyle = gradient("#101523", "#adb7c6")
                 p.stroke()
+                p.clip()
+                // The curved reflection stays inside the recessed display.
+                p.beginPath()
+                p.moveTo(0, 0)
+                p.lineTo(64, 0)
+                p.lineTo(64, 15)
+                p.bezierCurveTo(43, 24, 19, 27, 0, 46)
+                p.closePath()
+                p.fillStyle = gradient("#44f3faff", "#03c9deff", 2, 42)
+                p.fill()
                 p.restore()
-                line(15,18,25,27,"white",3.6)
-                line(15,36,25,27,"white",3.6)
-                line(30,37,44,37,"#f2f6ff",3)
+                p.beginPath()
+                p.moveTo(16, 19)
+                p.lineTo(27, 29)
+                p.lineTo(16, 39)
+                p.strokeStyle = "#ffffff"
+                p.lineWidth = 4
+                p.stroke()
+                line(32, 40, 47, 40, "#f2f6ff", 3.6)
                 break
+            }
             case "Settings":
                 tile("#f2f5f9","#929aa8")
                 dot(32,33,26,"#aaffffff")
