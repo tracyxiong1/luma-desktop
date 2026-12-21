@@ -514,6 +514,18 @@ class ApplicationDirectory(QObject):
     @Slot(str, bool, bool)
     @Slot(str, bool, bool, bool)
     def search(self, query, system_menu=False, desktop_menu=False, view_menu=False):
+        # Keep activation synchronous, but avoid invalidating the Dock and menus
+        # when another character leaves the application results unchanged.
+        if (not system_menu and not self.system_menu and not self.action_desktop_id
+                and not self.fileMode and not self.systemMode and not query.lstrip().startswith(("?", ">"))):
+            previous = list(self._model.rows)
+            self.query = query
+            self.filter()
+            if previous != self._model.rows:
+                self.changed.emit()
+            else:
+                self.parent().record_state()
+            return
         if system_menu:
             self.action_desktop_id = ''
             self.files_menu = ''

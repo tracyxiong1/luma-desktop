@@ -205,8 +205,19 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 dock('launcher');ev('key','space');actor.node('Search applications','text',focused=True)
                 ev('key','ctrl+a')
                 if args.top_panel and not remote and len(name) > 100:
-                    ev('type', '--delay', 35, '--clearmodifiers', name)
-                    wait(lambda: read('shell-state.json').get('catalog_query') == name, 'complete long launcher query')
+                    def typing_metrics():
+                        metrics = control.request('metrics')
+                        return {k:v for k,v in metrics.items() if k in ('shell_input','native_host_keys','ime_gate')}
+                    result['typing'] = []
+                    for iteration in range(4):
+                        if iteration:
+                            ev('key', 'ctrl+a')
+                        query = name if iteration % 2 else name.rstrip()
+                        sample = dict(before=typing_metrics())
+                        result['typing'].append(sample)
+                        ev('type', '--clearmodifiers', query)
+                        sample['after'] = typing_metrics()
+                        wait(lambda: read('shell-state.json').get('catalog_query') == query, 'complete long launcher query', 4)
                 else:
                     ev('type','--clearmodifiers',name)
                 wait(lambda:len(read('shell-state.json').get('filtered_catalog',[]))==1,'actual Launcher unique result')
