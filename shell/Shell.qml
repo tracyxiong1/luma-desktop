@@ -2568,12 +2568,44 @@ ApplicationWindow {
                         onTriggered: if (applicationList.currentIndex === applicationDirectory.orderHeader)
                             applicationDirectory.openOrder()
                     }
+                    // Project the pointer path to the near edge of the submenu.
+                    // Give diagonal travel a short grace period over sibling rows.
+                    Timer {
+                        id: orderCrossing
+                        interval: 250
+                        property point previous: Qt.point(-1, -1)
+                        property int sibling: -1
+                        function reset() {
+                            stop()
+                            previous = Qt.point(-1, -1)
+                        }
+                        function approaches(point) {
+                            const from = Qt.point(previous.x, previous.y)
+                            previous = point
+                            stop()
+                            if (from.x < 0 || point.x <= from.x || point.x >= applicationDirectory.columnWidth)
+                                return false
+                            const edgeY = point.y + (point.y - from.y)
+                                * (applicationDirectory.columnWidth - point.x) / (point.x - from.x)
+                            return edgeY >= applicationDirectory.orderTop - applicationDirectory.padding
+                                && edgeY <= applicationDirectory.orderTop + applicationDirectory.padding
+                                    + (applicationList.count - applicationDirectory.orderStart) * applicationDirectory.menuRowHeight
+                        }
+                        onTriggered: {
+                            if (!applicationDirectory.cascading || !applicationDirectory.opened
+                                    || applicationDirectory.pendingAction.length) return
+                            applicationDirectory.closeOrder()
+                            applicationList.focusResult(sibling)
+                        }
+                    }
+                    onCascadingChanged: if (!cascading) orderCrossing.reset()
                     function pointAtCatalogRow(x, y) {
                         // Moving the popup under a stationary pointer must not
                         // change a keyboard selection or cancel a held command.
                         if (!systemMenu || !opened || pendingAction.length) return
                         const point = applicationList.contentItem.mapFromGlobal(x, y)
                         if (orderStart >= 0) {
+                            const approaching = orderCrossing.approaches(point)
                             const child = cascading && point.x >= columnWidth
                             const index = child ? orderStart + Math.floor((point.y - orderTop) / menuRowHeight)
                                 : applicationList.indexAt(point.x, point.y)
@@ -2581,6 +2613,11 @@ ApplicationWindow {
                             const target = applicationList.itemAtIndex(index)
                             if (!target?.enabled || (!child && point.y < target.y + target.sectionGap)) return
                             if (index === orderHeader && cascading) return
+                            if (!child && cascading && approaching) {
+                                orderCrossing.sibling = index
+                                orderCrossing.start()
+                                return
+                            }
                             if (!child && cascading) closeOrder()
                             if (index !== applicationList.currentIndex) applicationList.focusResult(index)
                             if (index === orderHeader) {
@@ -3691,6 +3728,7 @@ ApplicationWindow {
                                 return false
                             }
                             function focusResult(index, wrapForward = false) {
+                                orderCrossing.stop()
                                 menuPrefix = ""
                                 applicationDirectory.cancelAttempt()
                                 if (count === 0) {
@@ -3890,6 +3928,7 @@ ApplicationWindow {
                                     desktop.invalidateLaunchItem(applicationResult, entryChanged === true)
                                 }
                                 function beginActivation(key) {
+                                    orderCrossing.stop()
                                     if (orderParent) return applicationDirectory.openOrder()
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     cancelActivation()

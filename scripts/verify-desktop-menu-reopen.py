@@ -63,6 +63,22 @@ def exercise(desk, result, sort=False):
             desk.send('key', 'Home', 'Down', 'Down', 'Right')
             wait(lambda: focused('system:desktop_order.name') and (bounds() or {}).get('width') == 480,
                  'Sort By expands', 5)
+            if index < 2:
+                box = bounds()
+                def move(x, y):
+                    desk.send('mousemove', round((box['x']+x)*scale), round((box['y']+y)*scale))
+                # Cross the Settings row en route to File Extension.
+                move(120, 80)
+                move(205, 124)
+                if index == 0:
+                    move(300, 158)
+                    wait(lambda: focused('system:desktop_order.extension'), 'diagonal entry into File Extension', 3)
+                    DOCK['snapshot'](desk, desk.run.parent/'sort-diagonal.png')
+                else:
+                    wait(lambda: focused('org.luma.Settings.desktop') and (bounds() or {}).get('width') == 240,
+                         'pausing over Settings closes the child menu', 3)
+                    desk.send('key', 'Up', 'Right')
+                    wait(lambda: focused('system:desktop_order.name'), 'return to Sort By', 5)
             desk.send('key', 'Left')
             wait(lambda: focused('submenu:order'), 'return to View', 5)
             desk.send('key', 'Right')
