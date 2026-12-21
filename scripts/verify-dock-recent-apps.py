@@ -334,6 +334,15 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
 
         opened = wait(menu, 'the recent app menu opens')
         assert opened['open_action']['visible'] and opened['pin_action']['visible']
+        if 'truncated' in opened['pin_action']:
+            for name in ('pin_action', 'open_action'):
+                assert not opened[name]['truncated'] and opened[name]['in_view'], opened[name]
+            bounds = desk.control.request('metrics')['shell_popup_geometry']
+            assert 168 <= bounds['width'] < 220 and bounds['height'] == 80, bounds
+            if dock_position == 'bottom':
+                assert abs(bounds['x'] + bounds['width']/2 - points[-1][0]) <= 1, (bounds, points)
+            record('short commands fit a compact recent menu', bounds=bounds)
+
         def marked():
             return [item['desktop_id'] for item in view()['dock_buttons'] if item.get('icon_opacity', 1) < 1]
 

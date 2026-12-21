@@ -745,7 +745,8 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
 
 
 def exercise_compact(base, desk, record, result):
-    count = 14
+    # Leave four offscreen targets even when eleven compact rows fit.
+    count = 16
     app_id = 'org.luma.LauncherProbe'
     desktop_id = app_id+'.desktop'
     install_fixture_entry(base/'profile/data', desktop_id, 'Window Menu Probe',
@@ -796,6 +797,12 @@ def exercise_compact(base, desk, record, result):
             button = next((control['geometry'] for control in state['dock_controls']
                            if control['key'] == entry['key'] and control['in_view']), None)
             if not button:
+                # A fresh profile pins three apps before this fixture. The
+                # fourth entry is outside the 320px output's initial viewport.
+                area = state['dock_area']
+                scroll = state['dock_scroll']
+                if not scroll['moving'] and scroll['position'] < scroll['content_width'] - scroll['viewport_width']:
+                    desk.send('mousemove', *desk.hit_point(dock(), area), 'click', 5)
                 return None
             grip = entry['pin_grip']
             left = max(button['x'], grip['x'] + grip['width']) if grip['visible'] else button['x']

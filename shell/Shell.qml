@@ -5392,11 +5392,14 @@ ApplicationWindow {
                                     geometry.down = button.down
                                     geometry.in_view = windowsMenu.visible && windowsMenu.itemInView(button, windowMenuViewport)
                                     geometry.name = button.text
+                                    geometry.truncated = button.contentItem.truncated === true
                                     return geometry
                                 }
                                 popupType: Popup.Window
                                 palette: Luma.ControlPalette { appearance: theme }
-                                width: shellWindow.dockWindowMenuWidth
+                                property int preferredMenuWidth: 280
+                                property int initialRowsHeight: 0
+                                width: Math.min(preferredMenuWidth, shellWindow.dockWindowMenuWidth)
                                 padding: theme.tokens.space.md
                                 readonly property int heightLimit: Math.min(520, shellWindow.availableDockPopupHeight)
                                 readonly property real contentHeightLimit: Math.max(1,
@@ -5718,6 +5721,18 @@ ApplicationWindow {
                                     minimizedAnchor = anchor
                                     // Pointer scrolling may have moved the keyboard opener out of view.
                                     if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
+                                    // Size before anchoring. Keep the chosen width until dismissal,
+                                    // even if opening the recent app changes its running state.
+                                    const simpleRecent = applicationInfo.recent && !applicationEntry.desktopActions.length
+                                        && !applicationInfo.window_count && applicationInfo.launch_state === "stopped"
+                                    // The launch identity is bound onOpened. Reserve both commands
+                                    // before mapping so the first buffer is not just the padding.
+                                    initialRowsHeight = simpleRecent ? dockOpen.implicitHeight + (applicationInfo.can_pin
+                                        ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0) : 0
+                                    preferredMenuWidth = simpleRecent
+                                        ? Math.min(280, Math.max(168, Math.ceil(Math.max(dockPinButton.implicitWidth,
+                                            dockOpen.implicitWidth) + 2 * (padding + theme.tokens.space.panel))))
+                                        : 280
                                     // On the side, let Wayland constrain the top using the actual size.
                                     const target = anchor || applicationEntry
                                     if (shellWindow.verticalDock) {
@@ -6092,7 +6107,7 @@ ApplicationWindow {
                                     Flickable {
                                         id: windowMenuViewport
                                         Layout.fillWidth: true
-                                        implicitHeight: Math.min(contentHeight, windowsMenu.scrollHeightLimit)
+                                        implicitHeight: Math.min(Math.max(contentHeight, windowsMenu.initialRowsHeight), windowsMenu.scrollHeightLimit)
                                         contentWidth: width
                                         contentHeight: windowMenuContent.implicitHeight
                                         interactive: contentHeight > height
