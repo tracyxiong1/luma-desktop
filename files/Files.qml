@@ -5101,6 +5101,9 @@ ApplicationWindow {
                 }
                 Item {
                     id: inlineTrail
+                    // Composite the scrolling path inside its own bounds so a resize
+                    // cannot paint a clipped ancestor over the search group.
+                    layer.enabled: chrome.tabbedNavigation && visible
                     visible: chrome.navigationOnly
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
@@ -7727,6 +7730,8 @@ ApplicationWindow {
                                 background: ToolbarFeedback { button: crumbButton }
                                 objectName: "crumb-" + crumbEntry.depth
                                 required property var crumbEntry
+                                // Reposition before paint when a resize changes ancestor widths.
+                                onXChanged: if (crumbEntry?.home) breadcrumbs.updateViewport()
                                 property bool pathChangedDuringPress: false
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
                                 text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? qsTr("Filesystem") : crumbEntry.label

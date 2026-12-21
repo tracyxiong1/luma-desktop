@@ -325,6 +325,18 @@ def main():
                             return image
                     medium = wait(medium_frame, '760px window edge and controls')
                     medium.save(base/'medium.png')
+                    # Keep the space between the search lens and the path clear,
+                    # while retaining both the chevron and the complete Home icon.
+                    search, trail = ui['nameFilterButton'], ui['trailBox']
+                    cx = window['x'] + round(search['x'] + search['width']/2)
+                    cy = window['y'] + round(search['y'] + search['height']/2)
+                    start = window['x'] + round(trail['x'])
+                    gap = medium.crop((cx + 7, cy - 4, start, cy + 2)).convert('L')
+                    assert gap.width >= 12 and gap.getextrema()[0] > 190, (gap.width, gap.getextrema())
+                    arrow = medium.crop((start + 5, cy - 5, start + 13, cy + 5)).convert('L')
+                    assert arrow.getextrema()[0] < 130, arrow.getextrema()
+                    home = medium.crop((start + 20, cy - 9, start + 37, cy + 9)).convert('RGB')
+                    assert sum(b - r > 80 for r, g, b in home.get_flattened_data()) >= 50
                     check_column_join(medium, 760, 52 + 44)
                 finally:
                     desk.send('mouseup', 1)
