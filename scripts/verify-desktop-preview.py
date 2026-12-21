@@ -127,6 +127,14 @@ def main():
 
                 desktop_image = wait(dividers, 'both dividers painted beside the initial pins')
                 desktop_image.save(base/'desktop.png')
+                # The miniature terminal needs both the chevron and the cursor.
+                tool = buttons['windows']
+                cx = dock['x'] + tool['x'] + tool['width']/2
+                cy = dock['y'] + dock['height']/2
+                for start, end in ((-16, -12), (-11, -8)):
+                    area = desktop_image.crop(tuple(round(v * scale) for v in
+                                                   (cx+start, cy+8, cx+end, cy+14))).convert('RGB')
+                    assert max(min(rgb) for rgb in area.get_flattened_data()) > 170, (scale, start)
                 if scale == 2:
                     # A one-logical-pixel inset used to create a second bright
                     # stripe two physical pixels inside the glass.

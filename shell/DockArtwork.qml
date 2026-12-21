@@ -240,10 +240,20 @@ Item {
                 tile("#43c8ff", "#172dbc")
                 // Three miniature windows. Keep broad silhouettes at small sizes
                 // and reuse the Dock raster when the pointer magnifies the tile.
-                for (const [x,y,w,h,top,bottom] of [
+                for (const [x,y,w,h,top,bottom,foreground] of [
                         [8,11,33,21,"#ffffff","#d3eaff"],
-                        [8,35,17,17,"#f99cff","#7520e8"],
-                        [28,25,28,28,"#ffe27d","#ff5420"]]) {
+                        [8,35,17,17,"#ac69fa","#4810aa"],
+                        [28,25,28,28,"#ffe27d","#ff5420",true]]) {
+                    if (foreground) {
+                        // Cast the landscape window's shadow over the Files pane.
+                        p.save()
+                        p.shadowColor = "#85132972"
+                        p.shadowOffsetX = -1.5 * rasterScale
+                        p.shadowOffsetY = 2 * rasterScale
+                        p.shadowBlur = 3 * rasterScale
+                        rect(x,y,w,h,4,"#391349")
+                        p.restore()
+                    }
                     rect(x-1,y+2,w+2,h+1,5,"#40201976")
                     rect(x,y+1,w,h,4,"#80201e81")
                     rect(x,y,w,h,4,gradient(top,bottom,y,y+h),"#f5ffffff",1.3)
@@ -255,6 +265,20 @@ Item {
                 rect(9,17,7,14,2,gradient("#54bdff","#1971ea",17,31))
                 line(20,21,32,21,"#6798d9",2)
                 line(20,26,25,26,"#94b6e8",2)
+                // A continuous chevron survives downsampling better than two
+                // separate strokes. Leave the smallest fitted tiles uncluttered.
+                if (artwork.width >= 36) {
+                    p.save()
+                    p.beginPath()
+                    p.moveTo(12,43)
+                    p.lineTo(15,46)
+                    p.lineTo(12,49)
+                    p.lineWidth = 1.9
+                    p.strokeStyle = "#ffffff"
+                    p.stroke()
+                    line(17.5,49,21,49,"#ffffff",1.9)
+                    p.restore()
+                }
                 dot(47,38,4,"#fffae3")
                 p.beginPath()
                 p.moveTo(29,47)
