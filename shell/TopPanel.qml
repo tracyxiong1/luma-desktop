@@ -1156,9 +1156,15 @@ Window {
         MenuHeader {
             id: searchButton
             compactIcon: "search"
-            visible: panel.inlineMenus
+            // Offer Search after all desktop commands fit, keeping the
+            // full-size status target and the title's existing padding.
+            visible: panel.inlineMenus || (panel.compactDesktop && !panel.compactHeaders
+                && viewButton.visible && desktopTitle.visible
+                && panel.compactMenuSpace - panel.rootWidth(viewButton.text)
+                    - desktopTitle.leftPadding - desktopTitle.rightPadding >= Layout.preferredWidth)
             onVisibleChanged: if (!visible) {
                 searchPress.cancel()
+                if (panel.searchPopup?.visible) panel.searchPopup.close()
                 if (panel.selectedMenu === 5 && panel.bridge.panelRootFocused(panel))
                     panel.focusHeader(2, Qt.TabFocusReason)
             }

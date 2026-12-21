@@ -485,7 +485,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact grid closes')
                         desk.send('mousemove', 160, 150)
                         record('320px grid and app switcher have distinct targets and the grid opens Applications')
-                    if width in (600, 720):
+                    if width in (528, 600, 720):
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')
                         targets = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
@@ -499,6 +499,25 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         desk.send('mousemove', round(search['x'] + search['width']/2), 0, 'click', 1)
                         wait(lambda: ui()['catalog_popup_native_focused'] and ui()['catalog_actions']['search_focused'],
                              'compact desktop search receives input')
+                        if width == 528:
+                            desk.send('key', 'f')
+                            wait(lambda: shell().get('catalog_query') == 'f', 'narrow Search handles typing')
+                            def painted_clear():
+                                clear = ui()['catalog_actions'].get('clear_search')
+                                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                                if not clear or not clear['visible'] or not popup:
+                                    return None
+                                x, y = (round(popup[k]+clear[k]+clear[size]/2)
+                                        for k, size in (('x', 'width'), ('y', 'height')))
+                                snapshot(desk, base/'compact-search.png')
+                                with Image.open(base/'compact-search.png') as image:
+                                    gray = image.convert('L')
+                                    if gray.getpixel((x, y)) - gray.getpixel((x+6, y)) > 80:
+                                        return x, y
+                            clear = wait(painted_clear, 'Clear icon is painted beside the search query')
+                            desk.send('mousemove', *clear, 'click', 1)
+                            wait(lambda: shell()['catalog_query'] == '' and ui()['catalog_actions']['search_focused'],
+                                 'Clear restores the empty focused search field')
                         desk.send('key', 'Escape')
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact desktop search closes')
                         record(f'Desktop menus and Search fit alongside the clock at {width}px')
