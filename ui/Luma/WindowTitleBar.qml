@@ -700,6 +700,7 @@ Rectangle {
                     shortcut: moveHeading.hoveredTile?.binding ?? ""
                     color: moveHeading.color
                     font.pixelSize: moveHeading.font.pixelSize
+                    font.weight: Font.Normal
                     Accessible.ignored: true
                 }
                 textFormat: Text.PlainText

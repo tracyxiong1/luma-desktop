@@ -30,11 +30,65 @@ def check_dock_corners(image, dock, scale):
             assert max(b - a for a, b in zip(levels, levels[1:])) <= 139, sample
 
 
+def check_layout_menu(desk, files_ui, screenshot, base, scale):
+    window = desk.window('org.luma.Files')
+    desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
+    tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')
+    assert len(tiles) == 8 and tiles[0]['enabled']
+    desk.send('mousemove', *desk.hit_point(window, tiles[0]))
+
+    def highlighted_layout():
+        chrome = files_ui()['chrome']
+        if not chrome['layoutShortcut'] or not chrome['layoutHeading']:
+            return None
+        image = screenshot()
+        cx, cy = desk.hit_point(window, tiles[0])
+        sample = image.crop((cx-round(20*scale), cy-round(14*scale), cx+round(20*scale), cy+round(14*scale))).convert('RGB')
+        if sum(b-r > 100 for r, g, b in sample.get_flattened_data()) > 500*scale*scale:
+            return image
+
+    layout = wait(highlighted_layout, 'left tile highlighted with shortcut')
+    layout.save(base/'layouts.png')
+    actions = files_ui()['chrome']['layoutActions']
+    # The 22px heading immediately above the grid shares its right
+    # edge with Fill and Center in these noncompact windows.
+    heading = dict(actions[0], y=tiles[0]['y']-22, height=22)
+    starts = []
+    for action in [heading, *actions[:2]]:
+        right, cy = desk.hit_point(window, dict(action, x=action['x']+action['width'], width=0))
+        left, half = right-round(50*scale), round(7*scale)
+        band = layout.crop((left, cy-half, right-round(27*scale), cy+half)).convert('L')
+        ink = band.point(lambda v: 255 if v < 173 else 0)
+        bounds = ink.getbbox()
+        assert bounds, action
+        starts.append(left + bounds[0])
+        mark = ink.crop((bounds[0], 0, bounds[0]+round(8*scale), 2*half)).getbbox()
+        assert abs(mark[1] + mark[3] - 2*half) <= 2, (action, mark)
+    assert len(starts) == 3 and len(set(starts)) == 1, starts
+    print('Control columns', starts, flush=True)
+    fullscreen = actions[-1]
+    desk.send('mousemove', *desk.hit_point(window, fullscreen))
+
+    def fullscreen_highlight():
+        image = screenshot()
+        x, y = desk.hit_point(window, dict(fullscreen, width=35))
+        # Both diagonal triangles turn white on the blue selection.
+        def red(dx, dy):
+            return image.getpixel((x + round(dx*scale), y + round(dy*scale)))[0]
+        if (min(red(-4, -4), red(4, 4)) > 220 and
+                max(red(-4, 4), red(4, -4), red(0, 0)) < 80):
+            return image
+
+    wait(fullscreen_highlight, 'fullscreen diagonal pair on hover').save(base/'fullscreen-hover.png')
+    desk.send('mousemove', 20, 200)
+    wait(lambda: not files_ui()['chrome']['tileActions'], 'window layout menu dismisses')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--remote", action="store_true")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
-    parser.add_argument('--dock-scale', type=float, choices=(1.25, 1.5, 2), help='check the scaled Dock only')
+    parser.add_argument('--dock-scale', type=float, choices=(1.25, 1.5, 2), help='check the scaled Dock and window layout menu')
     args = parser.parse_args()
     if args.remote and args.dock_scale:
         parser.error('scaled Dock captures use the local host window')
@@ -193,8 +247,6 @@ def main():
                         reduced_motion(True)
                         wait(lambda: dividers('trash'), 'both dividers follow instant magnification over Trash').save(base/'reduced.png')
                         reduced_motion(False)
-                if args.dock_scale:
-                    return
                 desk.click(dock, buttons[pins_by_id[pins[0]]])
                 wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'Files opens')
                 desk.send('mousemove', 20, 200)
@@ -203,6 +255,10 @@ def main():
                     return SESSION['read'](run/'files-state.json').get('ui', {})
 
                 wait(lambda: files_ui().get('chrome', {}).get('height') == 52, 'unified Files title bar')
+
+                if args.dock_scale:
+                    check_layout_menu(desk, files_ui, screenshot, base, scale)
+                    return
 
                 def controls_painted():
                     chrome = files_ui()['chrome']
@@ -262,54 +318,8 @@ def main():
                 levels = [initial.getpixel((tx, ty + dy))[0] for dy in (-half, 1-half, 0, half-1)]
                 line, top, middle, bottom = levels
                 assert 10 <= top - line <= 22 and top > middle > bottom, levels
+                check_layout_menu(desk, files_ui, screenshot, base, scale)
                 window = desk.window('org.luma.Files')
-                desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
-                tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')
-                assert len(tiles) == 8 and tiles[0]['enabled']
-                desk.send('mousemove', *desk.hit_point(window, tiles[0]))
-
-                def highlighted_layout():
-                    chrome = files_ui()['chrome']
-                    if not chrome['layoutShortcut'] or not chrome['layoutHeading']:
-                        return None
-                    image = screenshot()
-                    cx, cy = desk.hit_point(window, tiles[0])
-                    sample = image.crop((cx-20, cy-14, cx+20, cy+14)).convert('RGB')
-                    if sum(b-r > 100 for r, g, b in sample.get_flattened_data()) > 500:
-                        return image
-
-                layout = wait(highlighted_layout, 'left tile highlighted with shortcut')
-                layout.save(base/'layouts.png')
-                actions = files_ui()['chrome']['layoutActions']
-                # Fill and Center use different final letters. Their Control
-                # marks must share a column and sit on the row center line.
-                starts = []
-                for action in actions[:2]:
-                    right, cy = desk.hit_point(window, dict(action, width=2*action['width']))
-                    band = layout.crop((right-50, cy-7, right-27, cy+7)).convert('L')
-                    ink = band.point(lambda v: 255 if v < 173 else 0)
-                    bounds = ink.getbbox()
-                    assert bounds, action
-                    starts.append(right-50 + bounds[0])
-                    mark = ink.crop((bounds[0], 0, bounds[0]+8, 14)).getbbox()
-                    assert abs(mark[1] + mark[3] - 14) <= 2, (action, mark)
-                assert len(starts) == 2 and starts[0] == starts[1], starts
-                fullscreen = actions[-1]
-                desk.send('mousemove', *desk.hit_point(window, fullscreen))
-
-                def fullscreen_highlight():
-                    image = screenshot()
-                    x, y = desk.hit_point(window, dict(fullscreen, width=35))
-                    # Both diagonal triangles turn white on the blue selection.
-                    def red(dx, dy):
-                        return image.getpixel((x + dx, y + dy))[0]
-                    if (min(red(-4, -4), red(4, 4)) > 220 and
-                            max(red(-4, 4), red(4, -4), red(0, 0)) < 80):
-                        return image
-
-                wait(fullscreen_highlight, 'fullscreen diagonal pair on hover').save(base/'fullscreen-hover.png')
-                desk.send('mousemove', 20, 200)
-                wait(lambda: not files_ui()['chrome']['tileActions'], 'window layout menu dismisses')
                 resize = files_ui()['resizeFrame']
                 handle = next(h for h in resize['handles'] if h['name'] == 'right')
                 x, y = desk.hit_point(window, dict(x=resize['origin']['x'] + handle['x'],
