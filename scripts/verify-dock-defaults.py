@@ -855,29 +855,42 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             and expected <= {row['name'] for row in menu['actions']})
                 start, opening = open_window_menu()
 
-                def painted_files_menu(width=output['width']):
+                def painted_files_menu(width=output['width'], loading=False):
                     bounds = desk.control.request('metrics').get('shell_popup_geometry')
                     top = shell()['top_panel']
                     if (not bounds or top['width'] != width or top['menu']['opening'] != opening
-                            or bool(top['application_menu']['headers']) != (width >= 600)):
+                            or bool(top['application_menu']['headers']) != (width >= 600 and not loading)):
                         return False
                     if top['menu']['window'] != str(window['id']) or not top['menu']['native_focused']:
                         return False
                     left = min(top['window_button']['x'], top['width'] - bounds['width'])
                     if abs(bounds['x'] - left) > 1:
                         return False
-                    image = base/('files-window-menu.png' if width >= 600 else 'files-window-compact.png')
+                    image = base/('files-window-loading.png' if loading else
+                                  'files-window-menu.png' if width >= 600 else 'files-window-compact.png')
                     snapshot(desk, image)
                     with Image.open(image) as frame:
                         x, y = bounds['x'], bounds['y']
                         area = frame.crop(tuple(round(v*scale) for v in (x+10, y+8, x+100, y+80)))
                         colors = area.convert('RGB').getcolors(area.width * area.height)
                         return sum(n for n, (r, g, b) in colors if b-r > 100) > 500
+                wait(lambda: shell()['top_panel']['application_menu']['entries'], 'Files exports commands')
+                if not shell()['top_panel']['application_menu']['visible']:
+                    wait(lambda: painted_files_menu(loading=True), 'late export preserves open Window popup')
+                    assert shell()['top_panel']['window_button']['x'] == start
+                    record(f'Window stays at {start} while Files exports its menu')
+                    desk.send('key', 'Escape')
+                    wait(lambda: not (top := shell()['top_panel'])['menu']['visible']
+                         and top['application_menu']['headers']
+                         and not desk.control.request('metrics').get('shell_popup_geometry'),
+                         'dismissal reveals exported headers')
+                    start, opening = open_window_menu()
                 wait(painted_files_menu, 'the Files window menu paints its selected row')
                 if chinese:
                     names = {row['name'] for row in shell()['top_panel']['menu']['actions']}
                     assert {'填充', '进入全屏幕'} <= names and not names & {'退出填充', '退出全屏幕', '退出平铺'}, names
                 initial = shell()['top_panel']['window_button']['x']
+                assert initial == start, (initial, start)
                 record(f"Files menu follows the Window header at {start} → {initial}")
                 if not desk.remote:
                     for width in (560, output['width']):

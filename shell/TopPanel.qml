@@ -68,6 +68,13 @@ Window {
     readonly property var controlCenter: controlLoader.item
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
+    // A newly launched app can export its menus after the pointer grab.
+    // Keep the active Spaces/Window heading under the pointer until dismissal.
+    property string pendingHeaderWindow: ""
+    onDesktopMenuOpenChanged: {
+        pendingHeaderWindow = desktopMenuOpen && !bridge.gtkMenu.entries.length
+            ? (bridge.menuInfo.window || "") : ""
+    }
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, goButton]
     readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
@@ -623,6 +630,7 @@ Window {
         MenuHeader {
             id: appMenuButton
             visible: panel.bridge.gtkMenu.entries.length > 0
+                && (!panel.pendingHeaderWindow || panel.pendingHeaderWindow !== panel.bridge.menuInfo.window)
             onVisibleChanged: {
                 if (!visible) {
                     appMenuPress.cancel()
