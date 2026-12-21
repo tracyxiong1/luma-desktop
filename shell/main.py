@@ -54,7 +54,7 @@ from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
-from menu_label import application_label, menu_label
+from menu_label import application_label, launcher_entry, menu_label
 from output_observer import OutputObserver
 
 
@@ -273,6 +273,7 @@ class ApplicationDirectory(QObject):
         self.sequence, self.revision = 0, -1
         self.buffer = bytearray()
         self.entries, self.launches = [], []
+        self.launcher_entries = []
         self.name_counts = Counter()
         self.recent_closed_apps = []
         self.query = self.error = ''
@@ -430,7 +431,7 @@ class ApplicationDirectory(QObject):
 
     @Property(str, notify=changed)
     def actionAppName(self):
-        return next((entry['name'] for entry in self.entries
+        return next((entry['name'] for entry in self.launcher_entries
                      if entry['desktop_id'] == self.action_desktop_id), '')
 
     def dock_pin(self, entry):
@@ -570,7 +571,7 @@ class ApplicationDirectory(QObject):
         else:
             entries = [dict(entry, can_pin=bool(self.dock_pin(entry)),
                             duplicate_name=self.name_counts[search_text(entry['name'])] > 1)
-                       for entry in ranked_entries(self.entries, self.query)]
+                       for entry in ranked_entries(self.launcher_entries, self.query, pins=self.parent()._dock_pins.entries)]
         for entry in entries:
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
@@ -610,7 +611,8 @@ class ApplicationDirectory(QObject):
                     self.revision = message['revision']
                     state = message['state']
                     self.entries, self.launches = state['catalog'], state['launches']
-                    self.name_counts = Counter(search_text(row['name']) for row in self.entries)
+                    self.launcher_entries = [launcher_entry(row, QGuiApplication.translate) for row in self.entries]
+                    self.name_counts = Counter(search_text(row['name']) for row in self.launcher_entries)
                     self.recent_closed_apps = state.get('recent_closed_apps', [])
                     self.catalog_errors = state['catalog_errors']
                     self._ready = True

@@ -72,7 +72,7 @@ def pronunciation_rank(query, terms, fields, pronunciation):
     return None
 
 
-def ranked_entries(entries, query):
+def ranked_entries(entries, query, *, pins=()):
     query = search_text(query)
     terms = tuple(dict.fromkeys(query.split()))
     matches = []
@@ -87,4 +87,7 @@ def ranked_entries(entries, query):
             name_matches = sum(term in fields[0] for term in terms)
             matches.append((rank, -name_matches, fields[0], entry['desktop_id'], entry))
     matches.sort(key=lambda item: item[:-1])
+    if not query and pins:
+        order = {desktop_id: index for index, desktop_id in enumerate(pins)}
+        matches.sort(key=lambda item: order.get(item[3], len(order)))
     return [entry for _, _, _, _, entry in matches]

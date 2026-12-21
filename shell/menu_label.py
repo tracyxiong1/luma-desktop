@@ -15,6 +15,13 @@ def application_label(desktop_id, name, translate):
     return name
 
 
+def launcher_entry(entry, translate):
+    name = application_label(entry['desktop_id'], entry['name'], translate)
+    if name == entry['name']:
+        return entry
+    return dict(entry, name=name, keywords=[*entry.get('keywords', ()), entry['name']])
+
+
 def menu_label(window, application, launches, translate=None):
     if not window:
         return 'Desktop'

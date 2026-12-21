@@ -851,6 +851,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         if not installed:
             actions = wait(lambda: a if (a := ui()['catalog_actions']).get('search_focused')
                            and a.get('scope_labels') else None, 'launcher search and scopes')
+            leading = shell()['filtered_catalog'][:len(PINS)]
+            assert [item['desktop_id'] for item in leading] == PINS, leading
+            assert [item['name'] for item in leading] == [row['name'] for row in rows()[:len(PINS)]]
+            record('empty application search starts with the localized Dock pins in order')
             assert actions['search_placeholder'] == ('搜索应用程序' if chinese else 'Search applications')
             assert actions['scope_labels'] == (['文件', '文本', '系统', '计划'] if chinese
                                                else ['Files', 'Text', 'System', 'Plans'])
@@ -863,6 +867,19 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     return False
                 snapshot(desk, base/'launcher-search.png')
                 with Image.open(base/'launcher-search.png') as frame:
+                    # Canvas tiles can paint after their row labels. Sample the
+                    # interior so the selection background cannot pass by itself.
+                    row = ui()['catalog_actions'].get('result_popup_geometry')
+                    if not row:
+                        return False
+                    for index in range(len(PINS)):
+                        cx = popup['x'] + row['x'] + 24
+                        cy = popup['y'] + row['y'] + row['height']/2 + index*(row['height']+4)
+                        tile = frame.crop(tuple(round(v*scale) for v in
+                            (cx-12, cy-12, cx+12, cy+12))).convert('L')
+                        low, high = tile.getextrema()
+                        if high - low < 60:
+                            return False
                     # A capture may precede presentation. Once all four labels
                     # are readable, missing symbols must fail on that same frame.
                     for button in buttons:
@@ -879,7 +896,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         colors = patch.getcolors(patch.width * patch.height)
                         assert sum(n for n, (r, g, b) in colors if b-r > 90) >= 8, button
                 return True
-            wait(scopes_painted, 'all four launcher category symbols are painted')
+            wait(scopes_painted, 'three pinned icons and four launcher category symbols are painted')
         desk.send('key', 'Escape')
         wait(lambda: not shell().get('catalog_popup_visible')
              and not desk.control.request('metrics')['shell_popup_geometry'],
