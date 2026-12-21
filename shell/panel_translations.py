@@ -201,6 +201,7 @@ class PanelTranslator(QTranslator):
             'Adapter · %1': '适配器 · %1', 'Next Adapter': '下一个适配器', 'Scan': '扫描',
             'Join Hidden Network…': '加入隐藏网络…', 'Join…': '加入…', 'Disconnect': '断开连接',
             'Protected': '加密', 'Open': '开放', ' · Connected': ' · 已连接',
+            'Signal unavailable': '信号强度未知',
             'Saved Profiles…': '已存配置…', 'Hide Profiles': '隐藏配置', 'Back': '返回',
             'Join %1': '加入 %1', 'Disconnect %1': '断开 %1', 'Saved profiles for %1 (%2)': '%1（%2）的已存配置',
             'Wi-Fi Networks…': 'Wi-Fi 网络…', 'Wi-Fi Networks': 'Wi-Fi 网络',

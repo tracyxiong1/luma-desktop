@@ -177,7 +177,7 @@ async def read_point(bus, owner, path, active='/'):
     except ValueError:
         bssid = b''
     return AccessPoint(path, bytes(ssid), bool(flags & 1), wpa, rsn, bssid,
-                       value(point, 'Mode', 'u') == 2, min(strength, 100), path == active)
+                       value(point, 'Mode', 'u') == 2, strength if 0 <= strength <= 100 else -1, path == active)
 
 
 async def disconnect_target(bus, owner, adapter, device, point):

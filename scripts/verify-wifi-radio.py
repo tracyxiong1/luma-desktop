@@ -326,7 +326,7 @@ def wifi_topology():
         AP+'2': sample(b'Studio <Lab>', 89),
         AP+'3': sample(b'Studio <Lab>', 91, secured=False),
         AP+'4': sample(b'', 99),
-        AP+'5': sample(b'Control\x01\xff', 23),
+        AP+'5': sample(b'Control\x01\xff', 255),
         AP+'6': sample(b'Annex', 78),
     })
 
@@ -363,7 +363,7 @@ def exercise_networks(desk, a11y, radio, record, read_only, baseline):
     active = 'Studio <Lab> · Protected · 42% · Connected'
     a11y.node(active, 'label')
     a11y.node('Studio <Lab> · Open · 91%', 'label')
-    a11y.node('Control�� · Protected · 23%', 'label')
+    a11y.node('Control�� · Protected · Signal unavailable', 'label')
     assert not a11y.find('Studio <Lab> · Protected · 89%') and not scans()
     assert not a11y.find(' · Protected · 99%')
     assert not a11y.find('Adapter · eth0')
@@ -1621,7 +1621,7 @@ def main():
                   networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
                   forget=args.forget, hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml', 'shell/TopPanel.qml', 'shell/panel_network.py',
-               'shell/PanelSymbol.qml', 'shell/panel_translations.py', 'scripts/validation_panel.py',
+               'shell/PanelSymbol.qml', 'shell/NetworkSymbol.qml', 'shell/panel_translations.py', 'scripts/validation_panel.py',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}

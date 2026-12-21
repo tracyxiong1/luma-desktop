@@ -1149,7 +1149,7 @@ Window {
             background: HeaderHighlight {
                 color: networkButton.down || panel.controlCenter?.fromWifi ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
             }
-            PanelSymbol {
+            NetworkSymbol {
                 visible: panel.glass
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: 1
@@ -1157,7 +1157,7 @@ Window {
                 signalPercent: networkButton.strength
                 ink: panel.glyphShadow
             }
-            PanelSymbol {
+            NetworkSymbol {
                 anchors.centerIn: parent
                 glyph: networkButton.kind
                 signalPercent: networkButton.strength

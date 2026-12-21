@@ -785,7 +785,7 @@ Popup {
                                 Layout.preferredHeight: 26
                                 radius: 13
                                 color: networkRow.modelData.connected ? theme.tokens.colors.accent : "transparent"
-                                PanelSymbol {
+                                NetworkSymbol {
                                     anchors.centerIn: parent
                                     glyph: "wifi"
                                     signalPercent: networkRow.modelData.strength
@@ -811,7 +811,8 @@ Popup {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     text: (networkRow.modelData.protected ? qsTr("Protected") : qsTr("Open"))
-                                        + " · " + networkRow.modelData.strength + "%"
+                                        + " · " + (networkRow.modelData.strength >= 0
+                                            ? networkRow.modelData.strength + "%" : qsTr("Signal unavailable"))
                                         + (networkRow.modelData.connected ? qsTr(" · Connected") : "")
                                     textFormat: Text.PlainText
                                     wrapMode: Text.WordWrap

@@ -361,7 +361,7 @@ def main():
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), *[ROOT/'shell'/name for name in ('network_status.py', 'system_service_status.py',
-             'bluetooth_status.py', 'panel_network.py', 'PanelSymbol.qml',
+             'bluetooth_status.py', 'panel_network.py', 'PanelSymbol.qml', 'NetworkSymbol.qml',
              'power_status.py', 'audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'main.py',
              'PopupTrigger.qml', 'popup_authority.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
