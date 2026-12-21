@@ -107,6 +107,8 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         actor.node('Application Menu', 'push button', focused=True)
         wait(lambda: panel()['selected_menu'] == 'application', 'the live menu bar selects the first header')
         desk.send('key', 'End')
+        wait(lambda: panel()['clock_geometry']['focused'], 'End reaches the last visible header')
+        desk.send('key', 'Left')
         actor.node('Control Center', 'push button', focused=True)
         desk.send('key', 'Home')
         desk.send('key', 'Right')
@@ -122,6 +124,8 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         desk.send('key', 'Home')
         actor.node('Desktops menu', 'push button', focused=True)
         desk.send('key', 'End')
+        wait(lambda: panel()['clock_geometry']['focused'], 'End reaches the last visible header')
+        desk.send('key', 'Left')
         actor.node('Control Center', 'push button', focused=True)
         exporter_action('show-menu', 'true')
         wait(lambda: panel()['application_menu']['visible'], 'the same exporter restores its header')
@@ -131,12 +135,18 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         assert desk.state()['dock_keyboard']['generation'] == entry['generation']
         assert panel()['application_menu']['instantiated'] is False
         actor.press('Application Menu', 'push button')
-        wait(lambda: panel()['application_menu']['opened'], 'AT-SPI opens the first application popup')
+        if desk.remote:
+            wait(lambda: (SESSION['read'](desk.run/'shell-state.json')['popup_authority']['last'] or {})
+                 .get('reason') == 'native_accessibility_unavailable',
+                 'remote sessions reject native AT-SPI popup activation')
+            assert not panel()['application_menu']['opened']
+            desk.send('key', 'Return')
+        wait(lambda: panel()['application_menu']['opened'], 'the focused application opens its first popup')
         assert panel()['application_menu']['instantiated'] is True
         confirm_popup('application_menu', 'opened', 'focused')
-    record('Home and End still work after header withdrawal and an AT-SPI press creates the first popup')
+    record('Home and End survive header withdrawal and the first popup respects the session input mode')
 
-    menus = ('desktops', 'window', 'notifications', 'controls', 'application')
+    menus = ('desktops', 'window', 'notifications', 'controls', 'clock', 'application')
     for index, name in enumerate(menus):
         desk.send('key', 'Super_L+F2')
         wait(lambda: panel().get('desktop_focused'), 'Super+F2 focuses the original top bar')

@@ -1251,11 +1251,32 @@ def exercise_header_hints(desk, record, result):
     desk.send('key', 'Escape')
     wait(lambda: not panel()['notification_center']['visible'] and notes()['active'],
          'closing the notification menu returns focus to the original note')
-    desk.send('mousemove', 4, 105)
+    control_x, control_y = point(panel()['control_button'])
+    desk.send('mousemove', control_x, control_y)
+    shown('Control Center')
     desk.send('key', 'Super_L+F2')
     shown('Desktops menu')
     desk.send('key', 'Right')
+    window_hint = shown('Window menu')
+    def keyboard_hint_painted():
+        frame = screenshot('keyboard-over-hover.png')
+        y = round(window_hint['y']) + 2
+        tip = [x for x in range(frame.width) if frame.getpixel((x, y)) != before.getpixel((x, y))]
+        center = point(panel()['window_button'])[0]
+        # Focus can change the blurred background by one channel level.
+        probe = (control_x, 4)
+        delta = max(abs(a-b) for a, b in zip(frame.getpixel(probe), before.getpixel(probe)))
+        return 3 <= len(tip) <= 10 and abs(sum(tip)/len(tip) - center) <= 1 and delta <= 2
+    wait(keyboard_hint_painted, 'only the keyboard target is highlighted and its tip is painted')
+    desk.send('mousemove', control_x+3, control_y)
+    shown('Control Center')
+    desk.send('mousemove', *point(panel()['notification_button']))
+    shown('Notifications')
+    desk.send('key', 'End')
+    shown(panel()['clock_date'])
+    desk.send('key', 'Home', 'Right')
     shown('Window menu')
+    record('keyboard hints replace a parked pointer and follow fresh pointer motion')
     assert panel()['native_focused'] and desk.state()['dock_keyboard']['panel'] == 'menu_bar'
     desk.send('key', 'Down')
     wait(lambda: panel()['menu']['native_focused'] and panel()['menu']['page'] == 'window' and not hint(),

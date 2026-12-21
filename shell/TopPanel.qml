@@ -38,7 +38,7 @@ Window {
     // A white overlay defeats the compositor brightness cap on pale scenes.
     // Use a midtone that lifts dark skies but stays readable under white ink.
     // A popup grab can leave a sibling's last hover latched.
-    readonly property color hoverTint: headerMenuOpen ? "transparent" : glass ? "#6050545b" : theme.tokens.colors.panel
+    readonly property color hoverTint: headerMenuOpen || (active && keyboardHint) ? "transparent" : glass ? "#6050545b" : theme.tokens.colors.panel
     readonly property color selectedTint: glass ? "#c850545b" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
@@ -86,9 +86,17 @@ Window {
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
+    // A parked pointer must not override a subsequent keyboard selection.
+    property bool keyboardHint: false
+    HoverHandler {
+        // Focus changes can deliver a synthetic hover at the same coordinates.
+        readonly property point position: point.position
+        onPositionChanged: panel.keyboardHint = false
+    }
     readonly property Item hintHeader: {
         if (!visible || headerMenuOpen || timeLabel.down || batteryButton.down || networkButton.down
                 || menuHeaders.some(button => button.down)) return null
+        if (active && keyboardHint) return focusedHeader
         if (hoveredHeader) return hoverHintReady ? hoveredHeader : null
         return active ? focusedHeader : null
     }
@@ -249,6 +257,7 @@ Window {
     }
     property int selectedMenu: 0
     function focusHeader(index, reason) {
+        keyboardHint = true
         selectedMenu = index
         headerAt(index).forceActiveFocus(reason)
         record()
@@ -414,7 +423,7 @@ Window {
             if (panel.appMenu?.visible) panel.appMenu.close()
         }
         function onPanelRootEntered(root) {
-            if (root === panel) { panel.selectedMenu = 0; desktopButton.forceActiveFocus(Qt.TabFocusReason) }
+            if (root === panel) panel.focusHeader(0, Qt.TabFocusReason)
         }
     }
     Rectangle { visible: !panel.glass; anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
