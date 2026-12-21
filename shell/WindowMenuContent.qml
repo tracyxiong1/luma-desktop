@@ -12,11 +12,33 @@ GridLayout {
     property var targetInfo: ({available: false})
     columnSpacing: 4
     rowSpacing: 2
+    function showsCommand(operation) {
+        if (!targetInfo.available) return false
+        const enabled = targetInfo.enabled_operations
+        switch (operation) {
+        // A partially maximized window can offer both Fill and Restore.
+        case "maximize": return enabled.includes(operation) || !enabled.includes("unmaximize")
+        case "fullscreen": return !enabled.includes("unfullscreen")
+        case "unmaximize":
+        case "unfullscreen": return enabled.includes(operation)
+        case "untile": return !!targetInfo.window.tile && targetInfo.window.can_tile
+        case "move_to_other_display": return !!targetInfo.window.can_move_to_other_display
+        }
+        if (operation.startsWith("arrange_")) return !!targetInfo.companion
+        return !operation.startsWith("tile_") || !!targetInfo.window.can_tile
+    }
     function refresh() { targetInfo = bridge.menuWindowInfo(windowTarget) }
     function focusEntry() {
         const first = actions.itemAt(0)
-        if (first && first.enabled) first.forceActiveFocus(Qt.TabFocusReason)
-        else if (!targetInfo.available) unavailable.forceActiveFocus(Qt.TabFocusReason)
+        const entry = targetInfo.available ? first : unavailable
+        if (!entry?.enabled) return
+        entry.forceActiveFocus(Qt.TabFocusReason)
+        // A pointer opening clears the menu selection. Qt may already have
+        // restored this same delegate, so activeFocusChanged need not fire.
+        if (entry.activeFocus) {
+            menu.pageFocusPending = false
+            menu.focusedItem = entry
+        }
     }
     onWindowTargetChanged: refresh()
     onTargetInfoChanged: {
@@ -111,11 +133,7 @@ GridLayout {
                 opacity: theme.highContrast ? 1 : 0.2
                 Accessible.ignored: true
             }
-            visible: !content.targetInfo.available ? false : operation === "move_to_other_display"
-                     ? content.targetInfo.available && !!content.targetInfo.window.can_move_to_other_display
-                     : arranging ? !!content.targetInfo.companion
-                     : !(operation.startsWith("tile_") || operation === "untile")
-                       || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
+            visible: content.showsCommand(operation)
             text: qsTr(modelData.label)
             ToolTip.visible: diagram && hovered && !content.menu.pointerGestureActive
             ToolTip.delay: 500
@@ -123,7 +141,7 @@ GridLayout {
             readonly property bool selected: enabled && (activeFocus || down)
             readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
             background: Rectangle {
-                radius: 6
+                radius: action.diagram ? 6 : 10
                 color: action.selected ? theme.menuSelection.fill
                     : action.diagram && theme.highContrast ? action.colors.surface : "transparent"
                 // A single recessed strip groups each set of four layouts.

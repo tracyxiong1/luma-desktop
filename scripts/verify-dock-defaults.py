@@ -874,6 +874,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         colors = area.convert('RGB').getcolors(area.width * area.height)
                         return sum(n for n, (r, g, b) in colors if b-r > 100) > 500
                 wait(painted_files_menu, 'the Files window menu paints its selected row')
+                if chinese:
+                    names = {row['name'] for row in shell()['top_panel']['menu']['actions']}
+                    assert {'填充', '进入全屏幕'} <= names and not names & {'退出填充', '退出全屏幕', '退出平铺'}, names
                 initial = shell()['top_panel']['window_button']['x']
                 record(f"Files menu follows the Window header at {start} → {initial}")
                 if not desk.remote:
@@ -896,6 +899,23 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 wait(lambda: not shell()['top_panel']['menu']['visible']
                      and not desk.control.request('metrics').get('shell_popup_geometry'), 'Window closes')
                 if chinese:
+                    for command, filled in (('填充', True), ('退出填充', False)):
+                        open_window_menu()
+                        menu = wait(lambda: m if (m := shell()['top_panel']['menu'])['focused_action'] == '激活窗口'
+                                    and not m['pointer_gesture'] else None, 'Window menu receives keyboard focus')
+                        names = {row['name'] for row in menu['actions']}
+                        assert names & {'填充', '退出填充'} == {command}, names
+                        for label in ('最小化', command):
+                            desk.send('key', 'Down')
+                            wait(lambda: shell()['top_panel']['menu']['focused_action'] == label,
+                                 'Window menu focuses '+label)
+                        desk.send('key', 'space')
+                        wait(lambda: not shell()['top_panel']['menu']['visible'] and
+                             (w := desk.window('org.luma.Files')) and w['id'] == window['id']
+                             and not w['layout_pending'] and w['maximized'] == filled, command)
+                    restored = desk.window('org.luma.Files')
+                    assert all(restored[k] == window[k] for k in ('x', 'y', 'width', 'height'))
+                    record('Fill and Restore share a keyboard position and restore the original frame')
                     assert window['title'] == '个人 — Files', window['title']
                     def active_frame():
                         current = desk.window(entry.removesuffix('.desktop'))
