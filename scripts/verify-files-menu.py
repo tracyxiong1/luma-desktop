@@ -241,14 +241,17 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         # Shell state precedes presentation. Check the last exported header
         # and both sidebar glyphs, then let the Dock finish its animation.
         go = initial_menu['headers'][-1]
-        x, y = window['x'], window['y']
+        icons = []
+        for index in (0, 1):
+            place = next(row['geometry'] for row in current['visiblePlaces'] if row['index'] == index)
+            x, y = (round(window[k] - window['geometry_offset'][k] + place[k]) for k in ('x', 'y'))
+            icons.append((x+6, y+5, x+24, y+round(place['height'])-5))
         previous = None
         def presented():
             nonlocal previous
             frame = snapshot()
             gray = frame.convert('L')
-            for box in [(go['x'], 5, go['x']+go['width'], 23),
-                        (x+14, y+96, x+31, y+112), (x+14, y+128, x+31, y+144)]:
+            for box in [(go['x'], 5, go['x']+go['width'], 23), *icons]:
                 low, high = gray.crop(box).getextrema()
                 if high - low < 35:
                     return None

@@ -171,6 +171,8 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
+        // Give the unified controls 10px above and below their 32px surfaces.
+        implicitHeight: (unified && !root.compactHeight ? 52 : 44) + captionBand
         blendIntoContent: headerTabs
         // Keep the drag area close to the list background while the sidebar carries the wallpaper tint.
         contentTintAtTop: splitMaterial ? 0.72 : 0
