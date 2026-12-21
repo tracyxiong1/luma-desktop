@@ -2551,8 +2551,11 @@ ApplicationWindow {
                     readonly property bool compactWindowPage: workspacePage && alternatePage && (!originalWindow || originalFullscreen)
                     readonly property int windowPageWidth: compactWindowPage ? (theme.highContrast ? 276 : 240)
                         : theme.highContrast ? 320 : 280
-                    width: workspacePage ? Math.min(alternatePage ? windowPageWidth : 360,
+                    // A configure for the previous page may still change the
+                    // live popup width. Keep the requested size independent.
+                    readonly property int workspaceWidth: Math.min(alternatePage ? windowPageWidth : 360,
                         Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                    width: workspacePage ? workspaceWidth
                         : systemMenu ? columnWidth * (cascading ? 2 : 1)
                         : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
                     // Float Search slightly above the work area center. Keep
@@ -2592,9 +2595,10 @@ ApplicationWindow {
                     // the final bounds after the new content has been laid out.
                     function fitWorkspacePage() {
                         if (!workspacePage || !opened) return
-                        desktop.repositionPopup(applicationDirectory, width, workspaceHeight)
+                        desktop.repositionPopup(applicationDirectory, workspaceWidth, workspaceHeight)
                         fitMenuFrame()
                     }
+                    onWorkspaceWidthChanged: Qt.callLater(fitWorkspacePage)
                     onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
                     // Exported application headers may arrive while the first
                     // popup configure is still in flight. Reconcile the full
@@ -5338,6 +5342,7 @@ ApplicationWindow {
                                     const desktopActions = []
                                     const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
                                     actionToggle.focused = dockActionToggle.activeFocus
+                                    actionToggle.pageHeight = windowsMenu.height
                                     actionToggle.in_view = dockActionToggle.visible && windowsMenu.visible
                                     actionToggle.popup_geometry = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible, null)
                                     if (windowsMenu.visible) {

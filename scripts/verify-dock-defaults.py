@@ -899,6 +899,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     assert all(min(rgb) > 165 for rgb in prompt), (name, prompt)
                     assert max(screen(38, 33)) < 65, name
                     assert screen(40, 13)[0] - screen(40, 49)[0] > 42, name
+                    if not installed:
+                        lower = screen(43, 53)
+                        assert lower[2] - lower[0] > 22 and max(lower) < 125, (name, lower)
                     porcelain, profile, edge = pixel(-13), pixel(10), pixel(21)
                     assert min(porcelain) > 205 and profile[2] - profile[0] > 155, (name, porcelain, profile)
                     assert (edge[2] - edge[0] > 155 if enlarged else min(edge) > 175), (name, edge)
@@ -1420,10 +1423,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             menu = next((m for m in ui()['window_menus'] if m.get('opening') == current['opening']
                                          and m['visible'] and m['desktop_actions']), None)
                             if menu:
-                                button = menu['desktop_action_toggle']['popup_geometry']
-                                return button if button['width'] > 200 else None
-                        back = wait(back_button, 'More opens application actions with a full-width Back button')
-                        popup = desk.control.request('metrics')['shell_popup_geometry']
+                                # The action list can be ready before the shorter
+                                # popup has moved to its new anchor above the Dock.
+                                toggle = menu['desktop_action_toggle']
+                                button = toggle['popup_geometry']
+                                bounds = desk.control.request('metrics').get('shell_popup_geometry')
+                                if (bounds and bounds['height'] == round(toggle['pageHeight'])
+                                        and button['width'] > 200 and button['y'] >= 0
+                                        and button['y'] + button['height'] <= bounds['height']):
+                                    return button, bounds
+                        back, popup = wait(back_button, 'More opens application actions with a full-width Back button')
                         click_footer(back)
                         wait(painted_commands, 'Back restores the original Files commands')
                         record('Files quick commands keep both symbols and More returns through Back')

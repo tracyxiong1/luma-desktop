@@ -443,15 +443,21 @@ Item {
                 p.strokeStyle = gradient("#101523", "#adb7c6")
                 p.stroke()
                 p.clip()
-                // The curved reflection stays inside the recessed display.
-                p.beginPath()
-                p.moveTo(0, 0)
-                p.lineTo(64, 0)
-                p.lineTo(64, 15)
-                p.bezierCurveTo(43, 24, 19, 27, 0, 46)
-                p.closePath()
-                p.fillStyle = gradient("#44f3faff", "#03c9deff", 2, 42)
-                p.fill()
+                // Feather the skylight across the glass and catch cooler
+                // light along the lower curve of the recessed screen.
+                const sky = p.createLinearGradient(23, 4, 33, 32)
+                sky.addColorStop(0, "#55e0eeff")
+                sky.addColorStop(0.60, "#2cbad7ff")
+                sky.addColorStop(0.76, "#1d9abaff")
+                sky.addColorStop(1, "#009abaff")
+                p.fillStyle = sky
+                p.fillRect(0, 0, 64, 64)
+                const bounce = p.createRadialGradient(44, 70, 0, 44, 70, 32)
+                bounce.addColorStop(0, "#bf739aff")
+                bounce.addColorStop(0.56, "#423660c3")
+                bounce.addColorStop(1, "#003660c3")
+                p.fillStyle = bounce
+                p.fillRect(0, 0, 64, 64)
                 p.restore()
                 p.beginPath()
                 p.moveTo(16, 19)
