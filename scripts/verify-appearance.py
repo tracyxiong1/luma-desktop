@@ -393,10 +393,18 @@ def main():
                 values={}
                 for name,(x,y,role)in points.items():
                     actual=shot.getpixel((round(x*scale),round(y*scale)))[:3]
-                    expected=tuple(bytes.fromhex(colors(scheme)[role].lstrip('#')))
+                    if role == 'notes_gradient':
+                        # At y=20 in the 44px title bar, the editor fill fades
+                        # from 72% to 100%. Qt rasterizes the blend in 8 bits.
+                        header, paper = (bytes.fromhex(colors(scheme)[key][1:]) for key in ('header', 'surface'))
+                        opacity = .72 + .28 * 20.5 / 44
+                        expected = tuple(round(a + (b-a)*opacity) for a,b in zip(header, paper))
+                    else:
+                        expected=tuple(bytes.fromhex(colors(scheme)[role].lstrip('#')))
                     values[name]=dict(point=[x,y],role=role,actual=actual,expected=expected)
                 result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,high_contrast=contrast_expected,accent=accent_expected,values=values))
-                assert all(tuple(item['actual'])==tuple(item['expected'])for item in values.values()),values
+                assert all(all(abs(a-b) <= (1 if item['role']=='notes_gradient' else 0)
+                               for a,b in zip(item['actual'],item['expected'])) for item in values.values()),values
                 return shot
             if not args.installed_bundle:
                 view = settings()['ui']
@@ -435,8 +443,8 @@ def main():
                     chrome=json.loads((run/'qt-ime.json').read_text()).get('chrome',{}).get('chrome',{})
                     return chrome if chrome.get('active') else None
                 title=wait(active_chrome,'active Notes title after actual Dock activation')
-                points=dict(window=(current['x']+10,current['y']+70,'window'),
-                    header=(current['x']+100,current['y']+20,'header'),editor=(current['x']+40,current['y']+240,'surface'),
+                points=dict(window=(current['x']+10,current['y']+70,'window' if args.installed_bundle else 'surface'),
+                    header=(current['x']+100,current['y']+20,'header' if args.installed_bundle else 'notes_gradient'),editor=(current['x']+40,current['y']+240,'surface'),
                     dock=(root['x']+8,root['y']+root['height']/2,'dock'),
                     top_panel=(state()['outputs'][0]['width']-8,14,'header'))
                 for name, token in [('close','chromeClose'),('minimize','chromeMinimize'),('fullscreen','chromeFullscreen')]:

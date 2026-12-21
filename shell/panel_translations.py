@@ -5,6 +5,52 @@ from PySide6.QtCore import QTranslator
 class PanelTranslator(QTranslator):
     labels = {
         'Displays': {
+            'Light': '浅色', 'Dark': '深色', 'Auto': '自动',
+            'Default': '默认', 'Teal': '青绿', 'Purple': '紫色', 'Amber': '琥珀色', 'Rose': '玫红',
+            'Switch between Light and Dark at the scheduled local times.': '按设定的本地时间切换浅色和深色外观。',
+            'Applies to Luma’s Dock, menus, Notes, Files, System Settings, and file chooser.':
+                '适用于程序坞、菜单、备忘录、文件管理器、系统设置和文件选择器。',
+            'Use this computer’s local time in 24-hour HH:MM format.': '请按 24 小时制输入本地时间，例如 08:30。',
+            'Light starts': '浅色开始时间', 'Dark starts': '深色开始时间',
+            'Save schedule': '保存时间表', 'Reset schedule': '重置时间表',
+            'Increase contrast for Luma text, focus indicators, and controls.': '增强文字、焦点框和控件的对比度。',
+            'Skip animations in the Dock, app switcher, and window controls.': '跳过程序坞、应用切换器和窗口控件的动画。',
+            'Always': '始终', 'On Desktop': '在桌面上', 'In Full Screen': '全屏时', 'Never': '从不',
+            'Move the pointer to the top edge or press Super+F2 to show the hidden menu bar.':
+                '将指针移到屏幕顶部或按 Super+F2 可显示隐藏的菜单栏。',
+            'Double-click title bar': '连按两下标题栏', 'Fill work area': '填满工作区',
+            'Minimize': '最小化', 'No action': '无操作', 'Drag to side edges to tile': '拖到屏幕两侧以平铺窗口',
+            'Drag to a side for a half tile, or a corner for a quarter tile.': '拖到侧边占半屏，拖到角落占四分之一屏。',
+            'Drag to top edge to fill': '拖到屏幕顶部以填满工作区',
+            'Drag a window to the top edge to fill the display’s work area.': '将窗口拖到顶边以填满显示器工作区。',
+            'Hold Alt while dragging to tile': '按住 Alt 键拖动以平铺窗口',
+            'Hold the left Alt key to preview half and quarter tiles near an edge.': '按住左 Alt 键靠近屏幕边缘，预览半屏和四分之一屏平铺。',
+            'Tiled window margins': '平铺窗口留出边距',
+            'Leave space around tiled windows when their size limits allow it.': '在窗口尺寸允许时，为平铺窗口留出边距。',
+            'Show a blurred background through the menu bar. Increase contrast uses a solid background.':
+                '透过菜单栏显示模糊背景。增强对比度时使用纯色背景。',
+            'Show a blurred background through the Dock. Increase contrast uses a solid background.':
+                '透过程序坞显示模糊背景。增强对比度时使用纯色背景。',
+            "Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it.":
+                '将指针移到程序坞所在屏幕边缘的中间，或按 Super+F6 显示程序坞。',
+            'Small': '小', 'Medium': '中', 'Large': '大', 'Left': '左侧', 'Bottom': '底部', 'Right': '右侧',
+            'Enlarge each application icon when the pointer rests over its Dock button.': '指针悬停时放大程序坞中的应用图标。',
+            'Show minimized windows separately': '单独显示最小化的窗口',
+            'Restore each minimized window from its own Dock item.': '从程序坞中分别恢复各个最小化窗口。',
+            'Show recently closed apps in the Dock': '在程序坞中显示最近关闭的应用',
+            'Keep up to three recently closed apps from this session available to reopen.': '保留本次会话中最近关闭的最多三个应用，方便重新打开。',
+            'Hot Corners': '触发角', 'Top left': '左上角', 'Top right': '右上角',
+            'Bottom left': '左下角', 'Bottom right': '右下角', 'Off': '关闭', 'Show Desktop': '显示桌面',
+            'Window Overview': '窗口概览', 'Application Overview': '应用概览', 'No modifier': '无修饰键',
+            'Hold Super': '按住 Super', 'Hold Ctrl': '按住 Ctrl', 'Hold Shift': '按住 Shift', 'Hold Alt': '按住 Alt',
+            '%1 corner action': '%1操作', '%1 corner modifier': '%1修饰键',
+            'Pause at a screen corner to run its action. Hold the selected key before entering the corner.':
+                '将指针停在屏幕角落即可触发操作。如已选择修饰键，请先按住该键再移入角落。',
+            'Translucent desktop menus': '半透明桌面菜单',
+            'Show blurred backgrounds in desktop menus and panels. Increase contrast uses solid backgrounds.':
+                '在桌面菜单和面板中显示模糊背景。增强对比度时使用纯色背景。',
+            'Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off.':
+                '允许支持此功能的 Wayland 应用模糊半透明区域的背景。增强对比度时关闭此功能。',
             'System Settings': '系统设置', 'File': '文件', 'View': '显示', 'Close Window': '关闭窗口',
             'Find a Setting': '搜索设置', 'Search Results': '搜索结果',
             'Displays': '显示器', 'Appearance': '外观', 'Wallpaper': '墙纸', 'Search': '搜索',

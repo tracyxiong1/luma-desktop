@@ -214,6 +214,27 @@ def exercise_menu(desk, args, record):
     wait(painted, 'all sections fit with current check, search icon and selection').save(desk.run/'settings-view.png')
     desk.send('key', 'Return')
     wait(lambda: ui().get('section') == 'appearance' and not menu()['opened'], 'View opens Appearance')
+    if args.chinese:
+        for scheme in ('dark', 'light'):
+            desk.click(desk.window(APP_ID), ui()[scheme])
+            def painted_scheme():
+                view = ui()
+                if view['scheme'] != scheme or not view['native_focused']:
+                    return None
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                box = view['light']
+                owner = desk.window(APP_ID)
+                pixel = frame.getpixel((round(owner['x'] + box['x'] - 8),
+                                        round(owner['y'] + box['y'] + box['height']/2)))
+                state = desk.state()
+                dock = next(w for w in state['windows'] if w.get('shell_panel') == 'dock' and w['visible'])
+                strip = frame.getpixel((dock['x']+8, dock['y']+dock['height']//2))
+                bar_pixel = frame.getpixel((frame.width-8, 14))
+                if all(max(p[:3]) < 90 if scheme == 'dark' else min(p[:3]) > 215
+                       for p in (pixel, strip, bar_pixel)):
+                    return frame
+            wait(painted_scheme, 'Appearance card follows '+scheme).save(desk.run/('appearance-'+scheme+'.png'))
+        record('Chinese Appearance switches to Dark and back to Light')
     rows = select('View', 'Appearance', 'Appearance')
     assert [r['label'] for r in rows if r.get('checked')] == [localized('Appearance')], rows
     desk.send('key', 'Return')

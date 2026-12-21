@@ -170,6 +170,40 @@ ApplicationWindow {
                             width: preview.width
                             height: preview.height
                             color: slice.dark ? "#3308152c" : "#22ffffff"
+                            // The menu and Dock share the window's split in Auto.
+                            Rectangle {
+                                width: parent.width
+                                height: 6
+                                color: slice.dark ? "#cc15181f" : "#d9f7f9ff"
+                                Repeater {
+                                    model: [0.08, 0.17, 0.27, 0.77, 0.87]
+                                    Rectangle {
+                                        required property real modelData
+                                        x: Math.round(parent.width * modelData)
+                                        y: 2
+                                        width: Math.max(2, Math.round(parent.width * 0.055))
+                                        height: 2
+                                        radius: 1
+                                        color: slice.dark ? "#e9edf7" : "#465266"
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: 59
+                                width: Math.min(38, parent.width - 10)
+                                height: 7
+                                radius: 3
+                                color: slice.dark ? "#cc323744" : "#d9edf1fa"
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    Repeater {
+                                        model: ["#389aff", "#ffb340", "#8e72ea", "#39bb84", "#f66565"]
+                                        Rectangle { width: 4; height: 4; radius: 1; color: modelData }
+                                    }
+                                }
+                            }
                             Rectangle {
                                 x: Math.round(parent.width * 0.10)
                                 y: 10
@@ -1072,8 +1106,8 @@ ApplicationWindow {
                             Keys.onDownPressed: window.chooseAppearance("dark", darkAppearance)
                             Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
                             Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
-                            text: "Light"
-                            Accessible.name: "Light appearance"
+                            text: qsTr("Light")
+                            Accessible.name: qsTr("Light appearance")
                         }
                         SchemeButton {
                             id: darkAppearance
@@ -1082,17 +1116,17 @@ ApplicationWindow {
                             Keys.onDownPressed: window.chooseAppearance("auto", autoAppearance)
                             Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
                             Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
-                            text: "Dark"
-                            Accessible.name: "Dark appearance"
+                            text: qsTr("Dark")
+                            Accessible.name: qsTr("Dark appearance")
                         }
                         SchemeButton {
                             id: autoAppearance
                             mode: "auto"
                             Keys.onLeftPressed: window.chooseAppearance("dark", darkAppearance)
                             Keys.onUpPressed: window.chooseAppearance("dark", darkAppearance)
-                            text: "Auto"
-                            Accessible.name: "Auto appearance"
-                            Accessible.description: "Switch between Light and Dark at the scheduled local times."
+                            text: qsTr("Auto")
+                            Accessible.name: qsTr("Auto appearance")
+                            Accessible.description: qsTr("Switch between Light and Dark at the scheduled local times.")
                         }
                     }
                 }
@@ -1100,7 +1134,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap
-                    text: "Applies to Luma’s Dock, menus, Notes, Files, System Settings, and file chooser."
+                    text: qsTr("Applies to Luma’s Dock, menus, Notes, Files, System Settings, and file chooser.")
                     color: theme.tokens.colors.muted
                 }
                 ColumnLayout {
@@ -1132,25 +1166,25 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: "Use this computer’s local time in 24-hour HH:MM format."
+                        text: qsTr("Use this computer’s local time in 24-hour HH:MM format.")
                         color: theme.tokens.colors.muted
                     }
                     GridLayout {
                         columns: 2
                         columnSpacing: theme.tokens.space.section
                         rowSpacing: theme.tokens.space.md
-                        Label { text: "Light starts" }
+                        Label { text: qsTr("Light starts") }
                         TextField {
                             id: lightStart
-                            Accessible.name: "Light starts"
+                            Accessible.name: qsTr("Light starts")
                             maximumLength: 5
                             placeholderText: "HH:MM"
                             selectByMouse: true
                         }
-                        Label { text: "Dark starts" }
+                        Label { text: qsTr("Dark starts") }
                         TextField {
                             id: darkStart
-                            Accessible.name: "Dark starts"
+                            Accessible.name: qsTr("Dark starts")
                             maximumLength: 5
                             placeholderText: "HH:MM"
                             selectByMouse: true
@@ -1160,7 +1194,7 @@ ApplicationWindow {
                         spacing: theme.tokens.space.md
                         Button {
                             id: saveSchedule
-                            text: "Save schedule"
+                            text: qsTr("Save schedule")
                             enabled: scheduleEditor.dirty
                             onClicked: {
                                 if (theme.chooseSchedule(lightStart.text, darkStart.text,
@@ -1174,7 +1208,7 @@ ApplicationWindow {
                         Button {
                             id: resetSchedule
                             text: qsTr("Reset")
-                            Accessible.name: "Reset schedule"
+                            Accessible.name: qsTr("Reset schedule")
                             enabled: scheduleEditor.dirty
                             onClicked: { theme.reload(); scheduleEditor.loadCurrent() }
                         }
@@ -1185,7 +1219,7 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { Layout.fillWidth: true; text: "Accent color" }
+                    Label { Layout.fillWidth: true; text: qsTr("Accent color") }
                     Rectangle {
                         Layout.preferredWidth: theme.tokens.space.control
                         Layout.preferredHeight: width
@@ -1195,11 +1229,13 @@ ApplicationWindow {
                     PreferenceChoice {
                         id: accentChoice
                         Layout.preferredWidth: 142
-                        model: theme.accentChoices
+                        model: theme.accentChoices.map(choice => ({
+                            value: choice.value, label: qsTr(choice.label)
+                        }))
                         textRole: "label"
                         valueRole: "value"
                         currentIndex: savedIndex(theme.accent)
-                        Accessible.name: "Accent color"
+                        Accessible.name: qsTr("Accent color")
                         Accessible.onPressAction: popup.open()
                         onActivated: index => {
                             if (!theme.chooseAccent(valueAt(index))) {
@@ -1227,15 +1263,15 @@ ApplicationWindow {
                 PreferenceGroup {
                     PreferenceToggle {
                         id: contrastCheck
-                        text: "Increase contrast"
-                        Accessible.description: "Increase contrast for Luma text, focus indicators, and controls."
+                        text: qsTr("Increase contrast")
+                        Accessible.description: qsTr("Increase contrast for Luma text, focus indicators, and controls.")
                         checked: theme.highContrast
                         onClicked: theme.chooseHighContrast(!theme.highContrast)
                     }
                     PreferenceToggle {
                         id: reduceMotionCheck
-                        text: "Reduce motion"
-                        Accessible.description: "Skip animations in the Dock, app switcher, and window controls."
+                        text: qsTr("Reduce motion")
+                        Accessible.description: qsTr("Skip animations in the Dock, app switcher, and window controls.")
                         checked: theme.reduceMotion
                         onClicked: theme.chooseReducedMotion(!theme.reduceMotion)
                     }
@@ -1339,22 +1375,22 @@ ApplicationWindow {
                     }
                     PreferenceToggle {
                         id: translucentMenuBarCheck
-                        text: "Translucent menu bar"
-                        Accessible.description: "Show a blurred background through the menu bar. Increase contrast uses a solid background."
+                        text: qsTr("Translucent menu bar")
+                        Accessible.description: qsTr("Show a blurred background through the menu bar. Increase contrast uses a solid background.")
                         checked: theme.translucentMenuBar
                         onClicked: theme.chooseTranslucentMenuBar(!theme.translucentMenuBar)
                     }
                     PreferenceToggle {
                         id: translucentDockCheck
-                        text: "Translucent Dock"
-                        Accessible.description: "Show a blurred background through the Dock. Increase contrast uses a solid background."
+                        text: qsTr("Translucent Dock")
+                        Accessible.description: qsTr("Show a blurred background through the Dock. Increase contrast uses a solid background.")
                         checked: theme.translucentDock
                         onClicked: theme.chooseTranslucentDock(!theme.translucentDock)
                     }
                     PreferenceToggle {
                         id: dockAutoHideCheck
-                        text: "Automatically hide the Dock"
-                        Accessible.description: "Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it."
+                        text: qsTr("Automatically hide the Dock")
+                        Accessible.description: qsTr("Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it.")
                         checked: theme.dockAutoHide
                         onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
                     }
@@ -1364,15 +1400,15 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { Layout.fillWidth: true; text: "Dock size" }
+                    Label { Layout.fillWidth: true; text: qsTr("Dock size") }
                     PreferenceChoice {
                         id: dockSizeChoice
-                        model: [{text: "Small", value: "small"}, {text: "Medium", value: "medium"},
-                                {text: "Large", value: "large"}]
+                        model: [{text: qsTr("Small"), value: "small"}, {text: qsTr("Medium"), value: "medium"},
+                                {text: qsTr("Large"), value: "large"}]
                         textRole: "text"
                         valueRole: "value"
                         currentIndex: savedIndex(theme.dockSize)
-                        Accessible.name: "Dock size"
+                        Accessible.name: qsTr("Dock size")
                         Accessible.onPressAction: popup.open()
                         onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
                         onActivated: index => {
@@ -1391,15 +1427,15 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { Layout.fillWidth: true; text: "Dock position" }
+                    Label { Layout.fillWidth: true; text: qsTr("Dock position") }
                     PreferenceChoice {
                         id: dockPositionChoice
-                        model: [{text: "Left", value: "left"}, {text: "Bottom", value: "bottom"},
-                                {text: "Right", value: "right"}]
+                        model: [{text: qsTr("Left"), value: "left"}, {text: qsTr("Bottom"), value: "bottom"},
+                                {text: qsTr("Right"), value: "right"}]
                         textRole: "text"
                         valueRole: "value"
                         currentIndex: savedIndex(theme.dockPosition)
-                        Accessible.name: "Dock position"
+                        Accessible.name: qsTr("Dock position")
                         Accessible.onPressAction: popup.open()
                         onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
                         onActivated: index => {
@@ -1526,15 +1562,15 @@ ApplicationWindow {
                 PreferenceGroup {
                     PreferenceToggle {
                         id: translucentPopupsCheck
-                        text: "Translucent desktop menus"
-                        Accessible.description: "Show blurred backgrounds in desktop menus and panels. Increase contrast uses solid backgrounds."
+                        text: qsTr("Translucent desktop menus")
+                        Accessible.description: qsTr("Show blurred backgrounds in desktop menus and panels. Increase contrast uses solid backgrounds.")
                         checked: theme.translucentPopups
                         onClicked: theme.chooseTranslucentPopups(!theme.translucentPopups)
                     }
                     PreferenceToggle {
                         id: applicationBlurCheck
-                        text: "Application background blur"
-                        Accessible.description: "Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off."
+                        text: qsTr("Application background blur")
+                        Accessible.description: qsTr("Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off.")
                         checked: theme.applicationBlur
                         onClicked: theme.chooseApplicationBlur(!theme.applicationBlur)
                     }
