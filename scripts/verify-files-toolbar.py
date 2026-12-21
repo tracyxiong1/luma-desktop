@@ -143,6 +143,18 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 y = window['y'] - window['geometry_offset']['y'] + wide['listing']['y']
                 def rgb(key):
                     return tuple(bytes.fromhex(tokens[key][1:]))
+                if check_hints and wide.get('singleToolbar'):
+                    origin = round(window['x'] - window['geometry_offset']['x'])
+                    top = round(window['y'] - window['geometry_offset']['y'])
+                    for row in (top + 22, round(y + 220)):
+                        for edge, inside in ((origin + 4, origin + 6), (round(x) - 5, round(x) - 7)):
+                            line = frame.getpixel((edge, row))[:3]
+                            fill = frame.getpixel((inside, row))[:3]
+                            if contrast:
+                                assert line == fill == rgb('sidebar'), (row, line, fill)
+                            else:
+                                assert line[0] - fill[0] >= 8, (row, line, fill)
+                    record('sidebar edges follow the header and respect high contrast')
                 if contrast:
                     assert not wide['vividSelection'] and wide['rowHeight'] == 34 and not wide['emptyBands']
                     assert frame.getpixel((round(x+210), round(y+17)))[:3] == rgb('selection')

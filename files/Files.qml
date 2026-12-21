@@ -6498,7 +6498,7 @@ ApplicationWindow {
                                         rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
                                     }
                                     background: Rectangle {
-                                        radius: theme.tokens.radius.medium
+                                        radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
                                         color: openFavorite.highlighted ? root.sidebarSelection
                                             : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                         border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
@@ -6711,7 +6711,7 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                             }
                             background: Rectangle {
-                                radius: theme.tokens.radius.medium
+                                radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
                                 color: placeRow.highlighted ? root.sidebarSelection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                 border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
                                 border.color: theme.tokens.colors.focus

@@ -60,7 +60,8 @@ Rectangle {
     readonly property real materialBottom: y + height
     readonly property color headerFill: Qt.rgba(tint.r, tint.g, tint.b,
         materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
-    readonly property color sidebarTint: appearance.tokens.colors.sidebar
+    readonly property color sidebarTint: materialActive && decoratedActive
+        ? appearance.tokens.colors.surface : appearance.tokens.colors.sidebar
     readonly property color sidebarFill: Qt.rgba(sidebarTint.r, sidebarTint.g, sidebarTint.b,
         materialActive ? appearance.tokens.material.sidebarTintAlpha : 1)
     // Layout follows the visible sidebar even when blur is unavailable.
@@ -116,6 +117,18 @@ Rectangle {
             topRightRadius: 0
             bottomRightRadius: 0
             Accessible.ignored: true
+            // Follow the whole inset, including the title, with a single glass edge.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: parent.border.width
+                radius: parent.radius - parent.border.width
+                visible: chrome.materialActive && !chrome.appearance.highContrast
+                color: "transparent"
+                border.width: 1
+                border.color: chrome.appearance.scheme === "dark"
+                    ? (chrome.decoratedActive ? "#32ffffff" : "#16ffffff")
+                    : (chrome.decoratedActive ? "#92ffffff" : "#48ffffff")
+            }
             // Round only the inner edge where the frame joins the list.
             Repeater {
                 model: 2
