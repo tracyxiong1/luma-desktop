@@ -82,6 +82,10 @@ def highlight(desk, filename):
         image = screen(desk, filename)
         color = ImageColor.getrgb(value['highlight'])
         count = sum(pixel == color for pixel in image.crop(rect).get_flattened_data())
+        if color == (216, 41, 56):
+            inner = tuple(round(edge * scale) for edge in (x+4, y+5, x+18, y+17))
+            if image.crop(inner).convert("L").getextrema()[1] <= 215:
+                return None
         return dict(rect=rect, color=color, accent_pixels=count) if count > 100 else None
     return wait(highlighted, 'actual today highlight pixels')
 
@@ -126,7 +130,7 @@ def main():
     sources = items.workspace.sources()
     paths = [Path(__file__), ROOT/'scripts/capture.py', ROOT/'scripts/verify-desktop-items.py',
              ROOT/'scripts/verify-wallpaper.py', ROOT/'scripts/desktop_preferences.py', ROOT/'scripts/wallpaper.py',
-             ROOT/'shell/desktop_calendar.py', ROOT/'shell/desktop_items.py', ROOT/'shell/DesktopCalendar.qml',
+             ROOT/'shell/CalendarPalette.qml', ROOT/'shell/desktop_calendar.py', ROOT/'shell/desktop_items.py', ROOT/'shell/DesktopCalendar.qml',
              ROOT/'shell/WallpaperWindow.qml', ROOT/'shell/DesktopItemsWindow.qml',
              ROOT/'settings/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/Displays.qml', ROOT/'ui/tokens.json',
              ROOT/'ui/Luma/WallpaperImage.qml', ROOT/'scripts/validation_wallpaper.py', ASSET]

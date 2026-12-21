@@ -548,9 +548,18 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         x, y = popup['x'], popup['y']
                         if contrast(x+10, y+12, 42, 24) < 55:
                             return False
+                        marked = []
                         for day in range(7):
                             cx = x + 14 + (day + .5) * (popup['width']-28)/7
                             assert contrast(cx-12, y+118, 24, 20) >= 55, day
+                            box = tuple(round(v*scale) for v in (cx-12, y+118, cx+12, y+138))
+                            pixels = frame.crop(box).convert('RGB').get_flattened_data()
+                            if sum(r > 180 and g < 80 and b < 90 for r, g, b in pixels) > len(pixels)/3:
+                                # Stay inside the disc so its pale surroundings cannot pass for text.
+                                inner = tuple(round(v*scale) for v in (cx-8, y+121, cx+8, y+135))
+                                assert frame.crop(inner).convert('L').getextrema()[1] > 215, day
+                                marked.append(day)
+                        assert len(marked) == 1, marked
                         return True
                 wait(clock_frame, 'clock header and week appear together')
                 desk.send('key', 'Escape')

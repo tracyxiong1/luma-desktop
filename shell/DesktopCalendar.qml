@@ -8,9 +8,7 @@ Rectangle {
     readonly property int cellHeight: 24
     readonly property int inset: 14
     readonly property bool dark: theme.scheme === "dark"
-    readonly property color marker: theme.highContrast ? theme.tokens.colors.accent : "#d82938"
-    readonly property color secondary: theme.highContrast ? theme.tokens.colors.text
-        : dark ? "#cad0db" : "#515864"
+    CalendarPalette { id: calendarColors }
     width: 7 * cellWidth + 2 * inset
     height: content.implicitHeight + 2 * inset
     radius: 22
@@ -58,7 +56,7 @@ Rectangle {
         return {shown: true, date: page.iso, month: page.month, heading: headingLabel.text, weekdays: page.weekdays, days: page.days,
                 x: x, y: y, width: width, height: height,
                 weeks: page.weeks, today: {x: cell.x + 2, y: cell.y + 1, width: 22, height: 22},
-                highlight: marker.toString()}
+                highlight: calendarColors.marker.toString()}
     }
 
     Column {
@@ -91,7 +89,7 @@ Rectangle {
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: root.secondary
+                    color: calendarColors.secondary
                 }
             }
         }
@@ -112,7 +110,7 @@ Rectangle {
                         width: 22
                         height: 22
                         radius: 11
-                        color: root.marker
+                        color: calendarColors.marker
                     }
                     Label {
                         anchors.fill: parent
@@ -120,8 +118,8 @@ Rectangle {
                         textFormat: Text.PlainText
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        color: parent.today ? (theme.highContrast ? theme.tokens.colors.onAccent : "white")
-                            : root.page.restColumns?.[parent.index % 7] ? root.secondary : theme.tokens.colors.text
+                        color: parent.today ? calendarColors.markerText
+                            : root.page.restColumns?.[parent.index % 7] ? calendarColors.secondary : theme.tokens.colors.text
                         font.pixelSize: 13
                         font.bold: parent.today
                     }

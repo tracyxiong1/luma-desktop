@@ -422,9 +422,16 @@ Popup {
     component WeekStrip: Rectangle {
         id: week
         radius: theme.tokens.radius.large
-        color: theme.highContrast ? theme.tokens.colors.surface
-            : theme.scheme === "dark" ? "#30000000" : "#aaffffff"
-        border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
+        CalendarPalette { id: calendarColors }
+        color: theme.tokens.colors.surface
+        gradient: theme.highContrast ? null : cardTint
+        Gradient {
+            id: cardTint
+            GradientStop { position: 0; color: calendarColors.dark ? "#ee303239" : "#f5ffffff" }
+            GradientStop { position: 1; color: calendarColors.dark ? "#e51c1e24" : "#e2f5f7fd" }
+        }
+        border.color: theme.highContrast ? theme.tokens.colors.border
+            : calendarColors.dark ? "#48ffffff" : "#adffffff"
         readonly property var region: center.clockSource?.region ?? Qt.locale()
         readonly property int current: center.clockSource?.weekIndex ?? -1
         Accessible.role: Accessible.StaticText
@@ -452,20 +459,22 @@ Popup {
                         text: parent.day.toLocaleDateString(week.region, "ddd")
                         font.pixelSize: theme.tokens.font.caption
                         font.bold: parent.current
-                        color: theme.tokens.colors.muted
+                        color: calendarColors.secondary
                         Accessible.ignored: true
                     }
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: 20
                         width: 28; height: 28; radius: 14
-                        color: parent.current ? theme.tokens.colors.accent : "transparent"
+                        color: parent.current ? calendarColors.marker : "transparent"
                         Text {
                             anchors.centerIn: parent
                             text: weekCell.day.toLocaleDateString(week.region, "d")
                             font.pixelSize: theme.tokens.font.control
                             font.bold: weekCell.current
-                            color: weekCell.current ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                            color: weekCell.current ? calendarColors.markerText
+                                    : week.region.weekDays.includes(weekCell.day.getDay())
+                                        ? theme.tokens.colors.text : calendarColors.secondary
                             Accessible.ignored: true
                         }
                     }
@@ -474,7 +483,7 @@ Popup {
         }
     }
 
-    background: PopupBackdrop { appearance: theme }
+    background: PopupBackdrop { appearance: theme; reflectedEdge: true }
     contentItem: ColumnLayout {
         id: centerContent
         spacing: theme.tokens.space.sm
