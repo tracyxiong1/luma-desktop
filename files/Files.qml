@@ -18,6 +18,8 @@ ApplicationWindow {
     // Keep selection visible behind another window without advertising keyboard focus.
     readonly property bool subdued: !chrome.decoratedActive && !theme.highContrast
     readonly property color sidebarSelection: chrome.sidebarHighlight(theme.tokens.colors.selection)
+    readonly property color currentLocationText: theme.highContrast ? theme.tokens.colors.text
+        : chrome.focusColor(theme.tokens.colors.text, theme.tokens.colors.accentPressed)
     readonly property color sidebarIcon: theme.highContrast ? theme.tokens.colors.accent
         : chrome.focusColor(theme.tokens.colors.muted, theme.tokens.colors.accent)
     readonly property color passiveSelection: !subdued ? theme.tokens.colors.selection
@@ -6698,7 +6700,7 @@ ApplicationWindow {
                                         }
                                         text: openFavorite.text
                                         textFormat: Text.PlainText
-                                        color: theme.tokens.colors.text
+                                        color: openFavorite.highlighted ? root.currentLocationText : theme.tokens.colors.text
                                         elide: Text.ElideRight
                                         rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
                                     }
@@ -6947,7 +6949,8 @@ ApplicationWindow {
                                 }
                                 text: placeRow.text
                                 textFormat: Text.PlainText
-                                color: placeRow.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                                color: !placeRow.enabled ? theme.tokens.colors.disabled
+                                    : placeRow.highlighted ? root.currentLocationText : theme.tokens.colors.text
                                 elide: Text.ElideRight
                             }
                             background: Rectangle {

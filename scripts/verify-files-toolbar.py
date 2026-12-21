@@ -312,6 +312,15 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                                    round(window['y'] - window['geometry_offset']['y'] + places['y'] + 14))
                     assert frame.getpixel(home_sample)[:3] == rgb('selection'), (home_sample, frame.getpixel(home_sample))
                     assert background.getpixel(home_sample)[:3] != rgb('selection')
+                    # Exclude the house glyph and sample only the Home label.
+                    start = round(left + places['x'] + 24)
+                    mid = home_sample[1]
+                    def location_blue(image):
+                        label = image.crop((start, mid-9, start+42, mid+9)).convert('RGB')
+                        return max(b-r for _, (r, g, b) in label.getcolors(label.width*label.height))
+                    active_ink, resting_ink = location_blue(frame), location_blue(background)
+                    assert active_ink >= (90 if dark else 130) and resting_ink < 60, (active_ink, resting_ink)
+                    record(f'Home label loses its accent behind Notes ({active_ink} to {resting_ink})')
                     record('inactive Files keeps the selected row neutral and dims the active location')
                 if contrast:
                     assert passive == rgb('selection'), passive
