@@ -162,6 +162,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
 
     def open_launcher():
         wait(lambda: shell().get('application_service_ready'), 'ready application directory')
+        wait(lambda: any(w.get('shell_panel') == 'dock' and w.get('buffer') and w['visible']
+                         for w in desk.state()['windows']), 'Dock is mapped before keyboard entry')
         desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
         wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'trusted keyboard entry to Launcher')
         desk.send('key', 'space')

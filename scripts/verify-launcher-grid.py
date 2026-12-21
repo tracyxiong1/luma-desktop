@@ -42,12 +42,29 @@ def exercise(desk, result):
         path = desk.run/(name+'.png')
         def presented():
             popup = desk.control.request('metrics')['shell_popup_geometry']
-            box = actions()['result_popup_geometry']
+            current = actions()
+            box = current['result_popup_geometry']
             if not popup or not box:
                 return False
             frame = capture(desk.session['display'], desk.session['xauthority'], path, desk.session['host_window'])
             x, y = (round(popup[k] + box[k]) for k in ('x', 'y'))
             r, g, b = frame.getpixel((x+9, y+9))[:3]
+            if name == 'grid':
+                # Check both edges against the hit box. The shared toolbar
+                # surface defaults to 32px, but launcher scopes are taller.
+                samples = []
+                for button in current['search_scopes']:
+                    cx = round(popup['x'] + button['x'] + button['width']/2)
+                    top = round(popup['y'] + button['y'])
+                    bottom = top + round(button['height'])
+                    if not (0 <= cx < frame.width and 0 <= top < bottom < frame.height):
+                        return False
+                    upper, lower, shadow, outside = [frame.getpixel((cx, row))[0]
+                                                     for row in (top+1, bottom-2, bottom-1, bottom)]
+                    samples.append([upper, lower, shadow, outside])
+                result['scope_edges'] = samples
+                if len(samples) != 4 or not all(a > b > d > c for a, b, c, d in samples):
+                    return False
             return b-r > 25 and (r > 150 if item['grid_columns'] else r < 70)
         wait(presented, 'painted '+name)
 

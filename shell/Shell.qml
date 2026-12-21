@@ -4271,12 +4271,18 @@ ApplicationWindow {
                                     ToolTip.delay: 500
                                     ToolTip.text: modelData.hint + "  " + modelData.prefix + "   Ctrl+" + (index + 1)
                                     onClicked: scopes.selectCategory(index)
-                                    background: Rectangle {
-                                        radius: height / 2
-                                        color: scope.down ? theme.tokens.colors.selection
-                                            : scope.hovered ? theme.tokens.colors.surface : theme.tokens.colors.header
-                                        border.color: scope.hovered ? theme.tokens.colors.focus : theme.tokens.colors.border
-                                        border.width: theme.highContrast || scope.hovered ? 1 : 0
+                                    background: Luma.ToolbarSurface {
+                                        appearance: theme
+                                        height: scope.height
+                                        windowActive: true
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: parent.radius
+                                            color: scope.down ? theme.tokens.colors.selection
+                                                : scope.hovered ? theme.tokens.colors.surface : "transparent"
+                                            border.color: scope.hovered ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                            border.width: theme.highContrast || scope.hovered ? 1 : 0
+                                        }
                                     }
                                     contentItem: Item {
                                         Row {
