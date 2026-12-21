@@ -180,6 +180,23 @@ impl Luma {
             .is_some_and(|saved| saved.kind == target && self.dock_context_valid(saved))
     }
 
+    /// Retain visual depth while the menu borrows focus. A fallback for
+    /// future keyboard restoration never owns the current menu.
+    pub(crate) fn menu_shadow_owner(&self) -> Option<Window> {
+        if let Some(saved) = self.dock_keyboard.current.as_ref() {
+            if saved.kind == ShellEntryTarget::MenuBar && self.dock_context_valid(saved) {
+                if let DockReturn::Original(window) = &saved.target {
+                    return self
+                        .popup_return_target_valid(window)
+                        .then(|| window.clone());
+                }
+            }
+            return None;
+        }
+        self.shell_popup_return(|root| self.is_menu_bar(root))
+            .flatten()
+    }
+
     pub(crate) fn enter_desktop_items_dialog(&mut self, window: &Window) -> bool {
         let keyboard = self.seat.get_keyboard().unwrap();
         let focused = keyboard.current_focus();

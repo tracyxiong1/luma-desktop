@@ -649,6 +649,7 @@ fn output_elements(
             }
         }
     }
+    let menu_owner = state.menu_shadow_owner();
     let mut materials = Vec::new();
     for window in window_scene.windows.iter().rev().filter(|w| {
         !window_scene.omits(w)
@@ -925,7 +926,8 @@ fn output_elements(
                     clip,
                     scale,
                     shadow::Style::Window(
-                        state.active_window.as_ref() == Some(window),
+                        state.active_window.as_ref() == Some(window)
+                            || menu_owner.as_ref() == Some(window),
                         match state.trusted_root_desktop(window) {
                             Some(
                                 "org.luma.Files.desktop"

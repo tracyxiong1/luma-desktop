@@ -49,6 +49,7 @@ def main():
               'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/winit/render.rs',
               'scripts/verify-output-churn.py', 'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
+              'crates/luma-compositor/src/dock_keyboard.rs', 'crates/luma-compositor/src/focus.rs',
               'crates/luma-compositor/src/winit/render/shadow.frag']
     protocol = ROOT/inputs[0]
     package = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-protocols-0.32.13'))
@@ -210,6 +211,48 @@ def main():
         record('diffuse shadow softens around the lower corner', diagonal=diagonal)
         record('floating Settings casts a gradual shadow weighted below the window',
                distances=offsets, side=side, below_at_12=bottom, below_at_4_7_10_12=below)
+        def panel():
+            return helpers.read(run/'shell-state.json')['top_panel']
+
+        def menu_shadow(name, popup=False):
+            def presented():
+                image = shot(name)
+                if popup:
+                    # Focus can arrive before the first frame. Check for the
+                    # menu surface over the blue wallpaper above Settings.
+                    box = desk.control.request('metrics').get('shell_popup_geometry')
+                    if not box or image.getpixel((box['x']+30, box['y']+16))[1] < 130:
+                        return None
+                return image
+            image = wait(presented, name+' painted')
+            # Stay clear of the popup's own shadow below its last row.
+            losses = [LEFT[2] - image.getpixel((x-d, y+3*height//4))[2] for d in offsets]
+            assert losses == side, (name, losses, side)
+
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel()['native_focused'] and panel()['desktop_focused'], 'keyboard enters menu bar')
+        desk.send('key', 'Right')
+        wait(lambda: panel()['window_focused'], 'Window heading focused')
+        menu_shadow('settings-menu-heading')
+        desk.send('key', 'space')
+        wait(lambda: panel()['menu'].get('native_focused'), 'Window menu owns keyboard')
+        menu_shadow('settings-window-menu', popup=True)
+
+        def dismiss_window_menu():
+            desk.send('key', 'Escape')
+            wait(lambda: not panel()['menu']['visible'], 'Window menu closed')
+            if wait(lambda: 'app' if window(SETTINGS)['active'] else
+                    'bar' if panel()['native_focused'] else None, 'menu focus returned') == 'bar':
+                desk.send('key', 'Escape')
+            wait(lambda: window(SETTINGS)['active'], 'Settings receives keyboard again')
+
+        dismiss_window_menu()
+        button = panel()['window_button']
+        desk.send('mousemove', round((button['x'] + button['width']/2)*output()['scale']), 0, 'click', 1)
+        wait(lambda: panel()['menu'].get('native_focused'), 'pointer opens Window menu')
+        menu_shadow('settings-pointer-menu', popup=True)
+        dismiss_window_menu()
+        record('menu bar and Window popup retain the original application shadow', samples=side)
         # Leave the probe point clear of both the new window and its shadow.
         other = desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
         if other['x'] < x + 60:
