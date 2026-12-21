@@ -25,7 +25,7 @@ from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
-from PySide6.QtGui import QGuiApplication, QKeySequence, QWindow
+from PySide6.QtGui import QCursor, QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtNetwork import QLocalSocket
@@ -1758,6 +1758,12 @@ class Desktop(QObject):
         # Called synchronously from the actual QML input callback. No last
         # receipt cache: timers, synthetic input and unrelated callbacks get ''.
         return QGuiApplication.instance().input_receipt() if self.ready else ''
+
+    @Slot(result=QPointF)
+    def popupCursorPosition(self):
+        # Used only to distinguish a popup appearing under the cursor from
+        # actual navigation. Actions still require their own input receipt.
+        return QPointF(QCursor.pos())
 
     @Slot(QObject)
     def registerPopup(self, popup):

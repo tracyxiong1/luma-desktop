@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes as Shapes
 import QtQuick.Window
 import "../ui/Luma" as Luma
 
@@ -91,8 +92,22 @@ Window {
         itemMenu.uri = item.modelData.uri
         itemMenu.uris = selectedUris()
         itemMenu.revision = revision
-        itemMenu.parentPosition = Qt.point(Math.max(0, Math.min(root.width - itemMenu.width, position.x)),
-                                          Math.max(0, Math.min(root.height - itemMenu.height, position.y)))
+        const dock = bridge.dockGeometry
+        const bottom = dock.visible && bridge.dockPosition === "bottom" ? dock.y - 6 : root.height
+        const left = dock.visible && bridge.dockPosition === "left" ? dock.x + dock.width + 6 : 0
+        const right = dock.visible && bridge.dockPosition === "right" ? dock.x - 6 : root.width
+        let x = position.x
+        if (trigger === 1) {
+            // Keyboard menus leave the selected icon and caption visible.
+            const before = position.x - item.width / 2 - itemMenu.width - 4
+            const after = position.x + item.width / 2 + 4
+            if (before >= left) x = before
+            else if (after + itemMenu.width <= right) x = after
+        }
+        itemMenu.parentPosition = Qt.point(Math.max(0, Math.min(root.width - itemMenu.width,
+                                              Math.max(left, Math.min(right - itemMenu.width, x)))),
+                                          Math.max(0, Math.min(bottom - itemMenu.height, position.y)))
+        itemMenu.openingPointer = bridge.popupCursorPosition()
         itemMenu.open()
     }
     function jumpToName(event) {
@@ -561,10 +576,28 @@ Window {
         popupType: Popup.Window
         property bool explicitPosition: true
         property point parentPosition: Qt.point(0, 0)
+        property point openingPointer
+        readonly property bool trackNativePointer: true
+        readonly property bool trackNativeEnter: true
+        readonly property var nativeMenuWindow: contentItem.Window.window
+        Connections {
+            target: root.bridge
+            function onPopupPointerMoved(popup, x, y, held) {
+                if (popup !== itemMenu || !itemMenu.opened || held) return
+                if (Math.round(x) === itemMenu.openingPointer.x && Math.round(y) === itemMenu.openingPointer.y) return
+                itemMenu.openingPointer = Qt.point(-1, -1)
+                for (const row of itemMenu.contentItem.children) {
+                    if (row.enabled && row.contains(row.mapFromGlobal(x, y))) {
+                        row.forceActiveFocus(Qt.MouseFocusReason)
+                        break
+                    }
+                }
+            }
+        }
         property string uri: ""
         property var uris: []
         property string revision: ""
-        width: 216
+        width: Math.min(root.width, theme.highContrast ? 298 : 260)
         padding: 6
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -581,13 +614,12 @@ Window {
         }
         Component.onCompleted: root.bridge.registerPopup(itemMenu)
         onOpened: (openAction.enabled ? openAction : copyAction).forceActiveFocus(Qt.PopupFocusReason)
-        background: Rectangle {
-            color: theme.tokens.colors.panel
-            radius: theme.tokens.radius.medium
-        }
+        background: PopupBackdrop { appearance: theme; desktopMenu: true }
         contentItem: Column {
             ItemMenuAction {
                 id: openAction
+                symbol: "M2 13 V4 Q2 3 3 3 H7 L9 5 H15 V8 M2 14 L5 8 H17 L14 15 H2 Z"
+                bindingText: "↵"
                 text: "Open…"
                 enabled: itemMenu.uris.length === 1
                 KeyNavigation.up: cutAction
@@ -596,6 +628,8 @@ Window {
             }
             ItemMenuAction {
                 id: pathAction
+                symbol: "M6 3 H2 V15 H6 M12 3 H16 V15 H12 M11 2 L7 16"
+                bindingText: "Ctrl+Shift+C"
                 text: itemMenu.uris.length > 1 ? qsTr("Copy Paths") : qsTr("Copy Path")
                 KeyNavigation.up: openAction
                 KeyNavigation.down: urlAction
@@ -603,6 +637,8 @@ Window {
             }
             ItemMenuAction {
                 id: urlAction
+                symbol: "M7 6 L10 3 A3.5 3.5 0 0 1 15 8 L12 11 M11 12 L8 15 A3.5 3.5 0 0 1 3 10 L6 7 M6 12 L12 6"
+                bindingText: "Ctrl+Alt+C"
                 text: itemMenu.uris.length > 1 ? qsTr("Copy File URLs") : qsTr("Copy File URL")
                 KeyNavigation.up: pathAction
                 KeyNavigation.down: copyAction
@@ -610,6 +646,8 @@ Window {
             }
             ItemMenuAction {
                 id: copyAction
+                symbol: "M6 6 H16 V16 H6 Z M3 12 H2 V2 H12 V3"
+                bindingText: "Ctrl+C"
                 text: itemMenu.uris.length > 1 ? qsTr("Copy Items") : qsTr("Copy Item")
                 KeyNavigation.up: urlAction
                 KeyNavigation.down: revealAction
@@ -617,6 +655,7 @@ Window {
             }
             ItemMenuAction {
                 id: revealAction
+                symbol: "M12 7.5 A5 5 0 1 1 2 7.5 A5 5 0 1 1 12 7.5 M11 11 L16 16"
                 text: "Show in Files…"
                 enabled: itemMenu.uris.length === 1
                 KeyNavigation.up: copyAction
@@ -625,6 +664,8 @@ Window {
             }
             ItemMenuAction {
                 id: cutAction
+                symbol: "M7 5 A2.5 2.5 0 1 1 2 5 A2.5 2.5 0 1 1 7 5 M7 13 A2.5 2.5 0 1 1 2 13 A2.5 2.5 0 1 1 7 13 M6.5 6.5 L16 15 M6.5 11.5 L16 3"
+                bindingText: "Ctrl+X"
                 text: itemMenu.uris.length > 1 ? qsTr("Cut Items") : qsTr("Cut Item")
                 KeyNavigation.up: revealAction
                 KeyNavigation.down: openAction
@@ -637,10 +678,58 @@ Window {
         signal invoked()
         property int enterKey: 0
         width: itemMenu.availableWidth
-        height: 36
-        palette: Luma.ControlPalette { appearance: theme }
+        height: theme.highContrast ? 36 : 32
+        required property string symbol
+        property string bindingText: ""
+        highlighted: enabled && (activeFocus || down)
+        readonly property color ink: !enabled ? theme.tokens.colors.disabled
+            : highlighted ? theme.menuSelection.ink : theme.tokens.colors.text
+        padding: 0
+        hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.MenuItem
+        Accessible.name: text
+        Accessible.description: bindingText
+        background: Rectangle {
+            radius: 10
+            color: action.highlighted ? theme.menuSelection.fill : "transparent"
+        }
+        contentItem: Item {
+            Shapes.Shape {
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: 18
+                height: 18
+                Shapes.ShapePath {
+                    strokeColor: action.ink
+                    strokeWidth: 1.5
+                    capStyle: Shapes.ShapePath.RoundCap
+                    joinStyle: Shapes.ShapePath.RoundJoin
+                    fillColor: "transparent"
+                    PathSvg { path: action.symbol }
+                }
+            }
+            Label {
+                x: 36
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, hint.x - x - 6)
+                text: action.text
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: action.ink
+                font.pixelSize: theme.tokens.font.body
+                Accessible.ignored: true
+            }
+            MenuShortcutLabel {
+                id: hint
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                shortcut: action.bindingText
+                alignKey: true
+                color: action.highlighted || !action.enabled ? action.ink : theme.tokens.colors.muted
+            }
+        }
         function activate() {
             if (itemMenu.revision === desktopItems.revision) invoked()
         }

@@ -91,6 +91,31 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
         wait(lambda: focused(desk, path.name), 'the original desktop item has focus')
         desk.send('key', 'shift+F10')
         actor.node('Open…', 'menu item', focused=True)
+        if path == document and not result.get('menu_hover'):
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            item = desktop_items.row(desk, document.name)
+            dock = desktop_items.panel(desk, 'dock')
+            assert popup['x'] + popup['width'] <= item['x'], (popup, item)
+            assert popup['y'] + popup['height'] <= dock['y'], (popup, dock)
+            x, y = popup['x'], popup['y']
+            desk.send('mousemove', x + 65, y + 54)
+            actor.node('Copy Path', 'menu item', focused=True)
+
+            def painted():
+                image = capture(desk.session['display'], desk.session['xauthority'],
+                                desk.run/'desktop-context.png', desk.session['host_window'])
+                # The highlighted row has a light symbol and shortcut on blue.
+                def bright(left, right):
+                    area = image.crop((x+left, y+44, x+right, y+64))
+                    return sum(area.convert('L').histogram()[210:])
+                r, g, b = image.getpixel((x+145, y+54))[:3]
+                return b-r > 100 and bright(15, 35) > 12 and bright(195, 244) > 12
+
+            wait(painted, 'hover paints the Copy Path symbol and key binding')
+            desk.send('key', 'Up')
+            actor.node('Open…', 'menu item', focused=True)
+            result['menu_hover'] = True
+            record('desktop menu hover and keyboard navigation share the same highlighted command')
         desk.send('key', 'Up')
         actor.node('Cut Item', 'menu item', focused=True)
         desk.send('key', 'Up')
@@ -168,6 +193,28 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
             record('one new Enter confirms Show in Files and selects the original item', path=path.name)
             desk.send('key', 'ctrl+q')
             wait(lambda: not desk.window('org.luma.Files'), 'the original Files window closes')
+
+        desk.send('key', 'Super_L+F3')
+        wait(lambda: grid(desk)['native_focused'], 'desktop receives pointer test focus')
+        item = desktop_items.row(desk, document.name)
+        desk.send('mousemove', round(item['x'] + item['width']/2), round(item['y'] + 32), 'click', 3)
+        actor.node('Open…', 'menu item', focused=True)
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        x, y = popup['x'] + 65, popup['y'] + 54
+        desk.send('mousemove', x, y)
+        actor.node('Copy Path', 'menu item', focused=True)
+        before = desk.control.request('metrics')['clipboard_generation']
+        desk.send('click', 1)
+        wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'] and
+             desk.control.request('metrics')['clipboard_generation'] != before, 'Copy Path publishes a clipboard offer')
+        if grid(desk)['native_focused']:
+            desk.send('key', 'Escape')
+        note = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window')
+        activate_window_menu(desk.control, desk.run, note['id'], desk.send)
+        desk.send('key', 'ctrl+a', 'key', 'ctrl+v')
+        wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == str(document),
+             'Notes receives the exact path of the right-clicked document')
+        record('a right click and pointer activation copy the highlighted desktop path into Notes')
     except BaseException:
         result['reveal_entry_failure'] = reveal_entry_state(desk)
         raise
