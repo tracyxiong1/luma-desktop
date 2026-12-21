@@ -5146,15 +5146,14 @@ ApplicationWindow {
                                                 case "failed": return "!"
                                                 case "unavailable": return "×"
                                                 case "minimized": return shortMark ? "" : "↙"
-                                                case "recent": return "◷"
                                                 default: return ""
                                                 }
                                             }
-                                            visible: glyph.length > 0 || kind === "running" || kind === "running_no_window" || kind === "minimized"
+                                            visible: kind === "recent" || glyph.length > 0 || kind === "running" || kind === "running_no_window" || kind === "minimized"
                                             Accessible.ignored: true
                                             Rectangle {
                                                 anchors.centerIn: parent
-                                                visible: !dockStatus.glyph.length
+                                                visible: dockStatus.kind !== "recent" && !dockStatus.glyph.length
                                                 // Local contrast stays readable across both light and dark backdrops.
                                                 readonly property int diameter: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
                                                 // A grouped minimized window collapses to a short line.
@@ -5175,6 +5174,32 @@ ApplicationWindow {
                                                     color: dockStatus.kind === "running_no_window" ? "transparent" : dockStatus.ink
                                                     border.color: dockStatus.ink
                                                     border.width: 1
+                                                }
+                                            }
+                                            Loader {
+                                                active: dockStatus.kind === "recent"
+                                                anchors.centerIn: parent
+                                                sourceComponent: Rectangle {
+                                                    width: Math.min(dockStatus.height, shellWindow.dockMetric(9))
+                                                    height: width
+                                                    radius: width / 2
+                                                    color: dockStatus.onGlass ? "#d0101420" : "transparent"
+                                                    border.color: dockStatus.ink
+                                                    border.width: 1
+                                                    Rectangle {
+                                                        anchors.horizontalCenter: parent.horizontalCenter
+                                                        y: 2
+                                                        width: 1
+                                                        height: Math.floor(parent.height / 2) - 1
+                                                        color: dockStatus.ink
+                                                    }
+                                                    Rectangle {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        x: Math.floor(parent.width / 2)
+                                                        width: Math.ceil(parent.width / 2) - 2
+                                                        height: 1
+                                                        color: dockStatus.ink
+                                                    }
                                                 }
                                             }
                                             readonly property bool startingDots: shortMark && kind === "starting"

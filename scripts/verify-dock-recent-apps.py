@@ -390,6 +390,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--glass', action='store_true')
+    parser.add_argument('--dock-size', choices=('small', 'medium', 'large'))
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='right')
     parser.add_argument('--restore-files-position', action='store_true',
                         help='open a recently closed Files window from a different workspace')
@@ -425,6 +426,9 @@ def main():
             config.mkdir(mode=0o700)
             preferences,pin_file=(config/name for name in ('appearance.json','dock-pins.json'))
             appearance=dict(version=1,translucent_dock=args.glass,translucent_popups=args.glass,scheme='light',dock_position=args.dock_position)
+            if args.dock_size:
+                appearance['dock_size'] = args.dock_size
+                result['dock_size'] = args.dock_size
             if args.restore_files_position:
                 appearance['dock_recent_apps']=True
             else:
