@@ -304,14 +304,17 @@ Window {
     GridView {
         id: items
         anchors.right: parent.right
-        anchors.rightMargin: 12
+        readonly property bool sideDock: bridge.dockPosition !== "bottom"
+        readonly property int sideInset: sideDock ? bridge.dockGeometry.width + 16 : 0
+        readonly property int usableHeight: root.height - y - (sideDock ? 2 : 100)
+        anchors.rightMargin: 12 + (bridge.dockPosition === "right" ? sideInset : 0)
         y: 42
         cellWidth: 106
         // Keep the compact pitch when two full-height rows would not fit.
-        readonly property bool multiline: root.height - y - 100 >= 2 * 108
+        readonly property bool multiline: usableHeight >= 2 * 108
         cellHeight: multiline ? 108 : 86
-        readonly property int maxColumns: Math.max(1, Math.min(3, Math.floor((root.width - 24) / cellWidth)))
-        readonly property int visibleRows: Math.max(1, Math.floor((root.height - y - 100) / cellHeight))
+        readonly property int maxColumns: Math.max(1, Math.min(3, Math.floor((root.width - 24 - sideInset) / cellWidth)))
+        readonly property int visibleRows: Math.max(1, Math.floor(usableHeight / cellHeight))
         readonly property int columns: Math.min(maxColumns, Math.ceil(count / visibleRows))
         width: Math.min(root.width, columns * cellWidth)
         height: Math.min(visibleRows, Math.ceil(count / Math.max(1, columns))) * cellHeight

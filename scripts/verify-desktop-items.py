@@ -233,6 +233,38 @@ def exercise_icon_feedback(desk, folder, document, appearance, record):
            idle=idle, hover=hover, pressed=pressed, reduced=reduced)
 
 
+def exercise_side_dock(desk, document, appearance, record):
+    for side in ('right', 'left', 'bottom'):
+        write_private_json(appearance, dict(version=1, scheme='light', dock_position=side))
+
+        def settled():
+            if desk.state()['dock_position'] != side:
+                return None
+            dock = panel(desk, 'dock')
+            entries = shell(desk)['desktop_items_ui']['rows']
+            if not dock or not any(e['focused'] and e['selected'] and e['name'] == document.name for e in entries):
+                return None
+            if side == 'bottom':
+                return dock if len(entries) == 18 and max(e['x']+e['width'] for e in entries) == 1268 else None
+            if not all(e['x'] >= dock['x'] + dock['width'] or e['x'] + e['width'] <= dock['x']
+                       for e in entries):
+                return None
+            return dock if len(entries) == 21 else None
+
+        dock = wait(settled, side+' Dock leaves the desktop grid clear and preserves selection')
+        if side == 'bottom':
+            continue
+        desk.send('key', 'shift+F10')
+        menu = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'icon menu beside '+side+' Dock')
+        assert menu['x'] >= dock['x'] + dock['width'] or menu['x']+menu['width'] <= dock['x'], (menu, dock)
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/('dock-'+side+'.png'),
+                desk.session['host_window'])
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.control.request('metrics')['shell_popup_geometry']
+             and row(desk, document.name)['focused'], 'closing the menu restores the same item')
+    record('both side Docks leave room for icons and their menu and restore the bottom layout')
+
+
 def exercise_captions(desk, folder, document, appearance, record):
     def focused(name):
         item = row(desk, name)
@@ -285,6 +317,7 @@ def exercise_captions(desk, folder, document, appearance, record):
             wait(suffixes_visible, 'leaving high contrast restores the suffix colors')
             record('desktop file suffixes distinguish text and image entries and follow high contrast')
             exercise_icon_feedback(desk, folder, document, appearance, record)
+            exercise_side_dock(desk, document, appearance, record)
         capture(desk.session['display'], desk.session['xauthority'], desk.run/f'captions-{height}.png',
                 desk.session['host_window'])
         desk.send('key', 'Page_Down')
