@@ -51,6 +51,7 @@ Rectangle {
         : controlsHover.hovered
     property bool sectionHeading: false
     // A custom header can reserve both ends for interactive controls.
+    property int minimumControlCenter: 22
     property real dragStart: controls.x + controls.width + 8
     property real dragEnd: width - resizeHandles.corner
     property bool modalBlocked: false
@@ -395,7 +396,7 @@ Rectangle {
         anchors.left: parent.left
         // The red disc sits 11 px into the group. Match its left and top
         // insets even when a unified toolbar grows from 44 to 52 px.
-        anchors.leftMargin: Math.max(11, (chrome.height - chrome.captionBand) / 2 - 11)
+        anchors.leftMargin: Math.max(chrome.minimumControlCenter, (chrome.height - chrome.captionBand) / 2) - 11
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -chrome.captionBand / 2
         width: 63; height: 28

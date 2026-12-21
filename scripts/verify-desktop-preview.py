@@ -267,7 +267,7 @@ def main():
                     inset = chrome['height'] // 2
                     for index, key in enumerate(('close', 'minimize', 'fullscreen')):
                         box = chrome[key]
-                        cx = int(inset + 20 * index)
+                        cx = 26 + 20 * index
                         if not box['x'] < cx < box['x'] + box['width']:
                             return None
                         # Check the painted diameter, not just the larger input target.
@@ -449,6 +449,9 @@ def main():
                 # The separate toolbar must not shift the selected row sideways.
                 compact_edges = [sidebar_blue(compact, x, 148) for x in (11, 12, 157, 158)]
                 assert [v > 25 for v in compact_edges] == [False, True, True, False], compact_edges
+                compact_icon = [x for x in range(14, 40)
+                                if any(sidebar_blue(compact, x, y) > 80 for y in range(139, 157))]
+                assert compact_icon == columns, (compact_icon, columns)
                 desk.click(desk.window('org.luma.Files'), files_ui()['chrome']['close'])
                 wait(lambda: not desk.window('org.luma.Files'), 'compact close button dismisses Files')
 

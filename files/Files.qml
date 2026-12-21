@@ -89,6 +89,8 @@ ApplicationWindow {
         id: chrome
         // Give the unified controls 10px above and below their 32px surfaces.
         implicitHeight: (unified && !root.compactHeight ? 52 : 44) + captionBand
+        // Keep the close disc above the Home icon when navigation wraps.
+        minimumControlCenter: 22 + (sidebar.parent === sidebarSlot && !collapsed ? sidebarFrameWidth : 0)
         blendIntoContent: headerTabs
         // Keep the drag area close to the list background while the sidebar carries the wallpaper tint.
         contentTintAtTop: splitMaterial ? 0.72 : 0
