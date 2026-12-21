@@ -252,6 +252,20 @@ def main():
                         return image
 
                 wait(highlighted_layout, 'left tile highlighted with shortcut').save(base/'layouts.png')
+                fullscreen = files_ui()['chrome']['layoutActions'][-1]
+                desk.send('mousemove', *desk.hit_point(window, fullscreen))
+
+                def fullscreen_highlight():
+                    image = screenshot()
+                    x, y = desk.hit_point(window, dict(fullscreen, width=35))
+                    # Both diagonal triangles turn white on the blue selection.
+                    def red(dx, dy):
+                        return image.getpixel((x + dx, y + dy))[0]
+                    if (min(red(-4, -4), red(4, 4)) > 220 and
+                            max(red(-4, 4), red(4, -4), red(0, 0)) < 80):
+                        return image
+
+                wait(fullscreen_highlight, 'fullscreen diagonal pair on hover').save(base/'fullscreen-hover.png')
                 desk.send('mousemove', 20, 200)
                 wait(lambda: not files_ui()['chrome']['tileActions'], 'window layout menu dismisses')
                 resize = files_ui()['resizeFrame']

@@ -594,26 +594,44 @@ Rectangle {
                 }
             }
         }
-        Item {
+        Canvas {
             visible: row.kind === "fullscreen"
-            x: 10
+            // Match the diagonal pair in the green window control.
+            x: 17.5 - width / 2
             anchors.verticalCenter: parent.verticalCenter
-            width: 15
-            height: 15
-            Repeater {
-                model: 4
-                delegate: Item {
-                    required property int index
-                    anchors.fill: parent
-                    rotation: index * 90
-                    Item {
-                        width: 6
-                        height: 6
-                        rotation: row.expand ? 0 : 180
-                        Rectangle { width: 6; height: 2; radius: 1; color: row.ink }
-                        Rectangle { width: 2; height: 6; radius: 1; color: row.ink }
+            width: 45
+            height: width
+            scale: 1 / 3
+            readonly property color ink: row.ink
+            readonly property bool expand: row.expand
+            onInkChanged: requestPaint()
+            onExpandChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onPaint: {
+                const pen = getContext("2d")
+                pen.reset()
+                pen.scale(3, 3)
+                pen.translate(7.5, 7.5)
+                pen.fillStyle = ink
+                pen.strokeStyle = ink
+                pen.lineWidth = 1.25
+                pen.lineJoin = "round"
+                pen.beginPath()
+                for (let i = 0; i < 2; ++i) {
+                    if (expand) {
+                        pen.moveTo(-6, -6)
+                        pen.lineTo(2, -6)
+                        pen.lineTo(-6, 2)
+                    } else {
+                        pen.moveTo(-1.5, -1.5)
+                        pen.lineTo(-1.5, -6.5)
+                        pen.lineTo(-6.5, -1.5)
                     }
+                    pen.closePath()
+                    pen.rotate(Math.PI)
                 }
+                pen.fill()
+                pen.stroke()
             }
         }
         Label {
