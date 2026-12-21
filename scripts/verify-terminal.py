@@ -209,6 +209,33 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                 assert ''.join('1' if p == accent else '0' for p in pixels) == mask, (index, pixels)
                 assert all(p == accent or 12 < panel[0]-p[0] < 50 for p in pixels), (index, pixels)
             record('eight layout diagrams distinguish target and remaining screen regions')
+            def command_icons(frame, palette):
+                ink = tuple(bytes.fromhex(palette['text'][1:]))
+                def count(top):
+                    icon = frame.crop((x+20, y+top, x+43, y+top+24))
+                    return sum(n for n, rgb in icon.getcolors(23*24) if rgb[:3] == ink)
+                return count(137) >= 80 and count(169) >= 36
+
+            assert command_icons(frame, colors)
+            contrast = tokens['highContrastColors']['dark']
+            appearance('dark', high_contrast=True)
+            def contrast_layout():
+                image = screen()
+                if not command_icons(image, contrast):
+                    return None
+                for index, mask in enumerate(targets):
+                    cx, cy = x+35+42*(index%4), y+86+32*(index//4)
+                    pixels = [image.getpixel((cx+dx, cy+dy))[:3] for dy in (-4, 4) for dx in (-6, 6)]
+                    for pixel, target in zip(pixels, mask):
+                        color = contrast['accent' if target == '1' else 'panel']
+                        if pixel != tuple(bytes.fromhex(color[1:])):
+                            return None
+                return image
+            wait(contrast_layout, 'contrast keeps the selected regions and action icons').save(
+                run/'terminal-layout-contrast.png')
+            appearance('light', application_blur=True)
+            wait(lambda: command_icons(screen(), colors), 'open layout menu returns to light colors')
+            record('Fill and Full Screen icons track the live high-contrast layout menu')
             send('mousemove', x+33, y+86)
             def changed_heading():
                 frame = screen()

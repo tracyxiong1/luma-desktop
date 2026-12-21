@@ -81,6 +81,8 @@ def titlebar_css(colors, alpha, high_contrast):
             min-width: 0; min-height: 0; padding: 0; background: none; border: none;
             color: {colors['text']}; box-shadow: none; text-shadow: none; border-radius: 7px;
         }}
+        .terminal-layout .frame-icon {{ border: 1px solid currentColor; border-radius: 3px; }}
+        .terminal-layout .icon-ink {{ background: currentColor; border-radius: 1px; }}
         .terminal-layout .heading {{ color: {colors['muted']}; font-size: 12px; font-weight: 600; }}
         .terminal-layout .diagram {{ border: 1px solid {colors['text']}; border-radius: 5px; padding: 2px; }}
         .terminal-layout .pane {{ background: {colors['text']}; border-radius: 2px; opacity: {0 if high_contrast else 0.12}; }}
@@ -234,10 +236,36 @@ def install_layout_menu(window, overlay, green):
         panel.hide()
         return False
 
+    def action_icon(kind):
+        icon = Gtk.Fixed(valign=Gtk.Align.CENTER)
+        icon.set_size_request(17, 15)
+
+        def part(x, y, width, height, style='icon-ink'):
+            shape = Gtk.Box()
+            shape.get_style_context().add_class(style)
+            shape.set_size_request(width, height)
+            icon.put(shape, x, y)
+            return shape
+
+        if kind == 'Full Screen':
+            for x in (1, 10):
+                for y in (0, 9):
+                    part(x, y if y == 0 else y + 4, 6, 2)
+                    part(x if x == 1 else x + 4, y, 2, 6)
+        else:
+            part(0, 1, 17, 13, 'frame-icon')
+            icon.region = part(3, 4, 11, 7)
+        return icon
+
     def command(label, name, callback, x, y, span=1):
         button = Gtk.Button(can_focus=False, focus_on_click=False)
         if isinstance(label, str):
-            button.set_label(window_label(label))
+            row = Gtk.Box(spacing=8, margin_start=8, margin_end=4)
+            button.icon = action_icon(label)
+            button.caption = Gtk.Label(label=window_label(label), xalign=0)
+            row.pack_start(button.icon, False, False, 0)
+            row.pack_start(button.caption, True, True, 0)
+            button.add(row)
         else:
             button.add(label)
             button.connect('enter-notify-event', lambda *_: title.set_text(window_label(name)))
@@ -274,7 +302,13 @@ def install_layout_menu(window, overlay, green):
                     pane.get_style_context().add_class('target')
                 diagram.attach(pane, column, row, 1, 1)
         tiles[choice] = command(diagram, 'Tile '+position, lambda bit=choice: request(bit), index % 4, 1+index//4)
+    def set_restore_icon(button, restoring):
+        icon = button.icon
+        icon.region.set_size_request(7 if restoring else 11, 5 if restoring else 7)
+        icon.move(icon.region, 5 if restoring else 3, 5 if restoring else 4)
+
     restore = command('Restore', 'Restore from Tile', lambda: request(16), 0, 3, 4)
+    set_restore_icon(restore, True)
     fill = command('Fill', 'Fill', lambda: window.unmaximize() if window.is_maximized() else window.maximize(), 0, 4, 4)
     command('Full Screen', 'Enter Full Screen', window.fullscreen, 0, 5, 4)
     grid.show_all()
@@ -294,7 +328,8 @@ def install_layout_menu(window, overlay, green):
         restore.set_visible(bool(choices & 16))
         title.set_text(heading)
         action = window_label('Restore from Fill' if window.is_maximized() else 'Fill')
-        fill.set_label(action)
+        fill.caption.set_text(action)
+        set_restore_icon(fill, window.is_maximized())
         fill.set_tooltip_text(action)
         fill.get_accessible().set_name(action)
         panel.show()
