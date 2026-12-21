@@ -821,6 +821,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             assert [r['pin_id'] for r in rows()] == PINS
             record(entry+' shows its name and launches in place without a duplicate')
             if entry == PINS[0] and not installed:
+                work = desk.state()['outputs'][0]['work_area']
+                origin = (window['x'], window['y'])
+                expected = (work['x'] + (work['width'] - window['width']) // 2,
+                            work['y'] + (work['height'] - window['height']) // 2)
+                assert origin == expected, (origin, expected, work)
+                record(f'first Files window centers at {origin} between menu bar and Dock')
+
                 def open_window_menu():
                     button = wait(lambda: top['window_button'] if
                                   (top := shell()['top_panel'])['window'] == str(window['id']) else None,

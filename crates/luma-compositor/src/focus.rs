@@ -555,10 +555,32 @@ impl Luma {
             self.refresh_window_parent(window);
             return;
         }
+        // A withdrawn role keeps its previous origin when it maps again.
+        struct Presented;
+        let first = window.user_data().insert_if_missing(|| Presented);
         let (launch_foreground, launch_authority) = self.launch_first_map(window);
         let parent = self.refresh_window_parent(window);
         if parent.is_none() {
-            let (location, minimized) = self.apply_window_placement(window).unwrap_or_default();
+            let placement = self.apply_window_placement(window);
+            let (mut location, minimized) = placement.unwrap_or_default();
+            // Shell surfaces already occupy the cascade before the first app opens.
+            // Use the committed client size and the same work area as Center Window.
+            if first
+                && placement.is_none()
+                && launch_foreground
+                && window.toplevel().is_some()
+                && !self.is_trusted_portal_window(window)
+                && !self.window_layouts.contains_key(window)
+                && !self.window_is_constrained(window)
+                && self
+                    .mapped_windows
+                    .iter()
+                    .all(|other| other == window || self.is_shell(other))
+            {
+                location = self
+                    .window_work_area(window)
+                    .map(|area| Self::centered_window_origin(window, window.geometry().size, area));
+            }
             let location = location.or_else(|| self.space.element_location(window));
             if let Some(location) = location {
                 // The first committed buffer supplies the actual window size.
