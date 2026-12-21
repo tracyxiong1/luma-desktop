@@ -41,6 +41,8 @@ QtObject {
         easing.type: Easing.OutQuad
     }
     readonly property SequentialAnimation bounce: SequentialAnimation {
+        // Bound the feedback even if a launcher never reports completion.
+        loops: 6
         NumberAnimation { target: motion; property: "lift"; to: motion.peak
             duration: 220; easing.type: Easing.OutQuad }
         NumberAnimation { target: motion; property: "lift"; to: 0
@@ -49,5 +51,6 @@ QtObject {
             duration: 135; easing.type: Easing.OutQuad }
         NumberAnimation { target: motion; property: "lift"; to: 0
             duration: 130; easing.type: Easing.InQuad }
+        PauseAnimation { duration: 265 }
     }
 }

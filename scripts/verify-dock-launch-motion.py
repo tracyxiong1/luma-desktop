@@ -60,9 +60,36 @@ def main():
     heights.clear()
     change('starting', True)
     QTest.qWait(800)
-    landed()
+    assert motion.property('lift') == 0 and motion.property('moving')
     assert max(heights) == 10 and max(heights[heights.index(0)+1:]) == 4, heights
-    print('Long launch reaches both peaks and stops while still starting')
+    heights.clear()
+    QTest.qWait(420)
+    assert max(heights) == 10 and motion.property('lift') > 0, heights
+    change('starting', False)
+    QTest.qWait(200)
+    landed()
+    heights.clear()
+    QTest.qWait(1100)
+    assert not heights
+    print('Slow launches repeat after a rest and land when the launch ends')
+
+    change('starting', True)
+    QTest.qWait(800)
+    assert motion.property('moving') and motion.property('lift') == 0
+    change('enabled', False)
+    QTest.qWait(500)
+    landed()
+    assert max(heights) == 10 and heights.count(10) == 1
+    print('Reduced motion cancels a pending repeat during the rest')
+
+    change('starting', False)
+    change('enabled', True)
+    heights.clear()
+    change('starting', True)
+    QTest.qWait(6100)
+    landed()
+    assert heights.count(10) == 6, heights
+    print('A stalled launcher stops after six cycles')
 
 
 if __name__ == '__main__':
