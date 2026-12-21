@@ -341,7 +341,31 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         headers = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
                                    'desktop_button', 'window_button', 'notification_button',
                                    'control_button', 'clock_geometry')]
+                        if top['view_button']['visible']:
+                            headers.insert(3, top['view_button'])
                         assert all(a['x'] + a['width'] <= b['x'] for a,b in zip(headers, headers[1:])), headers
+                        if width >= 360:
+                            assert top['view_button']['visible'], (width, headers)
+                        if width == 528:
+                            view = top['view_button']
+                            assert view['visible'] and view['width'] > 0, top
+                            desk.send('mousemove', round(view['x'] + view['width']/2), 0, 'click', 1)
+                            def painted_view():
+                                bounds = desk.control.request('metrics').get('shell_popup_geometry')
+                                if (not bounds or not ui()['catalog_popup_native_focused']
+                                        or shell()['top_panel']['selected_menu'] != 'view'
+                                        or ui()['catalog_actions']['result_desktop_id'] != 'system:desktop_items.show'):
+                                    return False
+                                snapshot(desk, base/'compact-view.png')
+                                x, y = bounds['x'], bounds['y']
+                                with Image.open(base/'compact-view.png') as frame:
+                                    row = frame.crop((x+8, y+6, x+180, y+32)).convert('L')
+                                    lo, hi = row.getextrema()
+                                    return hi - lo > 95
+                            wait(painted_view, 'View shows desktop items on a compact desktop')
+                            desk.send('key', 'Escape')
+                            wait(lambda: not shell()['catalog_popup_visible'], 'compact View closes')
+                            record('528px desktop exposes View directly at the top edge')
                         record(f'{width}px desktop keeps File and Go without overlapping the status strip')
                     if width in (320, 432):
                         star = wait(lambda: t['system_button'] if (t := shell()['top_panel'])['width'] == width

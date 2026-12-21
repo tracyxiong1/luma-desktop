@@ -47,19 +47,20 @@ Window {
     readonly property bool iconHeaders: width < 400
     // Keep room for the status strip while the clock uses its time-only form.
     readonly property bool inlineMenus: width >= 600
+    readonly property bool compactDesktop: !inlineMenus && !bridge.menuInfo.window
     // Below the inline app-menu breakpoint, measure the desktop pair
     // independently. Layout-assigned widths would feed back into visibility.
     readonly property int titleWidth: Math.ceil(desktopTitle.contentItem.implicitWidth)
-    readonly property bool desktopMenusFit: {
-        if (inlineMenus) return true
-        if (statusLabel.visible) return false
+    readonly property bool desktopMenusFit: inlineMenus || compactMenuSpace >= 0
+    readonly property int compactMenuSpace: {
+        if (inlineMenus || statusLabel.visible) return -1
         const labels = panel.titleWidth + rootWidth(fileButton.text) + rootWidth(goButton.text)
             + (iconHeaders ? desktopButton.Layout.preferredWidth + windowButton.Layout.preferredWidth
                            : desktopButton.implicitWidth + windowButton.implicitWidth)
         const status = controlButton.Layout.preferredWidth + notificationButton.Layout.preferredWidth
             + timeLabel.Layout.preferredWidth
-        return headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
-            + labels + status + 2 * headerRow.spacing <= width
+        return width - headerRow.anchors.leftMargin - systemButton.Layout.preferredWidth
+            - labels - status - 2 * headerRow.spacing
     }
     Rectangle {
         anchors.fill: parent
@@ -577,7 +578,8 @@ Window {
         Layout.preferredWidth: statusIcon && !panel.compactHeaders ? 32 : showIcon ? 28 + 2 * extension : -1
         Layout.leftMargin: -extension
         Layout.rightMargin: statusIcon ? -parent.spacing : -extension
-        leftPadding: (panel.compactHeaders ? theme.tokens.space.xxs : theme.tokens.space.sm) + extension
+        leftPadding: (panel.compactHeaders ? theme.tokens.space.xxs
+            : panel.compactDesktop ? theme.tokens.space.xs : theme.tokens.space.sm) + extension
         rightPadding: leftPadding
         Loader {
             anchors.centerIn: parent
@@ -705,7 +707,10 @@ Window {
         anchors.leftMargin: panel.iconHeaders ? theme.tokens.space.sm
             : panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
         anchors.rightMargin: 0
-        spacing: panel.iconHeaders ? theme.tokens.space.xxs
+        // Keep View when compact symbols become text and status targets widen.
+        spacing: panel.compactDesktop
+            ? (panel.compactHeaders ? theme.tokens.space.xxs : theme.tokens.space.xs)
+            : panel.iconHeaders ? theme.tokens.space.xxs
             : panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.md
         CatalogHeader {
             id: systemButton
@@ -745,7 +750,10 @@ Window {
             Accessible.name: qsTr("Desktop menu")
             // Use the same text origin and highlight gutters as the active application.
             Layout.preferredWidth: panel.titleWidth + leftPadding + rightPadding
-            leftPadding: panel.inlineMenus ? appMenuButton.leftPadding : extension
+            // Spend only the remaining compact space on the title gutters.
+            leftPadding: panel.inlineMenus ? appMenuButton.leftPadding
+                : extension + Math.max(0, Math.min(appMenuButton.leftPadding - extension,
+                    Math.floor((panel.compactMenuSpace - (viewButton.visible ? panel.rootWidth(viewButton.text) : 0)) / 2)))
             rightPadding: leftPadding
             contentItem: PanelLabel {
                 text: currentApp.text
@@ -925,9 +933,10 @@ Window {
             id: viewButton
             menuIndex: panel.viewIndex
             text: qsTr("View")
-            visible: fileButton.visible && panel.inlineMenus
-                && desktopTitle.Layout.preferredWidth + panel.rootWidth(fileButton.text) + panel.rootWidth(text)
+            visible: fileButton.visible && (panel.inlineMenus
+                ? desktopTitle.Layout.preferredWidth + panel.rootWidth(fileButton.text) + panel.rootWidth(text)
                     + panel.rootWidth(goButton.text) <= panel.inlineMenuSpace
+                : panel.compactMenuSpace >= panel.rootWidth(text))
             Accessible.name: text
         }
         CatalogHeader {
