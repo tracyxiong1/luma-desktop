@@ -411,6 +411,27 @@ impl Luma {
             self.restore_after_borrow_loss(target);
             return;
         }
+        // Closing a menu bar popup returns keyboard focus to the app.
+        // Qt cancels a pressed Dock button on window deactivation. Deliver
+        // its release first, then re-evaluate the original return target.
+        if self.pressed_pointer_buttons.contains(&0x110)
+            && self
+                .shell_popup_focus
+                .as_ref()
+                .is_some_and(|saved| self.is_menu_bar(&saved.shell))
+            && self
+                .seat
+                .get_pointer()
+                .and_then(|p| p.current_focus())
+                .is_some_and(|focus| {
+                    self.mapped_windows.iter().any(|window| {
+                        window.wl_surface().as_deref() == Some(&focus.surface)
+                            && self.is_dock(window)
+                    })
+                })
+        {
+            return;
+        }
         // Pointer ungrab may itself move keyboard focus back to the Shell root.
         // Decide ownership first and restore independently of has_grab(serial).
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());

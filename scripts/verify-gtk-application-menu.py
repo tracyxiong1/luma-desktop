@@ -183,7 +183,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
     record('the same panel restores its wide layout and preserves the complete set of headers')
 
 
-def exercise(desk, session, record, xwayland, compact_result=None, check_glass=False):
+def exercise(desk, session, record, xwayland, compact_result=None, check_glass=False, switch_cycles=1):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -404,7 +404,21 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
                      for w in desk.state()['windows']), 'newly enabled action actually executes')
     record('the pointer opens the application menu and the newly enabled action can be selected')
 
-    for direct in ([False, True] if panel()['width'] >= 970 else [False]):
+    # Exercise fresh presses across repeated popup teardown and Dock focus changes.
+    routes = [False, True] if panel()['width'] >= 970 else [False]
+
+    def click_across_close(*args):
+        if args[-2:] != ('click', 1):
+            return desk.send(*args)
+        desk.send(*args[:-2], 'mousedown', 1)
+        try:
+            wait(lambda: not menu().get('opened'), 'the menu closes before releasing the Dock button')
+            assert not any(w['id'] == notes['id'] and w['active'] for w in desk.state()['windows'])
+        finally:
+            desk.send('mouseup', 1)
+
+    for index, direct in enumerate(routes * switch_cycles):
+        split = (index // len(routes)) % 2 == 1
         if direct:
             desk.click(bar, next(header for header in menu()['headers'] if header['label'] == 'Tools'))
             level(1, 'Tools')
@@ -416,13 +430,14 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         desk.send('keydown', 'Return')
         try:
             assert menu()['opened']
-            activate_window(desk.control, desk.run, notes['id'], desk.send)
+            activate_window(desk.control, desk.run, notes['id'], click_across_close if split else desk.send)
         finally:
             desk.send('keyup', 'Return')
         wait(lambda: not menu().get('visible') and not menu().get('opened') and menu().get('window') == '',
              'GTK actions withdraw as focus moves to an unsupported window')
         assert any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1' for w in desk.state()['windows'])
-        record('switching windows revokes the held action from '+('Tools' if direct else 'the application menu'))
+        record('switching windows revokes the held action from '+('Tools' if direct else 'the application menu')
+               + (' with a held Dock press' if split else ''))
 
         activate_window(desk.control, desk.run, window['id'], desk.send)
         wait(finish_action, 'the GTK window advertises its menu again')
@@ -523,11 +538,15 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--with-material', action='store_true')
+    parser.add_argument('--switch-cycles', type=int, default=2,
+                        help='repeat the held Return and single Dock click sequence')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-panel', action='store_true', help='check all top bar menus at a 320-pixel primary width')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--scale', type=float, choices=(1.25, 1.5))
     args = parser.parse_args()
+    if args.switch_cycles < 1:
+        parser.error('--switch-cycles must be positive')
     if args.scale and (not args.remote_input or args.compact_panel):
         parser.error('--scale requires --remote-input without --compact-panel')
     base = Path(tempfile.mkdtemp(prefix='gtk-application-menu-', dir=ROOT/'.local/verification'))
@@ -540,10 +559,11 @@ def main():
                'shell/WorkspaceMenu.qml', 'shell/NotificationCenter.qml', 'shell/ControlCenter.qml', 'scripts/capture.py',
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
+               'crates/luma-compositor/src/focus.rs',
                'protocols/gtk-shell.xml', 'scripts/x11_client_identity.py', 'scripts/run-session.py',
                'dependencies/smithay/source.json', 'dependencies/smithay/0024-x11-gtk-menu-properties.patch')
     result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, with_material=args.with_material,
-                  compact_panel=args.compact_panel, scale=args.scale,
+                  compact_panel=args.compact_panel, scale=args.scale, switch_cycles=args.switch_cycles,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -596,6 +616,7 @@ def main():
                         wait(lambda: desk.state()['outputs'][0]['scale'] == args.scale,
                              'requested fractional scale is active')
                     exercise(desk, session, record, args.xwayland,
+                             switch_cycles=args.switch_cycles,
                              check_glass=args.with_material and not (args.scale or args.installed_bundle or args.compact_panel),
                              compact_result=result if args.compact_panel else None)
                 finally:
