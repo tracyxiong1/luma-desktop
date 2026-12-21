@@ -49,9 +49,11 @@ Popup {
     // artwork only. The original D-Bus action still determines activation.
     readonly property bool settingsMenu: bridge.menuInfo.window === source.window
         && bridge.menuInfo.app_id === "org.luma.Settings"
+    readonly property bool filesMenu: bridge.menuInfo.window === source.window
+        && bridge.menuInfo.app_id === "org.luma.Files"
     readonly property bool notesMenu: bridge.menuInfo.app_id === "org.luma.Probe"
-    readonly property bool symbolColumn: bridge.menuInfo.window === source.window
-        && (bridge.menuInfo.app_id === "org.luma.Files" || ((notesMenu || settingsMenu) && !indicatorColumn))
+    readonly property bool symbolColumn: filesMenu || (bridge.menuInfo.window === source.window
+        && (notesMenu || settingsMenu) && !indicatorColumn)
     function commandSymbol(entry) {
         if (!symbolColumn || entry.kind !== "action") return ""
         if (notesMenu) {
@@ -95,7 +97,7 @@ Popup {
         default: return entry.label === qsTr("Open Trash…") ? "trash" : ""
         }
     }
-    readonly property int rowHeight: settingsMenu && !theme.highContrast ? 28 : 32
+    readonly property int rowHeight: (settingsMenu || filesMenu) && !theme.highContrast ? 28 : 32
     readonly property int labelInset: symbolColumn || settingsMenu ? 4 : 0
     readonly property int selection: list.currentIndex
     popupType: Popup.Window

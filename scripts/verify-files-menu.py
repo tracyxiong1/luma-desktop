@@ -36,8 +36,14 @@ def assert_header_edge(frame, owner, mode):
             assert max(abs(a-b) for a, b in zip(color, fill)) <= 2, (x, y, color, fill)
 
 
+def menu_row_height(mode):
+    return 32 if mode.endswith('contrast') else 28
+
+
 def exercise(desk, home, startup=False, restart=False, chinese=False, appearance=None):
     mode = appearance or 'light'
+    pitch = menu_row_height(mode)
+    first_center = 6 + pitch // 2
     dark = mode.startswith('dark')
     colors = SESSION.read(ROOT/'ui/tokens.json')['highContrastColors' if mode.endswith('contrast') else 'colors']
     accent = bytes.fromhex(colors[mode.split('-')[0]]['accent'][1:])
@@ -99,7 +105,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             if not box:
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
-            x, y = box['x']+40, box['y']+22+32*target
+            x, y = box['x']+40, box['y']+first_center+pitch*target
             # Sample under the glyphs so long labels do not mask the selection.
             pixels = frame.crop((x, y+10, x+150, y+11)).convert('RGB').load()
             if sum(highlighted(pixels[i, 0]) for i in range(150)) > 90:
@@ -113,8 +119,8 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                             or ink(36+offset, 74+offset) < 12):
                         return None
                     if group == '前往':
-                        trash = frame.crop((box['x']+10, box['y']+22+32*(len(rows)-1)-9,
-                                            box['x']+28, box['y']+22+32*(len(rows)-1)+9)).convert('L')
+                        trash = frame.crop((box['x']+10, box['y']+first_center+pitch*(len(rows)-1)-9,
+                                            box['x']+28, box['y']+first_center+pitch*(len(rows)-1)+9)).convert('L')
                         if idle_ink(trash) < 8:
                             return None
                     if group == groups[2]:
@@ -122,7 +128,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                         if (ink(10, 28) >= 4) != bool(rows[target].get('checked')):
                             return None
                         # Refresh stays unselected in this sequence.
-                        bottom = box['y'] + 22 + 32*(len(rows)-1)
+                        bottom = box['y'] + first_center + pitch*(len(rows)-1)
                         refresh = frame.crop((x-9, bottom-9, x+9, bottom+9)).convert('L')
                         if idle_ink(refresh) < 8:
                             return None
@@ -143,12 +149,12 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
         if label in ('New Tab', 'Back', 'Forward'):
             box = desk.control.request('metrics')['shell_popup_geometry']
-            right, y = box['x'] + box['width'], box['y'] + 22 + 32*index
+            right, y = box['x'] + box['width'], box['y'] + first_center + pitch*index
             # Highlight each shortcut before comparing the white modifier glyphs.
             other = 'Properties' if label == 'New Tab' else 'Parent Folder'
             target = next(i for i, item in enumerate(rows) if item['label'] == other)
             assert rows[target]['enabled']
-            cy = y + 32*(target-index)
+            cy = y + pitch*(target-index)
             desk.send('mousemove', box['x']+80, cy)
             wait(lambda: menu()['selection'] == target, 'pointer selects '+other)
             name = 'shortcut-'+other.replace(' ', '-')+'.png'
@@ -158,7 +164,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                 # Hovering the last command in a group must not hide its divider.
                 with Image.open(desk.run/name) as image:
                     x = box['x'] + 86
-                    above, divider, below = [image.getpixel((x, cy+dy))[0] for dy in (15, 16, 17)]
+                    above, divider, below = [image.getpixel((x, cy+pitch//2+dy))[0] for dy in (-1, 0, 1)]
                     assert min(above, below) - divider > 15, (above, divider, below)
             if group == 'Go':
                 option_columns[label] = modifier('Go.png', y)
@@ -169,14 +175,14 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
             # Crossing rows follows the pointer. Keyboard navigation must then
             # work even while the pointer remains parked on the previous row.
-            desk.send('mousemove', box['x']+80, y-17)
+            desk.send('mousemove', box['x']+80, y-pitch//2-1)
             wait(lambda: menu()['selection'] == index-1, 'bottom inset selects New Window')
             wait(lambda: painted(index-1, 'pointer-new-window.png'), 'New Window highlight follows pointer')
             column = modifier('shortcut-compact.png', y)
-            assert len(column) >= 4 and column == modifier('pointer-new-window.png', y-32), column
+            assert len(column) >= 4 and column == modifier('pointer-new-window.png', y-pitch), column
             # Compare the vertical ink centers of Control and its key.
             # The font places the bare Control mark three pixels too high.
-            for sample, cy in [('shortcut-compact.png', y), ('pointer-new-window.png', y-32)]:
+            for sample, cy in [('shortcut-compact.png', y), ('pointer-new-window.png', y-pitch)]:
                 with Image.open(desk.run/sample) as frame:
                     def center(columns):
                         ink = [dy for dy in range(-7, 8)
@@ -188,9 +194,9 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                     assert abs(ctrl - key) <= 1, (sample, ctrl, key)
             desk.send('key', 'Down')
             wait(lambda: menu()['selection'] == index, 'keyboard retakes selection')
-            desk.send('mousemove', box['x']+110, y-32)
+            desk.send('mousemove', box['x']+110, y-pitch)
             wait(lambda: menu()['selection'] == index-1, 'motion inside New Window retakes selection')
-            desk.send('mousemove', box['x']+110, y-15)
+            desk.send('mousemove', box['x']+110, y-pitch//2+1)
             wait(lambda: menu()['selection'] == index, 'top inset selects New Tab')
 
             def shortcut_painted(expanded):
@@ -637,11 +643,12 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             if not popup or popup['width'] < 200 or index < 0:
                 return False
             image = capture(session['display'], session['xauthority'], None, session['host_window'])
-            x, y = popup['x'] + 40, popup['y'] + 22 + 32*index
+            x, y = popup['x'] + 40, popup['y'] + first_center + pitch*index
             if sum(image.getpixel((i, y))[2] - image.getpixel((i, y))[0] > 80 for i in range(x, x+150)) < 90:
                 return False
-            # The blue selection is inset above and below its 32px hit area.
-            for offset, selected in ((-15, False), (-13, True), (12, True), (14, False)):
+            # The blue selection is inset above and below its hit area.
+            half = pitch // 2
+            for offset, selected in ((1-half, False), (3-half, True), (half-4, True), (half-2, False)):
                 r, _, b = image.getpixel((x+110, y+offset))
                 if (b-r > 80) != selected:
                     return False
@@ -743,6 +750,8 @@ def check_view_menu(desk, mode, glass):
     scale = desk.state()['outputs'][0]['scale']
     session = desk.session
 
+    center = 6 + 3 * menu_row_height(mode) // 2
+
     def painted():
         box = desk.control.request('metrics').get('shell_popup_geometry')
         if not box or menu()['selection'] != 1:
@@ -750,7 +759,7 @@ def check_view_menu(desk, mode, glass):
         image = capture(session['display'], session['xauthority'], None, session['host_window'])
         def ink(left, right):
             rect = tuple(round((box[axis]+delta)*scale) for axis, delta in
-                         [('x', left), ('y', 45), ('x', right), ('y', 63)])
+                         [('x', left), ('y', center-9), ('x', right), ('y', center+9)])
             bins = image.crop(rect).convert('L').histogram()
             return sum(bins[:108] if mode.startswith('dark') else bins[170:]) / scale**2
         if ink(11, 28) >= 12 and ink(31, 49) >= 18 and ink(57, 100) >= 30 and ink(28, 31) < 2 and ink(49, 56) < 2:
