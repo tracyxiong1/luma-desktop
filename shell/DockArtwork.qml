@@ -625,13 +625,26 @@ Item {
                 p.lineWidth = 5
                 p.stroke()
                 p.restore()
-                // Opposing highlights fade along the sides of the glass.
-                const rim = p.createLinearGradient(9, 6, 55, 58)
-                rim.addColorStop(0, "#f0ffffff")
-                rim.addColorStop(0.32, "#68ffffff")
-                rim.addColorStop(0.58, "#18ffffff")
-                rim.addColorStop(1, "#c8ffffff")
+                // A cool reflected edge separates dark tiles from the Dock.
+                // Keep the rim inside the outline so it never widens the tile.
+                p.save()
+                p.clip()
+                const rim = gradient("#f0ffffff", "#cce3f6ff")
+                rim.addColorStop(0.12, "#72ffffff")
+                rim.addColorStop(0.42, "#26ffffff")
+                rim.addColorStop(0.75, "#32daf0ff")
+                rim.addColorStop(0.94, "#88d4eaff")
                 p.strokeStyle = rim
+                p.lineWidth = 2.6
+                p.stroke()
+                p.restore()
+                // Catch the light near opposite corners without a uniform border.
+                const glint = p.createLinearGradient(9, 6, 55, 58)
+                glint.addColorStop(0, "#eeffffff")
+                glint.addColorStop(0.23, "#00ffffff")
+                glint.addColorStop(0.78, "#00ffffff")
+                glint.addColorStop(1, "#e6ffffff")
+                p.strokeStyle = glint
                 p.lineWidth = 1.2
                 p.stroke()
             }

@@ -729,6 +729,21 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if right == 'desktops':
                     snapshot(desk, base/'between-tools.png')
             record('all five tool gaps share magnification, including the Trash divider')
+            # The icons pivot around their base. The reflected light must reach
+            # inside the lower edge, leaving a separate dark contact shadow.
+            for stage, keys in [('desktop', tools[1:5]), ('between-tools', ['windows', 'desktops'])]:
+                with Image.open(base/(stage+'.png')) as frame:
+                    gray = frame.convert('L')
+                for key in keys:
+                    box = boxes[key]
+                    cx = (dock['x'] + box['x'] + box['width']/2)*scale
+                    cy = (dock['y'] + dock['height']/2)*scale
+                    def band(dy):
+                        return sum(gray.getpixel((round(cx+i*scale), round(cy+dy*scale)))
+                                   for i in range(-2, 3))/5
+                    face, rim, shadow = map(band, (20, 21, 23))
+                    assert rim > face+25 and rim > shadow+35, (stage, key, face, rim, shadow)
+                record(f'{stage} keeps the lower reflection separate from the tile and shadow')
         for key, label in tool_names.items():
             box = next(row['geometry'] for row in ui()['dock_controls'] if row['key'] == key)
             desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
