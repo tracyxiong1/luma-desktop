@@ -178,6 +178,11 @@ ApplicationWindow {
         blendIntoContent: headerTabs
         // Keep the drag area close to the list background while the sidebar carries the wallpaper tint.
         contentTintAtTop: splitMaterial ? 0.72 : 0
+        // Only the last toolbar row meets the column headings.
+        readonly property bool meetsColumns: listing.detailedColumns && !root.nameFilterOpen
+            && !theme.highContrast && viewTools.inlineTools
+        contentFill: packed && meetsColumns
+            ? listing.listBase : theme.tokens.colors.window
         // Paint beneath the reparented controls without adding input targets.
         readonly property bool splitNavigation: unified && root.width >= 940
         // Keep the grouped controls clear of the green button and sidebar rim.
@@ -5205,6 +5210,14 @@ ApplicationWindow {
             visible: !chrome.packed
             Layout.leftMargin: chrome.unified ? sidebarSlot.width : 0
             color: chrome.unified || chrome.blended ? theme.tokens.colors.window : theme.tokens.colors.header
+            Rectangle {
+                anchors.fill: parent
+                visible: chrome.meetsColumns && chrome.unified && parent.color !== listing.listBase
+                gradient: Gradient {
+                    GradientStop { position: 0; color: navigationBand.color }
+                    GradientStop { position: 1; color: listing.listBase }
+                }
+            }
             HeaderGroup {
                 visible: chrome.navigationOnly && !theme.highContrast
                 x: addressToolbar.x + (historySlot.visible ? historySlot.x : up.x) - 3

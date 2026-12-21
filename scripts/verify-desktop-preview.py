@@ -218,7 +218,16 @@ def main():
                     if sum(b - r > 80 for r, g, b in home.get_flattened_data()) >= 50:
                         return image
 
-                wait(files_painted, 'window controls and Home sidebar icon').save(base/'files.png')
+                def check_column_join(image, width, height):
+                    # Sample the clear margin beside the final toolbar button.
+                    window = desk.window("org.luma.Files")
+                    x, y = window['x'] + width - 6, window['y'] + height
+                    above, below = (image.getpixel((x, row))[:3] for row in (y - 1, y))
+                    assert min(below) >= 250 and max(abs(a - b) for a, b in zip(above, below)) <= 2, (width, above, below)
+
+                initial = wait(files_painted, 'window controls and Home sidebar icon')
+                initial.save(base/'files.png')
+                check_column_join(initial, 940, 52)
                 window = desk.window('org.luma.Files')
                 desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
                 tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')
@@ -266,7 +275,9 @@ def main():
                         if (min(image.getpixel((edge-12, y_mid))[:3]) > 230 and
                                 min(image.getpixel((edge+12, y_mid))[:3]) < 210):
                             return image
-                    wait(medium_frame, '760px window edge and controls').save(base/'medium.png')
+                    medium = wait(medium_frame, '760px window edge and controls')
+                    medium.save(base/'medium.png')
+                    check_column_join(medium, 760, 52 + 44)
                 finally:
                     desk.send('mouseup', 1)
 
