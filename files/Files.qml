@@ -731,6 +731,10 @@ ApplicationWindow {
                         line(4, 10, 16, 10)
                         line(10, 4, 10, 16)
                         break
+                    case "inlineCloseTab":
+                        line(6.5, 6.5, 13.5, 13.5)
+                        line(6.5, 13.5, 13.5, 6.5)
+                        break
                     case "closeTab":
                         line(5, 5, 15, 15)
                         line(5, 15, 15, 5)
@@ -5684,7 +5688,7 @@ ApplicationWindow {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 20
                                     height: 20
-                                    glyph: "closeTab"
+                                    glyph: theme.highContrast ? "closeTab" : "inlineCloseTab"
                                     glyphInk: tabButton.tabInk
                                     text: qsTr("Close %1").arg(tabEntry.home ? qsTr("Home") : tabEntry.title)
                                     focusPolicy: Qt.NoFocus
