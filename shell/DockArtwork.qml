@@ -11,10 +11,13 @@ Item {
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
     // The default strip can be mapped before Canvas uploads its first texture.
     // Use the same 2x artwork, including the shadow margin, synchronously.
-    // Custom sizes retain their size-specific drawing.
+    // Pick the launcher's detail level by physical size. Keep the same grid
+    // during hover, including the frame before a Canvas could upload.
     property bool usePrerendered: true
     readonly property bool defaultSize: width === (glyph === "trash" || glyph === "full" ? 53 : 48)
-    readonly property bool exactTexture: defaultSize && Screen.devicePixelRatio === 1
+    readonly property bool compactGrid: glyph === "launcher" && width * Screen.devicePixelRatio < 40
+    readonly property bool exactTexture: (defaultSize && Screen.devicePixelRatio === 1)
+        || (glyph === "launcher" && width < 40)
     readonly property bool ready: !supported || monogram.status === Loader.Ready || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
     Accessible.ignored: true
@@ -32,13 +35,14 @@ Item {
         anchors.centerIn: parent
         // Match the texture's native geometry, including the rounded Trash margin.
         readonly property bool bin: artwork.glyph === "trash" || artwork.glyph === "full"
-        width: bin ? 134 : 120
+        width: bin ? 134 : artwork.compactGrid ? 80 : 120
         height: width
-        scale: artwork.width / (bin ? 106 : 96)
+        scale: artwork.width / (bin ? 106 : artwork.compactGrid ? 64 : 96)
         readonly property bool alternate: artwork.dark && ["launcher", "Files", "Notes", "Settings", "Terminal"].includes(artwork.glyph)
         source: artwork.usePrerendered && artwork.supported && artwork.glyph !== "monogram"
             && (artwork.exactTexture || !raster.paintedOnce)
-            ? "../ui/icons/dock-" + artwork.glyph.toLowerCase() + (alternate ? "-dark" : "") + ".png" : ""
+            ? "../ui/icons/dock-" + artwork.glyph.toLowerCase() + (artwork.compactGrid ? "-compact" : "")
+                + (alternate ? "-dark" : "") + ".png" : ""
         asynchronous: false
     }
     Canvas {
@@ -148,7 +152,7 @@ Item {
                     rect(x,y,14,14,4.3,gradient(colors[i][0],colors[i][1],y,y+14),"#caffffff",0.9)
                 }
                 // At compact sizes each cell is just six pixels across.
-                if (artwork.width < 40) break
+                if (artwork.compactGrid) break
                 const ink = "#f5ffffff"
                 // Play, notes and messages.
                 p.beginPath()

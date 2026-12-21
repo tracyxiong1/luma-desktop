@@ -18,10 +18,11 @@ GLYPHS = ('Files', 'Terminal', 'Settings', 'Notes', 'launcher', 'apps', 'windows
           'desktops', 'top-menus', 'trash', 'full')
 
 
-def open_tile(glyph, dark, cached):
+def open_tile(glyph, dark, cached, size=None):
     view = QQuickView()
     view.setColor(Qt.transparent)
-    size = 53 if glyph in ('trash', 'full') else 48
+    if size is None:
+        size = 53 if glyph in ('trash', 'full') else 48
     component = QQmlComponent(view.engine())
     url = QUrl.fromLocalFile(str(ART.with_name('DockIconProbe.qml')))
     component.setData(b"""
@@ -48,8 +49,8 @@ Item {
     return view
 
 
-def render(glyph, dark):
-    view = open_tile(glyph, dark, False)
+def render(glyph, dark, size=None):
+    view = open_tile(glyph, dark, False, size)
     try:
         item = view.rootObject().childItems()[0]
         for _ in range(100):
@@ -96,6 +97,23 @@ def check_monograms():
     print('Monogram colors and folds match the first frame at 36 and 48 px')
 
 
+def check_launcher():
+    for dark in (False, True):
+        for size in (24, 32, 36, 39):
+            view = open_tile('launcher', dark, True, size)
+            try:
+                first = view.grabWindow()
+                tile = view.rootObject().childItems()[0]
+                scale = view.devicePixelRatio()
+                assert tile.property('compactGrid') == (size * scale < 40), (size, scale)
+                center = int((12 + size / 2) * scale)
+                assert first.pixelColor(center, center).alpha() == 255
+                QTest.qWait(60)
+                assert first == view.grabWindow(), (size, dark, 'launcher changed after first frame')
+            finally:
+                view.close()
+
+
 def check_resize():
     live = open_tile('Files', False, False)
     cached = open_tile('Files', False, True)
@@ -121,6 +139,15 @@ def main():
     app = QGuiApplication([])
     if not args.check and app.devicePixelRatio() != 1:
         parser.error('export the default textures with QT_SCALE_FACTOR=1')
+    for dark in (False, True):
+        path = ROOT / 'ui/icons' / ('dock-launcher-compact' + ('-dark' if dark else '') + '.png')
+        if app.devicePixelRatio() == 1:
+            image, _ = render('launcher', dark, 32)
+            if args.check:
+                assert image == QImage(str(path)).convertToFormat(image.format()), path
+            else:
+                assert image.save(str(path)), path
+                print(path.name)
     for name in GLYPHS:
         light = None
         for dark in (False, True):
@@ -148,6 +175,7 @@ def main():
                 assert image.save(str(path)), path
                 print(path.name)
     if args.check:
+        check_launcher()
         check_resize()
         check_monograms()
         print(f'{len(GLYPHS)} default Dock icons visible immediately and match the settled scene in both schemes')
