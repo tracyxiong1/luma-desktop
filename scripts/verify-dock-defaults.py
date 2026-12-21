@@ -180,6 +180,39 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         snapshot(desk, base/'before-hold.png')
         trash = next(b['geometry'] for b in ui()['dock_controls'] if b['key'] == 'trash')
         tx, ty = desk.hit_point(dock, trash)
+        tools = {b['key']: b['geometry'] for b in ui()['dock_controls']}
+
+        def centered_divider(frame, midpoint):
+            # The glass divider is a single bright pixel between two darker gaps.
+            with Image.open(frame) as image:
+                def bright(x):
+                    return image.getpixel((x, ty))[0] > 95
+                peaks = [x for x in range(midpoint-7, midpoint+8)
+                         if bright(x) and not bright(x-1) and not bright(x+1)]
+                if len(peaks) != 1:
+                    return False
+                gaps = [next((d for d in range(1, 24) if bright(peaks[0]+sign*d)), 0)
+                        for sign in (-1, 1)]
+                return min(gaps) >= 6 and abs(gaps[0] - gaps[1]) <= 2
+
+        for key, other in [('top-menus', trash), ('launcher', target(PINS[-1])[1])]:
+            cx, cy = desk.hit_point(dock, tools[key])
+            midpoint = (cx + desk.hit_point(dock, other)[0]) // 2
+            assert centered_divider(base/'before-hold.png', midpoint), key
+            desk.send('mousemove', cx, cy)
+
+            def magnified():
+                button = next(b for b in ui()['dock_controls'] if b['key'] == key)
+                assert button['geometry'] == tools[key]
+                if button['tool_scale'] <= 1.24:
+                    return False
+                frame = base/(key+'-divider.png')
+                snapshot(desk, frame)
+                return centered_divider(frame, midpoint)
+
+            wait(magnified, 'divider follows the artwork beside '+key, 4)
+            record(key+' divider stays centered at rest and under magnification')
+        desk.send('mousemove', tx, ty-120, 'sleep', .25)
         edge = tx - round((trash['width']/2 - 4)*scale)
 
         def trash_feedback(name):

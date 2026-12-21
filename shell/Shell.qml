@@ -1661,6 +1661,7 @@ ApplicationWindow {
         id: utility
         property string hintTitle: Accessible.name
         readonly property real toolScale: utilityArtwork.scale
+        readonly property real artworkSpread: utilityArtwork.spread
         readonly property alias spaceNumber: spaceLabel
         // Keep the contrast caption when there is room for both cues.
         readonly property int captionIcon: shellWindow.wideLabels && height >= 48
@@ -2349,22 +2350,28 @@ ApplicationWindow {
                 // grid and its pointer targets stay fixed throughout the wave.
                 readonly property real shift: {
                     if (!theme.dockMagnification || theme.reduceMotion || shellWindow.fittedCell) return 0
-                    let left, right
+                    let left, right, spread
                     if (modelData === trashButton) {
                         left = topMenusButton.toolScale
                         right = trashButton.toolScale
+                        spread = topMenusButton.artworkSpread + trashButton.artworkSpread
                     } else {
                         if (dockLayout.scrollingStrip || minimizedRepeater.count || !dockRepeater.count) return 0
                         const last = dockRepeater.itemAt(dockRepeater.count - 1)
                         if (!last) return 0
                         left = last.icon.scale
-                        right = shellWindow.launcherFirst ? switchApps.toolScale : launcherButton.toolScale
+                        const tool = shellWindow.launcherFirst ? switchApps : launcherButton
+                        right = tool.toolScale
+                        spread = last.icon.spread + tool.artworkSpread
                     }
-                    return (left - right) * shellWindow.stripIconSize / 4
+                    return (left - right) * shellWindow.stripIconSize / 4 + spread / 2
                 }
                 readonly property real restingEdge: dockLayout.x + modelData.x
                     - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2
-                x: Math.round((restingEdge + shift) * pixelScale) / pixelScale
+                // The tapered bin leaves four more pixels of glass than a square tile.
+                readonly property real opticalOffset: modelData === trashButton && !shellWindow.fittedCell
+                    ? shellWindow.dockMetric(2) : 0
+                x: Math.round((restingEdge + opticalOffset + shift) * pixelScale) / pixelScale
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -2415,6 +2422,7 @@ ApplicationWindow {
                 onXChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 onWidthChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 readonly property real toolScale: launcherButtonArtwork.scale
+                readonly property real artworkSpread: launcherButtonArtwork.spread
                 Layout.column: shellWindow.iconStrip && !shellWindow.launcherFirst ? 1 : 0
                 Layout.row: 0
                 dockKey: "launcher"
@@ -7125,6 +7133,7 @@ ApplicationWindow {
                 // Clear the drag-generated hover before normal pointer input resumes.
                 hoverEnabled: stripPointer.motionReady && !trashDrop.containsDrag
                 readonly property real toolScale: trashButtonArtwork.scale
+                readonly property real artworkSpread: trashButtonArtwork.spread
                 Layout.column: shellWindow.verticalDock ? 0 : 4
                 Layout.row: shellWindow.verticalDock ? 4 : 0
                 Layout.leftMargin: shellWindow.stripDividerGap
