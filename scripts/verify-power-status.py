@@ -124,7 +124,7 @@ def estimate_text(seconds):
     return f'{hours} h {minutes} min' if hours else f'{minutes} min'
 
 
-def exercise(desk, a11y, power, record, radio=None):
+def exercise(desk, a11y, power, record, radio=None, wifi=None):
     run, send = desk.run, desk.send
 
     def panel():
@@ -176,14 +176,26 @@ def exercise(desk, a11y, power, record, radio=None):
     if radio:
         search = strip['search_button']
         radio.serve('ethernet', flags=0)
-        def connected():
+        def connected(kind):
             state = panel()
             link = state['network']
-            if link['visible'] and link['kind'] == 'ethernet' and state['search_button'] == search:
+            if link['visible'] and link['kind'] == kind and state['search_button'] == search:
                 if state['battery']['x'] + icon['width'] == link['x'] and link['x'] + link['width'] == search['x']:
                     return state
-        joined = wait(connected, 'battery, Ethernet and Search form a continuous strip')
+        wired = wait(lambda: connected('ethernet'), 'battery, Ethernet and Search form a continuous strip')
         record('adding Ethernet moves the battery left without shifting Search')
+        radio.stop_service()
+        wait(lambda: not panel()['network']['visible'], 'Ethernet leaves the panel')
+        radio.serve('wifi', primary_type='802-11-wireless', **wifi['wifi_topology']())
+        for level in (42, 19, 82):
+            model = radio.current()
+            model['points'][wifi['AP']+'1']['strength'] = level
+            radio.publish(**model)
+            wifi['signal_frame'](desk, panel, level)
+            joined = wait(lambda: connected('wifi'), 'Wi-Fi between battery and Search')
+            assert joined['battery'] == wired['battery'], (wired['battery'], joined['battery'])
+            assert joined['network']['x'] == wired['network']['x']
+        record('Wi-Fi replaces Ethernet and changes signal without moving the battery or Search')
     scale = desk.state()['outputs'][0]['scale']
     def painted_power(charging):
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
@@ -249,7 +261,7 @@ def exercise(desk, a11y, power, record, radio=None):
     wait(lambda: not panel()['battery']['visible'], 'removed battery leaves the menu bar')
     if radio:
         assert panel()['network'] == joined['network'] and panel()['search_button'] == search
-        record('removing the battery keeps Ethernet and Search stationary')
+        record('removing the battery keeps Wi-Fi and Search stationary')
     close_controls()
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -362,7 +374,7 @@ def main():
     parser.add_argument('--upower-root', type=Path, required=True)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--settings', action='store_true', help='exercise System Settings Battery instead of Controls')
-    parser.add_argument('--with-network', action='store_true', help='add Ethernet while the battery is visible')
+    parser.add_argument('--with-network', action='store_true', help='add Ethernet and Wi-Fi while the battery is visible')
     args = parser.parse_args()
     if args.settings and args.with_network:
         parser.error('--with-network exercises the menu bar only')
@@ -404,13 +416,13 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='luma-power-') as temporary:
             power = PowerFixture(args.upower_root, Path(temporary), base/'upower.log')
-            radio = None
+            radio = wifi = None
             try:
                 power.start_bus()
                 extra = ()
                 if args.with_network:
-                    fixture = runpy.run_path(str(ROOT/'scripts/verify-wifi-radio.py'))['RadioFixture']
-                    radio = fixture(Path(temporary), base, base/'radio.log')
+                    wifi = runpy.run_path(str(ROOT/'scripts/verify-wifi-radio.py'))
+                    radio = wifi['RadioFixture'](Path(temporary), base, base/'radio.log')
                     radio.start_bus()
                     extra = ('--network-manager-socket', str(radio.socket))
                 run = base/'session'
@@ -427,7 +439,7 @@ def main():
                             if args.settings:
                                 exercise_settings(desktop, a11y, power, record)
                             else:
-                                exercise(desktop, a11y, power, record, radio)
+                                exercise(desktop, a11y, power, record, radio, wifi)
                         finally:
                             a11y.close()
                             if remote:

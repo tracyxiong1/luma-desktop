@@ -82,6 +82,21 @@ class RadioFixture:
             stop(self.bus)
 
 
+def signal_frame(desk, status, level):
+    wait(lambda: status()['network'].get('strength') == level, f'primary signal {level}%', timeout=5)
+    button = status()['network']
+    scale = desk.state()['outputs'][0]['scale']
+    x = round((button['x'] + button['width']/2)*scale)
+    def shot():
+        image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        values = [image.getpixel((x, round(y*scale)))[1] for y in (8, 11, 15)]
+        dot = max(image.getpixel((x, round(y*scale)))[1] for y in (18, 19))
+        if dot > 170 and [v > 170 for v in values] == [level >= 67, level >= 34, level >= 0]:
+            image.save(desk.run/(f'panel-wifi-{level}.png' if level >= 0 else 'panel-wifi-unknown.png'))
+            return values
+    return wait(shot, f'menu bar arcs at {level}%')
+
+
 def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, baseline=False, networks=False, saved=False, join=False,
              disconnect=False, forget=False, hidden=False, reconnect=False, enterprise=False):
     run, send = desk.run, desk.send
@@ -90,26 +105,13 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
             return helpers.read(run/'shell-state.json').get('top_panel', {})
         wait(lambda: status().get('network', {}).get('visible'), 'Wi-Fi status icon')
         if chinese_menu:
-            def signal_frame(level):
-                wait(lambda: status()['network'].get('strength') == level, f'primary signal {level}%', timeout=5)
-                button = status()['network']
-                scale = desk.state()['outputs'][0]['scale']
-                x = round((button['x'] + button['width']/2)*scale)
-                def shot():
-                    image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                    values = [image.getpixel((x, round(y*scale)))[1] for y in (8, 11, 15)]
-                    dot = max(image.getpixel((x, round(y*scale)))[1] for y in (18, 19))
-                    if dot > 170 and [v > 170 for v in values] == [level >= 67, level >= 34, level >= 0]:
-                        image.save(run/(f'panel-wifi-{level}.png' if level >= 0 else 'panel-wifi-unknown.png'))
-                        return values
-                return wait(shot, f'menu bar arcs at {level}%')
-            signal_frame(42)
+            signal_frame(desk, status, 42)
             for level in (19, 82, 255, 0, 42):
                 model = radio.current()
                 model['points'][AP+'1']['strength'] = level
                 radio.publish(**model)
                 # 255 fits the D-Bus byte but lies outside the percentage range.
-                signal_frame(level if level <= 100 else -1)
+                signal_frame(desk, status, level if level <= 100 else -1)
                 if level == 255:
                     button = status()['network']
                     scale = desk.state()['outputs'][0]['scale']
