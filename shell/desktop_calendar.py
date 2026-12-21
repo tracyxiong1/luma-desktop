@@ -1,7 +1,7 @@
 """A month view that follows the session's local date and locale."""
 from calendar import Calendar
 
-from PySide6.QtCore import QDateTime, QLocale, QObject, Property, QTimer, Qt, Signal
+from PySide6.QtCore import QDateTime, QLocale, QObject, Property, QTimer, Qt, Signal, Slot
 
 from desktop_preferences import DesktopVisibilityPreference
 
@@ -50,6 +50,11 @@ class DesktopCalendar(QObject):
     @Property('QVariantMap', notify=changed)
     def page(self):
         return self.view
+
+    @Slot(QDateTime, result='QVariantMap')
+    def panelMonth(self, instant):
+        # The menu clock stays available with the desktop widget turned off.
+        return month_view(instant.date(), QLocale.system())
 
     def refresh(self):
         view = {}

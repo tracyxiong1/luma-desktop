@@ -562,6 +562,31 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         assert len(marked) == 1, marked
                         return True
                 wait(clock_frame, 'clock header and week appear together')
+                if not installed:
+                    def toggle_month():
+                        desk.send('mousemove', round((popup['x'] + popup['width'] - 28)*scale),
+                                  round((popup['y'] + 57)*scale), 'click', 1)
+                    toggle_month()
+                    def month_frame():
+                        box = desk.control.request('metrics').get('shell_popup_geometry')
+                        if not box or box['height'] - popup['height'] not in (90, 120, 150):
+                            return False
+                        snapshot(desk, base/'clock-month.png')
+                        with Image.open(base/'clock-month.png') as frame:
+                            rows = 1 + (box['height'] - popup['height']) // 30
+                            for row in range(rows):
+                                cy = box['y'] + 128 + row*30
+                                area = (box['x'] + 14, cy-10, box['x']+box['width']-14, cy+10)
+                                lo, hi = frame.crop(tuple(round(v*scale) for v in area)).convert('L').getextrema()
+                                if hi-lo < 55:
+                                    return False
+                        return True
+                    wait(month_frame, 'clock expands to a painted month')
+                    toggle_month()
+                    wait(lambda: desk.control.request('metrics').get('shell_popup_geometry') == popup,
+                         'month collapses to original week geometry')
+                    wait(clock_frame, 'week repaints after collapsing month')
+                    record('clock expands the current month and returns to the same week')
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel']['notification_center']['visible']
                      and not desk.control.request('metrics').get('shell_popup_geometry'), 'clock panel unmaps')

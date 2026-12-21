@@ -30,7 +30,14 @@ Popup {
     focus: true
     readonly property int widthLimit: Math.min(420, bridge.outputWidth - 24)
     width: widthLimit
-    readonly property int preferredHeight: controller.hasNotices || searchOpen ? 500 : 204
+    readonly property var month: clockSource && visible ? desktopCalendar.panelMonth(clockSource.instant) : null
+    readonly property int monthExtra: month ? (month.weeks - 1) * 30 : 0
+    readonly property bool canExpand: month !== null && controller.centerAvailable && !controller.hasNotices
+        && !controller.hasHistory && !searchOpen && controller.quietUntilMs <= 0
+        && Math.min(bridge.outputHeight - 48, bottomLimit - parentPosition.y - theme.tokens.space.sm) >= 204 + monthExtra
+    property bool monthOpen: false
+    onCanExpandChanged: if (!canExpand) monthOpen = false
+    readonly property int preferredHeight: controller.hasNotices || searchOpen ? 500 : 204 + (monthOpen ? monthExtra : 0)
     readonly property real heightLimit: Math.max(1, Math.min(preferredHeight, bridge.outputHeight - 48,
         bottomLimit - parentPosition.y - theme.tokens.space.sm))
     height: heightLimit
@@ -117,6 +124,7 @@ Popup {
         diagnosticsChanged()
     }
     onClosed: {
+        monthOpen = false
         quietStatus.visible = false
         initialFocusPending = false
         historyFocus = null
@@ -421,6 +429,7 @@ Popup {
 
     component WeekStrip: Rectangle {
         id: week
+        property bool expanded: false
         radius: theme.tokens.radius.large
         CalendarPalette { id: calendarColors }
         color: theme.tokens.colors.surface
@@ -462,20 +471,28 @@ Popup {
                         color: calendarColors.secondary
                         Accessible.ignored: true
                     }
-                    Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        y: 20
-                        width: 28; height: 28; radius: 14
-                        color: parent.current ? calendarColors.marker : "transparent"
-                        Text {
-                            anchors.centerIn: parent
-                            text: weekCell.day.toLocaleDateString(week.region, "d")
-                            font.pixelSize: theme.tokens.font.control
-                            font.bold: weekCell.current
-                            color: weekCell.current ? calendarColors.markerText
+                    Repeater {
+                        model: week.expanded && center.month ? center.month.weeks : 1
+                        Rectangle {
+                            required property int index
+                            readonly property int offset: index * 7 + weekCell.index
+                            readonly property bool today: week.expanded && center.month
+                                ? center.month.days[offset] === center.month.day : weekCell.current
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 20 + 30 * index
+                            width: 28; height: 28; radius: 14
+                            color: today ? calendarColors.marker : "transparent"
+                            Text {
+                                anchors.centerIn: parent
+                                text: week.expanded && center.month ? center.month.dayLabels[parent.offset]
+                                    : weekCell.day.toLocaleDateString(week.region, "d")
+                                font.pixelSize: theme.tokens.font.control
+                                font.bold: parent.today
+                                color: parent.today ? calendarColors.markerText
                                     : week.region.weekDays.includes(weekCell.day.getDay())
                                         ? theme.tokens.colors.text : calendarColors.secondary
-                            Accessible.ignored: true
+                                Accessible.ignored: true
+                            }
                         }
                     }
                 }
@@ -606,6 +623,39 @@ Popup {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                ToolButton {
+                    id: monthButton
+                    visible: center.canExpand
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 26
+                    text: center.month?.heading ?? ""
+                    Accessible.name: text
+                    Accessible.checkable: true
+                    Accessible.checked: center.monthOpen
+                    onClicked: center.monthOpen = !center.monthOpen
+                    background: Rectangle {
+                        radius: height / 2
+                        color: monthButton.hovered || monthButton.down || monthButton.visualFocus
+                            ? theme.tokens.colors.selection : "transparent"
+                        border.width: monthButton.visualFocus ? 2 : 0
+                        border.color: theme.tokens.colors.focus
+                    }
+                    contentItem: Label {
+                        text: monthButton.text
+                        color: theme.tokens.colors.text
+                        font.weight: Font.DemiBold
+                        verticalAlignment: Text.AlignVCenter
+                        rightPadding: 20
+                        elide: Text.ElideRight
+                        PanelSymbol {
+                            anchors.centerIn: parent
+                            anchors.horizontalCenterOffset: parent.width / 2 - 9
+                            glyph: "disclosure"
+                            ink: theme.tokens.colors.muted
+                            rotation: center.monthOpen ? -90 : 90
+                        }
+                    }
+                }
                 CenterButton {
                     visible: center.controller.hasHistory
                     text: qsTr("Clear history")
@@ -656,14 +706,15 @@ Popup {
                 readonly property bool illustrated: !center.scrollHeader && height >= 76
                 readonly property bool showWeek: illustrated && center.clockSource !== null
                     && center.controller.centerAvailable && !center.searchOpen && height >= 94
-                topPadding: showWeek ? 70 : illustrated ? 50 : 0
+                readonly property int extra: center.monthOpen ? center.monthExtra : 0
+                topPadding: showWeek ? 70 + extra : illustrated ? 50 : 0
                 Loader {
                     active: emptyState.visible && emptyState.showWeek
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: Math.round((parent.height - height) / 2) - 14
                     width: parent.width
-                    height: 60
-                    sourceComponent: WeekStrip {}
+                    height: 60 + emptyState.extra
+                    sourceComponent: WeekStrip { expanded: center.monthOpen }
                 }
                 Rectangle {
                     visible: emptyState.illustrated && !emptyState.showWeek

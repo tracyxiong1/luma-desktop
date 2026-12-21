@@ -1400,6 +1400,21 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
                 return frame
             wait(week_frame, 'all seven day numbers are painted').save(desk.run/'clock-week.png')
             record('clock opens a localized week alongside the empty notification status')
+            opening = center()['opening']
+            a11y.node('Do Not Disturb', 'check box', focused=True)
+            send('key', 'Tab', 'space')
+            def expanded_month():
+                box = desk.control.request('metrics')['shell_popup_geometry']
+                return box if box and box['height'] - popup['height'] in (90, 120, 150) else None
+            month = wait(expanded_month, 'Tab and Space expand the clock month')
+            assert center()['opening'] == opening and month['x'] == popup['x'] and month['y'] == popup['y']
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'clock-month.png',
+                    desk.session['host_window'])
+            send('key', 'space')
+            wait(lambda: desk.control.request('metrics')['shell_popup_geometry'] == popup,
+                 'Space restores the original clock week')
+            assert center()['opening'] == opening
+            record('keyboard expands and collapses the month without reopening the popup')
     assert abs(popup['x'] + popup['width'] - clock['x'] - clock['width']) <= 1
     leave_center()
     record('clicking the clock opens the center at the right edge and Escape restores Notes')
