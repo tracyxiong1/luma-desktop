@@ -194,6 +194,15 @@ ApplicationWindow {
         const t = Math.max(0, distance - 0.04) / 1.46
         return (1 - t*t) * (1 - t*t)
     }
+    // Spread only the artwork. Fitted cells need their full width for zoom.
+    component StripSpread: Luma.MotionValue {
+        required property real distance
+        required property real weight
+        duration: theme.tokens.motion.control
+        animated: shellWindow.iconStrip && theme.dockMagnification && !theme.reduceMotion
+        targetValue: animated && !shellWindow.fittedCell && !dockLayout.scrollingStrip
+            ? shellWindow.dockMetric(5) * distance * weight : 0
+    }
     function dockAxis(point) { return verticalDock ? point.y : point.x }
     function dockExtent(item) { return verticalDock ? item.height : item.width }
     function offersDockFiles(drag) {
@@ -873,7 +882,7 @@ ApplicationWindow {
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
                     recent_separator: buttonGeometry(item.recentSeparator, !switcherState.active),
-                    icon_scale: item.icon.scale, icon_size: item.icon.width,
+                    icon_scale: item.icon.scale, icon_spread: item.icon.spread, icon_size: item.icon.width,
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
                     inline_label: item.inlineLabel.visible && !item.inlineLabel.truncated ? item.inlineLabel.text : "",
@@ -1471,14 +1480,17 @@ ApplicationWindow {
             else if (dockHint.anchorItem === toolArtwork) dockHint.anchorItem = null
         }
         transformOrigin: Item.Bottom
-        readonly property real wave: {
+        readonly property bool trackingWave: visible && stripPointer.tracking && !desktop.dockKeyboard.active && !button.down
+        readonly property real signedDistance: {
+            if (!trackingWave) return 0
             const pointer = stripPointer
-            if (!visible || !pointer.tracking || desktop.dockKeyboard.active || button.down)
-                return 0
             const point = button.mapFromItem(pointer.parent, pointer.point.position)
             const pitch = shellWindow.stripCell + shellWindow.stripGap
-            return shellWindow.stripWeight(Math.abs(point.x - button.width / 2) / pitch)
+            return (button.width / 2 - point.x) / pitch
         }
+        readonly property real wave: trackingWave ? shellWindow.stripWeight(Math.abs(signedDistance)) : 0
+        StripSpread { id: toolSpread; distance: toolArtwork.signedDistance; weight: toolArtwork.wave }
+        transform: Translate { x: toolSpread.value }
         scale: hoverMotion.value
         opacity: button.down ? 0.72 : 1
         Luma.MotionValue {
@@ -4342,6 +4354,9 @@ ApplicationWindow {
                             readonly property real hoverFraction: Math.min(1, Math.max(0,
                                 shellWindow.dockAxis(dockIconHover.point.position)
                                     / Math.max(1, shellWindow.dockExtent(applicationButton))))
+                            readonly property real stripDistance: shellWindow.iconStrip && stripPointer.tracking
+                                ? (x + width / 2 - stripPointer.point.position.x + dockApplications.x
+                                   - dockApplications.contentX + apps.x) / (width + apps.spacing) : 0
                             readonly property real magnificationWeight: {
                                 const anchor = dockApplications.magnificationAnchor
                                 if (!applicationButton.showPointerFeedback) return 0
@@ -4353,8 +4368,7 @@ ApplicationWindow {
                                     if (localX >= 0 && localX < dockApplications.width
                                             && (!anchor?.canMagnify || applicationInfo.recent !== anchor.applicationInfo.recent))
                                         return 0
-                                    const pointerX = localX + dockApplications.contentX - apps.x
-                                    return shellWindow.stripWeight(Math.abs(x + width / 2 - pointerX) / (width + apps.spacing))
+                                    return shellWindow.stripWeight(Math.abs(stripDistance))
                                 }
                                 if (!anchor?.canMagnify) return 0
                                 if (anchor === applicationEntry) return 1
@@ -4596,7 +4610,13 @@ ApplicationWindow {
                                         }
                                         readonly property real visibleLift: launchMotion.lift
                                             * (1 - 0.5 * applicationEntry.magnificationWeight)
-                                        transform: Translate { y: -dockIcon.visibleLift }
+                                        StripSpread {
+                                            id: appSpread
+                                            distance: applicationEntry.stripDistance
+                                            weight: applicationEntry.magnificationWeight
+                                        }
+                                        readonly property real spread: appSpread.value
+                                        transform: Translate { x: dockIcon.spread; y: -dockIcon.visibleLift }
                                         sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
                                         sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
                                         Luma.MotionValue {

@@ -411,10 +411,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if popup == 'control_center' and chinese:
                     labels = shell()['top_panel'][popup]['labels']
                     assert labels == ['控制中心', '声音输出', '显示器', '电源', '网络', '蓝牙', '剪贴板历史记录'], labels
-                    geometry = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
-                                    'mapped control center')
                     def control_frame():
+                        # The previous panel's geometry can outlive its focus.
+                        geometry = desk.control.request('metrics').get('shell_popup_geometry')
+                        if not geometry or not shell()['top_panel'][popup]['native_focused']:
+                            return False
                         snapshot(desk, base/'control-center.png')
+                        if geometry != desk.control.request('metrics').get('shell_popup_geometry'):
+                            return False
                         with Image.open(base/'control-center.png') as frame:
                             # Sample inside the sound badge so its background alone cannot pass.
                             cx, cy = geometry['x'] + 35, geometry['y'] + 68
@@ -644,21 +648,35 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 left, right, last = ui()['dock_buttons']
                 return (min(left['icon_scale'], right['icon_scale']) > 1.18
                         and abs(left['icon_scale'] - right['icon_scale']) < 0.02
-                        and last['icon_scale'] == 1)
+                        and left['icon_spread'] < -1.9 and right['icon_spread'] > 1.9
+                        and last['icon_scale'] == 1 and last['icon_spread'] == 0)
 
             wait(shared_peak, 'Files and Terminal share magnification at the midpoint')
+            assert [b['geometry'] for b in ui()['dock_buttons'][:2]] == [first, second]
+            record('pin artwork spreads around the pointer without moving either activation target')
             snapshot(desk, base/'between-pins.png')
+            with Image.open(base/'between-pins.png') as frame:
+                # At the raised midline the facing rims bracket a dark gap.
+                mid = round((dock['x'] + boundary)*scale)
+                row = round((dock['y'] + dock['height']/2 - 6)*scale)
+                gray = frame.convert('L')
+                def rim_distance(direction):
+                    return next(i for i in range(1, round(10*scale))
+                                if gray.getpixel((mid + direction*i, row)) > 145)
+                gap = rim_distance(-1) + rim_distance(1) - 1
+                assert 10*scale <= gap <= 14*scale, gap
+                record(f'Files and Terminal leave {gap} pixels between their facing rims')
             # Sample the porcelain base and blue profile away from facial
             # strokes. Magnification should carry blue into the former rim.
             for name, enlarged in (('desktop', False), ('between-pins', True)):
                 with Image.open(base/(name+'.png')) as image:
                     y = round((dock['y'] + dock['height']/2)*scale)
                     def pixel(dx):
-                        return image.getpixel((round((dock['x'] + centers[0] + dx)*scale), y))[:3]
+                        return image.getpixel((round((dock['x'] + centers[0] + dx - (2 if enlarged else 0))*scale), y))[:3]
                     # Terminal scales around the bottom center of the 48px artwork.
                     zoom = 1.2 if enlarged else 1
                     def screen(u, v):
-                        px = dock['x'] + centers[1] + (u-32)*0.75*zoom
+                        px = dock['x'] + centers[1] + (2 if enlarged else 0) + (u-32)*0.75*zoom
                         py = dock['y'] + dock['height']/2 + 24 + (v-64)*0.75*zoom
                         return image.getpixel((round(px*scale), round(py*scale)))[:3]
                     prompt = [screen(19, 22), screen(19, 36), screen(40, 40)]
@@ -700,7 +718,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             for name, zoom in (('desktop', 1), ('between-sections', 1.2)):
                 with Image.open(base/(name+'.png')) as image:
                     gray = image.convert('L')
-                cx = round((dock['x'] + settings['x'] + settings['width']/2)*scale)
+                cx = round((dock['x'] + settings['x'] + settings['width']/2 - (2 if zoom > 1 else 0))*scale)
                 cy = round((dock['y'] + dock['height']/2 - 24*(zoom-1))*scale)
                 radius = 15 * zoom * scale
                 ring = [gray.getpixel((int(cx + radius*math.sin(i*math.pi/20)),
