@@ -210,6 +210,36 @@ def exercise_icon_feedback(desk, folder, document, appearance, record):
         return b-r > 130
 
     assert not ring('pointer-selection', folder.name), 'pointer selection has an outer focus ring'
+    def caption_fill(name, color):
+        frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/(name+'.png'),
+                        desk.session['host_window'])
+        caption = frame.crop((x-36, y+27, x+36, y+52)).convert('RGB')
+        return dict((rgb, count) for count, rgb in caption.getcolors(1800)).get(color, 0) > 350
+
+    tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+    accent = tuple(bytes.fromhex(tokens['colors']['light']['accent'][1:]))
+    wait(lambda: caption_fill('folder-active', accent), 'focused folder uses the accent')
+    notes = next(b for b in shell(desk)['switcher_ui']['dock_buttons'] if b['desktop_id'] == 'org.luma.Notes.desktop')
+    desk.click(panel(desk, 'dock'), notes['geometry'])
+    wait(lambda: (note := desk.window('org.luma.Probe')) and note['active'], 'Notes takes focus', 4)
+    wait(lambda: caption_fill('folder-inactive', (85, 86, 90)), 'inactive folder uses a neutral caption', 3)
+    assert row(desk, folder.name)['selected']
+    write_private_json(appearance, dict(version=1, scheme='light', high_contrast=True))
+    contrast = tuple(bytes.fromhex(tokens['highContrastColors']['light']['accent'][1:]))
+    wait(lambda: caption_fill('folder-inactive-contrast', contrast), 'high contrast preserves the selection accent')
+    write_private_json(appearance, dict(version=1, scheme='light', high_contrast=False))
+    wait(lambda: caption_fill('folder-inactive', (85, 86, 90)), 'inactive emphasis returns')
+    desk.send('key', 'Super_L+F3')
+    wait(lambda: row(desk, folder.name)['focused'] and caption_fill('folder-reactivated', accent),
+         'returning to the desktop restores the same highlighted folder')
+    record('desktop selection stays visible and changes emphasis while Notes is active')
+    desk.send('key', 'shift+F10')
+    wait(lambda: desk.control.request('metrics')['shell_popup_geometry'] and caption_fill('folder-menu', accent),
+         'the selected item keeps the accent under its own menu')
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'] and row(desk, folder.name)['focused'],
+         'the menu returns to the selected folder')
+    record('high contrast and the folder menu retain the selection accent')
     desk.send('mousemove', 450, 32, 'key', 'Tab')
     wait(lambda: row(desk, document.name)['focused'], 'Tab returns to the original file')
     wait(lambda: ring('keyboard-selection', document.name), 'Tab restores the outer focus ring')

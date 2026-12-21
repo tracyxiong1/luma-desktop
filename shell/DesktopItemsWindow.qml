@@ -31,6 +31,8 @@ Window {
         const tail = name.slice(dot + 1)
         return /^[A-Za-z0-9]+$/.test(tail) && suffixColors[tail.toUpperCase()] ? tail.toUpperCase() : ""
     }
+    // Keep the selection emphasized while its own context menu has focus.
+    readonly property bool subduedSelection: !active && !itemMenu.visible && !theme.highContrast
     property string selected: ""
     property string selectedIdentity: ""
     property bool selectedIdentityUnique: false
@@ -567,9 +569,11 @@ Window {
                     onTruncatedChanged: Qt.callLater(root.record)
                     text: item.text
                     textFormat: Text.PlainText
-                    color: item.chosen ? theme.tokens.colors.onAccent : theme.highContrast ? theme.tokens.colors.text : "white"
+                    color: item.chosen ? (root.subduedSelection ? "white" : theme.tokens.colors.onAccent)
+                        : theme.highContrast ? theme.tokens.colors.text : "white"
                     background: Rectangle {
-                        color: item.chosen ? theme.tokens.colors.accent : theme.highContrast ? theme.tokens.colors.panel : "transparent"
+                        color: item.chosen ? (root.subduedSelection ? "#55565a" : theme.tokens.colors.accent)
+                            : theme.highContrast ? theme.tokens.colors.panel : "transparent"
                         radius: 4
                     }
                 }
