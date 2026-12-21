@@ -65,8 +65,11 @@ Rectangle {
         materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
     readonly property color sidebarTint: materialActive && decoratedActive
         ? appearance.tokens.colors.surface : appearance.tokens.colors.sidebar
+    readonly property bool lightSidebarGlass: materialActive && decoratedActive
+        && appearance.scheme === "light" && !appearance.highContrast
     readonly property color sidebarFill: Qt.rgba(sidebarTint.r, sidebarTint.g, sidebarTint.b,
-        materialActive ? appearance.tokens.material.sidebarTintAlpha : 1)
+        lightSidebarGlass ? appearance.tokens.material.activeLightSidebarTintAlpha
+            : materialActive ? appearance.tokens.material.sidebarTintAlpha : 1)
     // Layout follows the visible sidebar even when blur is unavailable.
     // Changing opacity must not move the visual boundary above the controls.
     readonly property bool splitMaterial: sidebarSize.width > 0

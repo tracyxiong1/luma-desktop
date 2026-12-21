@@ -6293,6 +6293,8 @@ ApplicationWindow {
             }
             Rectangle {
                 id: sidebar
+                readonly property color headingInk: chrome.lightSidebarGlass && chrome.splitMaterial
+                    ? Qt.darker(theme.tokens.colors.muted, 1.3) : theme.tokens.colors.muted
                 visible: !chrome.collapsed
                 // Dock the sidebar once keyboard focus has left the drawer.
                 parent: root.compactWidth || (placesDrawer.visible && placesDrawer.activeFocus)
@@ -6349,7 +6351,7 @@ ApplicationWindow {
                             font.pixelSize: theme.tokens.font.caption
                             font.weight: Font.DemiBold
                             text: favoriteList.count ? qsTr("Favorites") : qsTr("Locations")
-                            color: theme.tokens.colors.muted
+                            color: sidebar.headingInk
                             padding: 8
                             rightPadding: sidebar.width < 150 ? 0 : 8
                             elide: Text.ElideRight
@@ -6754,7 +6756,7 @@ ApplicationWindow {
                         font.pixelSize: theme.tokens.font.caption
                         font.weight: Font.DemiBold
                         text: qsTr("Locations")
-                        color: theme.tokens.colors.muted
+                        color: sidebar.headingInk
                         padding: 8
                     }
                     Rectangle {
@@ -6827,7 +6829,7 @@ ApplicationWindow {
                                 verticalAlignment: Text.AlignBottom
                                 font.pixelSize: theme.tokens.font.caption
                                 font.weight: Font.DemiBold
-                                color: theme.tokens.colors.muted
+                                color: sidebar.headingInk
                                 text: qsTr("Volumes")
                             }
                             LocationButton {

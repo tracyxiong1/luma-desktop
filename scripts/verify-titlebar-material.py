@@ -437,6 +437,11 @@ def main():
         wallpaper(FILES, RIGHT, LEFT, split=mid)
         second = sidebar(True)
         assert first[1] == second[1] and clear_corner(first[2], LEFT) and clear_corner(second[2], RIGHT), (first, second)
+        sidebar_spans = [abs(pixels[-1][0] - pixels[0][0])
+                         for sample in (first, second) for pixels in (sample[0], sample[3], sample[4])]
+        assert all(1.3 * span < value < 1.6 * span for value in sidebar_spans), (span, sidebar_spans)
+        record('Active light sidebar transmits more wallpaper color than the header',
+               header_span=span, sidebar_spans=sidebar_spans)
         record('Files sidebar blurs a moving color boundary while the list stays opaque and the corner clear',
                before=first, after=second)
         close(FILES)
