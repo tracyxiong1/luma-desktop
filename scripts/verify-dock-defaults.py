@@ -35,9 +35,9 @@ def snapshot(desk, image):
 def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False, chinese=False):
     tool_names = {
         'apps': '切换应用' if chinese else 'Switch applications',
-        'windows': '切换当前应用的窗口' if chinese else 'Switch windows in current application',
+        'windows': '应用窗口' if chinese else 'App Windows',
         'desktops': '桌面空间' if chinese else 'Desktops',
-        'top-menus': '打开空间菜单' if chinese else 'Menu bar desktops',
+        'top-menus': '空间菜单' if chinese else 'Spaces Menu',
         'launcher': '应用程序' if chinese else 'Applications',
     }
 

@@ -31,6 +31,7 @@ class PanelTranslator(QTranslator):
             'Move to Start': '移到开头', 'Move to End': '移到末尾', 'Retry': '重试',
             'Preview unavailable': '无法预览', 'Move to %1': '移到%1',
             'Move the selected window to %1': '将所选窗口移到%1',
+            'App Windows': '应用窗口', 'Spaces Menu': '空间菜单',
             'Switch applications': '切换应用', 'Switch windows in current application': '切换当前应用的窗口',
             'Desktops': '桌面空间', 'Menu bar desktops': '打开空间菜单', 'Applications': '应用程序',
             'Cancel window switcher': '取消窗口切换', 'Remove from Dock': '从程序坞中移除',

@@ -1524,12 +1524,14 @@ ApplicationWindow {
     }
     component DockUtilityButton: DockButton {
         id: utility
+        property string hintTitle: Accessible.name
         readonly property real toolScale: utilityArtwork.scale
         readonly property alias spaceNumber: spaceLabel
         padding: 0
         ToolArtwork {
             id: utilityArtwork
             button: utility
+            text: utility.hintTitle
             anchors.centerIn: parent
             width: Math.min(parent.width, parent.height, shellWindow.spaciousSidebar ? shellWindow.sideIconSize : shellWindow.stripIconSize)
             height: width
@@ -4028,6 +4030,7 @@ ApplicationWindow {
                     font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
                     Accessible.name: qsTranslate("Dock", "Switch windows in current application")
+                    hintTitle: qsTranslate("Dock", "App Windows")
                     Accessible.description: "Preview windows belonging to the active application"
                     PreviewGesture { id: windowsGesture; operation: "start"; mode: "windows" }
                     Accessible.onPressAction: windowsGesture.accessible()
@@ -4080,6 +4083,7 @@ ApplicationWindow {
                     text: "Menus"
                     font.pixelSize: shellWindow.dockUtilityCaption
                     Accessible.name: qsTranslate("Dock", "Menu bar desktops")
+                    hintTitle: qsTranslate("Dock", "Spaces Menu")
                     menuPosition: shellWindow.dockPopupPosition(
                         theme.tokens.space.section, topPanel.height, shellWindow.dockWorkspaceMenuWidth)
                 }
