@@ -1,6 +1,10 @@
 //! Render-only Show Desktop offsets. Never move the client's input geometry.
 use crate::Luma;
-use smithay::{desktop::Window, output::Output};
+use smithay::{
+    desktop::Window,
+    output::Output,
+    utils::{Logical, Rectangle},
+};
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
@@ -22,6 +26,18 @@ struct Run {
 fn progress(start: f64, showing: bool, elapsed: f64) -> f64 {
     let end = if showing { 1.0 } else { 0.0 };
     end + (start - end) * (1.0 - elapsed.clamp(0.0, 1.0)).powi(3)
+}
+
+fn exit_offset(rect: Rectangle<i32, Logical>, area: Rectangle<i32, Logical>) -> i32 {
+    // Include the full shadow when the last visible edge leaves the output.
+    const SHADOW: i32 = 48;
+    let left = rect.loc.x + rect.size.w - area.loc.x;
+    let right = area.loc.x + area.size.w - rect.loc.x;
+    if left <= right {
+        -left - SHADOW
+    } else {
+        right + SHADOW
+    }
 }
 
 impl Luma {
@@ -68,13 +84,7 @@ impl Luma {
             else {
                 continue;
             };
-            let left = rect.loc.x + rect.size.w - area.loc.x;
-            let right = area.loc.x + area.size.w - rect.loc.x;
-            let dx = if left <= right {
-                -left - 48
-            } else {
-                right + 48
-            };
+            let dx = exit_offset(rect, area);
             for (output, _) in visible {
                 travel.insert((*id, (*output).clone()), dx);
             }
@@ -151,6 +161,21 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stacked_outputs_use_the_outer_edge_even_when_their_widths_differ() {
+        let above = Rectangle::new((-240, -720).into(), (1280, 720).into());
+        let below = Rectangle::new((0, 0).into(), (800, 600).into());
+        let area = above.merge(below);
+        for (x, expected) in [(-100, -588), (370, 718)] {
+            let rect = Rectangle::new((x, -160).into(), (400, 320).into());
+            assert!(rect.overlaps(above) && rect.overlaps(below));
+            let offset = exit_offset(rect, area);
+            assert_eq!(offset, expected);
+            let moved = Rectangle::new((x + offset, -160).into(), rect.size);
+            assert!(!moved.overlaps(above) && !moved.overlaps(below));
+        }
+    }
+
     #[test]
     fn reversing_preserves_drawn_position() {
         let middle = progress(0.0, true, 0.35);

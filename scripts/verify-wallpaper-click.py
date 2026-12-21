@@ -95,7 +95,8 @@ def exercise(desk, preference, phase, record):
 
     desk.click(window(note_id), dict(x=92, y=170, width=2, height=2))
     wait(lambda: active(note_id), 'the original Notes window receives focus before the empty-desktop click')
-    if phase == 'fresh':
+    if phase in ('fresh', 'right'):
+        toward_right = phase == 'right'
         wait(lambda: state()['wallpaper_click'] == 'always', 'first login enables wallpaper clicks')
         outputs = state()['outputs']
         if len(outputs) == 2:
@@ -107,14 +108,18 @@ def exercise(desk, preference, phase, record):
             try:
                 for dx in (16, 32, 52, 80):
                     desk.send('sleep', .08, 'mousemove', x+dx, y)
-                moved = window(note_id)
-                target = seam + 130 - moved['width']
-                desk.send('mousemove', x+80+target-moved['x'], y+40, 'sleep', .12)
+                # Keep the center on the primary so the window does not
+                # resize to fit the narrower secondary during the animation.
+                target = seam + (255 if toward_right else 130) - w['width']
+                desk.send('mousemove', x+target-w['x'], y+40)
+                wait(lambda: abs(window(note_id)['x']-target) <= 2, 'the title drag reaches its target')
             finally:
                 desk.send('mouseup', 1)
-            record(f'dragged Notes from {w["x"]} through {moved["x"]} to {window(note_id)["x"]}')
+            record(f'dragged Notes from {w["x"]} to {window(note_id)["x"]}')
             wait(lambda: (w := window(note_id))['x'] < seam-100
                  and w['x']+w['width'] > seam+80, 'Notes straddles the output seam')
+            center = window(note_id)['x'] + window(note_id)['width']/2
+            assert (center > (seam+outputs[1]['width'])/2) == toward_right, center
         original = geometry(note_id)
         def screenshot():
             session = desk.session
@@ -139,9 +144,26 @@ def exercise(desk, preference, phase, record):
         scale = state()['outputs'][0]['scale']
         editor = window(note_id)
         row = round((editor['y']+editor['height']*0.65)*scale)
-        def right_edge(frame):
-            return next((x for x in range(frame.width-1, -1, -1)
-                         if min(frame.getpixel((x, row))) > 220), -1)
+        def remaining(frame):
+            # Measure from the exit edge so displacement decreases in both
+            # directions. Only the part on the secondary is scaled by 1.5.
+            def white(x):
+                return min(frame.getpixel((x, row))) > 220
+            last = next((x for x in reversed(range(frame.width)) if white(x)), -1)
+            if last < 0 or len(outputs) == 1:
+                return last
+            first = next(x for x in range(last+1) if white(x))
+            seam = outputs[0]['physical_width']
+            def logical(x):
+                return min(x, seam) + max(0, x-seam)/outputs[1]['scale']
+            left, right = logical(first), logical(last+1)
+            expected = (min(logical(frame.width), left+editor['width']) if toward_right
+                        else max(0, right-editor['width']))
+            actual = right if toward_right else left
+            if abs(actual-expected) > 3:
+                frame.save(desk.run/'split.png')
+                raise AssertionError((left, right, expected, editor['width']))
+            return frame.width-1-first if toward_right else last
 
         def transition(outgoing, reduced=False):
             press_blank()
@@ -151,15 +173,7 @@ def exercise(desk, preference, phase, record):
             deadline = time.monotonic()+3
             while time.monotonic() < deadline:
                 frame = screenshot()
-                pos = right_edge(frame)
-                if len(outputs) == 2 and pos > 10:
-                    left = next(x for x in range(pos+1) if min(frame.getpixel((x, row))) > 220)
-                    seam = outputs[0]['physical_width']
-                    right = min(pos+1, seam) + max(0, pos+1-seam)/outputs[1]['scale']
-                    expected = max(0, right-editor['width'])
-                    if abs(left-expected) > 3:
-                        frame.save(desk.run/'split.png')
-                        raise AssertionError((left, expected, pos, editor['width']))
+                pos = remaining(frame)
                 if not samples or samples[-1] != pos:
                     samples.append(pos)
                 if 10 < pos < initial-10 and intermediate is None:
@@ -178,9 +192,10 @@ def exercise(desk, preference, phase, record):
             record(f'editor edge during {"exit" if outgoing else "return"}: {samples}')
 
         if len(outputs) == 2:
-            wait(lambda: right_edge(screenshot()) > outputs[0]['physical_width']+80,
-                 'the editor is painted across both outputs')
-        initial = right_edge(screenshot())
+            target = (sum(o['physical_width'] for o in outputs)-editor['x']-1 if toward_right
+                      else seam+round((editor['x']+editor['width']-seam)*outputs[1]['scale'])-1)
+            wait(lambda: abs(remaining(screenshot())-target) <= 3, 'the editor is painted across both outputs')
+        initial = remaining(screenshot())
         transition(True)
         wait_shown(True)
         wait(lambda: note_id not in metrics()['presented_windows'], 'Notes leaves the scene')
@@ -194,7 +209,9 @@ def exercise(desk, preference, phase, record):
         assert geometry(note_id) == original
         wait(lambda: edge(False), 'desktop frame fades away').save(desk.run/'restored.png')
         record('first login reveals the desktop and restores the original focused window')
-        if len(state()['outputs']) == 1:
+        if toward_right:
+            return
+        if len(outputs) == 1:
             saved = SESSION['read'](preference)
             write_private_json(preference, dict(saved, reduce_motion=True))
             appearance = desk.run/'appearance'/f"{desk.session['shell_pid']}.json"
@@ -404,10 +421,12 @@ def main():
     try:
         phases = [] if args.first_login_only else ['change', 'restart']
         if not args.installed_bundle:
+            if args.dual_output:
+                phases.append('right')
             phases.extend(['fresh', 'disabled'])
         for phase in phases:
-            if phase == 'fresh':
-                profile = target / 'first-profile'
+            if phase in ('fresh', 'right'):
+                profile = target / ('right-profile' if phase == 'right' else 'first-profile')
                 preference = profile / 'config/luma/appearance.json'
             run = target / phase
             with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (_, session):
