@@ -1300,7 +1300,10 @@ ApplicationWindow {
             id: artworkLoader
             anchors.fill: parent
             active: appImage.visible && appImage.glyph.length > 0
-            sourceComponent: DockArtwork { glyph: appImage.glyph }
+            sourceComponent: DockArtwork {
+                glyph: appImage.glyph
+                dark: theme.scheme === "dark"
+            }
         }
         Loader {
             id: badgeLoader
@@ -1500,6 +1503,7 @@ ApplicationWindow {
     readonly property var toolStrip: [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
     component ToolArtwork: DockArtwork {
         id: toolArtwork
+        dark: theme.scheme === "dark"
         required property var button
         property string text: button.Accessible.name
         property bool hintEnabled: visible

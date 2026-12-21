@@ -4,6 +4,7 @@ import QtQuick
 Item {
     id: artwork
     required property string glyph
+    property bool dark: false
     property int monogramVariant: 0
     property color monogramColor: "transparent"
     readonly property bool supported: ["monogram", "launcher", "apps", "windows", "desktops", "top-menus",
@@ -25,6 +26,8 @@ Item {
         onRasterScaleChanged: requestPaint()
         height: width
         scale: artwork.width / (64 * rasterScale)
+        readonly property bool dark: artwork.dark
+        onDarkChanged: requestPaint()
         readonly property string glyph: artwork.glyph
         readonly property color monogramColor: artwork.monogramColor
         readonly property int variant: artwork.monogramVariant
@@ -84,7 +87,7 @@ Item {
                 }
                 p.closePath()
             }
-            function tile(a, b) {
+            function tile(a, b, darkTop = a, darkBottom = b) {
                 p.save()
                 p.translate(0, 1.5)
                 p.shadowColor = "#66041124"
@@ -95,7 +98,7 @@ Item {
                 p.fill()
                 p.restore()
                 outline()
-                p.fillStyle = gradient(a, b)
+                p.fillStyle = dark ? gradient(darkTop, darkBottom) : gradient(a, b)
                 p.fill()
                 p.save()
                 p.clip()
@@ -142,7 +145,7 @@ Item {
                 break
             }
             case "launcher": {
-                tile("#ffffff", "#bac7dc")
+                tile("#ffffff", "#bac7dc", "#303648", "#080c17")
                 const colors = [["#ff8767","#ed253c"], ["#ffcf40","#ff8304"], ["#80eb69","#16ae55"],
                     ["#38dcff","#087ae9"], ["#539fff","#244de5"], ["#9398ff","#5343cf"],
                     ["#ff84b1","#ee2166"], ["#cf8cff","#7632db"], ["#32e7cb","#009498"]]
@@ -352,7 +355,7 @@ Item {
                 p.restore()
                 break
             case "Files":
-                tile("#ffffff", "#e3edfa")
+                tile("#ffffff", "#e3edfa", "#29364b", "#060b14")
                 // Float the blue profile above a continuous porcelain base.
                 p.save()
                 p.beginPath()
@@ -367,7 +370,7 @@ Item {
                 p.quadraticCurveTo(27, 19, 33, 8)
                 p.quadraticCurveTo(34, 6, 36, 6)
                 p.closePath()
-                const profile = gradient("#4cdcff", "#0070f5", 6, 58)
+                const profile = gradient("#4cdcff", dark ? "#004ccc" : "#0070f5", 6, 58)
                 profile.addColorStop(0.48, "#00baff")
                 p.fillStyle = profile
                 p.shadowColor = "#66326cac"
@@ -378,17 +381,17 @@ Item {
                 p.strokeStyle = gradient("#caffffff", "#440064d6", 6, 58)
                 p.lineWidth = 1
                 p.stroke()
-                line(18, 19, 18, 25, "#14243a", 3.4)
+                line(18, 19, 18, 25, dark ? "#f4fbff" : "#14243a", 3.4)
                 line(45, 19, 45, 25, "#07244a", 3.4)
                 p.beginPath()
                 p.moveTo(13, 40)
                 p.bezierCurveTo(22, 50, 40, 50, 50, 40)
-                p.strokeStyle = "#0a213d"
+                p.strokeStyle = dark ? "#ffffff" : "#0a213d"
                 p.lineWidth = 3
                 p.stroke()
                 break
             case "Notes":
-                tile("#ffffff","#e6e7e9")
+                tile("#ffffff","#e6e7e9", "#414655","#11151e")
                 p.save()
                 outline()
                 p.clip()
@@ -397,9 +400,9 @@ Item {
                     p.save()
                     p.translate(0,y)
                     outline()
-                    p.fillStyle = gradient("#ffffff","#fafafa")
+                    p.fillStyle = dark ? gradient("#353b47","#11141c") : gradient("#ffffff","#fafafa")
                     p.fill()
-                    p.strokeStyle = "#acafb6"
+                    p.strokeStyle = dark ? "#646972" : "#acafb6"
                     p.lineWidth = 1
                     p.stroke()
                     p.restore()
@@ -407,17 +410,17 @@ Item {
                 const binding = gradient("#fff18a","#ffae00",2,21)
                 binding.addColorStop(0.55,"#ffd127")
                 rect(2,2,60,19,0,binding)
-                rect(2,21,60,5,0,gradient("#c4bca8","#ffffff",21,26))
+                rect(2,21,60,5,0,dark ? gradient("#090c12","#242933",21,26) : gradient("#c4bca8","#ffffff",21,26))
                 for (let i=0; i<12; ++i) {
                     const x = 3.5 + i*5
                     line(x,16,x+2,16,"#a6bd7100",1.6)
                     line(x,17,x+2,17,"#fff9dc",1.3)
                 }
-                for (let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,"#b4b9c1",1)
+                for (let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,dark ? "#666e7c" : "#b4b9c1",1)
                 p.restore()
                 break
             case "Terminal": {
-                tile("#dfe7ef", "#697589")
+                tile("#dfe7ef", "#697589", "#485268", "#101421")
                 outline()
                 const metal = p.createLinearGradient(2, 20, 62, 44)
                 metal.addColorStop(0, "#68ffffff")
@@ -461,8 +464,8 @@ Item {
                 break
             }
             case "Settings":
-                tile("#f2f5f9","#929aa8")
-                dot(32,33,26,"#aaffffff")
+                tile("#f2f5f9","#929aa8", "#343b49","#11131c")
+                dot(32,33,26,dark ? "#708fa2ba" : "#aaffffff")
                 dot(32,32,26,gradient("#434855","#e7eef8",6,58))
                 dot(32,32,24.5,gradient("#eaf2ff","#737d8b",8,56))
                 dot(32,32,23.5,gradient("#141823","#474e59",8,56))

@@ -628,6 +628,18 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         if sum(selected_ink.histogram()[200:]) < 12:
                             return False
                     dark = scheme == 'dark'
+                    # Bottom insets of Files, Settings and the launcher are
+                    # unpainted by the face, gear and nine application glyphs.
+                    if not installed:
+                        cy = dock['y'] + dock['height']/2
+                        def green(i, dy):
+                            cx = dock['x'] + centers[i]
+                            return frame.getpixel((int(cx*scale), int((cy+dy)*scale)))[1]
+                        if any((green(i, 20) < 100) != dark for i in (0, 2, 3)):
+                            return False
+                        # The smile switches polarity with its background.
+                        if (green(0, 11) > 140) != dark:
+                            return False
                     panel = frame.getpixel((x+208, y+45))[:3]
                     if (max(panel) < 100) != dark:
                         return False
