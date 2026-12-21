@@ -146,8 +146,16 @@ def exercise(desk, home, record, *, screenshot, worktree):
     filter_names('STRASSE', ('Straße.txt',))
     filter_names('no-such-file', ())
     assert view()['emptyListingText'] == 'No matching names' and not state()['selected_rows']
+    if worktree:
+        wait(lambda: view()['emptyFolderArtVisible'] and not view()['emptyBands'], 'empty search replaces bands')
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-no-match.png',
+                    desk.session['host_window'])
     desk.send('key', 'Escape')
     full = ready('')
+    if worktree:
+        assert not view()['emptyFolderArtVisible']
+        record('empty search clears the row bands and Escape removes the empty state')
     assert 'Gone.txt' in names(full) and 'Nonmatching.png' in names(full)
     assert not view()['nameFilterOpen'] and view()['listingFocused']
     assert names(full)[:2] == (REVIEW[0], destination.name) and full['descending']
@@ -232,6 +240,8 @@ def exercise(desk, home, record, *, screenshot, worktree):
         try:
             wait(lambda: view()['resizeFrame']['lastRequest'] == {'edges': corner['edges'], 'sent': True},
                  'Files starts a real interactive resize')
+            wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == window['id'],
+                 'the compositor accepts the Files resize before the first motion')
             desk.send('mousemove', x-round((frame['width']-400)*1.5), y-round((frame['height']-235)*1.5))
             wait(lambda: view().get('shortBrowser'), 'the remote window reaches the short layout')
         finally:
@@ -278,6 +288,15 @@ def exercise(desk, home, record, *, screenshot, worktree):
     editor = shelf['nameFilterInput']
     assert not shelf['addressVisible'] and editor['width'] > 30
     assert editor['x'] + editor['width'] <= shelf['resizeFrame']['width']
+    if worktree:
+        desk.send('type', '--clearmodifiers', '--', 'zzz')
+        ready('Review 2zzz', ())
+        wait(lambda: (ui := view())['emptyListingText'] == 'No matching names'
+             and not ui['emptyFolderArtVisible'] and not ui['emptyBands'], 'short empty result keeps text only')
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-short-no-match.png',
+                    desk.session['host_window'])
+        record('short empty results preserve the text without an illustration')
     desk.send('key', 'ctrl+l')
     wait(lambda: view()['addressVisible'] and view()['address']['focused'] and not view()['nameFilterOpen'],
          'the address shortcut restores its field in the short toolbar')

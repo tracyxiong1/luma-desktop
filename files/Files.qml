@@ -7142,7 +7142,7 @@ ApplicationWindow {
                             + listing.originY - listing.contentY
                         Repeater {
                             id: emptyBands
-                            model: parent.visible ? Math.max(0, Math.ceil((parent.height - parent.firstBand)
+                            model: parent.visible && listing.count > 0 ? Math.max(0, Math.ceil((parent.height - parent.firstBand)
                                 / (2 * listing.rowHeight))) : 0
                             Rectangle {
                                 required property int index
@@ -7725,13 +7725,57 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Label {
-                        id: emptyListingStatus
+                    Column {
+                        parent: listing
                         anchors.centerIn: parent
+                        width: Math.max(0, listing.width - 16)
                         visible: listing.count === 0 && !browser.error && (!browser.busy || root.shortBrowser)
-                        text: browser.busy ? qsTr("Loading…") : browser.nameFilter.length > 0
-                            ? qsTr("No matching names") : qsTr("This folder is empty")
-                        color: theme.tokens.colors.muted
+                        spacing: 10
+                        Image {
+                            id: emptyFolderArt
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: !root.shortBrowser && !browser.busy && listing.height >= 144 && parent.width >= 160
+                            width: 72
+                            height: width
+                            source: visible ? "../ui/icons/folder.png" : ""
+                            mipmap: true
+                            Accessible.ignored: true
+                            Item {
+                                visible: browser.nameFilter.length > 0
+                                x: 40
+                                y: 36
+                                width: 32
+                                height: width
+                                Rectangle {
+                                    x: 18
+                                    y: 18
+                                    width: 18
+                                    height: 5
+                                    radius: 2.5
+                                    transformOrigin: Item.Left
+                                    rotation: 45
+                                    color: theme.tokens.colors.text
+                                }
+                                Rectangle {
+                                    width: 25
+                                    height: width
+                                    radius: width / 2
+                                    color: theme.tokens.colors.window
+                                    border.color: theme.tokens.colors.text
+                                    border.width: 3
+                                }
+                            }
+                        }
+                        Label {
+                            id: emptyListingStatus
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: browser.busy ? qsTr("Loading…") : browser.nameFilter.length > 0
+                                ? qsTr("No matching names") : qsTr("This folder is empty")
+                            color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
+                            font.weight: emptyFolderArt.visible ? Font.DemiBold : Font.Normal
+                        }
                     }
                 }
                 Item {
@@ -8285,6 +8329,7 @@ ApplicationWindow {
             nameFilterInput: nameFilterInput.visible ? box(nameFilterInput) : ({}), nameFilterButton: box(nameFilterButton),
             clearQuery: clearQuery.visible ? box(clearQuery) : ({}),
             nameFilterSelection: nameFilterInput.selectedText, nameFilterHovered: nameFilterButton.hovered,
+            emptyFolderArtVisible: emptyFolderArt.visible,
             emptyListingText: emptyListingStatus.visible ? emptyListingStatus.text : "",
             generation: browser.generation, path: browser.path, busy: browser.busy,
             navigationHistory: navigationHistory.opened ? {backwards: navigationHistory.backwards,
