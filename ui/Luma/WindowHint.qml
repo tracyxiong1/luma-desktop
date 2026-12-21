@@ -25,6 +25,16 @@ ToolTip {
         Accessible.ignored: true
     }
     background: Item {
+        id: surface
+        // Popup.Item can shift sideways to stay within the client margins.
+        // Map back to the control after placement, including a flipped popup.
+        readonly property point target: {
+            if (!hint.visible || !hint.parent || !parent) return Qt.point(0, 0)
+            const origin = hint.parent.mapToItem(null, hint.parent.width / 2, hint.parent.height / 2)
+            return Qt.point(origin.x - parent.x, origin.y - parent.y)
+        }
+        readonly property bool above: target.y >= height
+        readonly property int tipX: Math.round(Math.max(14, Math.min(width - 14, target.x)))
         Repeater {
             model: hint.appearance.highContrast ? 0 : 4
             delegate: Rectangle {
@@ -37,11 +47,30 @@ ToolTip {
             }
         }
         Rectangle {
+            id: face
             anchors.fill: parent
-            radius: 9
+            radius: 10
             color: hint.appearance.tokens.colors.panel
             border.color: hint.appearance.highContrast ? hint.appearance.tokens.colors.text
                 : hint.appearance.scheme === "dark" ? "#48ffffff" : "#35071326"
+        }
+        Item {
+            visible: surface.width >= 32 && (surface.target.y < 0 || surface.above)
+            width: 12
+            height: 6
+            clip: true
+            x: surface.tipX - width / 2
+            y: surface.above ? parent.height - 1 : 1 - height
+            Rectangle {
+                width: 8
+                height: 8
+                x: (parent.width - width) / 2
+                y: (surface.above ? 0 : parent.height) - height / 2
+                rotation: 45
+                radius: 1
+                color: face.color
+                border.color: face.border.color
+            }
         }
     }
 }

@@ -234,7 +234,9 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
         px, py = point('Show output devices')
         def hint_pixels(image):
             return image.crop((px-106, py-60, px+20, py-30)).convert('L').tobytes()
-        clear = hint_pixels(speaker_frame())
+        baseline = speaker_frame()
+        baseline.save(run/'before-devices-hint.png')
+        clear = hint_pixels(baseline)
         def hint_frame():
             frame = speaker_frame()
             if sum(a-b > 50 for a,b in zip(clear, hint_pixels(frame))) > 80:
@@ -249,7 +251,11 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
         time.sleep(.65)
         expanded = speaker_frame()
         expanded.save(run/'output-devices.png')
-        assert hint_pixels(expanded) == clear, 'stale action remains above expanded output list'
+        # Resizing the blurred popup can round its upper reflection by one
+        # gray level. A remaining border or glyph changes pixels by much more.
+        drift = max(abs(a-b) for a, b in zip(hint_pixels(expanded), clear))
+        assert drift <= 1, ('stale action remains above expanded output list', drift)
+        record('device hint leaves the heading clear after expansion', max_gray_delta=drift)
         send('mousemove', px-80, py)
         send('mousemove', *point('Hide output devices'))
         hidden = wait(hint_frame, 'updated hint appears on fresh hover')
@@ -362,7 +368,10 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
         wait(lambda: state()['outputs'][0]['width'] == 900, 'actual host output resize')
     activate_controls()
     a11y.node(display(), 'label')
-    assert panel()['control_button']['x'] + panel()['control_button']['width'] < panel()['clock_geometry']['x']
+    # Adjacent hit targets share an edge in the continuous status strip.
+    strip = panel()
+    button, clock = strip['control_button'], strip['clock_geometry']
+    assert button['width'] > 0 and clock['width'] > 0 and button['x'] + button['width'] <= clock['x'], strip
     click('Show output devices')
     default_device('luma_a', 'Luma_Speakers')
     output = state()['outputs'][0]

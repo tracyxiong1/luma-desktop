@@ -300,7 +300,8 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         if screenshot and check_hints:
             window = desk.window(FILES)
             panel = tuple(bytes.fromhex(tokens['panel'][1:]))
-            hints = [('minimize', wide['chrome']['minimize']), ('sidebar', toggle)]
+            hints = [('close', wide['chrome']['close']), ('minimize', wide['chrome']['minimize']),
+                     ('sidebar', toggle)]
             if wide.get('listingStatusBox'):
                 hints.append(('selection', wide['listingStatusBox']))
             for name, target in hints:
@@ -327,6 +328,14 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 desk.send('mousemove', x, y)
                 shown = wait(lambda: hint_frame(True), name + ' hint appears')
                 shown.save(desk.run/(name+'-hint.png'))
+                if name != 'selection':
+                    # The title controls are at the window edge. Their labels
+                    # shift to fit, but the pointer stays over the actual target.
+                    top = round(window['y'] - window['geometry_offset']['y'] + target['y'] + target['height'])
+                    changed = [dx for dx in range(-10, 11)
+                               if shown.getpixel((x+dx, top+1)) != frame.getpixel((x+dx, top+1))]
+                    assert 2 <= len(changed) <= 6 and abs(sum(changed)/len(changed)) <= 2, (name, changed)
+                    record(f'{name} hint points at the control after client-edge adjustment')
                 if name == 'sidebar' and not contrast:
                     # Inside the button, above its glyph and below the surface rim.
                     point = (x, y-11)
