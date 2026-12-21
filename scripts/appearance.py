@@ -29,7 +29,7 @@ class WindowTranslator(QTranslator):
             'Close %1': '关闭“%1”', 'Minimize %1': '最小化“%1”',
             'Close': '关闭', 'Minimize': '最小化', 'Window actions': '窗口操作',
             'Window layout': '窗口布局', 'Move & Resize': '移动与调整大小',
-            'Fill work area': '填充', 'Restore size': '恢复原大小',
+            'Fill work area': '填充', 'Center': '居中', 'Restore size': '恢复原大小',
             'Enter fullscreen': '进入全屏幕', 'Exit fullscreen': '退出全屏幕',
             'Tile left': '靠左平铺', 'Tile right': '靠右平铺',
             'Tile top': '靠上平铺', 'Tile bottom': '靠下平铺',

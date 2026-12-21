@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_window_placement_v1">
-  <interface name="luma_window_placement_v1" version="4">
+  <interface name="luma_window_placement_v1" version="5">
     <description summary="stable positions for profiled application windows">
       The compositor uses a slot and its saved identity to look up placement.
       It only admits root windows from the registered Files and Notes profile instances.
@@ -22,6 +22,7 @@
       <entry name="top_right" value="64" since="3"/>
       <entry name="bottom_left" value="128" since="3"/>
       <entry name="bottom_right" value="256" since="3"/>
+      <entry name="center" value="512" since="5"/>
     </enum>
     <request name="query_layout" since="2">
       <description summary="available operations on the focused root owned by this client">

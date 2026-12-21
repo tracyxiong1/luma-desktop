@@ -68,7 +68,7 @@ pub(crate) struct ProfileSlot {
 }
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaWindowPlacementV1, _>(4, ());
+    display.create_global::<Luma, LumaWindowPlacementV1, _>(5, ());
 }
 
 impl GlobalDispatch<LumaWindowPlacementV1, ()> for Luma {
@@ -135,6 +135,9 @@ impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
             ];
             if let Some(window) = &window {
                 let current = state.window_tile(window);
+                if manager.version() >= 5 {
+                    available |= Layout::Center;
+                }
                 for (flag, tile) in tiles {
                     if manager.version() < 3 && flag.bits() > Layout::Restore.bits() {
                         continue;
@@ -150,7 +153,9 @@ impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
             if let Request::ApplyLayout { choice, .. } = request {
                 if let (Some(window), Ok(choice)) = (window, choice.into_result()) {
                     if available.contains(choice) {
-                        if choice == Layout::Restore {
+                        if choice == Layout::Center {
+                            state.set_window_layout(&window, "center");
+                        } else if choice == Layout::Restore {
                             state.set_window_layout(&window, "untile");
                         } else if let Some((_, tile)) =
                             tiles.iter().find(|(flag, _)| *flag == choice)

@@ -298,7 +298,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         hover_control(controls['fullscreen'])
         layout = wait(lambda: c if (c := ui()['chrome'])['layoutHeading'] == '移动与调整大小' else None,
                       'green button opens the Chinese layout menu')
-        assert [r['name'] for r in layout['layoutActions']] == ['填充', '进入全屏幕']
+        assert [r['name'] for r in layout['layoutActions']] == ['填充', '居中', '进入全屏幕']
         session = desk.session
         original = desk.window(FILES)
         def painted_layout():
@@ -370,6 +370,25 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         wait(lambda: ui()['chrome']['layoutHeading'] == '移动与调整大小', 'layout menu returns')
         desk.send('key', 'Escape')
         wait(lambda: not ui()['chrome']['layoutActions'], 'Escape dismisses the layout menu')
+        # Center a tiled window through the localized green-button menu.
+        hover_control(ui()["chrome"]["drag"])
+        wait(lambda: not ui()["chrome"]["fullscreen"]["hovered"], "pointer leaves green after Escape")
+        hover_control(ui()['chrome']['fullscreen'])
+        first = wait(lambda: tiles[0] if (tiles := ui()['chrome']['tileActions']) else None, 'left tile returns')
+        hover_control(first)
+        desk.send('click', 1)
+        wait(lambda: (w := desk.window(FILES))['tile'] == 'left' and not w['layout_pending'], 'tile before centering')
+        hover_control(ui()['chrome']['fullscreen'])
+        center = wait(lambda: next((r for r in ui()['chrome']['layoutActions'] if r['name'] == '居中'), None),
+                      'tiled Files offers Center')
+        hover_control(center)
+        desk.send('click', 1)
+        expected = (area['x'] + (width - original['width'])//2, area['y'] + (height - original['height'])//2,
+                    original['width'], original['height'])
+        wait(lambda: (w := desk.window(FILES))['id'] == original['id'] and not w['layout_pending']
+             and w['tile'] is None and tuple(w[k] for k in ('x', 'y', 'width', 'height')) == expected,
+             'Center restores the floating size and centers Files')
+        snapshot().save(desk.run/'green-center.png')
         choose('文件', '新建标签页')
         expect(home, home, active=1)
         choose('显示', '为图标')

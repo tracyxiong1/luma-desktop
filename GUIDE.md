@@ -1130,6 +1130,8 @@ Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` �
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
+在新版 Luma 应用里，把指针停在左上角绿色按钮上，选择 **居中（Center）**。窗口较矮时，布局菜单会省略这一项，可按 **Ctrl+Super+C**。全屏时请先退出全屏。[绿色按钮菜单实测](docs/verification/2026-12-22-green-center.md)
+
 从菜单栏 **Window → Center Window** 或 Dock 的窗口操作区选择 **Center Window**，可在窗口所在屏幕的可用工作区居中。平铺或填满的窗口会先恢复该屏能容纳的浮动尺寸。工作区会为显示中的菜单栏和固定 Dock 留出空间。[窗口居中验收](docs/verification/2026-12-07-m2-window-centering-2ef14c9.md)
 
 在同两处菜单选择 **Tile Top** 或 **Tile Bottom**，可把窗口排在工作区的上半部或下半部。**Restore from Tile** 返回原浮动矩形。上下平铺支持边距设置，并随会话恢复。[上下半屏验收](docs/verification/2026-12-07-m2-top-bottom-tiling-da3afaf.md)

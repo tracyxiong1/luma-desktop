@@ -36,7 +36,7 @@ def main():
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
     files=[Path(__file__),ROOT/'shell/Probe.qml',*sorted((ROOT/'shell').glob('*.py')),ROOT/'shell/Shell.qml',
-           ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
+           ROOT/'scripts/appearance.py', ROOT/'protocols/luma-window-placement-v1.xml', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
            ROOT/'scripts/validation_dock.py',ROOT/'scripts/validation_remote.py',ROOT/'scripts/verify-remote-input-integration.py',
            ROOT/'scripts/run-session.py',ROOT/'scripts/run-session.sh',ROOT/'scripts/control_client.py',ROOT/'scripts/validation.py',
            ROOT/'scripts/x11_test_client.py',
@@ -290,7 +290,11 @@ def main():
                 ev('mousemove', *position(rows[index]), 'sleep', .32, 'click', 1)
                 wait(lambda: not actions(), 'choosing an action closes the layout panel')
 
-            floating_actions = ['Fill work area', 'Enter fullscreen']
+            center = ['Center']
+            if args.installed_bundle and 'id: centerRow' not in (product/'ui/Luma/WindowTitleBar.qml').read_text():
+                center = []
+            floating_actions = ['Fill work area', *center, 'Enter fullscreen']
+            restore_actions = ['Restore size', *center, 'Enter fullscreen']
             open_layout(floating_actions)
             if args.installed_bundle:
                 capture(session['display'], session['xauthority'], run/'green-layout.png', session['host_window'])
@@ -435,7 +439,7 @@ def main():
                 w = width // 2 if 'left' in direction else width - x
                 h = height // 2 if 'top' in direction else height - y
                 assert rect(tiled) == [x0+x, y0+y, w, h], (direction, tiled)
-                rows = open_layout(['Restore size', 'Enter fullscreen'])
+                rows = open_layout(restore_actions)
                 assert not chrome()['chrome']['tileActions'][index]['enabled']
                 ev('mousemove', *position(rows[0]), 'sleep', .32, 'click', 1)
                 mode(False, False, original_rect)
@@ -443,9 +447,9 @@ def main():
             record('all eight green menu tiles commit exact geometry and matching buffers and restore the original floating rectangle')
             choose_layout(floating_actions, 0)
             mode(True, False)
-            choose_layout(['Restore size', 'Enter fullscreen'], 0)
+            choose_layout(restore_actions, 0)
             mode(False, False, original_rect)
-            choose_layout(floating_actions, 1)
+            choose_layout(floating_actions, -1)
             mode(False, True)
             # Reveal the immersive header below the system menu hot edge.
             ev('mousemove', 140, 34)
@@ -855,6 +859,17 @@ def main():
             mode(False, False, original_rect)
             assert (note()['id'], note()['pid']) == (original['id'], original['pid'])
             record('the original floating position returns after leaving fullscreen and fill on a smaller output')
+            if center:
+                work = output()['work_area']
+                width, height = original_rect[2:]
+                centered = [work['x'] + (work['width'] - width)//2, work['y'] + (work['height'] - height)//2,
+                            width, height]
+                assert centered != original_rect
+                choose_layout(floating_actions, 1)
+                mode(False, False, centered)
+                assert note()['id'] == original['id']
+                capture(session['display'], session['xauthority'], run/'green-centered.png', session['host_window'])
+                record('Center keeps the floating size and centers Notes inside the work area', centered=centered)
             result['final_note']=note()
         result['passed']=True
     except Exception as error:

@@ -320,7 +320,7 @@ Rectangle {
                 return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
                         width: button.width, height: button.height, enabled: button.enabled, visible: button.visible}
             }) : [],
-            layoutActions: layoutPopup.opened ? [fillRow, fullRow].filter(row => row.visible).map(row => {
+            layoutActions: layoutPopup.opened ? [fillRow, centerRow, fullRow].filter(row => row.visible).map(row => {
                 const point = row.mapToItem(targetWindow.contentItem, 0, 0)
                 return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
                         width: row.width, height: row.height, name: row.text}
@@ -513,7 +513,7 @@ Rectangle {
         }
         Accessible.description: contentItem.bindingText
         contentItem: WindowActionContent {
-            kind: entry === fullRow ? "fullscreen" : "fill"
+            kind: entry === fullRow ? "fullscreen" : entry === centerRow ? "center" : "fill"
             expand: entry.expand
             ink: entry.ink
             label: entry.text
@@ -527,7 +527,7 @@ Rectangle {
         required property bool expand
         required property bool selected
         id: row
-        readonly property string bindingText: kind === "fullscreen" ? "F11"
+        readonly property string bindingText: kind === "center" ? "Ctrl+Super+C" : kind === "fullscreen" ? "F11"
             : kind === "fill" ? (expand ? "Ctrl+Super+F" : "Ctrl+Super+R") : ""
         Accessible.ignored: true
         Rectangle {
@@ -554,7 +554,7 @@ Rectangle {
             }
         }
         Rectangle {
-            visible: row.kind === "fill"
+            visible: row.kind === "fill" || row.kind === "center"
             x: 9
             anchors.verticalCenter: parent.verticalCenter
             width: 17
@@ -568,6 +568,18 @@ Rectangle {
                 height: row.expand ? 7 : 5
                 radius: 1
                 color: row.ink
+            }
+            Repeater {
+                model: row.kind === "center" ? 4 : 0
+                delegate: Rectangle {
+                    required property int index
+                    readonly property bool upright: index < 2
+                    width: upright ? 1 : 3
+                    height: upright ? 3 : 1
+                    x: upright ? 8 : index === 2 ? -1 : 15
+                    y: upright ? (index === 0 ? -1 : 11) : 6
+                    color: row.ink
+                }
             }
         }
         Item {
@@ -598,7 +610,7 @@ Rectangle {
             anchors.right: parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            text: row.kind === "fill" ? (row.expand ? "⌃⌘ F" : "⌃⌘ R") : row.bindingText
+            text: row.kind === "center" ? "⌃⌘ C" : row.kind === "fill" ? (row.expand ? "⌃⌘ F" : "⌃⌘ R") : row.bindingText
             color: row.selected ? row.ink : chrome.appearance.tokens.colors.muted
             font.pixelSize: chrome.appearance.tokens.font.small
             Accessible.ignored: true
@@ -633,7 +645,7 @@ Rectangle {
         property int choices: 0
         // Reserve the lower rim when the menu sits inside a short tiled window.
         readonly property real roomBelowControls: chrome.targetWindow.height - controls.y - controls.height - 4
-        readonly property int actionCount: fillRow.visible ? 2 : 1
+        readonly property int actionCount: (fillRow.visible ? 2 : 1) + (centerRow.visible ? 1 : 0)
         readonly property int separatorHeight: tileGrid.compact ? 5 : 7
         function apply(choice) {
             close()
@@ -800,6 +812,16 @@ Rectangle {
                 expand: !(layoutPopup.choices & 16) && chrome.targetWindow.visibility !== Window.Maximized
                 text: expand ? qsTr("Fill work area") : qsTr("Restore size")
                 onClicked: (layoutPopup.choices & 16) ? layoutPopup.apply(16) : chrome.zoom()
+            }
+            LayoutAction {
+                id: centerRow
+                // Keep the original compact menu when a third row would
+                // displace the tile heading or clip a fullscreen command.
+                visible: (layoutPopup.choices & 512) !== 0 && layoutPopup.roomBelowControls >=
+                    2 * layoutPopup.padding + 22 + 2 * 36 + tileGrid.rowSpacing + 7 + 3 * 32
+                expand: false
+                text: qsTr("Center")
+                onClicked: layoutPopup.apply(512)
             }
             LayoutAction {
                 id: fullRow
