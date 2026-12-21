@@ -860,7 +860,8 @@ Popup {
                 Accessible.name: qsTr("Back to Control Center")
                 onSubmit: {
                     controls.closeSavedNetworks()
-                    savedNetworksEntry.forceActiveFocus(Qt.TabFocusReason)
+                    const entry = networkTile.visible ? networkTile : savedNetworksEntry
+                    entry.forceActiveFocus(Qt.TabFocusReason)
                 }
             }
             Label {
@@ -1907,17 +1908,9 @@ Popup {
             }
         }
     }
-    component ControlGroup: Rectangle {
-        id: group
-        property bool paired: false
-        Layout.columnSpan: paired ? 1 : controlPage.columns
-        Layout.preferredWidth: paired ? 160 : -1
-        Layout.fillHeight: paired
-        default property alias items: column.data
-        readonly property int inset: controls.width < 330 ? 6 : 10
+    component TileSurface: Rectangle {
+        id: tile
         readonly property color surface: theme.tokens.colors.surface
-        Layout.fillWidth: true
-        implicitHeight: column.implicitHeight + 2 * inset
         radius: theme.tokens.radius.large
         readonly property bool dark: theme.scheme === "dark"
         color: surface
@@ -1925,10 +1918,22 @@ Popup {
         gradient: theme.highContrast ? null : tileGlass
         border.color: theme.highContrast ? theme.tokens.colors.border : dark ? "#30ffffff" : "#88ffffff"
         property Gradient tileGlass: Gradient {
-            GradientStop { position: 0; color: group.dark ? "#a4545864" : Qt.alpha(group.surface, 0.87) }
-            GradientStop { position: 0.32; color: group.dark ? "#a43a3d47" : Qt.alpha(group.surface, 0.72) }
-            GradientStop { position: 1; color: Qt.alpha(group.surface, 0.53) }
+            GradientStop { position: 0; color: tile.dark ? "#a4545864" : Qt.alpha(tile.surface, 0.87) }
+            GradientStop { position: 0.32; color: tile.dark ? "#a43a3d47" : Qt.alpha(tile.surface, 0.72) }
+            GradientStop { position: 1; color: Qt.alpha(tile.surface, 0.53) }
         }
+    }
+
+    component ControlGroup: TileSurface {
+        id: group
+        property bool paired: false
+        Layout.columnSpan: paired ? 1 : controlPage.columns
+        Layout.preferredWidth: paired ? 160 : -1
+        Layout.fillHeight: paired
+        default property alias items: column.data
+        readonly property int inset: controls.width < 330 ? 6 : 10
+        Layout.fillWidth: true
+        implicitHeight: column.implicitHeight + 2 * inset
         property Item contents: ColumnLayout {
             id: column
             parent: group
@@ -2478,8 +2483,42 @@ Popup {
             }
         }
         ControlGroup {
+            id: networkGroup
+            function showSavedNetworks() {
+                controls.savedNetworksOpen = true
+                controls.network.networks.watchSaved(true)
+                savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
+            }
+            // Only the summary tile has a single destination. Keep the radio
+            // and saved networks as separate targets when Wi-Fi is available.
+            property Item disclosure: ReceiptButton {
+                id: networkTile
+                horizontalPadding: 10
+                parent: networkGroup
+                anchors.fill: parent
+                z: 1
+                visible: networkGroup.paired && controls.network.canManageSavedWifi
+                Accessible.name: qsTr("Saved Wi-Fi Networks…")
+                hoverEnabled: true
+                onSubmit: networkGroup.showSavedNetworks()
+                background: Rectangle {
+                    radius: networkGroup.radius
+                    color: Qt.alpha(theme.tokens.colors.text, networkTile.down ? 0.12 : networkTile.hovered ? 0.06 : 0)
+                    border.width: networkTile.visualFocus ? 2 : 0
+                    border.color: theme.tokens.colors.focus
+                }
+                contentItem: Item {
+                    ControlGlyph {
+                        glyph: "disclosure"
+                        ink: theme.tokens.colors.muted
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+            }
             paired: controlPage.pairRadios
             GridLayout {
+                Layout.rightMargin: networkTile.visible ? 16 : 0
                 columns: controlPage.pairRadios ? 2 : 3
                 columnSpacing: columns === 2 ? 7 : 5
                 rowSpacing: 1
@@ -2578,14 +2617,10 @@ Popup {
                 id: savedNetworksEntry
                 capsule: true
                 Layout.fillWidth: true
-                visible: controls.network.canManageSavedWifi
-                text: controlPage.pairRadios ? qsTr("Saved Networks…") : qsTr("Saved Wi-Fi Networks…")
-                Accessible.name: qsTr("Saved Wi-Fi Networks…")
-                onSubmit: {
-                    controls.savedNetworksOpen = true
-                    controls.network.networks.watchSaved(true)
-                    savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
-                }
+                visible: !networkGroup.paired && controls.network.canManageSavedWifi
+                text: qsTr("Saved Wi-Fi Networks…")
+                Accessible.name: text
+                onSubmit: networkGroup.showSavedNetworks()
             }
         }
         ControlGroup {
@@ -2654,25 +2689,47 @@ Popup {
         ReceiptButton {
             Layout.columnSpan: controlPage.columns
             id: clipboardButton
-            capsule: true
+            readonly property bool tileMode: controlPage.tiles && controls.heightLimit >= 400
+            hoverEnabled: true
             Layout.fillWidth: true
+            Layout.preferredHeight: tileMode ? 52 : implicitHeight
+            horizontalPadding: tileMode ? 10 : 6
             text: qsTr("Clipboard History")
+            background: TileSurface {
+                radius: clipboardButton.tileMode ? theme.tokens.radius.large : height / 2
+                Rectangle {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    color: clipboardButton.down || clipboardButton.hovered
+                        ? theme.tokens.colors.selection : "transparent"
+                    border.width: clipboardButton.visualFocus ? 2 : 0
+                    border.color: theme.tokens.colors.focus
+                }
+            }
             contentItem: Label {
                 text: clipboardButton.text
                 color: theme.tokens.colors.text
                 verticalAlignment: Text.AlignVCenter
-                leftPadding: 26
+                font.bold: clipboardButton.tileMode
+                leftPadding: clipboardButton.tileMode ? 39 : 26
                 rightPadding: 22
                 elide: Text.ElideRight
+                StatusSymbol {
+                    visible: clipboardButton.tileMode
+                    anchors.verticalCenter: parent.verticalCenter
+                    alongside: true
+                    kind: "clipboard"
+                }
                 ControlGlyph {
+                    visible: !clipboardButton.tileMode
                     anchors.centerIn: parent
                     anchors.horizontalCenterOffset: 11 - parent.width / 2
                     glyph: "clipboard"
                     ink: theme.tokens.colors.text
                 }
                 ControlGlyph {
-                    anchors.centerIn: parent
-                    anchors.horizontalCenterOffset: parent.width / 2 - 10
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     glyph: "disclosure"
                     ink: theme.tokens.colors.muted
                 }

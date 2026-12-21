@@ -407,7 +407,7 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
-def verify_status_tiles(desk, a11y, record, contrast):
+def verify_status_tiles(desk, a11y, record, contrast, worktree):
     names = ('Displays', 'Power', 'Network', 'Bluetooth')
 
     def aligned():
@@ -440,6 +440,30 @@ def verify_status_tiles(desk, a11y, record, contrast):
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'status-panel.png',
             desk.session['host_window'])
     record('status headings fit inside the native popup', headings=boxes, popup=popup)
+    if worktree and desk.remote:
+        assert not a11y.find('Saved Wi-Fi Networks…', 'push button')
+        record('remote network status has no local management action')
+    elif worktree and not contrast:
+        entry = 'Saved Wi-Fi Networks…'
+        x, y, w, h = a11y.node(entry, 'push button')['rect']
+        nx, ny, nw, nh = boxes[2]
+        assert x < nx and y < ny and x+w > nx+nw and y+h > ny+nh, (boxes, x, y, w, h)
+        for dx in (26, w-16):
+            desk.send('mousemove', round(x+dx), round(y+h/2), 'click', 1)
+            a11y.node('Saved Wi-Fi Networks', 'heading')
+            a11y.node('Back to Control Center', 'push button', focused=True)
+            desk.send('key', 'space')
+            a11y.node(entry, 'push button', focused=True)
+        record('network symbol and disclosure open saved networks and Back restores tile focus')
+    if worktree:
+        cx, cy, cw, ch = a11y.node('Clipboard History', 'push button')['rect']
+        if not contrast:
+            assert cx == popup['x']+10 and cw == popup['width']-20 and ch == 52, (cx, cy, cw, ch)
+        desk.send('mousemove', round(cx+cw-18), round(cy+ch/2), 'click', 1)
+        bx, by, bw, bh = a11y.node('Back to Control Center', 'push button')['rect']
+        desk.send('mousemove', round(bx+bw/2), round(by+bh/2), 'click', 1)
+        a11y.node('Clipboard History', 'push button', focused=True)
+        record('clipboard disclosure opens history and Back restores focus')
 
 
 def verify_appearance_picker(desk, a11y, record, preference, initial):
@@ -975,7 +999,7 @@ def main():
                                     else:
                                         exercise(desk, a11y, audio, record, configured, check_audio_layout=not bundle)
                                 if args.status_panel:
-                                    verify_status_tiles(desk, a11y, record, (args.status_appearance or "").endswith("contrast"))
+                                    verify_status_tiles(desk, a11y, record, (args.status_appearance or "").endswith("contrast"), not bundle)
                                     if args.status_appearance and not bundle:
                                         verify_appearance_picker(desk, a11y, record, preference, args.status_appearance)
                                 if args.expect_deferred_services:
