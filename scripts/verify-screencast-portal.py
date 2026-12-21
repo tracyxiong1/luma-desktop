@@ -26,7 +26,7 @@ from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
 from session_profile import SessionProfile
-from validation import wait
+from validation import focus_control_center, wait
 from validation_remote import RemoteInput
 from validation_screencast import add_bundle_arguments, select_bundle
 
@@ -57,8 +57,7 @@ def open_sharing_controls(desk):
 
     desk.send('key', 'Super_L+F2')
     wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'the top bar receives keyboard focus')
-    desk.send('key', 'Right', 'Right')
-    wait(lambda: panel().get('control_button', {}).get('focused'), 'Controls receives keyboard focus')
+    focus_control_center(desk.send, panel)
     desk.send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'the Controls popup is focused')
 

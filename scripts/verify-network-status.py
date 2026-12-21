@@ -14,7 +14,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import focus_control_center, path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_panel import activate_status
@@ -196,8 +196,7 @@ def exercise(desk, a11y, network, record):
     def open_controls():
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'menu bar focus')
-        send('key', 'End', 'Left')
-        wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
+        focus_control_center(send, panel)
         send('key', 'Down')
         wait(lambda: panel().get('control_center', {}).get('native_focused'), 'real Controls popup focus')
 

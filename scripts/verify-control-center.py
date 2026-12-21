@@ -15,7 +15,7 @@ from capture import capture
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import focus_control_center, path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -119,10 +119,7 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     def activate_controls():
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'real menu bar focus')
-        send('key', 'Right', 'Right')
-        if panel().get('search_button', {}).get('visible'):
-            send('key', 'Right')
-        wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
+        focus_control_center(send, panel)
         send('key', 'Down')
         wait(lambda: center().get('native_focused') and center().get('opening'), 'actual Controls popup is focused')
 

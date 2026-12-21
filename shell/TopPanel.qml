@@ -348,6 +348,7 @@ Window {
             control_center: {visible: controlCenter?.visible ?? false,
                 native_focused: controlCenter ? bridge.windowMenuFocused(controlCenter) : false,
                 opening: controlCenter ? bridge.windowMenuOpening(controlCenter) : "",
+                labels: controlCenter?.mainLabels ?? [],
                 lock_button: controlCenter ? controlCenter.lockGeometry() : null,
                 clipboard: controlCenter ? controlCenter.clipboardGeometry() : {}},
             menu: {instantiated: !!desktopMenu, pointer_gesture: desktopMenu?.pointerGestureActive ?? false,

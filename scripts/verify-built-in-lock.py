@@ -17,7 +17,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import focus_control_center, path_identity, wait
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
@@ -157,8 +157,7 @@ def open_controls(desktop, keyboard=False):
     if keyboard:
         desktop.send('key', 'Super_L+F2')
         wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'menu bar keyboard focus')
-        desktop.send('key', 'Right', 'Right')
-        wait(lambda: panel().get('control_button', {}).get('focused'), 'selected Controls button')
+        focus_control_center(desktop.send, panel)
         desktop.send('key', 'Down')
     else:
         control = wait(lambda: panel().get('control_button'), 'Controls button geometry')

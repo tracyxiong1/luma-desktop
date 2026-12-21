@@ -42,6 +42,19 @@ def pin_paths(paths):
         yield records
 
 
+def focus_control_center(send, panel):
+    """Reach Control Center on current panels and older installed bundles."""
+    send('key', 'End')
+    def last_header():
+        view = panel()
+        for key in ('control_button', 'notification_button'):
+            if view.get(key, {}).get('focused'):
+                return key
+    if wait(last_header, 'End reaches the last status button') == 'notification_button':
+        send('key', 'Left')
+    wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
+
+
 def wait(check, description, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

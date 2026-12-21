@@ -407,6 +407,20 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             for x, popup in ((seam-1, 'notification_center'), (seam, 'control_center')):
                 desk.send('mousemove', x, 0, 'click', 1)
                 wait(lambda: shell()['top_panel'][popup]['native_focused'], popup+' opens at the seam')
+                if popup == 'control_center' and chinese:
+                    labels = shell()['top_panel'][popup]['labels']
+                    assert labels == ['控制中心', '声音输出', '显示器', '电源', '网络', '蓝牙', '剪贴板历史记录'], labels
+                    geometry = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
+                                    'mapped control center')
+                    def control_frame():
+                        snapshot(desk, base/'control-center.png')
+                        with Image.open(base/'control-center.png') as frame:
+                            # Sample inside the sound badge so its background alone cannot pass.
+                            cx, cy = geometry['x'] + 35, geometry['y'] + 68
+                            box = tuple(round(v*scale) for v in (cx-9, cy-9, cx+9, cy+9))
+                            low, high = frame.crop(box).convert('L').getextrema()
+                            return high-low >= 55
+                    wait(control_frame, 'control center speaker is painted')
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel'][popup]['visible'], popup+' closes')
             if chinese:

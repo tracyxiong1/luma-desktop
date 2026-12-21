@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Shapes as Shapes
 import "../ui/Luma" as Luma
 
 Popup {
@@ -425,7 +426,9 @@ Popup {
         }
     }
 
-    background: PopupBackdrop { appearance: theme }
+    readonly property var mainLabels: [controlTitle.text, soundTitle.text, displayTitle.text,
+        powerTitle.text, networkTitle.text, bluetoothButton.text, clipboardButton.text]
+    background: PopupBackdrop { appearance: theme; reflectedEdge: true }
     contentItem: Item {
         implicitWidth: viewport.implicitWidth
         implicitHeight: viewport.implicitHeight
@@ -1809,6 +1812,51 @@ Popup {
         }
     }
 
+    component ControlGlyph: Shapes.Shape {
+        id: mark
+        required property string glyph
+        required property color ink
+        property int waves: 0
+        width: 18
+        height: 18
+        Accessible.ignored: true
+        Shapes.ShapePath {
+            strokeWidth: 1.5
+            strokeColor: mark.ink
+            fillColor: "transparent"
+            capStyle: Shapes.ShapePath.RoundCap
+            joinStyle: Shapes.ShapePath.RoundJoin
+            PathSvg {
+                path: {
+                    switch (mark.glyph) {
+                    case "muted": return "M11 5L16 13M16 5L11 13"
+                    case "sound":
+                        let arcs = ""
+                        for (let i = 0; i < mark.waves; ++i) {
+                            const h = 2 + i * 2
+                            arcs += "M" + (10.5 + i * 1.9) + " " + (9-h) + "q" + (h*0.85) + " " + h + " 0 " + (2*h)
+                        }
+                        return arcs
+                    case "display": return "M4 3H14Q16 3 16 5V11Q16 13 14 13H4Q2 13 2 11V5Q2 3 4 3ZM9 13V15M6 15H12"
+                    case "power": return "M10 2L4 10H8L7 16L14 8H10Z"
+                    case "network": return "M2 9A7 7 0 1 0 16 9A7 7 0 1 0 2 9H16M9 2C5 5 5 13 9 16C13 13 13 5 9 2Z"
+                    case "bluetooth": return "M4 5L13 13L9 16V2L13 5L4 13"
+                    case "clipboard": return "M6 3.5H3V16H15V3.5H12M7 1.5H11Q12 1.5 12 3V4Q12 5.5 11 5.5H7Q6 5.5 6 4V3Q6 1.5 7 1.5ZM6 9H12M6 12H10"
+                    case "disclosure": return "M7 5L11 9L7 13"
+                    default: return ""
+                    }
+                }
+            }
+        }
+        Shapes.ShapePath {
+            strokeWidth: -1
+            fillColor: mark.ink
+            PathSvg {
+                path: mark.glyph === "sound" || mark.glyph === "muted" ? "M1 6.5H4L8 3V15L4 11.5H1Z" : ""
+            }
+        }
+    }
+
     component StatusSymbol: Rectangle {
         id: symbol
         required property string kind
@@ -1839,69 +1887,12 @@ Popup {
             : kind === "network" || kind === "bluetooth" ? "#1675dd"
             : kind === "display" ? "#8254bf" : "#526377"
         Accessible.ignored: true
-        Canvas {
+        ControlGlyph {
             anchors.centerIn: parent
-            width: 36
-            height: width
-            scale: symbol.alongside ? 0.56 : 0.5
-            readonly property color ink: symbol.ink
-            readonly property int waves: symbol.waves
-            onWavesChanged: requestPaint()
-            property string glyph: symbol.kind
-            onGlyphChanged: requestPaint()
-            onInkChanged: requestPaint()
-            onPaint: {
-                const c = getContext("2d")
-                c.reset()
-                c.scale(2, 2)
-                c.strokeStyle = ink
-                c.lineWidth = 1.5
-                c.lineCap = "round"
-                c.lineJoin = "round"
-                c.beginPath()
-                switch (glyph) {
-                case "muted":
-                case "sound":
-                    c.fillStyle = ink
-                    c.moveTo(1, 6.5); c.lineTo(4, 6.5); c.lineTo(8, 3)
-                    c.lineTo(8, 15); c.lineTo(4, 11.5); c.lineTo(1, 11.5)
-                    c.closePath()
-                    c.fill()
-                    c.beginPath()
-                    if (glyph === "muted") {
-                        c.moveTo(11, 5); c.lineTo(16, 13)
-                        c.moveTo(16, 5); c.lineTo(11, 13)
-                        break
-                    }
-                    for (let i = 0; i < waves; ++i) {
-                        const x = 10.5 + i * 1.9
-                        const h = 2 + i * 2
-                        c.moveTo(x, 9-h)
-                        c.quadraticCurveTo(x + h * 0.85, 9, x, 9+h)
-                    }
-                    break
-                case "display":
-                    c.roundedRect(2, 3, 14, 10, 2, 2)
-                    c.moveTo(9, 13); c.lineTo(9, 15)
-                    c.moveTo(6, 15); c.lineTo(12, 15)
-                    break
-                case "power":
-                    c.moveTo(10, 2); c.lineTo(4, 10); c.lineTo(8, 10)
-                    c.lineTo(7, 16); c.lineTo(14, 8); c.lineTo(10, 8); c.closePath()
-                    break
-                case "network":
-                    c.arc(9, 9, 7, 0, 2 * Math.PI)
-                    c.moveTo(2, 9); c.lineTo(16, 9)
-                    c.moveTo(9, 2); c.bezierCurveTo(5, 5, 5, 13, 9, 16)
-                    c.bezierCurveTo(13, 13, 13, 5, 9, 2)
-                    break
-                case "bluetooth":
-                    c.moveTo(4, 5); c.lineTo(13, 13); c.lineTo(9, 16)
-                    c.lineTo(9, 2); c.lineTo(13, 5); c.lineTo(4, 13)
-                    break
-                }
-                c.stroke()
-            }
+            scale: symbol.alongside ? 1.12 : 1
+            ink: symbol.ink
+            glyph: symbol.kind
+            waves: symbol.waves
         }
     }
 
@@ -1921,6 +1912,7 @@ Popup {
             && !controls.savedNetworksOpen
         Label {
             Layout.columnSpan: controlPage.columns
+            id: controlTitle
             text: qsTr("Control Center")
             color: theme.tokens.colors.text
             font.pixelSize: theme.tokens.font.subtitle
@@ -1983,6 +1975,7 @@ Popup {
                     Layout.fillWidth: true
                     StatusSymbol { visible: !controls.sound.available; kind: "sound"; alongside: audioHeading.compact; activeStatus: controls.sound.available }
                     Label {
+                        id: soundTitle
                         text: qsTr("Sound output")
                         color: theme.tokens.colors.text
                         font.bold: true
@@ -2064,7 +2057,7 @@ Popup {
                     Accessible.name: text
                     operation: "devices"
                     contentItem: Item {
-                        PanelSymbol {
+                        ControlGlyph {
                             anchors.centerIn: parent
                             glyph: "disclosure"
                             rotation: controls.devicesExpanded ? -90 : 90
@@ -2156,6 +2149,7 @@ Popup {
                 Layout.fillWidth: true
                 StatusSymbol { kind: "display"; alongside: controlPage.pairDisplay }
                 Label {
+                    id: displayTitle
                     text: qsTr("Displays")
                     color: theme.tokens.colors.text
                     font.bold: true
@@ -2195,6 +2189,7 @@ Popup {
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: controlPage.pairDisplay
+                    id: powerTitle
                     text: qsTr("Power")
                     color: theme.tokens.colors.text
                     font.bold: true
@@ -2268,6 +2263,7 @@ Popup {
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: controlPage.pairRadios
+                    id: networkTitle
                     text: qsTr("Network")
                     color: theme.tokens.colors.text
                     font.bold: true
@@ -2444,13 +2440,13 @@ Popup {
                 leftPadding: 26
                 rightPadding: 22
                 elide: Text.ElideRight
-                PanelSymbol {
+                ControlGlyph {
                     anchors.centerIn: parent
                     anchors.horizontalCenterOffset: 11 - parent.width / 2
                     glyph: "clipboard"
                     ink: theme.tokens.colors.text
                 }
-                PanelSymbol {
+                ControlGlyph {
                     anchors.centerIn: parent
                     anchors.horizontalCenterOffset: parent.width / 2 - 10
                     glyph: "disclosure"

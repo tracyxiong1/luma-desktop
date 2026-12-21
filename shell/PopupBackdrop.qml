@@ -4,6 +4,7 @@ Rectangle {
     id: backdrop
     required property var appearance
     property bool desktopMenu: false
+    property bool reflectedEdge: desktopMenu
     readonly property bool glass: appearance.translucentPopups && !appearance.highContrast
     readonly property color tint: appearance.tokens.colors.panel
     radius: appearance.tokens.radius.panel
@@ -29,7 +30,7 @@ Rectangle {
         anchors.margins: 1
         radius: parent.radius - 1
         color: "transparent"
-        gradient: parent.desktopMenu && parent.glass ? menuReflection : null
+        gradient: parent.reflectedEdge && parent.glass ? menuReflection : null
         border.color: appearance.scheme === "dark" ? "#38ffffff" : "#99ffffff"
     }
 }
