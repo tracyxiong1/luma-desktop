@@ -404,6 +404,7 @@ ApplicationWindow {
     component FileActionMenu: Menu {
         id: panelMenu
         property bool followPointer: true
+        property point lastPointerPosition: Qt.point(-1, -1)
         padding: 6
         background: Rectangle {
             radius: theme.tokens.radius.large
@@ -412,11 +413,10 @@ ApplicationWindow {
             // Track the fixed panel, not individual rows scrolling under a stationary pointer.
             HoverHandler {
                 enabled: panelMenu.opened
-                property point lastPosition: Qt.point(-1, -1)
                 onPointChanged: {
                     const pos = point.scenePosition
-                    if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
-                    lastPosition = pos
+                    if (pos.x === panelMenu.lastPointerPosition.x && pos.y === panelMenu.lastPointerPosition.y) return
+                    panelMenu.lastPointerPosition = pos
                     if (!panelMenu.followPointer) return
                     const list = panelMenu.contentItem
                     const local = list.contentItem.mapFromItem(null, pos)
@@ -6032,7 +6032,13 @@ ApplicationWindow {
                 anchors.fill: parent === fileActionsSlot ? fileActionsSlot : undefined
                 text: qsTr("Actions ▾")
                 Accessible.name: qsTr("File actions")
-                onClicked: actionsMenu.open()
+                HoverHandler { id: actionsPointer }
+                onClicked: {
+                    // A tall menu can cover its own button. Its first hover
+                    // at the click position must leave keyboard focus intact.
+                    actionsMenu.lastPointerPosition = actionsPointer.point.scenePosition
+                    actionsMenu.open()
+                }
                 FileActionMenu {
                     id: actionsMenu
                     popupType: Popup.Item

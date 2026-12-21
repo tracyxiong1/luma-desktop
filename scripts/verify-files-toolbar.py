@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 import traceback
 
 from capture import capture
@@ -635,7 +636,24 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                        env=desk.env, check=True, timeout=5)
     wait(lambda: (ui := view())['compactWidth'] and not ui['shortBrowser'] and not desk.window(FILES)['layout_pending'],
          'the window reaches the compact layout')
-    action('newFolderTask')
+    if check_hints and not desk.remote:
+        # Open under different points so a stale hover from the previous
+        # invocation cannot accidentally suppress the popup's initial hover.
+        for offset in (9, -9, 0):
+            button = view()['fileActionsButton']
+            click(dict(button, y=button['y'] + offset))
+            wait(lambda: view()['compactActionsOpen'], 'compact Actions opens above the button')
+            deadline = time.monotonic() + 0.25
+            while time.monotonic() < deadline:
+                assert focused('newFolderTask'), (offset, view()['compactActionsIndex'])
+                time.sleep(0.02)
+            if offset:
+                key('Escape')
+                wait(lambda: not view()['compactActionsOpen'], 'compact Actions closes')
+        record('a stationary pointer over compact Actions preserves New Folder across three openings')
+        key('Return')
+    else:
+        action('newFolderTask')
     wait(lambda: (ui := view())['operationVisible'] and ui['operationKind'] == 'mkdir', 'New Folder opens from Actions')
     click(view()['operationCancel'])
     wait(lambda: not view()['operationVisible'], 'cancel leaves the compact listing available')
