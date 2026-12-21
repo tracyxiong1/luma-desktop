@@ -116,6 +116,14 @@ class PowerFixture:
         self.gobject.g_object_unref(self.bed)
 
 
+def estimate_text(seconds):
+    assert type(seconds) is int and seconds > 0
+    if seconds < 60:
+        return 'less than 1 min'
+    hours, minutes = divmod(seconds // 60, 60)
+    return f'{hours} h {minutes} min' if hours else f'{minutes} min'
+
+
 def exercise(desk, a11y, power, record):
     run, send = desk.run, desk.send
 
@@ -173,12 +181,16 @@ def exercise(desk, a11y, power, record):
 
     activate_status(desk, panel, 'battery', 'Battery 50%')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'battery opens Controls')
-    record('menu bar shows the live battery and opens Controls')
+    a11y.node('Running on battery power', 'label')
+    a11y.node('Back to Control Center', 'push button')
+    record('menu bar opens the live battery details')
     record('a kernel-device fixture added through udev reaches the live aggregate and AT-SPI')
 
     power.change(ac, online=1)
     power.change(battery, status='Charging', energy_now=26880000, capacity=64)
     a11y.node('Battery 64% · Charging', 'label')
+    a11y.node('Connected to external power', 'label')
+    a11y.node('Estimated time to full charge · ' + estimate_text(power.property('TimeToFull')), 'label')
     assert power.property('Percentage') == 64 and power.property('State') == 1
     wait(lambda: painted_power(True), 'painted charging gauge').save(run/'power-charging.png')
     record('a live AC and battery update shows the daemon’s new percentage and charging state')
@@ -244,6 +256,7 @@ def exercise_settings(desk, a11y, power, record):
         return helpers.read(desk.run/'display-settings.json').get('ui', {})
 
     def open_battery():
+        wait(lambda: ui().get("native_focused"), "Settings window focus before search")
         desk.send('key', 'ctrl+f')
         wait(lambda: ui().get('finder', {}).get('field', {}).get('focused'), 'Settings Finder focus')
         desk.send('type', '--clearmodifiers', '--', 'charging')
@@ -266,13 +279,6 @@ def exercise_settings(desk, a11y, power, record):
 
     def supply_is_on_battery():
         return power.property('OnBattery', path='/org/freedesktop/UPower', interface=SERVICE)
-
-    def estimate_text(seconds):
-        assert type(seconds) is int and seconds > 0
-        if seconds < 60:
-            return 'less than 1 min'
-        hours, minutes = divmod(seconds // 60, 60)
-        return f'{hours} h {minutes} min' if hours else f'{minutes} min'
 
     open_battery()
     status('Battery status unavailable')

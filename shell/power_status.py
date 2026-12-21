@@ -16,17 +16,19 @@ class PowerStatus(SystemServiceStatus):
     def __init__(self, parent, *, details=False):
         super().__init__(SERVICE, parent)
         self._details = details
+        self._expanded = False
 
     @Slot(bool)
     def watchPanel(self, expanded):
         # Keep the bar current without running the popup's fast poll all day.
+        self._expanded = expanded
         self._timer.setInterval(2000 if expanded else 15000)
         self.watch(True)
         if expanded:
             self._refresh()
 
     def refresh_service(self):
-        if not self._details:
+        if not (self._details or self._expanded):
             self.read_properties(DISPLAY, DEVICE, PROPERTIES, self._publish_device)
             return
 
@@ -54,7 +56,7 @@ class PowerStatus(SystemServiceStatus):
             state = state if type(state) is int and 1 <= state <= 6 else 0
             view = dict(status='ready', ups=kind == 3, percentage=percentage, state=state,
                         warning=warning if type(warning) is int and 3 <= warning <= 5 else 0)
-            if self._details:
+            if 'OnBattery' in values:
                 on_battery = values['OnBattery']
                 estimate_property = {1: 'TimeToFull', 2: 'TimeToEmpty'}.get(state)
                 estimate = values.get(estimate_property) if kind == 2 else None

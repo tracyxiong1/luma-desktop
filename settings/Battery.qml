@@ -14,14 +14,6 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
 
-    function duration(seconds) {
-        if (seconds < 60) return qsTr("less than 1 min")
-        const minutes = Math.floor(seconds / 60)
-        const hours = Math.floor(minutes / 60)
-        if (hours === 0) return qsTr("%1 min").arg(minutes)
-        return qsTr("%1 h %2 min").arg(hours).arg(minutes % 60)
-    }
-
     function diagnostics() {
         return {watching: watching, supply: supply, summary: summary.text,
             source: powerSource.visible ? powerSource.text : "", estimate: estimate.visible ? estimate.text : ""}
@@ -71,17 +63,15 @@ ScrollView {
                 Label {
                     id: powerSource
                     Layout.fillWidth: true
-                    visible: page.supply.status === "ready" && typeof page.supply.on_battery === "boolean"
-                    text: page.supply.on_battery ? qsTr("Running on battery power") : qsTr("Connected to external power")
+                    visible: text.length > 0
+                    text: summary.sourceText
                     wrapMode: Text.WordWrap
                 }
                 Label {
                     id: estimate
                     Layout.fillWidth: true
-                    visible: page.supply.status === "ready" && page.supply.estimate_seconds > 0
-                    text: visible ? (page.supply.state === 1
-                        ? qsTr("Estimated time to full charge · %1").arg(page.duration(page.supply.estimate_seconds))
-                        : qsTr("Estimated time remaining · %1").arg(page.duration(page.supply.estimate_seconds))) : ""
+                    visible: text.length > 0
+                    text: summary.estimateText
                     wrapMode: Text.WordWrap
                     color: theme.tokens.colors.muted
                 }

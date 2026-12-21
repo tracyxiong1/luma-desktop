@@ -49,6 +49,9 @@ class PanelTranslator(QTranslator):
             'Drop files on an application icon': '将文件拖到应用图标上',
         },
         'PowerStatusLabel': {
+            'Running on battery power': '正在使用电池供电', 'Connected to external power': '已连接外部电源',
+            'Estimated time to full charge · %1': '预计充满还需 %1', 'Estimated time remaining · %1': '预计剩余 %1',
+            'less than 1 min': '不到 1 分钟', '%1 min': '%1 分钟', '%1 h %2 min': '%1 小时 %2 分钟',
             'Unavailable': '不可用', 'Checking power status…': '正在检查电源状态…',
             'Battery status unavailable': '电池状态不可用', 'No battery or UPS detected': '未检测到电池或 UPS',
             'Battery': '电池', 'Status unknown': '状态未知', 'Charging': '正在充电', 'Discharging': '正在放电',

@@ -916,15 +916,15 @@ Window {
             PopupTrigger { id: batteryPress; bridge: panel.bridge }
             onPressed: batteryPress.begin()
             onCanceled: batteryPress.cancel()
-            onClicked: controlButton.openControls(batteryPress)
-            Accessible.onPressAction: { batteryPress.cancel(); controlButton.ensurePopup()?.openAccessible() }
+            onClicked: controlButton.openControls(batteryPress, "power")
+            Accessible.onPressAction: { batteryPress.cancel(); controlButton.ensurePopup()?.openAccessible("power") }
             onSupplyChanged: Qt.callLater(panel.record)
             onVisibleChanged: {
                 if (!visible) batteryPress.cancel()
                 Qt.callLater(panel.record)
             }
             background: HeaderHighlight {
-                color: batteryButton.down ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
+                color: batteryButton.down || panel.controlCenter?.powerOpen ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
             }
             component BatteryInk: Canvas {
                 property bool shadow: false
@@ -1008,8 +1008,8 @@ Window {
             PopupTrigger { id: networkPress; bridge: panel.bridge }
             onPressed: networkPress.begin()
             onCanceled: networkPress.cancel()
-            onClicked: controlButton.openControls(networkPress, kind === "wifi")
-            Accessible.onPressAction: { networkPress.cancel(); controlButton.ensurePopup()?.openAccessible(kind === "wifi") }
+            onClicked: controlButton.openControls(networkPress, kind)
+            Accessible.onPressAction: { networkPress.cancel(); controlButton.ensurePopup()?.openAccessible(kind) }
             onKindChanged: Qt.callLater(panel.record)
             onVisibleChanged: {
                 if (!visible) networkPress.cancel()
@@ -1157,11 +1157,11 @@ Window {
             onClicked: {
                 openControls(controlPress)
             }
-            function openControls(trigger, wifiShortcut = false) {
+            function openControls(trigger, shortcut = "") {
                 const press = trigger.take()
                 const release = panel.bridge.capturePopupInput()
                 const popup = ensurePopup()
-                if (popup) popup.openPair(press, release, wifiShortcut)
+                if (popup) popup.openPair(press, release, shortcut)
                 else {
                     panel.bridge.releasePopupCapture(press)
                     panel.bridge.releasePopupCapture(release)
@@ -1180,7 +1180,7 @@ Window {
             onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
             background: HeaderHighlight {
-                color: controlButton.down || controlButton.visualFocus || (panel.controlCenter?.visible && !panel.controlCenter.fromWifi)
+                color: controlButton.down || controlButton.visualFocus || (panel.controlCenter?.visible && !panel.controlCenter.fromWifi && !panel.controlCenter.powerOpen)
                     ? panel.selectedTint : controlButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
             Loader {

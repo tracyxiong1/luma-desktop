@@ -39,7 +39,7 @@ Popup {
     readonly property var pairing: bluetooth.pairing
     readonly property var management: bluetooth.management
     readonly property var nativeMenuWindow: contentItem.Window.window
-    readonly property Item activePage: clipboardOpen ? clipboardPage
+    readonly property Item activePage: powerOpen ? powerPage : clipboardOpen ? clipboardPage
         : managedOpen ? managedPage
         : pairedOpen ? pairedPage
         : pairingOpen ? pairingPage
@@ -80,18 +80,21 @@ Popup {
         bridge.repositionPopup(controls, fittedWidth, Math.round(fittedHeight))
         fitFrame()
     }
+    property bool powerOpen: false
     property bool fromWifi: false
-    function openPair(press, release, wifiShortcut = false) {
+    function openPair(press, release, shortcut = "") {
         if (!bridge.beginPopupInput(controls, 0, press, release)) return
-        fromWifi = wifiShortcut
+        fromWifi = shortcut === "wifi"
+        powerOpen = shortcut === "power"
         open()
     }
     function openKey() {
         if (bridge.beginPopupInput(controls, 1, bridge.capturePopupInput(), "")) open()
     }
-    function openAccessible(wifiShortcut = false) {
+    function openAccessible(shortcut = "") {
         if (!bridge.beginPopupAccessible(controls)) return
-        fromWifi = wifiShortcut
+        fromWifi = shortcut === "wifi"
+        powerOpen = shortcut === "power"
         open()
     }
     function revealFocusedControl() {
@@ -201,6 +204,7 @@ Popup {
         if (fromWifi) showNetworks()
     }
     onClosed: {
+        powerOpen = false
         fromWifi = false
         closeClipboard()
         closeSavedNetworks()
@@ -486,6 +490,65 @@ Popup {
             clipboardButton.forceActiveFocus(Qt.TabFocusReason)
         }
     }
+    ColumnLayout {
+        id: powerPage
+        parent: viewport.contentItem
+        width: viewport.width
+        visible: controls.powerOpen
+        spacing: theme.tokens.space.sm
+        Luma.PowerStatusLabel {
+            id: powerSummary
+            Layout.fillWidth: true
+            supply: controls.supply
+            font.bold: true
+            color: supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
+            Accessible.role: Accessible.StaticText
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 7
+            radius: height / 2
+            color: theme.tokens.colors.border
+            visible: controls.supply.status === "ready" && controls.supply.percentage >= 0
+            Rectangle {
+                width: visible ? parent.width * controls.supply.percentage / 100 : 0
+                height: parent.height
+                radius: parent.radius
+                color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong
+                    : controls.supply.state === 1 ? "#30b957" : theme.tokens.colors.accent
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: powerSummary.sourceText
+            color: theme.tokens.colors.text
+            wrapMode: Text.WordWrap
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: powerSummary.estimateText
+            color: theme.tokens.colors.muted
+            wrapMode: Text.WordWrap
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.tokens.colors.border }
+        ReceiptButton {
+            id: powerBack
+            capsule: true
+            text: qsTr("Back to Control Center")
+            Keys.onPressed: event => {
+                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                event.accepted = true
+                if (!event.isAutoRepeat) powerBack.click()
+            }
+            onSubmit: {
+                controls.powerOpen = false
+                controls.contentItem.forceActiveFocus()
+            }
+        }
+    }
+
     ColumnLayout {
         id: networksPage
         parent: viewport.contentItem
@@ -1972,7 +2035,7 @@ Popup {
             && !controls.connection.name && !bluetoothButton.visible && !controls.radio.count
         parent: viewport.contentItem
         width: viewport.width
-        visible: !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
+        visible: !controls.powerOpen && !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
             && !controls.savedNetworksOpen
         RowLayout {
             Layout.columnSpan: controlPage.columns
