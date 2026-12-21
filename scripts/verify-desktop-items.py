@@ -11,6 +11,7 @@ import time
 from application_content import FOLDER_HANDLER
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
 from validation_dock import activate_window_menu
@@ -175,7 +176,7 @@ def chooser(desk, path, handler):
     return window, state['ui']
 
 
-def exercise_captions(desk, folder, document, record):
+def exercise_captions(desk, folder, document, appearance, record):
     def focused(name):
         item = row(desk, name)
         return item if item and item['focused'] else None
@@ -195,11 +196,37 @@ def exercise_captions(desk, folder, document, record):
             desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
         wait(lambda: (p := panel(desk, 'desktop_items')) and (p['width'], p['height']) == (width, height)
              and not p['layout_pending'], 'the desktop surface resizes')
-        target = wait(lambda: focused(document.name), 'the mixed-script document keeps focus')
+        # The compositor can finish resizing before the grid publishes its new page.
+        def settled_page():
+            visible = shell(desk)['desktop_items_ui']['rows']
+            if len(visible) == rows * 3:
+                return next((item for item in visible if item['name'] == document.name and item['focused']), None)
+
+        target = wait(settled_page, f'{rows} rows and the original document focused')
         compact = height == 320
         assert target['caption_lines'] == (1 if compact else 2), target
         assert target['caption_truncated'] == compact and target['caption_bottom'] <= target['height'], target
-        assert len(shell(desk)['desktop_items_ui']['rows']) == rows * 3
+        if height == 800:
+            def suffixes_visible(contrast=False):
+                name = 'file-types-contrast.png' if contrast else 'file-types.png'
+                shot = capture(desk.session['display'], desk.session['xauthority'], desk.run/name,
+                               desk.session['host_window'])
+                for entry, ink in ((document.name, (71, 90, 118)), ('Example 00.PNG', (112, 68, 184))):
+                    item = row(desk, entry)
+                    if not item:
+                        return False
+                    x, y = round(item['x']+item['width']/2), round(item['y']+40)
+                    pixels = shot.crop((x-14, y+1, x+14, y+13)).convert('RGB')
+                    counts = dict((color, n) for n, color in pixels.getcolors(336))
+                    if counts.get((0, 0, 0) if contrast else ink, 0) < 120 or sum(pixels.convert('L').histogram()[210:]) < 10:
+                        return False
+                return True
+            wait(suffixes_visible, 'TXT and PNG show distinct badges with light lettering')
+            write_private_json(appearance, dict(version=1, scheme='dark', high_contrast=True))
+            wait(lambda: suffixes_visible(True), 'dark high contrast uses black badges with white lettering')
+            write_private_json(appearance, dict(version=1, scheme='light', high_contrast=False))
+            wait(suffixes_visible, 'leaving high contrast restores the suffix colors')
+            record('desktop file suffixes distinguish text and image entries and follow high contrast')
         capture(desk.session['display'], desk.session['xauthority'], desk.run/f'captions-{height}.png',
                 desk.session['host_window'])
         desk.send('key', 'Page_Down')
@@ -261,7 +288,8 @@ def main():
         if args.captions_only:
             result['captions_only'] = True
             pref.write_text('1\n')
-            for index in range(25):
+            (directory/'Example 00.PNG').touch()
+            for index in range(1, 25):
                 (directory/f'Example {index:02d}.txt').touch()
         with launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
@@ -271,7 +299,7 @@ def main():
                 try:
                     desk = helpers.Desktop(run, session, control, client)
                     if args.captions_only:
-                        exercise_captions(desk, folder, document, record)
+                        exercise_captions(desk, folder, document, appearance, record)
                         result['passed'] = True
                         return
                     assert panel(desk, 'desktop_items') is None

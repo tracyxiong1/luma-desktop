@@ -13,6 +13,23 @@ Window {
     height: Math.max(1, bridge.outputHeight)
     color: "transparent"
     visible: bridge.ready && (items.count > 0 || desktopItems.message.length > 0)
+    // These describe filename suffixes only. Never open a file to decorate it.
+    readonly property var suffixColors: ({
+        TXT: "#475a76", LOG: "#475a76", MD: "#475a76",
+        PDF: "#be3540", DOC: "#235eb8", DOCX: "#235eb8", ODT: "#235eb8",
+        CSV: "#127554", XLS: "#127554", XLSX: "#127554", ODS: "#127554",
+        PPT: "#b74a19", PPTX: "#b74a19", ODP: "#b74a19",
+        PNG: "#7044b8", JPG: "#7044b8", JPEG: "#7044b8", SVG: "#7044b8",
+        WEBP: "#7044b8", GIF: "#7044b8", HEIC: "#7044b8",
+        MP3: "#aa3062", WAV: "#aa3062", MP4: "#aa3062", MOV: "#aa3062",
+        ZIP: "#785229", TAR: "#785229", GZ: "#785229", XZ: "#785229"
+    })
+    function suffix(name) {
+        const dot = name.lastIndexOf(".")
+        if (dot <= 0 || name.length - dot > 5) return ""
+        const tail = name.slice(dot + 1)
+        return /^[A-Za-z0-9]+$/.test(tail) && suffixColors[tail.toUpperCase()] ? tail.toUpperCase() : ""
+    }
     property string selected: ""
     property string selectedIdentity: ""
     property bool selectedIdentityUnique: false
@@ -479,6 +496,27 @@ Window {
                         width: 50
                         height: 50
                         source: item.modelData.folder ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                    }
+                    Rectangle {
+                        id: fileType
+                        readonly property string suffix: item.modelData.folder ? "" : root.suffix(item.text)
+                        visible: suffix.length > 0
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 36
+                        width: 32
+                        height: 14
+                        radius: 3
+                        color: theme.highContrast ? "black" : root.suffixColors[suffix] ?? "transparent"
+                        border.width: theme.highContrast ? 1 : 0
+                        border.color: "white"
+                        Text {
+                            anchors.centerIn: parent
+                            text: fileType.suffix
+                            color: "white"
+                            font.pixelSize: 9
+                            font.weight: Font.Bold
+                            Accessible.ignored: true
+                        }
                     }
                 }
                 Label {
