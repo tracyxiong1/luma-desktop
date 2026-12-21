@@ -5,7 +5,7 @@ from pathlib import Path
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QPointF, QUrl
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -27,6 +27,8 @@ def check(scheme, shape, key):
     assert button, view.errors()
     # Drive group hover explicitly without opening a tooltip over the tiny test window.
     button.setProperty("hoverEnabled", False)
+    if shape == 'close':
+        button.setProperty('documentModified', True)
     view.show()
     QTest.qWait(30)
     motion = next(child for child in button.children() if child.property('targetValue') is not None)
@@ -38,11 +40,24 @@ def check(scheme, shape, key):
         if 0 < progress < 1:
             break
     assert 0 < progress < 1, progress
+    glyph = button.property('contentItem')
+    center = glyph.mapToItem(button, QPointF(button.property('centerX'), glyph.height()/2))
+    assert center == QPointF(button.property('centerX'), button.height()/2), center
+    if shape == 'close':
+        marker = next(item for item in button.property('background').childItems()
+                      if item.property('neutralInk') is not None)
+        ink = marker.property('color')
+        for start, end, actual in zip(marker.property('neutralInk').getRgb(),
+                                      button.property('symbolInk').getRgb(), ink.getRgb()):
+            assert abs(start + (end-start)*progress - actual) <= 1
     shade = button.property('fill')
     for start, end, actual in zip(neutral.getRgb(), active.getRgb(), shade.getRgb()):
         assert abs(start + (end-start)*progress - actual) <= 1
     button.setProperty('groupHovered', False)
     assert motion.property('startValue') == progress and button.property('fill') == shade
+    if shape == 'close':
+        assert marker.property('color') == ink
+        button.setProperty('documentModified', False)
     QTest.qWait(tokens['motion']['control'] + 80)
     assert button.property('fill') == neutral
     assert button.property('reflectionStrength') == 0
@@ -61,9 +76,10 @@ def check(scheme, shape, key):
     assert button.property('reflectionStrength') == 1
     def highlight():
         image = view.grabWindow()
-        scale = image.devicePixelRatio()
+        # Offscreen grabs may report DPR 1 even for a scaled backing store.
+        scale = view.devicePixelRatio()
         return image.pixelColor(int(button.property('centerX') * scale),
-                                int((view.height() / 2 - 5) * scale)).lightness()
+                                int((view.height() / 2 - 4.5) * scale)).lightness()
 
     resting = highlight()
     button.setProperty('groupHovered', True)

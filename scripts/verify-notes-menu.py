@@ -251,6 +251,14 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
             frame.save(desk.run/'inactive-unsaved.png')
             return True
         wait(inactive_mark, 'unsaved dot contrasts with the inactive gray disc')
+        desk.send('mousemove', x, y)
+        check_close('inactive-hover-cross', True, hovered=True)
+        desk.send('mousemove', x+21, y)
+        wait(lambda: chrome()['chrome']['minimize']['hovered'], 'pointer reaches Minimize')
+        check_close('inactive-group-cross', True, hovered=True)
+        assert desk.window('org.luma.Settings')['active']
+        desk.send('mousemove', x+50, y+60)
+        wait(inactive_mark, 'leaving the group restores the neutral unsaved dot')
         desk.click(desk.window('org.luma.Settings'), dict(x=11, y=8, width=21, height=28))
         wait(lambda: desk.window(NOTES['APP'])['active'] and ready(), 'Notes regains focus after Settings')
         check_close('reactivated', True)

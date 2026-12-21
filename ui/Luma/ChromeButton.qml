@@ -14,7 +14,6 @@ Button {
     property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false
-    readonly property bool colored: enabled && (windowActive || groupHovered || visualFocus || down)
     readonly property color fill: {
         const neutral = appearance.tokens.colors.chromeInactive
         if (!enabled) return neutral
@@ -80,9 +79,12 @@ Button {
             width: 4; height: 4; radius: 2
             visible: button.documentModified && button.enabled
             opacity: 1 - symbolReveal.value
-            // The inactive disc turns gray even when the document is still dirty.
-            color: button.colored || button.appearance.highContrast ? button.symbolInk
-                : button.appearance.scheme === "dark" ? "#f4f4f6" : "#45454a"
+            // Fade the inactive dot towards the cross ink on the same clock
+            // as the disc, including when the pointer reverses direction.
+            readonly property color neutralInk: button.appearance.scheme === "dark" ? "#f4f4f6" : "#45454a"
+            color: button.windowActive || button.appearance.highContrast ? button.symbolInk
+                : Qt.tint(neutralInk, Qt.rgba(button.symbolInk.r, button.symbolInk.g,
+                                              button.symbolInk.b, symbolReveal.value))
         }
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
@@ -104,7 +106,7 @@ Button {
     contentItem: Item {
         visible: button.enabled && symbolReveal.value > 0
         opacity: symbolReveal.value
-        transform: Translate { y: (1 - symbolReveal.value) * 2 }
+        // Keep the glyph centred on the disc throughout the crossfade.
         Accessible.ignored: true
         Canvas {
             x: button.centerX - width / 2
