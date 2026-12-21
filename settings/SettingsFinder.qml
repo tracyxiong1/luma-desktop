@@ -22,12 +22,14 @@ ColumnLayout {
         const ranked = []
         entries.forEach((entry, index) => {
             if (entry.available === false) return
-            const label = entry.title.toLowerCase()
-            const corpus = label + " " + entry.navigation.text.toLowerCase() + " " + entry.keywords
+            const title = qsTranslate("Displays", entry.title)
+            const label = title.toLowerCase()
+            const original = entry.title.toLowerCase()
+            const corpus = label + " " + original + " " + entry.navigation.text.toLowerCase() + " " + entry.keywords
             if (!terms.every(term => corpus.includes(term))) return
-            const rank = label === query ? 0 : label.startsWith(query) ? 1
-                        : terms.every(term => label.includes(term)) ? 2 : 3
-            ranked.push({entry: entry, index: index, rank: rank})
+            const rank = label === query || original === query ? 0 : label.startsWith(query) || original.startsWith(query) ? 1
+                        : terms.every(term => label.includes(term) || original.includes(term)) ? 2 : 3
+            ranked.push({entry: Object.assign({}, entry, {title: title}), index: index, rank: rank})
         })
         ranked.sort((a, b) => a.rank - b.rank || a.index - b.index)
         return ranked.map(row => row.entry)
@@ -151,8 +153,8 @@ ColumnLayout {
                     }
                 }
             }
-            placeholderText: "Find a setting"
-            Accessible.name: "Find a setting"
+            placeholderText: qsTr("Find a setting")
+            Accessible.name: qsTr("Find a setting")
             selectByMouse: true
             KeyNavigation.tab: list.visible ? list : null
             onAccepted: if (!inputMethodComposing) root.choose(root.matches[list.currentIndex])

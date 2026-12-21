@@ -26,7 +26,7 @@ from keyboard_settings import KeyboardSettings
 from shortcut_settings import ShortcutSettings
 from widget_extensions import WidgetExtensions
 
-from PySide6.QtCore import QObject, Property, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QLocale, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
@@ -570,7 +570,12 @@ def main():
         app.setAttribute(Qt.AA_CompressHighFrequencyEvents, False)
     app.setApplicationName('Luma Settings')
     app.setDesktopFileName('org.luma.Settings')
-    app.setApplicationDisplayName('System Settings')
+    locale = QLocale.system()
+    if locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
+        from panel_translations import PanelTranslator
+        translator = PanelTranslator(app)
+        app.installTranslator(translator)
+    app.setApplicationDisplayName(app.translate('Displays', 'System Settings'))
     displays = Displays()
     preferences = DefaultApplications(displays)
     recovery = SessionRecovery(displays)

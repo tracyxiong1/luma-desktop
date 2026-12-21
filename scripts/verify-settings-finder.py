@@ -135,6 +135,13 @@ def exercise_file_types(desk, orca, record):
 
 
 def exercise_menu(desk, args, record):
+    translations = {'File': '文件', 'View': '显示', 'Close Window': '关闭窗口',
+                    'Displays': '显示器', 'Appearance': '外观', 'Find a Setting': '搜索设置',
+                    'Wallpaper': '墙纸', 'Battery': '电池', 'Desktop Widgets': '桌面小组件',
+                    'Usage Time': '使用时间'}
+    def localized(text):
+        return translations[text] if args.chinese and text else text
+
     app = desk.open_app('System Settings', APP_ID)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
@@ -146,10 +153,11 @@ def exercise_menu(desk, args, record):
 
     def exported():
         current = menu()
-        if current.get('window') == str(app['id']) and [h['label'] for h in current['headers']] == ['File', 'View']:
+        if current.get('window') == str(app['id']) and [h['label'] for h in current['headers']] == [localized('File'), localized('View')]:
             return current
 
     def select(title, label, current):
+        title, label, current = map(localized, (title, label, current))
         wait(lambda: ui().get('native_focused') and not menu()['opened'], 'Settings regains native focus')
         # A section change and its exported check mark arrive over different
         # channels. Do not press a menu whose previous revision is still live.
@@ -176,11 +184,17 @@ def exercise_menu(desk, args, record):
         wait(lambda: menu()['selection'] == index, label+' receives selection')
         return rows
 
+    if args.chinese:
+        wait(lambda: desk.window(APP_ID)['title'] == '系统设置' and ui()['chrome']['displayCaption'] == '显示器'
+             and exported(), 'localized window title, section and menu headings')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'settings-displays.png',
+                desk.session['host_window'])
+        record('Chinese window title and Displays heading match the localized menu bar')
     rows = select('View', 'Appearance', 'Displays')
     assert rows[0]['shortcut'] == 'Ctrl+F', rows
-    assert [r['label'] for r in rows if r.get('checked')] == ['Displays'], rows
-    assert ('Desktop Widgets' in [r['label'] for r in rows]) == args.optionals, rows
-    assert ('Usage Time' in [r['label'] for r in rows]) == args.optionals, rows
+    assert [r['label'] for r in rows if r.get('checked')] == [localized('Displays')], rows
+    assert (localized('Desktop Widgets') in [r['label'] for r in rows]) == args.optionals, rows
+    assert (localized('Usage Time') in [r['label'] for r in rows]) == args.optionals, rows
     def painted():
         box = desk.control.request('metrics').get('shell_popup_geometry')
         if not box or box['height'] != len(rows)*28 + 12:
@@ -201,21 +215,22 @@ def exercise_menu(desk, args, record):
     desk.send('key', 'Return')
     wait(lambda: ui().get('section') == 'appearance' and not menu()['opened'], 'View opens Appearance')
     rows = select('View', 'Appearance', 'Appearance')
-    assert [r['label'] for r in rows if r.get('checked')] == ['Appearance'], rows
+    assert [r['label'] for r in rows if r.get('checked')] == [localized('Appearance')], rows
     desk.send('key', 'Return')
     wait(lambda: not menu()['opened'], 'reselecting the current page closes View')
     rows = select('View', 'Find a Setting', 'Appearance')
-    assert [r['label'] for r in rows if r.get('checked')] == ['Appearance'], rows
+    assert [r['label'] for r in rows if r.get('checked')] == [localized('Appearance')], rows
     desk.send('key', 'Return')
     wait(lambda: ui()['finder']['field']['focused'], 'View focuses the native Settings search field')
     desk.send('type', '--clearmodifiers', '--', 'wallpaper')
     wait(lambda: ui()['finder']['query'] == 'wallpaper', 'search accepts real keyboard input')
+    wait(lambda: ui()['finder']['names'][0:1] == [localized('Wallpaper')], 'English query finds the localized Wallpaper page')
     rows = select('View', 'Wallpaper', None)
     assert not any(r.get('checked') for r in rows), rows
     desk.send('key', 'Return')
     wait(lambda: ui()['section'] == 'wallpaper' and not ui()['finder']['query'], 'switching pages clears search')
     record('View follows available sections, preserves the selected page and switches from live search')
-    wait(lambda: ui()['chrome']['displayCaption'] == 'Wallpaper' and ui()['native_focused'],
+    wait(lambda: ui()['chrome']['displayCaption'] == localized('Wallpaper') and ui()['native_focused'],
          'Wallpaper heading replaces the search caption')
     def wallpaper_frame():
         # The exported caption can change before the first frame reaches the host.
@@ -267,7 +282,7 @@ def exercise_menu(desk, args, record):
                 and SESSION['read'](desk.run/'shell-state.json')['top_panel']['width'] == width)
     wait(presented, 'short desktop settles')
     rows = select('View', 'Battery', 'Wallpaper')
-    assert rows[-1]['label'] == 'Battery'
+    assert rows[-1]['label'] == localized('Battery')
     def scrolled():
         box = desk.control.request('metrics').get('shell_popup_geometry')
         if not box or box['y']+box['height'] > height or (not desk.remote and box['height'] >= len(rows)*28 + 12):
@@ -630,6 +645,7 @@ def exercise(desk, args, record, orca, qt_libraries=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--chinese', action='store_true')
     parser.add_argument('--menu-bar', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
@@ -637,19 +653,21 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--expect-stock-qt', action='store_true')
     args = parser.parse_args()
+    if args.chinese and not args.menu_bar:
+        parser.error('--chinese requires --menu-bar')
     base = Path(tempfile.mkdtemp(prefix='settings-finder-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     home, run = base / 'home', base / 'live'
     home.mkdir(mode=0o700)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in refs]
-    sources = [Path(__file__), ROOT/'shell/GtkApplicationMenu.qml', *sorted((ROOT/'settings').glob('*.qml')),
+    sources = [Path(__file__), ROOT/'shell/panel_translations.py', ROOT/'shell/GtkApplicationMenu.qml', *sorted((ROOT/'settings').glob('*.qml')),
                ROOT/'settings/default_applications.py', ROOT/'settings/main.py',
                ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
                ROOT/'scripts/validation_orca.py', ROOT/'scripts/verify-shell-accessibility.py',
                ROOT/'scripts/atspi_announcements.py', ROOT/'scripts/validation.py', ROOT/'scripts/run-session.py',
                ROOT/'tests/clients/atspi_probe.py']
-    result = dict(passed=False, remote_input=args.remote_input, menu_bar=args.menu_bar, optionals=args.optionals, checks=[],
+    result = dict(passed=False, remote_input=args.remote_input, menu_bar=args.menu_bar, chinese=args.chinese, optionals=args.optionals, checks=[],
                   orca=bool(args.orca_runtime),
                   source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
     product, bundle, launch = ROOT, None, SESSION['launch']
@@ -678,7 +696,7 @@ def main():
         flags += ['--with-widget-manager', '--with-usage-time']
     try:
         with launch(run, home, None, demo=False, remote=args.remote_input, extra_args=flags,
-                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', **({'LC_ALL': 'zh_CN.UTF-8'} if args.chinese else {})}) as (process, session):
             result['compositor_build'] = session['compositor_build']
             with ControlClient(session['runtime']) as control, ExitStack() as stack:
                 remote = None

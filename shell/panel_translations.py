@@ -4,6 +4,42 @@ from PySide6.QtCore import QTranslator
 
 class PanelTranslator(QTranslator):
     labels = {
+        'Displays': {
+            'System Settings': '系统设置', 'File': '文件', 'View': '显示', 'Close Window': '关闭窗口',
+            'Find a Setting': '搜索设置', 'Search Results': '搜索结果',
+            'Displays': '显示器', 'Appearance': '外观', 'Wallpaper': '墙纸', 'Search': '搜索',
+            'Default Apps': '默认应用', 'Default Applications': '默认应用', 'Recovery': '恢复',
+            'Session Recovery': '会话恢复', 'Sound': '声音', 'Mouse': '鼠标', 'Mouse and Trackpad': '鼠标与触控板',
+            'Keyboard': '键盘', 'Accessibility': '辅助功能', 'Battery': '电池',
+            'Widgets': '小组件', 'Desktop Widgets': '桌面小组件', 'Usage Time': '使用时间',
+            'Connecting…': '正在连接…', '%1 × %2 rendered pixels': '渲染分辨率 %1 × %2',
+            '%1 Hz virtual mode': '%1 Hz 虚拟模式', 'Desktop width': '桌面宽度', 'Desktop height': '桌面高度',
+            'Scale': '缩放', 'Display scale': '显示缩放', 'Primary display': '主显示器', 'Secondary display': '副显示器',
+            'Primary display scale': '主显示器缩放', 'Secondary display scale': '副显示器缩放',
+            'Secondary display rotation': '副显示器旋转', 'Connect Secondary Display': '连接副显示器',
+            'Disconnect Secondary Display': '断开副显示器连接', 'Reset': '重置', 'Apply': '应用',
+            'Larger scale makes text and controls easier to read. Changes apply to this desktop session.':
+                '放大文字和控件，让内容更易读。更改仅在当前桌面会话中生效。',
+            'Keep these display settings?': '保留这些显示设置吗？',
+            'The previous display settings will return in %1 seconds.': '%1 秒后将恢复之前的显示设置。',
+            'Revert': '恢复', 'Keep': '保留',
+            'Light appearance': '浅色外观', 'Dark appearance': '深色外观', 'Auto appearance': '自动外观',
+            'Accent color': '强调色', 'Increase contrast': '增强对比度', 'Reduce motion': '减少动态效果',
+            'Hide menu bar': '隐藏菜单栏', 'Translucent menu bar': '半透明菜单栏',
+            'Translucent Dock': '半透明程序坞', 'Automatically hide the Dock': '自动隐藏程序坞',
+            'Dock size': '程序坞大小', 'Dock position': '程序坞位置', 'Magnify Dock icons': '放大程序坞图标',
+            'Translucent popups': '半透明弹窗', 'Application background blur': '应用背景模糊',
+            'Web links (HTTP and HTTPS)': '网页链接（HTTP 和 HTTPS）', 'Email links (mailto)': '邮件链接（mailto）',
+            'Desktop items': '桌面项目', 'Calendar widget': '日历小组件', 'Launcher Search': '启动器搜索',
+            'Reverse scrolling': '反向滚动', 'Keyboard layout': '键盘布局', 'Keyboard shortcuts': '键盘快捷键',
+            'Screen Reader': '屏幕阅读器',
+        },
+        'SettingsFinder': {
+            'Sections': '分类', 'Settings sections': '设置分类', 'Find a setting': '搜索设置',
+            'No matching settings.': '没有匹配的设置。', '1 matching setting.': '找到 1 项设置。',
+            '%1 matching settings.': '找到 %1 项设置。', '%1, %2': '%1，%2',
+            '%1. %2 of %3': '%1。第 %2 项，共 %3 项',
+        },
         'Probe': {
             'Luma Notes': '备忘录',
             'File': '文件', 'Edit': '编辑', 'View': '显示',

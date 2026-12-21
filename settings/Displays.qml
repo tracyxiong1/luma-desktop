@@ -7,7 +7,7 @@ import "../ui/Luma" as Luma
 ApplicationWindow {
     id: window
     palette: Luma.ControlPalette { appearance: theme }
-    title: "System Settings"
+    title: Qt.application.displayName
     visible: false
     width: 740
     height: 600
@@ -30,6 +30,35 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
     Shortcut { sequence: "Ctrl+W"; enabled: !sectionsDrawer.visible; onActivated: window.close() }
 
+    component DisplayButton: Button {
+        id: action
+        implicitWidth: Math.max(80, contentItem.implicitWidth + 28)
+        implicitHeight: Math.max(30, contentItem.implicitHeight + 10)
+        readonly property bool primary: highlighted && enabled
+        contentItem: Label {
+            text: action.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: action.primary ? theme.tokens.colors.onAccent
+                : action.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+        }
+        background: Rectangle {
+            radius: height / 2
+            color: action.primary ? (action.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+                : action.down || action.hovered ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: action.primary ? 0 : 1
+            border.color: theme.tokens.colors.border
+            Rectangle {
+                visible: action.visualFocus
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: height / 2
+                color: "transparent"
+                border.width: 2
+                border.color: theme.tokens.colors.focus
+            }
+        }
+    }
     // The sidebar is inside a closed drawer on narrow screens. Keep menu
     // availability tied to the service, not the drawer's inherited visibility.
     component SectionCommand: Platform.MenuItem {
@@ -324,7 +353,7 @@ ApplicationWindow {
     }
     function outputEncoding(output) {
         if (!output || output.color_encoding !== "srgb") return ""
-        const refresh = output.refresh_millihz ? " · " + (output.refresh_millihz / 1000) + " Hz virtual mode" : ""
+        const refresh = output.refresh_millihz ? " · " + qsTr("%1 Hz virtual mode").arg(output.refresh_millihz / 1000) : ""
         return "SDR sRGB" + refresh
     }
     function chooseAppearance(mode, control) {
@@ -344,7 +373,7 @@ ApplicationWindow {
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: layoutWidth
-        title: "Keep these display settings?"
+        title: qsTr("Keep these display settings?")
         modal: true
         closePolicy: Popup.NoAutoClose
         onOpened: revertDisplay.forceActiveFocus(Qt.TabFocusReason)
@@ -360,20 +389,20 @@ ApplicationWindow {
                 // Measure wrapping from the window width, before the dialog lays out its content.
                 width: Math.max(0, confirmDisplay.layoutWidth - confirmDisplay.leftPadding - confirmDisplay.rightPadding)
                 wrapMode: Text.WordWrap
-                text: "The previous display settings will return in %1 seconds.".arg(window.displayState.confirmation_seconds)
+                text: qsTr("The previous display settings will return in %1 seconds.").arg(window.displayState.confirmation_seconds)
             }
         }
         footer: DialogButtonBox {
             Button {
                 id: revertDisplay
-                text: "Revert"
+                text: qsTr("Revert")
                 enabled: window.displayState.can_decide
                 onClicked: displays.decideDisplay(false)
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             }
             Button {
                 id: keepDisplay
-                text: "Keep"
+                text: qsTr("Keep")
                 highlighted: true
                 enabled: window.displayState.can_keep
                 onClicked: displays.decideDisplay(true)
@@ -695,48 +724,48 @@ ApplicationWindow {
                 spacing: 2
                 SectionButton {
                     id: displayNavigation
-                    text: "Displays"
-                    Accessible.name: "Displays"
+                    text: qsTr("Displays")
+                    Accessible.name: qsTr("Displays")
                     sectionKey: "displays"
                     tint: "#2576d7"
                     symbol: "M4 5H16V13H4Z M10 13V16 M7 16H13"
                 }
                 SectionButton {
                     id: appearanceNavigation
-                    text: "Appearance"
-                    Accessible.name: "Appearance"
+                    text: qsTr("Appearance")
+                    Accessible.name: qsTr("Appearance")
                     sectionKey: "appearance"
                     tint: "#353b49"
                     symbol: "M10 4A6 6 0 1 1 9.99 4Z M10 5V15 M8 6V14 M6 8V12"
                 }
                 SectionButton {
                     id: applicationsNavigation
-                    text: "Default Apps"
-                    Accessible.name: "Default Applications"
+                    text: qsTr("Default Apps")
+                    Accessible.name: qsTr("Default Applications")
                     sectionKey: "applications"
                     tint: "#187ae0"
                     symbol: "M4 5H16V15H4Z M4 8H16 M7 8V15"
                 }
                 SectionButton {
                     id: recoveryNavigation
-                    text: "Recovery"
-                    Accessible.name: "Session Recovery"
+                    text: qsTr("Recovery")
+                    Accessible.name: qsTr("Session Recovery")
                     sectionKey: "recovery"
                     tint: "#239861"
                     symbol: "M4 9A6 6 0 1 1 5 14 M3 5L4 9L8 8 M10 7V10L13 12"
                 }
                 SectionButton {
                     id: wallpaperNavigation
-                    text: "Wallpaper"
-                    Accessible.name: "Wallpaper"
+                    text: qsTr("Wallpaper")
+                    Accessible.name: qsTr("Wallpaper")
                     sectionKey: "wallpaper"
                     tint: "#1596a6"
                     symbol: "M3 15L8 8L12 13L14 10L18 15Z M13 5A1.5 1.5 0 1 0 13.01 5Z"
                 }
                 SectionButton {
                     id: searchNavigation
-                    text: "Search"
-                    Accessible.name: "Search"
+                    text: qsTr("Search")
+                    Accessible.name: qsTr("Search")
                     sectionKey: "search"
                     tint: "#5862c6"
                     symbol: "M9 4A5 5 0 1 1 8.99 4Z M13 13L16 16"
@@ -781,8 +810,8 @@ ApplicationWindow {
                 SectionButton {
                     id: widgetsNavigation
                     visible: widgetSettings.available
-                    text: "Widgets"
-                    Accessible.name: "Desktop Widgets"
+                    text: qsTr("Widgets")
+                    Accessible.name: qsTr("Desktop Widgets")
                     sectionKey: "widgets"
                     tint: "#7552d3"
                     symbol: "M4 4H9V9H4Z M12 4H16V9H12Z M4 12H16V16H4Z"
@@ -790,8 +819,8 @@ ApplicationWindow {
                 SectionButton {
                     id: usageNavigation
                     visible: usageTime.available
-                    text: "Usage Time"
-                    Accessible.name: "Usage Time"
+                    text: qsTr("Usage Time")
+                    Accessible.name: qsTr("Usage Time")
                     sectionKey: "usage"
                     tint: "#7351cb"
                     symbol: "M5 4H15L6 16H14L5 4Z"
@@ -845,13 +874,13 @@ ApplicationWindow {
                     keywords: "accessibility animation effects 动画 减少动态效果"},
                 {title: "Hide menu bar", section: "appearance", navigation: appearanceNavigation, destination: menuBarAutoHideChoice,
                     keywords: "menu bar visibility auto hide desktop fullscreen top edge 菜单栏 自动 隐藏 全屏"},
-                {title: qsTr("Double-click title bar"), section: "appearance", navigation: appearanceNavigation,
+                {title: "Double-click title bar", section: "appearance", navigation: appearanceNavigation,
                     destination: titleBarDoubleClickChoice, keywords: "window titlebar fill zoom minimize title bar 双击 标题栏 填满 最小化"},
-                {title: qsTr("Tiled window margins"), section: "appearance", navigation: appearanceNavigation,
+                {title: "Tiled window margins", section: "appearance", navigation: appearanceNavigation,
                     destination: tileMarginsCheck, keywords: "tiling gap spacing windows 平铺 边距 间距"},
-                {title: qsTr("Drag to side edges to tile"), section: "appearance", navigation: appearanceNavigation,
+                {title: "Drag to side edges to tile", section: "appearance", navigation: appearanceNavigation,
                     destination: tileByDraggingCheck, keywords: "window left right half quarter snap 拖动 侧边 平铺"},
-                {title: qsTr("Drag to top edge to fill"), section: "appearance", navigation: appearanceNavigation,
+                {title: "Drag to top edge to fill", section: "appearance", navigation: appearanceNavigation,
                     destination: fillByDraggingCheck, keywords: "window top menu bar maximize snap 拖动 顶部 填满"},
                 {title: tileWithAltCheck.text, section: "appearance", navigation: appearanceNavigation,
                     destination: tileWithAltCheck, keywords: "window option Alt drag half quarter snap 拖动 平铺"},
@@ -867,11 +896,11 @@ ApplicationWindow {
                     keywords: "dock left bottom right 程序坞 位置 左侧 底部 右侧"},
                 {title: "Magnify Dock icons", section: "appearance", navigation: appearanceNavigation,
                     destination: dockMagnificationCheck, keywords: "dock hover enlarge 程序坞 放大 悬停"},
-                {title: qsTr("Show minimized windows separately"), section: "appearance", navigation: appearanceNavigation,
+                {title: "Show minimized windows separately", section: "appearance", navigation: appearanceNavigation,
                     destination: dockSeparateMinimizedCheck, keywords: "dock minimized restore 程序坞 最小化 还原"},
                 {title: dockRecentAppsCheck.text, section: "appearance", navigation: appearanceNavigation,
                     destination: dockRecentAppsCheck, keywords: "dock recent reopen closed apps 程序坞 最近 关闭"},
-                {title: qsTr("Hot Corners"), section: "appearance", navigation: appearanceNavigation,
+                {title: "Hot Corners", section: "appearance", navigation: appearanceNavigation,
                     destination: hotCornerRepeater.itemAt(0)?.actionControl,
                     keywords: "corner dwell show desktop window application overview 热角 显示桌面 总览"},
                 {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
@@ -893,27 +922,27 @@ ApplicationWindow {
                     keywords: "restore startup reopen applications documents 恢复 会话"},
                 {title: "Wallpaper", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.chooseImage,
                     keywords: "desktop background picture image 壁纸 桌面背景"},
-                {title: qsTr("Click wallpaper to show desktop"), section: "wallpaper", navigation: wallpaperNavigation,
+                {title: "Click wallpaper to show desktop", section: "wallpaper", navigation: wallpaperNavigation,
                     destination: wallpaperPage.wallpaperClickControl, keywords: "reveal hide restore windows grouped work 点击壁纸 显示桌面"},
                 {title: "Desktop items", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.desktopItems,
                     keywords: "icons folders files 桌面图标"},
-                {title: qsTr("Sort Desktop Items"), section: "wallpaper", navigation: wallpaperNavigation,
+                {title: "Sort Desktop Items", section: "wallpaper", navigation: wallpaperNavigation,
                     destination: wallpaperPage.desktopItemOrder,
                     keywords: "icons order name size modified extension 桌面 图标 排序"},
                 {title: "Calendar widget", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.calendar,
                     keywords: "desktop date month 日历 月历"},
                 {title: "Launcher Search", section: "search", navigation: searchNavigation,
                     keywords: "index documents files folders location indexing 搜索 索引 文件"},
-                {title: qsTr("Sound"), section: "sound", navigation: soundNavigation,
+                {title: "Sound", section: "sound", navigation: soundNavigation,
                     keywords: "audio playback device speaker headphone volume mute 声音 音频 耳机 扬声器 音量 静音"},
-                {title: qsTr("Reverse scrolling"), section: "mouse", navigation: mouseNavigation, destination: mousePage.reverseControl,
+                {title: "Reverse scrolling", section: "mouse", navigation: mouseNavigation, destination: mousePage.reverseControl,
                     keywords: "mouse trackpad touchpad pointer scrolling direction natural wheel 鼠标 触控板 滚动 方向 自然滚动"},
-                {title: qsTr("Keyboard layout"), section: "keyboard", navigation: keyboardNavigation,
+                {title: "Keyboard layout", section: "keyboard", navigation: keyboardNavigation,
                     keywords: "input language dvorak qwerty xkb 键盘 布局 键位"},
-                {title: qsTr("Keyboard shortcuts"), section: "keyboard", navigation: keyboardNavigation,
+                {title: "Keyboard shortcuts", section: "keyboard", navigation: keyboardNavigation,
                     destination: keyboardPage.shortcutControl,
                     keywords: "hotkey binding show desktop lock stop sharing 快捷键 组合键 冲突"},
-                {title: qsTr("Screen Reader"), section: "accessibility", navigation: accessibilityNavigation,
+                {title: "Screen Reader", section: "accessibility", navigation: accessibilityNavigation,
                     destination: accessibilityPage.toggleControl, available: screenReaderSettings.model.available,
                     keywords: "accessibility orca speech narration 无障碍 屏幕阅读器 读屏"},
                 {title: "Battery", section: "battery", navigation: batteryNavigation,
@@ -1144,7 +1173,7 @@ ApplicationWindow {
                         }
                         Button {
                             id: resetSchedule
-                            text: "Reset"
+                            text: qsTr("Reset")
                             Accessible.name: "Reset schedule"
                             enabled: scheduleEditor.dirty
                             onClicked: { theme.reload(); scheduleEditor.loadCurrent() }
@@ -1526,7 +1555,7 @@ ApplicationWindow {
                 Item { Layout.preferredHeight: 4 }
                 Label {
                     visible: window.compactNavigation
-                    text: "Displays"
+                    text: qsTr("Displays")
                     Accessible.role: Accessible.Heading
                     font.pixelSize: theme.tokens.font.page
                     font.bold: true
@@ -1536,13 +1565,14 @@ ApplicationWindow {
                     visible: !window.displayState.multiple_outputs
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-                    implicitHeight: window.compactWidth ? 82 : 148
+                    implicitHeight: displaySummary.implicitHeight + (window.compactWidth ? 16 : 28)
                     radius: theme.tokens.radius.large
                     color: theme.tokens.colors.surface
                     border.color: theme.tokens.colors.border
                     Column {
+                        id: displaySummary
                         anchors.centerIn: parent
-                        spacing: theme.tokens.space.md
+                        spacing: theme.tokens.space.xs
                         Rectangle {
                             visible: !window.compactWidth
                             width: 114; height: 72; radius: theme.tokens.radius.small
@@ -1553,15 +1583,16 @@ ApplicationWindow {
                                 anchors { top: parent.bottom; topMargin: 5; horizontalCenter: parent.horizontalCenter }
                             }
                         }
+                        Item { visible: !window.compactWidth; width: 1; height: 9 }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: window.displayState.ready ? window.displayState.output.width + " × " + window.displayState.output.height + " · "
-                                + Math.round(window.displayState.output.scale * 100) + "%" : "Connecting…"
+                                + Math.round(window.displayState.output.scale * 100) + "%" : qsTr("Connecting…")
                             font.pixelSize: theme.tokens.font.control
                         }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: window.displayState.ready ? window.displayState.output.physical_width + " × " + window.displayState.output.physical_height + " rendered pixels" : ""
+                            text: window.displayState.ready ? qsTr("%1 × %2 rendered pixels").arg(window.displayState.output.physical_width).arg(window.displayState.output.physical_height) : ""
                             color: theme.tokens.colors.muted; font.pixelSize: theme.tokens.font.small
                         }
                         Label {
@@ -1613,28 +1644,28 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     columnSpacing: theme.tokens.space.section; rowSpacing: theme.tokens.space.control
-                    Label { text: "Desktop width" }
+                    Label { text: qsTr("Desktop width") }
                     DisplayDimension {
                         id: desktopWidth
                         axis: "width"
                         minimum: 640
-                        Accessible.name: "Desktop width"
+                        Accessible.name: qsTr("Desktop width")
                     }
-                    Label { text: "Desktop height" }
+                    Label { text: qsTr("Desktop height") }
                     DisplayDimension {
                         id: desktopHeight
                         axis: "height"
                         minimum: 480
-                        Accessible.name: "Desktop height"
+                        Accessible.name: qsTr("Desktop height")
                     }
-                    Label { text: "Scale" }
+                    Label { text: qsTr("Scale") }
                     ComboBox {
                         id: scaleChoice
                         Layout.fillWidth: true
                         model: window.displayState.supported_scales.map(value => Math.round(value*100) + "%")
                         currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
                         enabled: window.displayState.can_edit
-                        Accessible.name: "Display scale"
+                        Accessible.name: qsTr("Display scale")
                         Accessible.onPressAction: if (enabled) popup.open()
                         onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
                     }
@@ -1709,7 +1740,7 @@ ApplicationWindow {
                     font.pixelSize: theme.tokens.font.small
                     color: theme.tokens.colors.muted
                     visible: !window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available
-                    text: "Larger scale makes text and controls easier to read. Changes apply to this desktop session."
+                    text: qsTr("Larger scale makes text and controls easier to read. Changes apply to this desktop session.")
                 }
                 Label {
                     id: displayStatus
@@ -1727,15 +1758,15 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
                     BusyIndicator { running: window.displayState.busy; visible: running; implicitWidth: 28; implicitHeight: 28 }
-                    Button {
+                    DisplayButton {
                         id: resetButton
-                        text: "Reset"
+                        text: qsTr("Reset")
                         enabled: window.displayState.can_reset
                         onClicked: displays.reset()
                     }
-                    Button {
+                    DisplayButton {
                         id: applyButton
-                        text: "Apply"
+                        text: qsTr("Apply")
                         highlighted: true
                         enabled: window.displayState.can_apply
                         onClicked: displays.apply()
