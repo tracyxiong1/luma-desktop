@@ -94,7 +94,8 @@ Rectangle {
     // Layout follows the visible sidebar even when blur is unavailable.
     // Changing opacity must not move the visual boundary above the controls.
     readonly property bool splitMaterial: sidebarSize.width > 0
-    readonly property int sidebarInset: splitMaterial && radius > 0 ? 4 : 0
+    readonly property int sidebarFrameWidth: radius > 0 ? 4 : 0
+    readonly property int sidebarInset: splitMaterial ? sidebarFrameWidth : 0
     color: splitMaterial ? "transparent" : headerFill
     // Paint each region once so the sidebar continues behind the controls.
     Rectangle {

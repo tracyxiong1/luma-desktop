@@ -6122,15 +6122,18 @@ ApplicationWindow {
                 parent: root.compactWidth || (placesDrawer.visible && placesDrawer.activeFocus)
                     ? placesDrawer.contentItem : sidebarSlot
                 anchors.fill: parent
+                // Below a separate toolbar the sidebar needs its own rounded frame.
+                readonly property int inset: parent === sidebarSlot && !chrome.unified ? chrome.sidebarFrameWidth : 0
+                anchors.margins: inset
                 // Continue the material below the window controls, alongside navigation.
-                anchors.topMargin: chrome.unified && navigationBand.visible && parent === sidebarSlot ? -navigationBand.height : 0
+                anchors.topMargin: chrome.unified && navigationBand.visible && parent === sidebarSlot ? -navigationBand.height : inset
                 // Keep the sidebar continuous beside the task footer, including its frame.
                 anchors.bottomMargin: chrome.unified && parent === sidebarSlot && statusFooter.visible
-                    ? -statusFooter.height - statusFooter.Layout.bottomMargin : 0
+                    ? -statusFooter.height - statusFooter.Layout.bottomMargin : inset
                 Accessible.name: qsTr("Favorite folders and locations")
                 color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
-                bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
-                    ? theme.tokens.radius.window : 0
+                radius: inset ? chrome.radius - inset : 0
+                bottomLeftRadius: parent === sidebarSlot && !inset ? chrome.radius : radius
 
                 property bool favoritesCollapsed: false
                 function discloseFavorites(collapse, keyboard) {
