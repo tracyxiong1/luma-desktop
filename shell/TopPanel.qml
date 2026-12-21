@@ -138,13 +138,13 @@ Window {
             readonly property bool textHint: panel.hintHeader === statusLabel || panel.hintHeader === currentApp
                 || panel.hintHeader === appMenuButton
             readonly property int edgeInset: textHint ? 6 : 0
-            width: Math.min(panel.width - 2 * edgeInset, textHint ? 340 : Infinity, Math.ceil(label.implicitWidth) + 2 * gap)
-            height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight
+            width: Math.min(panel.width - 2 * edgeInset, textHint ? 340 : Infinity, Math.ceil(label.implicitWidth) + 2 * (gap + face.shadowInset))
+            height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight + face.shadowInset
             readonly property int gap: theme.tokens.space.lg
-            readonly property int tipHeight: width < 40 ? 0 : 6
+            readonly property int tipHeight: width - 2 * face.shadowInset < 40 ? 0 : 6
             readonly property real buttonCenter: panel.hintHeader
                 ? panel.hintHeader.mapToItem(panel.contentItem, panel.hintHeader.width / 2, 0).x : 0
-            readonly property int tipCenter: Math.round(Math.max(18, Math.min(width - 18,
+            readonly property int tipCenter: Math.round(Math.max(18 + face.shadowInset, Math.min(width - 18 - face.shadowInset,
                 buttonCenter - anchorPosition.x)))
             readonly property point anchorPosition: {
                 const button = panel.hintHeader
@@ -162,14 +162,16 @@ Window {
                 id: face
                 appearance: theme
                 hintSurface: true
+                compositorShadow: face.glass
                 anchors.fill: parent
+                anchors.margins: shadowInset
                 anchors.topMargin: hint.tipHeight
                 Item {
                     visible: hint.tipHeight > 0
                     clip: true
                     width: 14
                     height: hint.tipHeight + 1
-                    x: hint.tipCenter - width / 2
+                    x: hint.tipCenter - face.shadowInset - width / 2
                     y: 1 - height
                     Rectangle {
                         x: parent.width / 2 - width / 2
@@ -185,8 +187,7 @@ Window {
             }
             Text {
                 id: label
-                anchors.fill: parent
-                anchors.topMargin: hint.tipHeight
+                anchors.fill: face
                 anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter

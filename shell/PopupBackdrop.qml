@@ -5,6 +5,22 @@ Rectangle {
     required property var appearance
     property bool desktopMenu: false
     property bool hintSurface: false
+    // Glass menu bar hints already receive a compositor shadow.
+    property bool compositorShadow: false
+    readonly property int shadowInset: hintSurface && !compositorShadow && !appearance.highContrast ? 5 : 0
+    Repeater {
+        model: backdrop.shadowInset
+        delegate: Rectangle {
+            required property int index
+            z: -1
+            anchors.fill: backdrop
+            anchors.margins: -index
+            transform: Translate { y: 1 }
+            radius: backdrop.radius + index
+            color: "#071225"
+            opacity: (backdrop.shadowInset - index) * 0.018
+        }
+    }
     property bool reflectedEdge: desktopMenu || hintSurface
     readonly property bool glass: appearance.translucentPopups && !appearance.highContrast
     readonly property color tint: appearance.tokens.colors.panel

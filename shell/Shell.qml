@@ -479,7 +479,7 @@ ApplicationWindow {
             color: theme.tokens.colors.transparent
             readonly property int horizontalPadding: theme.tokens.space.lg + 2
             readonly property int verticalPadding: theme.tokens.space.sm + 1
-            readonly property int shadowInset: theme.highContrast ? 0 : 5
+            readonly property int shadowInset: hintFace.shadowInset
             readonly property int tipSize: 6
             // Leave room for the tip between rounded corners even for a one-letter name.
             readonly property int minimumTipWidth: 40
@@ -520,18 +520,6 @@ ApplicationWindow {
                 id: nameMetrics
                 font: hintText.font
                 text: dockHint.text
-            }
-            Repeater {
-                model: hintWindow.shadowInset
-                delegate: Rectangle {
-                    required property int index
-                    anchors.fill: hintFace
-                    anchors.margins: -index
-                    transform: Translate { y: 1 }
-                    radius: hintFace.radius + index
-                    color: "#071225"
-                    opacity: (5 - index) * 0.018
-                }
             }
             PopupBackdrop {
                 id: hintFace

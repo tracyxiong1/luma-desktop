@@ -1216,6 +1216,12 @@ def exercise_header_hints(desk, record, result):
             x, y = round(tooltip['x'] + tooltip['width']/2), round(tooltip['y'] + tooltip['height'])
             def shade(dy):
                 return before.getpixel((x, y+dy))[0] - frame.getpixel((x, y+dy))[0]
+            if result['solid_hints']:
+                # Opaque hints paint their own shadow inside the last five rows.
+                levels = [shade(dy) for dy in (-5, -3, -1, 0)]
+                assert 18 < levels[0] < 85 and levels[0] > levels[1] > levels[2] > 0 and abs(levels[3]) <= 2, levels
+                record(f'{label} shadow fades inside the opaque hint', levels=levels)
+                continue
             levels = [shade(dy) for dy in (0, 6, 14)]
             assert 18 < levels[0] < 65 and levels[0] > levels[1] > levels[2] and abs(levels[2]) <= 2, levels
             record(f'{label} shadow fades within 14 pixels', levels=levels)
@@ -1324,9 +1330,12 @@ def main():
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
     mode.add_argument('--held-resize', action='store_true', help='resize both top menus with a real confirmation held')
     mode.add_argument('--header-hints', action='store_true', help='check hover and keyboard labels for icon-only menu headers')
+    parser.add_argument('--solid-hints', action='store_true', help='exercise header hints with opaque popup faces')
     mode.add_argument('--keyboard-pages', action='store_true', help='page both top menus and cancel held confirmations')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.solid_hints and not args.header_hints:
+        parser.error("--solid-hints requires --header-hints")
     base = ROOT/'.local/verification'/f'overview-menu-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1358,7 +1367,7 @@ def main():
                   long_desktop_labels=args.long_desktop_labels,
                   dock_recovery=args.dock_recovery,
                   live_resize=args.live_resize, held_resize=args.held_resize,
-                  keyboard_pages=args.keyboard_pages, header_hints=args.header_hints, source_sha256=source_sha256)
+                  keyboard_pages=args.keyboard_pages, header_hints=args.header_hints, solid_hints=args.solid_hints, source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -1373,13 +1382,14 @@ def main():
         if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         profile = base/'profile'
-        if args.live_resize or args.held_resize:
+        if args.live_resize or args.held_resize or args.solid_hints:
             # This check compares the outer gutter to the exact panel token.
             # First-login glass blends with wallpaper and is covered by dock-defaults.
             SessionProfile(profile).close()
             (profile/'config/luma').mkdir(mode=0o700, exist_ok=True)
             write_private_json(profile/'config/luma/appearance.json',
-                               dict(version=1, scheme='light', translucent_popups=False))
+                               dict(version=1, scheme='light', translucent_popups=False,
+                                    translucent_menu_bar=args.solid_hints))
         if args.long_desktop_labels:
             SessionProfile(profile).close()
             (profile/'config/luma').mkdir(mode=0o700)
