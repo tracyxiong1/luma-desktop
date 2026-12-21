@@ -423,7 +423,7 @@ Window {
                 for (let i = 0; i < panel.rootLimit; ++i) {
                     const button = exportedButtons.itemAt(i)
                     if (button?.visible && button.enabled && button.contains(button.mapFromGlobal(x, y))) {
-                        popup.followHeader(button.target())
+                        popup.followButton(button)
                         return
                     }
                 }
@@ -757,6 +757,15 @@ Window {
                         parent: appMenuButton
                         bridge: panel.bridge
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        function followButton(button) {
+                            const previous = directRoot
+                            followHeader(button.target())
+                            if (!visible || previous === directRoot) return
+                            // The native popup retains keyboard input. Move the return
+                            // focus within its parent so Escape lands on the last header.
+                            panel.selectedMenu = 6 + button.index
+                            button.forceActiveFocus(Qt.TabFocusReason)
+                        }
                         onStepHeader: direction => {
                             const count = panel.rootLimit
                             const current = panel.exportedRoots.findIndex(entry => entry.index === directRoot.index)
@@ -765,7 +774,7 @@ Window {
                                 const slot = (current + direction * step + count) % count
                                 const button = exportedButtons.itemAt(slot)
                                 if (button?.visible && button.enabled) {
-                                    followHeader(button.target())
+                                    followButton(button)
                                     return
                                 }
                             }
@@ -810,7 +819,7 @@ Window {
                     color: rootButton.enabled ? panel.foreground : theme.tokens.colors.disabled
                 }
                 background: HeaderHighlight {
-                    color: rootButton.down || rootButton.visualFocus
+                    color: rootButton.down || (rootButton.activeFocus && !panel.headerMenuOpen)
                         || (panel.appMenu?.visible && panel.appMenu.directRoot?.index === rootButton.entry?.index)
                         ? panel.selectedTint : rootButton.hovered ? panel.hoverTint : "transparent"
                 }

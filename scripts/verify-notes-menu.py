@@ -129,6 +129,47 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
         desk.send('key', 'Return')
         wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active'], 'editor focus')
         wait(lambda: chrome().get('editorPixels') == 20, 'Chinese zoom command')
+        def panel():
+            return SESSION.read(desk.run/'shell-state.json')['top_panel']
+
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel()['desktop_focused'], 'keyboard enters the menu bar')
+        desk.send('key', 'Left')
+        wait(lambda: panel()['selected_menu'] == 'exported-2', 'View header selected')
+        desk.send('key', 'Down')
+        def ready_page(index):
+            current = menu()
+            return (current['focused'] and current['title'] == titles[index] and current['depth'] == 1
+                    and not current['preparing'] and current['selection'] >= 0)
+
+        wait(lambda: ready_page(2), 'keyboard opens View')
+        desk.send('key', 'Left')
+        wait(lambda: ready_page(1), 'keyboard moves to Edit')
+        desk.send('key', 'Escape')
+        wait(lambda: panel()['native_focused'] and not menu()['opened'], 'Escape returns to the menu bar')
+        def check_return(index):
+            assert panel()['selected_menu'] == f'exported-{index}', panel()['selected_menu']
+            session = desk.session
+            def selected_header():
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                # Sample the left padding of all three headers on the default dark sky.
+                levels = [frame.getpixel((round(h['x'] + 5), 14))[0] for h in menu()['headers']]
+                if len(levels) == 3 and levels[index] > 55 and max(levels[:index] + levels[index+1:]) < 30:
+                    frame.save(desk.run/f'return-{index}.png')
+                    return True
+            wait(selected_header, 'only the last header remains highlighted')
+            desk.send('key', 'Down')
+            wait(lambda: ready_page(index), 'Down reopens '+titles[index])
+
+        check_return(1)
+        open_menu(titles[0], menu()['opening'])
+        desk.send('key', 'Escape')
+        wait(lambda: panel()['native_focused'] and not menu()['opened'], 'dismiss after pointer switch')
+        check_return(0)
+        desk.send('key', 'Escape')
+        wait(lambda: panel()['native_focused'] and not menu()['opened'], 'dismiss File')
+        desk.send('key', 'Escape')
+        wait(lambda: desk.window(NOTES['APP'])['active'], 'return to Notes')
         return
 
     if first:
