@@ -79,6 +79,7 @@ Rectangle {
             Repeater {
                 model: root.visible ? root.page.initials : []
                 Label {
+                    required property int index
                     required property string modelData
                     width: root.cellWidth
                     height: 18
@@ -89,7 +90,7 @@ Rectangle {
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: calendarColors.secondary
+                    color: root.page.restColumns?.[index] ? calendarColors.secondary : theme.tokens.colors.text
                 }
             }
         }
