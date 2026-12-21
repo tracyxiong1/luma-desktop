@@ -228,7 +228,7 @@ def main():
                         return None
                     # The locations model may populate after the title bar appears.
                     window = desk.window('org.luma.Files')
-                    x, y = window['x'] + 14, window['y'] + 99
+                    x, y = window['x'] + 18, window['y'] + 99
                     home = image.crop((x, y, x + 18, y + 18)).convert('RGB')
                     if sum(b - r > 80 for r, g, b in home.get_flattened_data()) >= 50:
                         return image
@@ -242,6 +242,18 @@ def main():
 
                 initial = wait(files_painted, 'window controls and Home sidebar icon')
                 initial.save(base/'files.png')
+                # The 170 px sidebar has a 4 px frame and 8 px of clear glass
+                # on both sides of Home. Its icon shares the close button axis.
+                window = desk.window('org.luma.Files')
+                def sidebar_blue(x, y):
+                    r, g, b = initial.getpixel((window['x'] + x, window['y'] + y))[:3]
+                    return b - r
+
+                edges = [sidebar_blue(x, 108) for x in (11, 12, 157, 158)]
+                assert [v > 25 for v in edges] == [False, True, True, False], edges
+                columns = [x for x in range(14, 40)
+                           if any(sidebar_blue(x, y) > 80 for y in range(99, 117))]
+                assert abs(columns[0] + columns[-1] - files_ui()['chrome']['height']) <= 2, columns
                 check_column_join(initial, 940, 52)
                 # The path bar fades from the list into the status area.
                 trail = files_ui()['trailBox']

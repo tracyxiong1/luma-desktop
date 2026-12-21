@@ -93,6 +93,7 @@ Rectangle {
     // Layout follows the visible sidebar even when blur is unavailable.
     // Changing opacity must not move the visual boundary above the controls.
     readonly property bool splitMaterial: sidebarSize.width > 0
+    readonly property int sidebarInset: splitMaterial && radius > 0 ? 4 : 0
     color: splitMaterial ? "transparent" : headerFill
     // Paint each region once so the sidebar continues behind the controls.
     Rectangle {
@@ -136,13 +137,13 @@ Rectangle {
     // Frame the continuous surface across the title and the places column.
     // The frame has no input handlers and leaves the list geometry intact.
     Loader {
-        active: chrome.splitMaterial && chrome.radius > 0
+        active: chrome.sidebarInset > 0
         width: chrome.sidebarSize.width
         height: chrome.targetWindow.height
         sourceComponent: Rectangle {
             color: "transparent"
             radius: chrome.radius
-            border.width: 4
+            border.width: chrome.sidebarInset
             border.color: chrome.appearance.tokens.colors.window
             topRightRadius: 0
             bottomRightRadius: 0

@@ -6160,6 +6160,11 @@ ApplicationWindow {
 
                 ColumnLayout {
                     anchors.fill: parent
+                    // Leave eight pixels inside the floating sidebar's four-pixel rim.
+                    // Drawers and edge-to-edge sidebars have no inset to compensate.
+                    readonly property int sideInset: anchors.margins + chrome.sidebarInset
+                    anchors.leftMargin: sideInset
+                    anchors.rightMargin: sideInset
                     anchors.margins: 8
                     spacing: 4
                     RowLayout {
