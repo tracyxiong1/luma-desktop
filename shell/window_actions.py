@@ -90,6 +90,19 @@ def tile_action_restrictions(window):
     return restrictions
 
 
+def hidden_window_commands(window, enabled):
+    """Select state-dependent menu labels without hiding size-restricted layouts."""
+    hidden = ['fullscreen' if 'unfullscreen' in enabled else 'unfullscreen']
+    if 'unmaximize' not in enabled:
+        hidden.append('unmaximize')
+    elif 'maximize' not in enabled:
+        # Partial maximization can offer both Fill and Restore.
+        hidden.append('maximize')
+    if not window.get('tile'):
+        hidden.append('untile')
+    return hidden
+
+
 def menu_window_operations(window, tile_restrictions):
     """Actions enabled by the current window state in either Shell menu."""
     if not window['mapped']:

@@ -40,7 +40,7 @@ from dock_trash import DockTrash
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
 from window_actions import (APPLICATION_WINDOW_OPERATIONS, ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES,
-                            WindowActions, menu_window_operations, tile_action_restrictions,
+                            WindowActions, hidden_window_commands, menu_window_operations, tile_action_restrictions,
                             tile_size_summary, window_arrangement)
 from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
@@ -1253,6 +1253,7 @@ class Desktop(QObject):
                         operations.append('move_application_here')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,
+                            hidden_commands=hidden_window_commands(window, operations),
                             workspace=workspace, workspace_destinations=destinations,
                             arrangement_restrictions=arrangements, tile_restrictions=restrictions,
                             tile_size_summary=summary)

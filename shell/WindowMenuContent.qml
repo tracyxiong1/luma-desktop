@@ -14,16 +14,9 @@ GridLayout {
     rowSpacing: 2
     function showsCommand(operation) {
         if (!targetInfo.available) return false
-        const enabled = targetInfo.enabled_operations
-        switch (operation) {
-        // A partially maximized window can offer both Fill and Restore.
-        case "maximize": return enabled.includes(operation) || !enabled.includes("unmaximize")
-        case "fullscreen": return !enabled.includes("unfullscreen")
-        case "unmaximize":
-        case "unfullscreen": return enabled.includes(operation)
-        case "untile": return !!targetInfo.window.tile && targetInfo.window.can_tile
-        case "move_to_other_display": return !!targetInfo.window.can_move_to_other_display
-        }
+        if (targetInfo.hidden_commands.includes(operation)) return false
+        if (operation === "move_to_other_display") return !!targetInfo.window.can_move_to_other_display
+        if (operation === "untile") return !!targetInfo.window.can_tile
         if (operation.startsWith("arrange_")) return !!targetInfo.companion
         return !operation.startsWith("tile_") || !!targetInfo.window.can_tile
     }

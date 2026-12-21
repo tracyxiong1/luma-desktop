@@ -92,9 +92,16 @@ def exercise(desk, preference, source, base, result):
                 return None
             controls = {c['operation']: c for c in current['state_controls']}
             minimize, close, restore = (controls[op] for op in ('minimize', 'close', 'unmaximize'))
-            assert all(c['visible'] and c['in_view'] for c in (minimize, close, restore))
-            assert minimize['window'] == close['window'] == restore['window'] == selected
-            assert minimize['geometry']['enabled'] and close['geometry']['enabled'] and not restore['geometry']['enabled']
+            legacy = 'bundle' in result and restore['visible']
+            fill = controls['maximize']
+            assert all(c['visible'] and c['in_view'] and c['window'] == selected and c['geometry']['enabled']
+                       for c in (minimize, close, fill, controls['fullscreen']))
+            if legacy:
+                assert restore['in_view'] and restore['window'] == selected and not restore['geometry']['enabled']
+            else:
+                assert not any(controls[op]['visible'] for op in ('unmaximize', 'unfullscreen', 'untile'))
+                assert minimize['geometry']['y'] == fill['geometry']['y']
+                assert controls['fullscreen']['geometry']['y'] == controls['center']['geometry']['y']
             if 'bundle' not in result:
                 tiles = [c for c in current['state_controls'] if c['operation'].startswith('tile_')]
                 pairs = [c for c in current['state_controls'] if c['operation'].startswith('arrange_')]
@@ -138,7 +145,7 @@ def exercise(desk, preference, source, base, result):
                         return None
                 # Sample symbol and text independently so a missing label cannot
                 # pass on the strength of the icon, or vice versa.
-                for action in (minimize, restore, close, controls['application_overview']):
+                for action in (minimize, fill, controls['fullscreen'], close, controls['application_overview']):
                     box = action['geometry']
                     x, y = (round(dock[k]-dock['geometry_offset'][k]+box[k]) for k in ('x', 'y'))
                     target = rgb(colors['text' if box['enabled'] else 'disabled'])
@@ -167,20 +174,22 @@ def exercise(desk, preference, source, base, result):
                 unselected=sample(image, next(row for key,row in rows.items() if key != selected), dock, colors['text']),
                 minimize=sample(image, minimize['geometry'], dock, colors['text'], border=colors['focus']),
                 close=sample(image, close['geometry'], dock, colors['text']),
-                disabled=sample(image, restore['geometry'], dock, colors['disabled']),
+                fill=sample(image, fill['geometry'], dock, colors['text']),
             )
+            if legacy:
+                measurements['disabled'] = sample(image, restore['geometry'], dock, colors['disabled'])
             measured = dict(opening=current['opening'], threshold=4.5, measurements=measurements)
             result['samples'][name] = measured
             in_palette = all(value['intended_ink_pixels'] >= 3 for value in measurements.values())
             readable = all(value['contrast'] >= 4.5 for key,value in measurements.items() if key != 'disabled')
             if (in_palette and readable and measurements['minimize']['focus_edge_pixels'] >= 12
                     and measurements['selected']['background'] == rgb(colors['accent'])
-                    and measurements['disabled']['background'] == rgb(colors['panel'])):
+                    and (not legacy or measurements['disabled']['background'] == rgb(colors['panel']))):
                 path = base/(name+'.png')
                 image.save(path)
                 measured['screenshot_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
                 return measured
-        outcome = wait(frame, f'{name} paints menu labels, enabled and disabled actions and focus in the expected colors')
+        outcome = wait(frame, f'{name} paints menu labels, window commands and focus in the expected colors')
         result['checks'].append(name)
         print(name, min(row['contrast'] for key,row in outcome['measurements'].items() if key != 'disabled'), flush=True)
 

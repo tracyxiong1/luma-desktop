@@ -1774,7 +1774,12 @@ ApplicationWindow {
         Layout.fillWidth: true
         readonly property bool diagram: arranging || operation.startsWith("tile_")
         rightPadding: !diagram && Layout.columnSpan === 2 ? 3 : theme.tokens.space.sm
-        Layout.columnSpan: diagram ? 1 : operation === "move_to_other_display" || operation === "untile"
+        // A partially filled window can show both Fill and Restore. Keep
+        // the two rows of four layout diagrams aligned below the commands.
+        readonly property bool bothFillActions: menu.windowInfo.enabled_operations?.includes("unmaximize")
+            && menu.windowInfo.enabled_operations.includes("maximize") || false
+        Layout.columnSpan: diagram ? 1 : (operation === "center" && bothFillActions)
+            || operation === "move_to_other_display" || operation === "untile"
             || operation === "close" || operation === "application_overview"
             || applicationWindows || workspaceMove ? 4 : 2
         Layout.minimumWidth: 0
@@ -1844,7 +1849,8 @@ ApplicationWindow {
         }
         text: qsTranslate("WindowMenuContent", modelData.label)
         focusPolicy: Qt.StrongFocus
-        visible: operation === "move_to_other_display"
+        visible: !menu.windowInfo.available || menu.windowInfo.hidden_commands?.includes(operation)
+            ? false : operation === "move_to_other_display"
             ? !!(tileState && tileState.can_move_to_other_display)
             : operation === "application_overview" || applicationWindows || workspaceMove || quick
             ? !!tileState && menu.windowInfo.enabled_operations.includes(operation)
