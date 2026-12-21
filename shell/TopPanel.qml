@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes as Shapes
 import "../ui/Luma" as Luma
 
 Window {
@@ -456,13 +457,59 @@ Window {
         Layout.rightMargin: statusIcon ? -parent.spacing : -extension
         leftPadding: (panel.compactHeaders ? theme.tokens.space.xxs : theme.tokens.space.sm) + extension
         rightPadding: leftPadding
-        PanelSymbol {
+        Loader {
             anchors.centerIn: parent
-            visible: header.showIcon
-            glyph: header.compactIcon
-            quiet: glyph === "notifications" && notifications.doNotDisturb
-            filledBell: glyph === "notifications" && notifications.hasNotices
-            ink: panel.foreground
+            active: header.showIcon
+            sourceComponent: HeaderSymbol { glyph: header.compactIcon }
+        }
+    }
+    // Keep the status strip in the same scene-graph update as the clock.
+    component HeaderSymbol: Shapes.Shape {
+        required property string glyph
+        width: 18
+        height: 18
+        Accessible.ignored: true
+        id: symbol
+        readonly property bool bell: glyph === "notifications"
+        readonly property bool quiet: bell && notifications.doNotDisturb
+        readonly property bool controls: glyph === "controls"
+        Shapes.ShapePath {
+            strokeColor: symbol.quiet ? "transparent" : panel.foreground
+            strokeWidth: symbol.bell ? 1.7 : glyph === "search" ? 1.65 : 1.4
+            capStyle: Shapes.ShapePath.RoundCap
+            joinStyle: Shapes.ShapePath.RoundJoin
+            fillColor: symbol.bell && (symbol.quiet || notifications.hasNotices) ? panel.foreground : "transparent"
+            PathSvg {
+                path: {
+                    switch (glyph) {
+                    case "search":
+                        return "M12.6 7.5 A5.1 5.1 0 1 1 2.4 7.5 A5.1 5.1 0 1 1 12.6 7.5 Z M11.4 11.4 L15.5 15.5"
+                    case "controls":
+                        return "M4.45 10.5 H13.55 A2.75 2.75 0 0 1 13.55 16 H4.45 A2.75 2.75 0 0 1 4.45 10.5 Z"
+                    case "notifications":
+                        return symbol.quiet
+                            ? "M8 1.5 C-1 3 0 16.5 9 16.5 C12.5 16.5 15.5 14 16.5 10.5 C10.5 13 5.5 7.5 8 1.5 Z"
+                            : "M3 13 Q4.5 11 4.5 8 C4.5 1 13.5 1 13.5 8 Q13.5 11 15 13 Z M9 2.5 V1.5 M7.5 15.5 Q9 17 10.5 15.5"
+                    case "desktops":
+                        return "M2.5 3.5 H7.5 V7.5 H2.5 Z M10.5 3.5 H15.5 V7.5 H10.5 Z M2.5 10.5 H7.5 V14.5 H2.5 Z M10.5 10.5 H15.5 V14.5 H10.5 Z"
+                    case "windows":
+                        return "M2.5 6.5 H12.5 V14.5 H2.5 Z M5.5 4 H15.5 V11.5"
+                    default: return ""
+                    }
+                }
+            }
+        }
+        Shapes.ShapePath {
+            strokeWidth: -1
+            fillColor: panel.foreground
+            fillRule: Shapes.ShapePath.OddEvenFill
+            PathSvg {
+                path: symbol.controls
+                    ? "M4.25 1.5 H13.75 A3.25 3.25 0 0 1 13.75 8 H4.25 A3.25 3.25 0 0 1 4.25 1.5 Z"
+                      + " M6.6 4.75 A2.1 2.1 0 1 1 2.4 4.75 A2.1 2.1 0 1 1 6.6 4.75 Z"
+                      + " M14.95 13.25 A1.65 1.65 0 1 1 11.65 13.25 A1.65 1.65 0 1 1 14.95 13.25 Z"
+                    : ""
+            }
         }
     }
     component CatalogHeader: MenuHeader {
@@ -521,10 +568,19 @@ Window {
             menuIndex: panel.systemIndex
             visible: !panel.iconHeaders || fileButton.visible
             contentItem: Item {
-                PanelSymbol {
+                Shapes.Shape {
                     anchors.centerIn: parent
-                    glyph: "luma"
-                    ink: panel.foreground
+                    width: 18
+                    height: 18
+                    Accessible.ignored: true
+                    Shapes.ShapePath {
+                        strokeWidth: -1
+                        fillColor: panel.foreground
+                        PathSvg {
+                            path: "M9 1 C10.35 6.1 11.9 7.65 17 9 C11.9 10.35 10.35 11.9 9 17"
+                                + " C7.65 11.9 6.1 10.35 1 9 C6.1 7.65 7.65 6.1 9 1 Z"
+                        }
+                    }
                 }
             }
             padding: 0
