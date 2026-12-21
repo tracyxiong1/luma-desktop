@@ -17,6 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
+from validation_dock import side_dock_height
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +127,32 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
          and ui().get('dock_scroll', {}).get('vertical') == (position != 'bottom'), 'the configured Dock edge is shown')
     wait(lambda: dock() and entry(SHORT[0]) and entry(LONG[0]), 'both fixture entries and the Dock are shown')
     window = wait(lambda: desk.window(NOTES), 'the original Notes presents its buffer')
+    if worktree and position != 'bottom':
+        # The initial buffer can still use the host size before output negotiation.
+        def sidebar_ready():
+            panel = dock()
+            view = ui()
+            expected = side_dock_height(desk.state(), height)
+            if (panel and not panel['layout_pending'] and panel['height'] == view['dock_height'] == expected
+                    and len(view['dock_buttons']) == 3):
+                return view
+
+        snapshot = wait(sidebar_ready, 'the compositor and Shell agree on the target sidebar height')
+        scroll = snapshot['dock_scroll']
+        boxes = [row['geometry'] for row in snapshot['dock_buttons']]
+        pitch = boxes[1]['y'] - boxes[0]['y']
+        viewport = scroll['viewport_height']
+        assert scroll['content_height'] > viewport, scroll
+        hover(SHORT[0])
+        assert pitch > 0 and viewport >= boxes[0]['height'], (scroll, boxes)
+        assert (viewport - boxes[0]['height']) % pitch == 0, (scroll, boxes)
+        record('sidebar fits complete rows', viewport=viewport, pitch=pitch)
+        desk.send('click', 5)
+        wait(lambda: ui()['dock_scroll']['position'] == pitch, 'one notch reveals the next full row')
+        desk.send('click', 4)
+        wait(lambda: ui()['dock_scroll']['position'] == 0, 'one reverse notch restores the first row')
+        record('wheel moves by exactly one sidebar row in both directions')
+
     if position == 'bottom' and width == 640:
         snapshot = wait(lambda: view if len((view := ui())['dock_buttons']) == 3 else None,
                         'two pinned entries and the running Notes')
@@ -294,22 +321,6 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 assert abs(levels[1] - (levels[0] + levels[2]) / 2) <= 12, levels
                 record('the glass reflection stops at the tip opening', levels=levels)
         record('the compact Dock hint follows the pointer to a different icon', geometry=short)
-
-    if worktree and position != 'bottom':
-        snapshot = ui()
-        scroll = snapshot['dock_scroll']
-        boxes = [row['geometry'] for row in snapshot['dock_buttons']]
-        pitch = boxes[1]['y'] - boxes[0]['y']
-        viewport = scroll['viewport_height']
-        if scroll['content_height'] > viewport:
-            assert pitch > 0 and viewport >= boxes[0]['height'], (scroll, boxes)
-            assert (viewport - boxes[0]['height']) % pitch == 0, (scroll, boxes)
-            record('sidebar fits complete rows', viewport=viewport, pitch=pitch)
-            desk.send('click', 5)
-            wait(lambda: ui()['dock_scroll']['position'] == pitch, 'one notch reveals the next full row')
-            desk.send('click', 4)
-            wait(lambda: ui()['dock_scroll']['position'] == 0, 'one reverse notch restores the first row')
-            record('wheel moves by exactly one sidebar row in both directions')
 
     if worktree and position != 'bottom' and width == 640:
         for _ in range(6):
