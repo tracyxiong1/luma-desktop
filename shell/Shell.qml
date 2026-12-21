@@ -2319,7 +2319,8 @@ ApplicationWindow {
                 GradientStop { position: 1; color: "#45d8efff" }
             }
         }
-        // Keep the end reflections tied to the bevel as pins come and go.
+        // The compositor already shades the curved bevel. Fade the end
+        // highlights to clear without adding a straight shadow across it.
         Rectangle {
             id: dockEnds
             anchors.fill: parent
@@ -2332,12 +2333,12 @@ ApplicationWindow {
             gradient: Gradient {
                 orientation: shellWindow.verticalDock ? Gradient.Vertical : Gradient.Horizontal
                 GradientStop { position: 0; color: "#85f2fcff" }
-                GradientStop { position: dockEnds.falloff * 0.13; color: "#35d5efff" }
-                GradientStop { position: dockEnds.falloff * 0.42; color: "#26031228" }
-                GradientStop { position: dockEnds.falloff; color: "#00031228" }
-                GradientStop { position: 1 - dockEnds.falloff; color: "#00031228" }
-                GradientStop { position: 1 - dockEnds.falloff * 0.42; color: "#26031228" }
-                GradientStop { position: 1 - dockEnds.falloff * 0.13; color: "#35d5efff" }
+                GradientStop { position: dockEnds.falloff * 0.13; color: "#4cd5efff" }
+                GradientStop { position: dockEnds.falloff * 0.42; color: "#05b9dfff" }
+                GradientStop { position: dockEnds.falloff; color: "#00b9dfff" }
+                GradientStop { position: 1 - dockEnds.falloff; color: "#00b9dfff" }
+                GradientStop { position: 1 - dockEnds.falloff * 0.42; color: "#05b9dfff" }
+                GradientStop { position: 1 - dockEnds.falloff * 0.13; color: "#4cd5efff" }
                 GradientStop { position: 1; color: "#85f2fcff" }
             }
         }

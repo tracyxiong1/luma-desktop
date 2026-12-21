@@ -309,6 +309,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     glint, shoulder, trough = [frame.getpixel((int((edge + direction*d)*scale), mid_y))[1]
                                                for d in (1.5, 4.5, 10.5)]
                     assert glint > shoulder+20 and shoulder > trough+15, (glint, shoulder, trough)
+                    # The curved compositor bevel should fade back into clear glass.
+                    assert trough >= body - 3, (edge, trough, body)
                     ends.append((glint, shoulder, trough))
                 record(f'Dock reflections taper inward at both rounded ends: {ends}')
                 # Sample inside each launcher cell, away from the bright gutters.
