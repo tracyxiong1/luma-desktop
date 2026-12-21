@@ -457,6 +457,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     previous_size = sizes[0]
                     if width != output['width']:
                         snapshot(desk, base/f'desktop-{width}.png')
+                    if sizes[1] < 40:
+                        terminal = ui()['dock_buttons'][1]['geometry']
+                        x = round(area['x'] + terminal['x'] + terminal['width']/2 + sizes[1]*0.12)
+                        y = round(area['y'] + area['height']/2 + sizes[1]*0.125)
+                        with Image.open(base/f'desktop-{width}.png') as frame:
+                            cursor_rows = [frame.getpixel((x, j))[1] for j in range(y-4, y+5)]
+                        assert sum(g > 200 for g in cursor_rows) == 2, (width, cursor_rows)
+                        record(f'{width}px Terminal cursor occupies two bright rows')
                     if width == 320:
                         # The hit boxes can line up while artwork still uses the
                         # old vertical padding. Compare bright Files and grid rims.

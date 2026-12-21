@@ -101,6 +101,7 @@ def check_monograms():
 def check_compact_icons():
     # Include fitted desktop widths as well as both sides of detail changes.
     cases = [('launcher', n) for n in (24, 32, 36, 39)]
+    cases.extend(('Terminal', n) for n in (20, 24, 25, 29, 32, 33, 35, 36, 37, 39))
     cases.extend(('Settings', n) for n in (24, 25, 29, 32, 33, 35, 36, 37, 39, 40, 41, 45))
     for dark in (False, True):
         for glyph, size in cases:
@@ -112,6 +113,11 @@ def check_compact_icons():
                 pixels = size * scale
                 if glyph == 'launcher':
                     assert tile.property('compactGrid') == (pixels < 40), (size, scale)
+                elif glyph == 'Terminal':
+                    x = int((12 + size * 0.62) * scale)
+                    y = int((12 + size * 40 / 64) * scale)
+                    rows = [first.pixelColor(x, j).green() for j in range(y-4, y+5)]
+                    assert sum(g > 200 for g in rows) == int(2 * scale + 0.5), (size, scale, rows)
                 else:
                     expected = 32 if pixels < 36 else 36 if pixels < 40 else 44 if pixels < 46 else 48
                     assert tile.property('textureSize') == expected, (size, scale)
@@ -136,13 +142,31 @@ def check_resize():
     cached = open_tile('Files', False, True)
     try:
         for name, size, dark in [('Files', 33, False), ('Files', 48, True), ('Terminal', 48, True),
-                                 ('Terminal', 36, False), ('trash', 53, False), ('full', 53, False)]:
+                                 ('Terminal', 36, False), ('Terminal', 40, False), ('trash', 53, False), ('full', 53, False)]:
             for view in (live, cached):
                 root = view.rootObject()
                 root.setProperty('name', name)
                 root.setProperty('size', size)
                 root.setProperty('darkMode', dark)
             QTest.qWait(60)
+            if name == 'Terminal' and size == 36:
+                # At fractional and high DPR the live Canvas backs each logical
+                # texel with extra pixels. Compare the resized tile to a fresh
+                # compact texture, and keep the direct Canvas check at 1x.
+                fresh = open_tile(name, dark, True, size)
+                try:
+                    assert cached.grabWindow() == fresh.grabWindow(), (name, size, dark)
+                finally:
+                    fresh.close()
+                scale = cached.devicePixelRatio()
+                if scale != 1:
+                    actual, reference = cached.grabWindow(), live.grabWindow()
+                    region = range(int(12 * scale), int((12 + size) * scale))
+                    error = sum(max(abs(a-b) for a, b in zip(actual.pixelColor(x, y).getRgb(),
+                                                             reference.pixelColor(x, y).getRgb()))
+                                for x in region for y in region) / len(region)**2
+                    assert error < 12, (name, scale, error)
+                    continue
             assert cached.grabWindow() == live.grabWindow(), (name, size, dark)
     finally:
         cached.close()
@@ -157,7 +181,8 @@ def main():
     if not args.check and app.devicePixelRatio() != 1:
         parser.error('export the default textures with QT_SCALE_FACTOR=1')
     if app.devicePixelRatio() == 1:
-        for glyph, size, suffix in [('launcher', 32, 'compact'), ('Settings', 32, '32'),
+        for glyph, size, suffix in [('launcher', 32, 'compact'), ('Terminal', 36, 'compact'),
+                                    ('Settings', 32, '32'),
                                     ('Settings', 36, '36'), ('Settings', 44, '44')]:
             for dark in (False, True):
                 stem = f'dock-{glyph.lower()}-{suffix}'

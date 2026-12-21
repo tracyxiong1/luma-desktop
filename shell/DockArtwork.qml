@@ -15,17 +15,19 @@ Item {
     property bool usePrerendered: true
     readonly property bool defaultSize: width === (glyph === "trash" || glyph === "full" ? 53 : 48)
     readonly property real physicalSize: width * Screen.devicePixelRatio
+    readonly property bool compactTerminal: glyph === "Terminal" && width >= 20 && width < 40
     readonly property bool compactGrid: glyph === "launcher" && physicalSize < 40
     readonly property int gearTeeth: physicalSize < 36 ? 12 : physicalSize < 46 ? 16 : 20
     readonly property int textureSize: {
         if (glyph === "trash" || glyph === "full") return 53
         if (compactGrid) return 32
+        if (compactTerminal) return 36
         if (glyph === "Settings" && gearTeeth < 20)
             return gearTeeth === 12 ? 32 : physicalSize < 40 ? 36 : 44
         return 48
     }
     readonly property bool exactTexture: (defaultSize && Screen.devicePixelRatio === 1)
-        || (glyph === "launcher" && width < 40) || (glyph === "Settings" && width < 46)
+        || compactTerminal || (glyph === "launcher" && width < 40) || (glyph === "Settings" && width < 46)
     readonly property bool ready: !supported || monogram.status === Loader.Ready || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
     Accessible.ignored: true
@@ -42,11 +44,11 @@ Item {
         id: tileImage
         // Avoid rounding odd-width fitted tiles half a pixel off the gear axis.
         // Other textures must match the pixel-aligned Canvas they replace.
-        readonly property bool fitted: artwork.glyph === "Settings" || artwork.glyph === "launcher"
+        readonly property bool fitted: artwork.compactTerminal || artwork.glyph === "Settings" || artwork.glyph === "launcher"
         x: fitted ? (parent.width - width) / 2 : Math.round((parent.width - width) / 2)
         y: fitted ? (parent.height - height) / 2 : Math.round((parent.height - height) / 2)
         // Match the texture's native geometry, including the rounded Trash margin.
-        readonly property string variant: artwork.compactGrid ? "-compact"
+        readonly property string variant: artwork.compactGrid || artwork.compactTerminal ? "-compact"
             : artwork.glyph === "Settings" && artwork.textureSize < 48 ? "-" + artwork.textureSize : ""
         width: 2 * Math.ceil(artwork.textureSize * 1.25)
         height: width
@@ -505,12 +507,7 @@ Item {
                 p.strokeStyle = "#ffffff"
                 p.lineWidth = 4
                 p.stroke()
-                // Keep the cursor on whole pixel rows in fitted Dock strips.
-                const size = Math.max(1, Math.round(artwork.width))
-                const fitted = size >= 20 && size < 40
-                const offset = (size % 2) * 0.5
-                const cursorY = fitted ? (Math.round(40 * size / 64 - offset) + offset) * 64 / size : 40
-                line(32, cursorY, 47, cursorY, "#f2f6ff", fitted ? 128 / size : 3.6)
+                if (!artwork.compactTerminal) line(32, 40, 47, 40, "#f2f6ff", 3.6)
                 break
             }
             case "Settings":
@@ -759,5 +756,18 @@ Item {
                 p.stroke()
             }
         }
+    }
+    // A baked cursor would straddle rows when the fitted strip rescales the screen.
+    Rectangle {
+        visible: artwork.compactTerminal
+        readonly property real dpr: Screen.devicePixelRatio
+        transformOrigin: Item.TopLeft
+        scale: 1 / dpr
+        height: Math.round(2 * dpr)
+        width: Math.round(parent.width * dpr * 15 / 64) + height
+        x: (parent.width - height / dpr) / 2
+        y: Math.round(parent.height * dpr * 40 / 64 - height / 2) / dpr
+        radius: height / 2
+        color: "#f2f6ff"
     }
 }
