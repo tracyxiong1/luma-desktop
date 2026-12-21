@@ -1831,7 +1831,7 @@ ApplicationWindow {
         property int launchKey: 0
         enabled: desktop.directory.ready
         hoverEnabled: true
-        highlighted: activeFocus || down
+        highlighted: (activeFocus && !menu.awaitingCommand) || down
         Accessible.role: Accessible.MenuItem
         Accessible.name: text
         background: Rectangle {
@@ -2112,7 +2112,7 @@ ApplicationWindow {
     component DockPreferenceButton: DockMenuButton {
         id: preference
         required property var menu
-        readonly property bool selected: enabled && (activeFocus || down)
+        readonly property bool selected: enabled && ((activeFocus && !menu.awaitingCommand) || down)
         background: Rectangle {
             implicitHeight: 28
             radius: theme.tokens.radius.medium
@@ -2153,6 +2153,7 @@ ApplicationWindow {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
             if (confirmationKey(event.key)) {
+                menu.awaitingCommand = false
                 event.accepted = true
                 if (!event.isAutoRepeat && menu.openingKey.length
                         && confirmation?.opening !== menu.openingKey && desktop.captureInput().length)
@@ -5681,6 +5682,9 @@ ApplicationWindow {
                             }
                             property Component windowMenuComponent: Popup {
                                 id: windowsMenu
+                                // Keep initial focus for keyboard and accessibility. The
+                                // pointer is still on the Dock, outside the command list.
+                                property bool awaitingCommand: false
                                 parent: applicationEntry
                                 function snapshot() {
                                     const items = []
@@ -5975,6 +5979,7 @@ ApplicationWindow {
                                         for (const button of windowsMenu.footerControls()) {
                                             if (button.enabled && button.contains(button.mapFromGlobal(x, y))
                                                     && windowsMenu.itemInView(button, windowMenuViewport)) {
+                                                windowsMenu.awaitingCommand = false
                                                 button.forceActiveFocus(Qt.MouseFocusReason)
                                                 return
                                             }
@@ -5985,6 +5990,7 @@ ApplicationWindow {
                                                 if (item?.enabled && item.contains(item.mapFromGlobal(x, y))
                                                         && windowsMenu.itemInView(item, desktopActionFlick)
                                                         && windowsMenu.itemInView(item, windowMenuViewport)) {
+                                                    windowsMenu.awaitingCommand = false
                                                     item.forceActiveFocus(Qt.MouseFocusReason)
                                                     return
                                                 }
@@ -6080,7 +6086,8 @@ ApplicationWindow {
                                     else focusMenuControl(controls[(index + direction + controls.length) % controls.length])
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
-                                function openAtEntry(opener = null, anchor = null) {
+                                function openAtEntry(opener = null, anchor = null, pointer = false) {
+                                    awaitingCommand = pointer && !theme.highContrast && !applicationInfo.window_count
                                     shellWindow.returningDockMenu = null
                                     keyboardOpener = desktop.rootFocused && opener?.activeFocus ? opener : null
                                     minimizedAnchor = anchor
@@ -6116,10 +6123,10 @@ ApplicationWindow {
                                 function openPair(press, release, opener = null, anchor = null) {
                                     const fromKeyboard = opener && desktop.popupCaptureTrigger(press) === 3 // Space pair
                                     if (desktop.beginPopupInput(windowsMenu, 0, press, release))
-                                        openAtEntry(fromKeyboard ? opener : null, anchor)
+                                        openAtEntry(fromKeyboard ? opener : null, anchor, !fromKeyboard)
                                 }
                                 function openHeld(press) {
-                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry()
+                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry(null, null, true)
                                 }
                                 function openAccessible() {
                                     if (desktop.beginPopupAccessible(windowsMenu)) openAtEntry()
@@ -6323,6 +6330,15 @@ ApplicationWindow {
                                         return true
                                     }
                                     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                                    if (awaitingCommand && [Qt.Key_Down, Qt.Key_Up, Qt.Key_Left, Qt.Key_Right,
+                                            Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp,
+                                            Qt.Key_PageDown, Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
+                                        awaitingCommand = false
+                                        if (event.key === Qt.Key_Down) {
+                                            event.accepted = true
+                                            return true
+                                        }
+                                    }
                                     const count = showingDesktopActions ? desktopActionItems.count : windowItems.count
                                     if (count && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
                                         event.accepted = true
@@ -7167,6 +7183,7 @@ ApplicationWindow {
                     active: false
                     sourceComponent: Popup {
                         id: trashMenu
+                        property bool awaitingCommand: false
                         parent: shellWindow.contentItem
                         popupType: Popup.Window
                         focus: true
@@ -7196,6 +7213,7 @@ ApplicationWindow {
                         function present(keyboard) {
                             shellWindow.returningDockMenu = null
                             keyboardOpener = keyboard
+                            awaitingCommand = !keyboard && !theme.highContrast
                             pendingAction = ""
                             pendingLaunch = ""
                             actionError = ""
@@ -7215,7 +7233,10 @@ ApplicationWindow {
                         function openItem() { return selectedWindowTarget.length ? reuseTrash : launchTrash }
                         function moveStateFocus(item, direction) {
                             if (pendingAction.length || pendingLaunch.length) return
+                            const revealFirst = awaitingCommand && direction > 0
+                            awaitingCommand = false
                             const first = openItem()
+                            if (revealFirst && first.enabled) return
                             const next = item === first && reviewTrash.enabled ? reviewTrash : first
                             if (next.enabled) next.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
                         }
@@ -7223,6 +7244,7 @@ ApplicationWindow {
                             if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
                             if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                 event.accepted = true
+                                awaitingCommand = false
                                 if (pendingAction.length || pendingLaunch.length) return true
                                 const row = event.key === Qt.Key_End && reviewTrash.enabled ? reviewTrash : openItem()
                                 if (row.enabled) row.forceActiveFocus(Qt.OtherFocusReason)
@@ -7269,8 +7291,10 @@ ApplicationWindow {
                                         || trashMenu.pendingAction.length || trashMenu.pendingLaunch.length) return
                                 for (const row of [trashMenu.openItem(), reviewTrash]) {
                                     const at = row.mapFromGlobal(x, y)
-                                    if (row.enabled && row.visible && row.contains(at))
+                                    if (row.enabled && row.visible && row.contains(at)) {
+                                        trashMenu.awaitingCommand = false
                                         row.forceActiveFocus(Qt.MouseFocusReason)
+                                    }
                                 }
                             }
                             function onNativeFocusChanged() {
@@ -7298,7 +7322,7 @@ ApplicationWindow {
                             DockWindowActionButton {
                                 id: reuseTrash
                                 Layout.preferredHeight: 30
-                                readonly property bool selected: enabled && (activeFocus || down)
+                                readonly property bool selected: enabled && ((activeFocus && !trashMenu.awaitingCommand) || down)
                                 background: Rectangle {
                                     radius: theme.tokens.radius.medium
                                     color: reuseTrash.selected ? theme.menuSelection.fill : "transparent"

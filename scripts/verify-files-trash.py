@@ -565,6 +565,24 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
 
     wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'Dock observes the empty isolated Trash')
     assert not invoke(menu=True)['review_enabled']
+    if worktree and screenshot:
+        def open_painted(selected):
+            box = desk.control.request('metrics').get('shell_popup_geometry')
+            if not box:
+                return None
+            image = capture(desk.session['display'], desk.session['xauthority'], None,
+                            desk.session['host_window'])
+            x, y = box['x'], box['y'] + box['height']//2 - 18
+            low, high = image.crop((x+10, y-9, x+42, y+9)).convert('L').getextrema()
+            r, _, b = image.getpixel((x+box['width']-20, y))[:3]
+            if high-low > 80 and (b-r > 100 if selected else r > 150 and b-r < 45):
+                return image
+        wait(lambda: open_painted(bool(desk.remote)), 'Trash highlights Open only for keyboard entry').save(
+            desk.run/'trash-initial.png')
+        if not desk.remote:
+            desk.send('key', 'Down')
+            wait(lambda: open_painted(True), 'Down reveals Open Trash').save(desk.run/'trash-down.png')
+        record('Trash opening and first navigation paint the expected selection')
     if worktree:
         desk.send('key', 'End')
         assert switcher()['trash_menu']['open_focused']

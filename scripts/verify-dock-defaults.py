@@ -1570,6 +1570,29 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         action = wait(lambda: m['pin_action'] if (m := menu()).get('native_focused')
                       and m['pin_action']['in_view'] else None, 'visible pin action')
         assert action['name'] == ('从程序坞中移除' if chinese else 'Remove from Dock')
+        if not installed:
+            def first_command_painted(selected):
+                current = menu()
+                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                if not popup or not current.get('native_focused'):
+                    return False
+                item = (current['desktop_actions'] or [current['pin_action']])[0]
+                if not item['focused'] or not item['in_view']:
+                    return False
+                rect = item['popup_geometry']
+                x = round((popup['x'] + rect['x'])*scale)
+                y = round((popup['y'] + rect['y'] + rect['height']/2)*scale)
+                path = base/(entry + ('-down.png' if selected else '-idle.png'))
+                snapshot(desk, path)
+                with Image.open(path) as image:
+                    low, high = image.crop((x+6, y-9, x+24, y+9)).convert('L').getextrema()
+                    r, g, b = image.getpixel((x+round((rect['width']-16)*scale), y))[:3]
+                    return high-low > 80 and (b-r > 100 if selected else r > 150 and b-r < 45)
+
+            wait(lambda: first_command_painted(False), 'pointer opening leaves Dock commands unhighlighted')
+            desk.send('key', 'Down')
+            wait(lambda: first_command_painted(True), 'Down highlights the first Dock command')
+            record(entry + ' waits for navigation before highlighting its first command')
         if entry == 'org.luma.Files.desktop' and not installed:
             actions = wait(lambda: menu().get('desktop_actions'), 'Files pin actions')
             assert [row['action'] for row in actions] == ['NewWindow', 'OpenTrash', 'ReviewEmptyTrash'], actions
