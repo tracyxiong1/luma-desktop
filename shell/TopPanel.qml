@@ -748,8 +748,15 @@ Window {
                         parent: appMenuButton
                         bridge: panel.bridge
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
-                            directRoot?.left ?? (appMenuButton.x + appMenuButton.parent.x))), panel.height)
+                        // The application name can localize after its first mapped frame.
+                        // Keep an open menu attached to the same moving header.
+                        readonly property real headerLeft: {
+                            if (!directRoot) return appMenuButton.x + appMenuButton.parent.x
+                            const slot = panel.exportedRoots.findIndex(entry => entry.index === directRoot.index)
+                            const button = slot >= 0 ? exportedButtons.itemAt(slot) : null
+                            return button?.visible ? button.x + button.parent.x : directRoot.left
+                        }
+                        parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width, headerLeft)), panel.height)
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onDepthChanged: Qt.callLater(panel.record)

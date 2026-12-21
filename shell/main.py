@@ -3216,8 +3216,10 @@ def main():
         trace_startup('gui')
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
+    note_mode = os.environ.get('LUMA_MANAGED_NOTES')
     locale = QLocale.system()
-    if not args.demo and locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript:
+    if (not args.demo or note_mode in ('save', 'restore')) and (
+            locale.language() == QLocale.Chinese and locale.script() == QLocale.SimplifiedHanScript):
         from panel_translations import PanelTranslator
         translator = PanelTranslator(app)
         app.installTranslator(translator)
@@ -3234,7 +3236,6 @@ def main():
     if not args.demo:
         trace_startup('appearance')
     note_outputs = OutputObserver(app, fallback_size=(360, 240)) if args.demo else None
-    note_mode = os.environ.get('LUMA_MANAGED_NOTES')
     if args.demo and note_mode in ('save', 'restore'):
         from notes_windows import NotesWindows
         windows = NotesWindows(Path(os.environ['XDG_STATE_HOME']), appearance, note_outputs,

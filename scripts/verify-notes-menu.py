@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise Notes' native exported actions across two logins."""
+import argparse
 import json
 from pathlib import Path
 import runpy
@@ -17,7 +18,7 @@ NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
 SESSION = NOTES['helpers']
 
 
-def exercise(desk, first, *, contrast_save=None):
+def exercise(desk, first, *, contrast_save=None, chinese=False):
     note = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
 
     def menu():
@@ -26,9 +27,11 @@ def exercise(desk, first, *, contrast_save=None):
     def chrome():
         return NOTES['diagnostic'](desk.run, note)[1].get('chrome', {})
 
+    titles = ['文件', '编辑', '显示'] if chinese else ['File', 'Edit', 'View']
+
     def ready():
         current = menu()
-        if current.get('window') == str(note['id']) and [h['label'] for h in current['headers']] == ['File', 'Edit', 'View']:
+        if current.get('window') == str(note['id']) and [h['label'] for h in current['headers']] == titles:
             return current
 
     exported = wait(ready, 'Notes exports File, Edit and View for the active surface')
@@ -40,8 +43,8 @@ def exercise(desk, first, *, contrast_save=None):
         ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F'],
         ['Ctrl+=', 'Ctrl+-', 'Ctrl+0'],
     ], shortcuts
-    assert [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')] == [
-        'Save', 'Close Window']
+    divided = [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')]
+    assert divided == (['存储', '关闭窗口'] if chinese else ['Save', 'Close Window']), divided
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
     def check_close(name, marked, *, hovered=False):
@@ -77,7 +80,7 @@ def exercise(desk, first, *, contrast_save=None):
         session = desk.session
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
-            if not box or box['height'] < (96 if title == 'View' else 192):
+            if not box or box['height'] < (96 if title == titles[2] else 192):
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             # Require the enabled selection, not the cached layout shown during preparation.
@@ -93,9 +96,25 @@ def exercise(desk, first, *, contrast_save=None):
                     return sum(n for n, rgb in patch.getcolors(patch.width * patch.height) if foreground(rgb))
                 if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                     return None
+                if chinese:
+                    current = next(h for h in menu()['headers'] if h['label'] == title)
+                    if abs(current['x'] - box['x']) > 1 or menu()['label'] != '备忘录':
+                        return None
                 frame.save(desk.run/(title+'.png'))
                 return True
         wait(painted, 'painted '+title+' menu')
+
+    if chinese:
+        labels = [[row['label'] for row in group['children']] for group in exported['entries']]
+        assert labels == [['新建', '新建窗口', '打开…', '存储', '存储为…', '关闭窗口'],
+                          ['撤销', '重做', '剪切', '拷贝', '粘贴', '全选', '查找…'],
+                          ['放大', '缩小', '实际大小']], labels
+        for title in titles:
+            open_menu(title)
+            desk.send('key', 'Return' if title == titles[2] else 'Escape')
+            wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active'], 'editor focus')
+        wait(lambda: chrome().get('editorPixels') == 20, 'Chinese zoom command')
+        return
 
     if first:
         check_close('clean', False)
@@ -196,10 +215,25 @@ def exercise(desk, first, *, contrast_save=None):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--chinese', action='store_true')
+    args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='notes-menu-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home = base/'home'
     home.mkdir(mode=0o700)
+    if args.chinese:
+        run = base/'chinese'
+        with SESSION.launch(run, home, base/'profile', remote=True, demo=False,
+                            extra_env={'LC_ALL': 'zh_CN.UTF-8', 'LUMA_VERIFY_NOTE_DIGEST': '1'},
+                            extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            client = RemoteInput(session, run, control)
+            try:
+                exercise(SESSION.Desktop(run, session, control, client), False, chinese=True)
+            finally:
+                client.close(control)
+        (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['chinese']))+'\n')
+        return
     for name in ('fresh', 'relogin'):
         run = base/name
         remote = name == 'relogin'

@@ -14,7 +14,7 @@ ApplicationWindow {
     height: 400
     minimumWidth: 176
     minimumHeight: 152
-    title: documentMode && noteDocument.hasFile ? noteDocument.name + " — Luma Notes" : "Luma Notes"
+    title: documentMode && noteDocument.hasFile ? noteDocument.name + " — " + qsTr("Luma Notes") : qsTr("Luma Notes")
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     readonly property bool documentMode: noteDocument !== null
@@ -193,14 +193,14 @@ ApplicationWindow {
 
     Dialogs.FileDialog {
         id: openDialog
-        title: "Open Note"
+        title: qsTr("Open Note")
         currentFolder: root.documentMode ? noteDocument.folder : ""
         onAccepted: noteDocument.openNote(selectedFile)
     }
 
     Dialogs.FileDialog {
         id: saveDialog
-        title: "Save Note"
+        title: qsTr("Save Note")
         fileMode: Dialogs.FileDialog.SaveFile
         currentFolder: root.documentMode ? noteDocument.folder : ""
         defaultSuffix: "txt"
@@ -216,7 +216,7 @@ ApplicationWindow {
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: layoutWidth
-        title: "Discard unsaved changes?"
+        title: qsTr("Discard unsaved changes?")
         modal: true
         focus: true
         standardButtons: Dialog.Discard | Dialog.Cancel
@@ -225,7 +225,7 @@ ApplicationWindow {
             Label {
                 id: discardMessage
                 width: discardDialog.layoutWidth - discardDialog.leftPadding - discardDialog.rightPadding
-                text: "Changes since the last save will be lost."
+                text: qsTr("Changes since the last save will be lost.")
                 wrapMode: Text.WordWrap
             }
         }
@@ -243,10 +243,10 @@ ApplicationWindow {
         return {x: point.x, y: point.y, width: button.width, height: button.height}
     }
 
-    Action { id: newNote; text: "New"; enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("new") }
-    Action { id: openNote; text: "Open…"; enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("open") }
-    Action { id: saveNoteAction; text: "Save"; enabled: root.canEditDocument; onTriggered: root.saveNote() }
-    Action { id: saveNoteAs; text: "Save As…"; enabled: root.canEditDocument; onTriggered: saveDialog.open() }
+    Action { id: newNote; text: qsTr("New"); enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("new") }
+    Action { id: openNote; text: qsTr("Open…"); enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("open") }
+    Action { id: saveNoteAction; text: qsTr("Save"); enabled: root.canEditDocument; onTriggered: root.saveNote() }
+    Action { id: saveNoteAs; text: qsTr("Save As…"); enabled: root.canEditDocument; onTriggered: saveDialog.open() }
     Action { id: findInNote; text: qsTr("Find…"); enabled: root.canEditDocument; onTriggered: root.openFind() }
     // Qt platform menu shortcuts also register keys across windows. Publish
     // a display-only accelerator and leave handling to the focused editor.
@@ -303,20 +303,20 @@ ApplicationWindow {
     }
     Action {
         id: createWindow
-        text: "New Window"
+        text: qsTr("New Window")
         enabled: notesWindows ? notesWindows.canOpenWindow : false
         onTriggered: notesWindows.newWindow()
     }
     Action {
         id: reopenWindows
-        text: "Recover Other Windows"
+        text: qsTr("Recover Other Windows")
         enabled: notesWindows ? notesWindows.hasOtherWindows : false
         onTriggered: notesWindows.recoverWindows()
     }
-    Action { id: recoverDraft; text: "Recover Draft"; enabled: root.draftPending; onTriggered: noteDocument.recoverDraft() }
+    Action { id: recoverDraft; text: qsTr("Recover Draft"); enabled: root.draftPending; onTriggered: noteDocument.recoverDraft() }
     Action {
         id: discardDraft
-        text: "Discard Draft…"
+        text: qsTr("Discard Draft…")
         enabled: root.draftPending
         onTriggered: { root.discardAction = "discard-pending"; discardDialog.open() }
     }
@@ -425,20 +425,21 @@ ApplicationWindow {
         appearance: theme
         documentModified: root.documentMode && noteDocument.dirty
         readonly property bool integrated: root.documentMode
+        readonly property string noteTitle: !integrated ? "" : noteDocument.hasFile ? noteDocument.name : qsTr("Untitled")
         blendIntoContent: integrated
         readonly property bool meetsPaper: integrated && !root.findOpen && !messageRow.visible
             && (root.compact || (!root.draftPending && !reopenWindows.enabled))
         contentFill: meetsPaper ? theme.tokens.colors.surface : theme.tokens.colors.window
         contentTintAtTop: materialActive || targetWindow.visibility !== Window.Windowed ? 0 : 0.72
         stackedCaption: integrated && root.compact && dragEnd - dragStart - 4 < 70
-        displayCaption: stackedCaption ? noteDocument.name : integrated ? "" : caption
+        displayCaption: stackedCaption ? noteTitle : integrated ? "" : caption
         dragEnd: integrated ? tools.x - 6 : width - resizeFrame.corner
         Label {
             visible: chrome.integrated && !chrome.stackedCaption
             x: chrome.dragStart + 4
             width: Math.max(0, chrome.dragEnd - x)
             anchors.verticalCenter: parent.verticalCenter
-            text: visible ? noteDocument.name : ""
+            text: visible ? chrome.noteTitle : ""
             textFormat: Text.PlainText
             elide: Text.ElideMiddle
             font.pixelSize: theme.tokens.font.body
@@ -665,8 +666,8 @@ ApplicationWindow {
                 objectName: "editor"
                 focus: true
                 readOnly: root.draftPending
-                Accessible.name: "Note text"
-                placeholderText: "Start writing…"
+                Accessible.name: qsTr("Note text")
+                placeholderText: qsTr("Start writing…")
                 font: root.zoomSteps ? theme.scaledEditorFont(root.zoomSteps) : theme.editorFont
                 padding: root.immersive ? 24 : chrome.integrated && !root.compact ? 20 : 6
                 topPadding: root.immersive ? chrome.height + 8 : padding

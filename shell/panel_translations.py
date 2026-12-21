@@ -4,6 +4,21 @@ from PySide6.QtCore import QTranslator
 
 class PanelTranslator(QTranslator):
     labels = {
+        'Probe': {
+            'Luma Notes': '备忘录',
+            'File': '文件', 'Edit': '编辑', 'View': '显示',
+            'New': '新建', 'New Window': '新建窗口', 'Open…': '打开…',
+            'Save': '存储', 'Save As…': '存储为…', 'Close Window': '关闭窗口',
+            'Undo': '撤销', 'Redo': '重做', 'Cut': '剪切',
+            'Copy': '拷贝', 'Paste': '粘贴', 'Select All': '全选',
+            'Find…': '查找…', 'Zoom In': '放大', 'Zoom Out': '缩小',
+            'Actual Size': '实际大小', 'Find in note': '在备忘录中查找', 'Find next': '查找下一个',
+            'Find previous': '查找上一个', 'Close find': '关闭查找', 'No matches': '未找到匹配项',
+            'Note actions': '备忘录操作', 'Start writing…': '开始书写…', 'Note text': '备忘录正文',
+            'Untitled': '未命名', 'Open Note': '打开备忘录', 'Save Note': '存储备忘录',
+            'Discard unsaved changes?': '要放弃未存储的更改吗？', 'Changes since the last save will be lost.': '上次存储后的更改将丢失。', 'Recover Other Windows': '恢复其他窗口',
+            'Recover Draft': '恢复草稿', 'Discard Draft…': '放弃草稿…',
+        },
         'BuiltinApplication': {
             'Files': '文件管理器', 'Luma Terminal': '终端',
             'System Settings': '系统设置', 'Luma Notes': '备忘录',
