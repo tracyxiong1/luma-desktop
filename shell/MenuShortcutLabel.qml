@@ -40,6 +40,22 @@ Label {
     readonly property bool splitKey: alignKey && compact && !pointer.hovered
         && (/^[A-Z0-9←→↑↓↵]$/.test(finalKey)
             || (functionKeyColumn && /^F[0-9]{1,2}$/.test(finalKey)))
+    // U+2303 sits at cap height in the default font. Align its ink
+    // with the key, including when Shift follows Control.
+    readonly property bool leadingControl: splitKey && symbol.startsWith("⌃")
+    leftPadding: leadingControl ? controlMark.implicitWidth : 0
+    Label {
+        id: controlMark
+        visible: hint.leadingControl
+        anchors.left: parent.left
+        anchors.leftMargin: 1
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: Math.round(hint.font.pixelSize * 0.22)
+        text: visible ? "⌃" : ""
+        font: hint.font
+        color: hint.color
+        Accessible.ignored: true
+    }
     rightPadding: splitKey ? Math.ceil(keyWidth.advanceWidth) + 1 : 0
     TextMetrics {
         id: keyWidth
@@ -58,7 +74,7 @@ Label {
         Accessible.ignored: true
     }
     // Keep the right edge fixed. The parent announces the Linux binding.
-    text: splitKey ? symbol.slice(0, -finalKey.length - 1) : pointer.hovered && compact ? shortcut : symbol || fallback
+    text: splitKey ? symbol.slice(leadingControl ? 1 : 0, -finalKey.length - 1) : pointer.hovered && compact ? shortcut : symbol || fallback
     textFormat: Text.PlainText
     font.pixelSize: theme.tokens.font.body
     horizontalAlignment: Text.AlignRight

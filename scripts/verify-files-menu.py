@@ -174,6 +174,18 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             wait(lambda: painted(index-1, 'pointer-new-window.png'), 'New Window highlight follows pointer')
             column = modifier('shortcut-compact.png', y)
             assert len(column) >= 4 and column == modifier('pointer-new-window.png', y-32), column
+            # Compare the vertical ink centers of Control and its key.
+            # The font places the bare Control mark three pixels too high.
+            for sample, cy in [('shortcut-compact.png', y), ('pointer-new-window.png', y-32)]:
+                with Image.open(desk.run/sample) as frame:
+                    def center(columns):
+                        ink = [dy for dy in range(-7, 8)
+                               if any(min(frame.getpixel((right-dx, cy+dy))[:3]) >= 195
+                                      for dx in columns)]
+                        assert ink, sample
+                        return (ink[0] + ink[-1]) / 2
+                    ctrl, key = center(column), center(range(13, 25))
+                    assert abs(ctrl - key) <= 1, (sample, ctrl, key)
             desk.send('key', 'Down')
             wait(lambda: menu()['selection'] == index, 'keyboard retakes selection')
             desk.send('mousemove', box['x']+110, y-32)
