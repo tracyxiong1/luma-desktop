@@ -332,9 +332,19 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             panel = tuple(bytes.fromhex(tokens['panel'][1:]))
             hints = [('close', wide['chrome']['close']), ('minimize', wide['chrome']['minimize']),
                      ('sidebar', toggle)]
+            home_row = next(row for row in wide['visiblePlaces'] if row['path'] == str(home))
+            hints.append(('home-path', home_row['geometry']))
             if wide.get('listingStatusBox'):
                 hints.append(('selection', wide['listingStatusBox']))
+            hints.append(('favorite-path', None))
             for name, target in hints:
+                if name == 'favorite-path':
+                    click(wide['favoriteToggle'])
+                    target = wait(lambda: next((row['open'] for row in view()['favoriteRows']
+                                                if row['path'] == str(home)), None), 'Home pinned in sidebar')
+                    desk.send('mousemove', 100, 100)
+                    # The favorites model can update before Home paints at its new position.
+                    frame = wait(ready_for_capture, 'Home painted below the new favorite')
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
                         for k, size in [('x', 'width'), ('y', 'height')])
 
@@ -380,6 +390,8 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     wait(lambda: capture(desk.session['display'], desk.session['xauthority'], None,
                                          desk.session['host_window']).getpixel(point) == frame.getpixel(point),
                          'sidebar button returns to its idle fill')
+            click(view()['favoriteToggle'])
+            wait(lambda: not view()['favoriteRows'], 'restore original sidebar')
             record('window hints appear and leave without residue')
         click(toggle)
         collapsed = wait(lambda: ui if (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == 0 else None,

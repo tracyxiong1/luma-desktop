@@ -35,6 +35,16 @@ ApplicationWindow {
             text: visible || favoriteControl.hovered ? favoriteControl.Accessible.name : ""
         }
     }
+    component SidebarPathHint: Luma.WindowHint {
+        required property ItemDelegate row
+        required property ListView list
+        required property bool receivingDrag
+        appearance: theme
+        visible: row.hovered && !row.down && row.visible && !list.moving
+            && !receivingDrag && !listing.Drag.active && !tabs.Drag.active
+            && !favoriteList.dragKey && !favoriteOrderMenu.visible
+        text: row.Accessible.description
+    }
     component PlaceSymbol: Canvas {
         required property string location
         required property color ink
@@ -6643,6 +6653,7 @@ ApplicationWindow {
                                     text: favoriteRow.favoriteEntry.label
                                     Accessible.name: "Open favorite " + text
                                     Accessible.description: favoriteRow.favoriteEntry.path
+                                    SidebarPathHint { row: openFavorite; list: favoriteList; receivingDrag: favoriteDrop.containsDrag }
                                     highlighted: browser.path === favoriteRow.favoriteEntry.path
                                     contentItem: Label {
                                         leftPadding: favoriteList.count === 1 && width >= 76 ? favoriteList.handleWidth : 0
@@ -6838,6 +6849,8 @@ ApplicationWindow {
                             text: modelData.standard ? qsTr(modelData.label) : modelData.label
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
+                            Accessible.description: modelData.path
+                            SidebarPathHint { row: placeRow; list: places; receivingDrag: placesDrop.containsDrag }
                             Accessible.name: text + (!modelData.available ? qsTr(", unavailable location")
                                 : readOnlyLocation ? qsTr(", read-only location") : "")
                             onActiveFocusChanged: if (activeFocus) {
