@@ -539,22 +539,26 @@ fn output_elements(
             if let Some((root, popup)) = state.active_shell_popup() {
                 return Some((radius, root, popup.clone(), false));
             }
-            // Passive names never take the menu grab. Restrict this visual
-            // fallback to the Dock's own non-interactive popup surface.
-            let dock = window_scene.windows.iter().find(|w| state.is_dock(w))?;
-            let root = dock.toplevel()?.wl_surface();
-            let (popup, _) = PopupManager::popups_for_surface(root).find(|(popup, _)| {
-                with_states(popup.wl_surface(), |states| {
-                    states
-                        .cached_state
-                        .get::<smithay::wayland::compositor::SurfaceAttributes>()
-                        .current()
-                        .input_region
-                        .as_ref()
-                        .is_some_and(|r| r.rects.is_empty())
-                })
-            })?;
-            Some((10, root, popup.wl_surface().clone(), true))
+            // Passive hints do not take a menu grab. Only consider empty
+            // input regions on popups belonging to the two Shell panels.
+            window_scene.windows.iter().find_map(|window| {
+                if !state.is_menu_bar(window) && !state.is_dock(window) {
+                    return None;
+                }
+                let root = window.toplevel()?.wl_surface();
+                let (popup, _) = PopupManager::popups_for_surface(root).find(|(popup, _)| {
+                    with_states(popup.wl_surface(), |states| {
+                        states
+                            .cached_state
+                            .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                            .current()
+                            .input_region
+                            .as_ref()
+                            .is_some_and(|r| r.rects.is_empty())
+                    })
+                })?;
+                Some((10, root, popup.wl_surface().clone(), true))
+            })
         });
     if let Some(preview) = state.tile_preview.as_ref().filter(|p| &p.output == output) {
         let mut rect = preview.rect;
@@ -715,7 +719,14 @@ fn output_elements(
                 append_surfaces(surfaces, scale, clip, elements);
                 if selected && popup_start < elements.len() {
                     let mut bounds = Rectangle::new(window_position + offset, geometry.size);
-                    if passive {
+                    let header_hint = passive && state.is_menu_bar(window);
+                    if header_hint {
+                        // TopPanel.qml puts the pointer above the rounded face.
+                        if bounds.size.w >= 40 {
+                            bounds.loc.y += 6;
+                            bounds.size.h -= 6;
+                        }
+                    } else if passive {
                         // Shell.qml draws its own shadow and a six-pixel pointer.
                         // Keep both outside the rounded backdrop.
                         bounds.loc += Point::from((5, 5));
@@ -730,9 +741,9 @@ fn output_elements(
                             DockEdge::Bottom if bounds.size.w >= 40 => bounds.size.h -= 6,
                             DockEdge::Bottom => {}
                         }
-                        if bounds.size.w <= 0 || bounds.size.h <= 0 {
-                            continue;
-                        }
+                    }
+                    if bounds.size.w <= 0 || bounds.size.h <= 0 {
+                        continue;
                     }
                     let pixels = output_pixels(bounds, logical.loc, clip.loc, scale);
                     // Keep the shadow in the popup's own range so it never
@@ -745,14 +756,23 @@ fn output_elements(
                         shadow_clip.loc.y += top;
                         shadow_clip.size.h -= top;
                     }
-                    if !passive && shadow_clip.size.h > 0 {
+                    if header_hint {
+                        let top = (pixels.loc.y - shadow_clip.loc.y).clamp(0, shadow_clip.size.h);
+                        shadow_clip.loc.y += top;
+                        shadow_clip.size.h -= top;
+                    }
+                    if (!passive || header_hint) && shadow_clip.size.h > 0 {
                         shadow::append(
                             renderer,
                             window,
                             pixels,
                             shadow_clip,
                             scale,
-                            shadow::Style::Popup(radius),
+                            if header_hint {
+                                shadow::Style::HeaderHint(radius)
+                            } else {
+                                shadow::Style::Popup(radius)
+                            },
                             elements,
                         );
                     }

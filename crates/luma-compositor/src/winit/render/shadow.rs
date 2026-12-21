@@ -25,6 +25,7 @@ struct Shadow {
 pub(super) enum Style {
     Window(bool, f32),
     Popup(u32),
+    HeaderHint(u32),
     Dock(u32, DockEdge),
 }
 
@@ -41,6 +42,7 @@ pub(super) fn append(
     let extent = match style {
         Style::Window(..) => 48.0,
         Style::Popup(_) => 36.0,
+        Style::HeaderHint(_) => 14.0,
         Style::Dock(..) => 18.0,
     };
     let padding = (scale * extent).ceil() as i32;
@@ -81,6 +83,7 @@ pub(super) fn append(
     let (profile, strength, offset) = match style {
         Style::Window(true, radius) => ([radius, 0.0028, 0.0, 0.0], 0.225, 10.0),
         Style::Window(false, radius) => ([radius, 0.0042, 0.0, 0.0], 0.115, 4.0),
+        Style::HeaderHint(radius) => ([radius as f32, 0.052, 0.0, 0.0], 0.13, 2.0),
         Style::Popup(radius) => ([radius as f32, 0.006, 0.0, 0.0], 0.19, 5.0),
         // The bottom inset is only six logical pixels. Fade to the
         // wallpaper before the last scanline while keeping contact depth.
@@ -94,6 +97,7 @@ pub(super) fn append(
     let contact = match style {
         Style::Window(true, _) => [0.085, 0.045],
         Style::Window(false, _) => [0.07, 0.025],
+        Style::HeaderHint(_) => [0.07, 0.0],
         Style::Popup(_) | Style::Dock(..) => [0.13, 0.0],
     };
     let parameters = [padding as f32, scale as f32, strength, offset];

@@ -125,13 +125,12 @@ Window {
                 return visible ? {text: label.text, x: anchorPosition.x, y: anchorPosition.y,
                                   width: width, height: height, focused: active} : {}
             }
-            Rectangle {
+            PopupBackdrop {
                 id: face
+                appearance: theme
+                hintSurface: true
                 anchors.fill: parent
                 anchors.topMargin: hint.tipHeight
-                color: panel.palette.toolTipBase
-                radius: 10
-                border.color: theme.tokens.colors.border
                 Item {
                     visible: hint.tipHeight > 0
                     clip: true
@@ -164,7 +163,7 @@ Window {
                 onTextChanged: if (hint.visible) Qt.callLater(panel.record)
                 textFormat: Text.PlainText
                 font.pixelSize: theme.tokens.font.small
-                color: panel.palette.toolTipText
+                color: theme.tokens.colors.text
                 elide: Text.ElideRight
                 Accessible.ignored: true
             }

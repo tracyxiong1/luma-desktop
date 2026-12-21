@@ -4,14 +4,16 @@ Rectangle {
     id: backdrop
     required property var appearance
     property bool desktopMenu: false
-    property bool reflectedEdge: desktopMenu
+    property bool hintSurface: false
+    property bool reflectedEdge: desktopMenu || hintSurface
     readonly property bool glass: appearance.translucentPopups && !appearance.highContrast
     readonly property color tint: appearance.tokens.colors.panel
-    radius: appearance.tokens.radius.panel
+    radius: hintSurface ? 10 : appearance.tokens.radius.panel
     readonly property real tintAlpha: desktopMenu && appearance.scheme === "light"
         ? appearance.tokens.material.desktopMenuTintAlpha : appearance.tokens.material.popupTintAlpha
     color: Qt.rgba(tint.r, tint.g, tint.b, glass ? tintAlpha : 1)
-    border.color: glass ? "#38131a26" : appearance.tokens.colors.border
+    border.color: !glass ? appearance.tokens.colors.border
+        : hintSurface && appearance.scheme === "dark" ? "#55ffffff" : "#38131a26"
     // Concentrate reflected light at the lip, keeping the middle transparent
     // so the compositor's blurred scene still supplies the menu colour.
     Gradient {

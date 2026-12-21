@@ -1211,6 +1211,14 @@ def exercise_header_hints(desk, record, result):
             return (3 <= len(changed) <= 10 and abs(sum(changed)/len(changed) - center) <= 1
                     and frame.crop(region).tobytes() != previous_pixels)
         wait(pointed_hint, f'the {label} hint points at the current header')
+        if 'bundle' not in result:
+            frame = screenshot(f'{button}-hint.png')
+            x, y = round(tooltip['x'] + tooltip['width']/2), round(tooltip['y'] + tooltip['height'])
+            def shade(dy):
+                return before.getpixel((x, y+dy))[0] - frame.getpixel((x, y+dy))[0]
+            levels = [shade(dy) for dy in (0, 6, 14)]
+            assert 18 < levels[0] < 65 and levels[0] > levels[1] > levels[2] and abs(levels[2]) <= 2, levels
+            record(f'{label} shadow fades within 14 pixels', levels=levels)
     desk.send('mousemove', *point(boxes['notification_button']))
     wait(lambda: desk.control.request('metrics')['pointer_window'] == note['id'] and not hint(),
          'the hover hint is transparent to the pointer and retires on leave')
@@ -1314,7 +1322,7 @@ def main():
                 'validation_shell_supervision.py', 'capture.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if not manifest:
-        sources.append(ROOT/'shell/PanelClock.qml')
+        sources.extend([ROOT/'shell/PanelClock.qml', ROOT/'shell/PopupBackdrop.qml'])
     product_sources = {'shell', 'crates'}
     source_sha256 = {}
     for path in sources:
