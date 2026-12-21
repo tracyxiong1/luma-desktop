@@ -190,8 +190,9 @@ ApplicationWindow {
         }
         HeaderGroup {
             visible: chrome.separateFilter && !theme.highContrast
-            x: tabToolbar.x + inlineTaskSlot.x + trailingFilter.x - 3
-            width: trailingFilter.width + 6
+            // Match the standalone sidebar disc without shrinking the hit target.
+            x: tabToolbar.x + inlineTaskSlot.x + trailingFilter.x + (trailingFilter.width - width) / 2
+            width: height
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
@@ -5282,6 +5283,8 @@ ApplicationWindow {
                         glyphInk: root.nameFilterOpen ? theme.tokens.colors.accent
                             : chrome.headerTabs && !hovered ? chrome.captionInk : theme.tokens.colors.text
                         id: nameFilterButton
+                        leftInset: chrome.separateFilter && !theme.highContrast ? Math.max(0, (width - height) / 2) : 0
+                        rightInset: leftInset
                         parent: chrome.single ? trailingFilter : inlineFilter
                         anchors.fill: parent
                         // Keep the tab strip in the keyboard path when it moves into the header.

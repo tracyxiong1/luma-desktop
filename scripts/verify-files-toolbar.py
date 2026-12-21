@@ -220,6 +220,17 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     top, face, lower, shadow, header = samples
                     assert top > face and top - lower >= 12, samples
                     assert shadow < header < face, samples
+                    if check_hints and wide.get('singleToolbar'):
+                        search = wide['nameFilterButton']
+                        cx = round(left + search['x'] + search['width']/2)
+                        assert search['width'] >= 32 and search['height'] >= 28, search
+                        # Both sides of the disc must return to the bare header
+                        # just outside the 16px radius, even with a wider target.
+                        for direction in (-1, 1):
+                            outside, inside = [frame.getpixel((cx + direction*r, center))[0]
+                                               for r in (18, 13)]
+                            assert outside < inside and abs(outside - header) <= 4, (outside, inside, header)
+                        record('Search has a 32px disc within the full button target')
                     if dark:
                         # Keep the specular highlight on the rim, outside the glyph area.
                         shoulder = frame.getpixel((mid, center - 12))[0]
@@ -447,6 +458,12 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         key('Escape')
         wait(lambda: not view()['nameFilterOpen'], 'Escape closes the folder filter')
         record('the rightmost toolbar control opens the folder filter')
+        # The visual inset must leave the outermost part of the button clickable.
+        click(dict(search, width=2))
+        wait(lambda: view()['nameFilterInput'].get('focused'), 'search edge opens the filter')
+        key('Escape')
+        wait(lambda: not view()['nameFilterOpen'], 'Escape closes the filter after edge click')
+        record('Search accepts a click one logical pixel inside its left edge')
     click(wide['fileActionsButton'])
     empty = wait(lambda: (ui := view())['compactActionsOpen'] and ui['compactActions'], 'the Actions menu opens')
     commands = {item['name']: item['geometry']['enabled'] for item in empty}
