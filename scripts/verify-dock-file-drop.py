@@ -445,6 +445,14 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             return wait(lambda: (value := shell()['dock_trash']).get('contents') == expected and value,
                         'Dock detects the real Trash is '+expected)
 
+        def rest_pointer():
+            if auto_hide:
+                # Keep the Dock presented without hovering the basket.
+                move_to_edge()
+                reveal_dock()
+            else:
+                desk.send('mousemove', 60, 160)
+
         def trash_glyph(snapshot=None, check_paper=False):
             dock = dock_surface()
             control = wait(lambda: dock_button(TRASH), 'Trash icon is in view')
@@ -499,7 +507,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         if trash_presence:
             observe = presence('empty')
             assert not trash.exists() and observe['monitor_pid'] > 0
-            desk.send('mousemove', 60, 160)
+            rest_pointer()
             empty_glyph = trash_glyph('trash-empty-tile.png')
             empty_glyph.save(base/'trash-empty.png')
             record('the uncreated Trash is detected as empty without creating any directories')
@@ -600,7 +608,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         assert moved[link].is_symlink() and (moved[directory]/'Contents.txt').read_text() == 'Nested payload'
         record('the real drop moves the mixed selection to Trash with original paths, inodes and link target preserved')
         if trash_presence:
-            desk.send('mousemove', 60, 160)
+            rest_pointer()
             presence('full')
             if check_badge:
                 def result_hint():
@@ -623,6 +631,25 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             wait(lambda: trash_glyph('trash-full-tile.png', check_paper=check_badge and position == 'bottom'),
                  'paper above and behind the mesh is visible without an overlapping hint')
             record('a successful real Dock drop switches the painted icon to full')
+            if auto_hide and check_badge:
+                output = desk.state()["outputs"][0]
+                scale = output["scale"]
+                desk.send("mousemove", round(output["width"]*scale/2), round(output["height"]*scale/2))
+                wait(lambda: dock_surface().get('visible') is False, 'leaving hides the Dock after a drop')
+                wait(lambda: not shell()['switcher_ui'].get('dock_name_hint'),
+                     'the result bubble disappears with the hidden Dock')
+                assert shell()['dock_trash']['message'], 'the result timed out before the Dock hid'
+                record('auto-hide removes the result bubble before the message expires')
+                dock = reveal_dock()
+                x, y = point(dock, drop_box(dock_button(TRASH)))
+                desk.send('mousemove', x-4, y, 'mousemove', x, y)
+                def fresh_hint():
+                    hint = shell()['switcher_ui'].get('dock_name_hint', {})
+                    return hint if hint.get('source') in ('pointer', 'trash-result') else None
+                hint = wait(fresh_hint, 'hovering Trash after revealing the Dock displays its name')
+                assert hint['source'] == 'pointer' and hint['text'] == 'Trash contains items', hint
+                assert shell()['dock_trash']['message'], 'the result expired before the new hover'
+                record('a fresh reveal shows the Trash contents without replaying the previous result')
 
         undo_target, undo_paths = result['batch'], paths
         if a11y is not None:
@@ -746,7 +773,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         assert link.is_symlink() and original.read_text() == 'Link target stays in its original location'
         record('Undo completed restores the entire Dock batch to its original paths and retires Trash metadata')
         if trash_presence:
-            desk.send('mousemove', 60, 160)
+            rest_pointer()
             presence('empty')
             try:
                 wait(lambda: not ImageChops.difference(empty_glyph, trash_glyph()).getbbox(),

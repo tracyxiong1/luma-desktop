@@ -418,9 +418,16 @@ ApplicationWindow {
         }
         // Use the same outside edge as name hints. An attached ToolTip
         // would be clipped to the Dock and cover the result of the drop.
+        // Hiding dismisses only this visual result. Keep the description
+        // available to accessibility clients until the normal timeout.
+        readonly property bool dockPresented: desktop.dockGeometry.visible
+        readonly property string resultMessage: desktop.dockTrash.busy ? "" : desktop.dockTrash.message
+        property bool resultDismissed: false
+        onResultMessageChanged: resultDismissed = false
+        onDockPresentedChanged: if (!dockPresented && resultMessage) resultDismissed = true
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
-            && desktop.dockGeometry.visible && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
-            && !desktop.dockTrash.busy && desktop.dockTrash.message.length > 0
+            && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
+            && !resultDismissed && resultMessage.length > 0
             && !(pointerReady && pointerAnchor && pointerAnchor !== trashButtonArtwork)
         readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor
             || (trashResult ? trashButtonArtwork : pointerAnchor)
@@ -433,7 +440,7 @@ ApplicationWindow {
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
             : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTranslate("Dock", "Choose an app that opens files")
                 : qsTranslate("Dock", "Drop files on an application icon"))
-            : source === "trash-result" ? desktop.dockTrash.message : hintAnchor ? hintAnchor.text : ""
+            : source === "trash-result" ? resultMessage : hintAnchor ? hintAnchor.text : ""
         readonly property Timer pointerDelay: Timer {
             interval: 600
             onTriggered: dockHint.pointerReady = true
