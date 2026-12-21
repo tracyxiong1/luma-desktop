@@ -51,9 +51,9 @@ Popup {
         && bridge.menuInfo.app_id === "org.luma.Settings"
     readonly property bool filesMenu: bridge.menuInfo.window === source.window
         && bridge.menuInfo.app_id === "org.luma.Files"
-    readonly property bool notesMenu: bridge.menuInfo.app_id === "org.luma.Probe"
-    readonly property bool symbolColumn: filesMenu || (bridge.menuInfo.window === source.window
-        && (notesMenu || settingsMenu) && !indicatorColumn)
+    readonly property bool notesMenu: bridge.menuInfo.window === source.window
+        && bridge.menuInfo.app_id === "org.luma.Probe"
+    readonly property bool symbolColumn: filesMenu || ((notesMenu || settingsMenu) && !indicatorColumn)
     function commandSymbol(entry) {
         if (!symbolColumn || entry.kind !== "action") return ""
         if (notesMenu) {
@@ -97,7 +97,7 @@ Popup {
         default: return entry.label === qsTr("Open Trash…") ? "trash" : ""
         }
     }
-    readonly property int rowHeight: (settingsMenu || filesMenu) && !theme.highContrast ? 28 : 32
+    readonly property int rowHeight: (settingsMenu || filesMenu || notesMenu) && !theme.highContrast ? 28 : 32
     readonly property int labelInset: symbolColumn || settingsMenu ? 4 : 0
     readonly property int selection: list.currentIndex
     popupType: Popup.Window

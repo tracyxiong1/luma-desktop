@@ -14,6 +14,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +31,8 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
     def chrome():
         return NOTES['diagnostic'](desk.run, note)[1].get('chrome', {})
 
+    pitch = 32 if contrast_save is not None else 28
+    padding = 6
     titles = ['文件', '编辑', '显示'] if chinese else ['File', 'Edit', 'View']
 
     def ready():
@@ -84,14 +87,15 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         wait(lambda: (m := menu())['opened'] and m['title'] == title and m['focused']
              and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0, 'native '+title+' submenu')
         session = desk.session
+        expected_height = 2 * padding + pitch * len(shortcuts[titles.index(title)])
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
-            if not box or box['height'] < (96 if title == titles[2] else 192):
+            if not box or box['height'] != expected_height:
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             # Require the enabled selection, not the cached layout shown during preparation.
             selected = menu()['selection']
-            x, y = box['x'] + 130, box['y'] + 22 + selected*32
+            x, y = box['x'] + 130, box['y'] + padding + pitch//2 + selected*pitch
             red, _, blue = frame.getpixel((x, y))[:3]
             if selected >= 0 and blue - red > 80:
                 # Dark mode uses dark lettering over a light blue selection.
@@ -168,12 +172,13 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
                     return sum(area.convert('L').histogram()[:160])
                 # The first three icons stay at their usual centers. The activity
                 # indicator and translated notice occupy a separate fourth band.
-                if any(dark(11, 13 + 32*i, 18, 18) < 12 for i in range(3)):
+                if any(dark(11, padding + pitch//2 - 9 + pitch*i, 18, 18) < 12 for i in range(3)):
                     return False
-                if dark(14, 108, 16, 16) < 14 or dark(36, 108, 84, 16) < 30:
+                footer = ready_box['height']
+                if dark(14, footer, 16, 16) < 14 or dark(36, footer, 84, 16) < 30:
                     return False
                 frame.save(desk.run/'loading.png')
-                region = (x+14, y+108, x+30, y+124)
+                region = (x+14, y+footer, x+30, y+footer+16)
                 time.sleep(.16)
                 later = capture(session['display'], session['xauthority'], None, session['host_window'])
                 unchanged = frame.crop(region).tobytes() == later.crop(region).tobytes()
@@ -232,11 +237,15 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         check_close('menu-owner', True)
         desk.send('key', 'Escape')
         wait(lambda: desk.window(NOTES['APP'])['active'], 'Notes regains focus after Control Center')
-        settings = desk.open_app('System Settings', 'org.luma.Settings')
-        placement = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['placement']
-        drag = wait(lambda: SESSION.read(desk.run/'display-settings.json').get('ui', {}).get('chrome', {}).get('drag'),
-                    'Settings drag area')
-        placement['drag'](desk, drag, x+80-settings['x'], 0, window=settings)
+        desk.open_app('System Settings', 'org.luma.Settings')
+        settings = wait(lambda: (w := desk.window('org.luma.Settings')) and w['active']
+                        and not w['layout_pending'] and w, 'Settings ready for window actions')
+        # Keep the Notes controls exposed during the inactive colour check.
+        activate_window_menu(desk.control, desk.run, settings['id'], desk.send, operation='tile_right')
+        wait(lambda: (w := desk.window('org.luma.Settings')) and w['tile'] == 'right'
+             and not w['layout_pending'] and w['x'] > x+50, 'Settings exposes the Notes traffic lights')
+        # The Dock action leaves keyboard focus on the application tile.
+        desk.click(desk.window('org.luma.Settings'), dict(x=280, y=12, width=40, height=16))
         def inactive_mark():
             if not desk.window('org.luma.Settings')['active'] or desk.window(NOTES['APP'])['active']:
                 return False
@@ -250,7 +259,14 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
                 return False
             frame.save(desk.run/'inactive-unsaved.png')
             return True
-        wait(inactive_mark, 'unsaved dot contrasts with the inactive gray disc')
+        try:
+            wait(inactive_mark, 'unsaved dot contrasts with the inactive gray disc')
+        except AssertionError:
+            session = desk.session
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            frame.save(desk.run/'inactive-failure.png')
+            print('Close center and disc', (x, y), frame.getpixel((x, y)), frame.getpixel((x+4, y)), flush=True)
+            raise
         desk.send('mousemove', x, y)
         check_close('inactive-hover-cross', True, hovered=True)
         desk.send('mousemove', x+21, y)
@@ -313,7 +329,8 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
     else:
         open_menu('Edit')
         desk.send('key', 'End', 'Return')
-        wait(lambda: chrome().get('find', {}).get('focused'), 'Find focuses the search field')
+        wait(lambda: not menu()['opened'] and desk.window(NOTES['APP'])['active']
+             and chrome().get('find', {}).get('focused'), 'Find focuses the search field in the active window')
         desk.send('key', 'Escape')
         wait(lambda: not chrome().get('find'), 'Escape restores the editor')
         desk.send('key', 'ctrl+f')
