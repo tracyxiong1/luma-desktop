@@ -71,8 +71,8 @@ def pixels(desk, filename, expected):
         for o, color in zip(desk.state()['outputs'], expected, strict=True):
             point = o['width']//2, o['height']//2
             actual = image.getpixel((o['x'] + point[0], o['y'] + point[1]))
-            if color is None:
-                reference = filled((o['width'], o['height']))
+            if color is None or isinstance(color, Path):
+                reference = filled((o['width'], o['height']), color or ASSET)
                 if not near(actual, reference.getpixel(point)):
                     return None
             elif actual != color:
@@ -104,7 +104,7 @@ def main():
              'scripts/wallpaper.py', 'scripts/wallpaper_import.py', 'scripts/raster_image.py',
              'scripts/capture.py', 'shell/WallpaperWindow.qml', 'settings/Wallpaper.qml', 'settings/main.py',
              'settings/Displays.qml', 'scripts/validation_wallpaper.py', 'ui/Luma/WallpaperImage.qml',
-             str(ASSET.relative_to(ROOT)))
+             str(ASSET.relative_to(ROOT)), 'ui/wallpapers/tide.png')
     sources.update({path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     result = dict(passed=False, checks=[], core_builds=[], source_sha256=sources)
 
@@ -205,6 +205,14 @@ def main():
                 sample = pixels(desk, 'right-default', (LEFT_NEW, None))
                 assert {name: window['id'] for name, window in backgrounds(desk).items()} == original
                 record('Use Default resets only the selected right output', pixels=sample)
+                select(desk, SECONDARY)
+                wallpaper.click(desk, 'tide')
+                wait(right.is_file, 'Tide is stored on the right output')
+                expose(desk)
+                sample = pixels(desk, 'right-tide', (LEFT_NEW, ROOT/'ui/wallpapers/tide.png'))
+                assert left.read_bytes() == left_copy
+                assert {name: window['id'] for name, window in backgrounds(desk).items()} == original
+                record('Tide replaces only the secondary background in place', pixels=sample)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

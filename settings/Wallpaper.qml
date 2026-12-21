@@ -7,7 +7,7 @@ import "../ui/Luma" as Luma
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, tideButton,
+    readonly property var focusControls: [outputChoice, chooseButton, fitChoice, clearButton, tideButton,
                                           wallpaperClick, showItems, itemOrder, showCalendar]
     property alias chooseImage: chooseButton
     property alias desktopItems: showItems
@@ -58,6 +58,7 @@ ScrollView {
 
     component WallpaperButton: Button {
         implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
+        Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
         horizontalPadding: 10
         opacity: enabled || theme.highContrast ? 1 : 0.58
         background: Rectangle {
@@ -183,12 +184,6 @@ ScrollView {
                     chooser.open()
                 }
             }
-            WallpaperButton {
-                id: clearButton
-                text: "Use Default"
-                enabled: !!root.wallpaper && !root.wallpaper.busy && root.wallpaper.configured
-                onClicked: root.wallpaper.clear()
-            }
             PreferenceChoice {
                 id: fitChoice
                 Layout.alignment: Qt.AlignHCenter
@@ -204,12 +199,22 @@ ScrollView {
                 onActivated: root.wallpaper.setImageFit(currentValue)
             }
             WallpaperButton {
+                id: clearButton
+                text: "Use Default"
+                icon.source: preview.defaultSource
+                icon.color: "transparent"
+                icon.width: 48
+                icon.height: 30
+                enabled: !!root.wallpaper && !root.wallpaper.busy && root.wallpaper.configured
+                onClicked: root.wallpaper.clear()
+            }
+            WallpaperButton {
                 id: tideButton
                 text: qsTr("Tide")
                 icon.source: Qt.resolvedUrl("../ui/wallpapers/tide.png")
                 icon.color: "transparent"
-                icon.width: 32
-                icon.height: 20
+                icon.width: 48
+                icon.height: 30
                 enabled: !!root.wallpaper && !root.wallpaper.busy && !chooser.visible
                 onClicked: root.wallpaper.choose(icon.source)
             }

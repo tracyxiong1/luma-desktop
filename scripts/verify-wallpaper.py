@@ -216,7 +216,7 @@ def main():
                 choose_first_image(desk)
                 wait(lambda: stored.read_bytes() != original_copy, 'replacement wallpaper copy published')
                 workspace.choose(desk, 'New Desktop')
-                assert workspace.model(desk)['active'] == '2'
+                wait(lambda: workspace.model(desk)['active'] == '2', 'the new desktop becomes active')
                 changed = pixels(desk, 'jpeg-other-workspace', SECOND, tolerance=3)
                 assert background(desk)['id'] == ready['id']
                 assert not list(stored.parent.glob('.wallpaper-*'))

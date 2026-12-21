@@ -10,8 +10,8 @@ PIXEL_TOLERANCE = 8
 
 
 @lru_cache(maxsize=4)
-def filled(size):
-    with Image.open(ASSET) as source:
+def filled(size, asset=ASSET):
+    with Image.open(asset) as source:
         return ImageOps.fit(source, size, method=Image.Resampling.BILINEAR)
 
 
