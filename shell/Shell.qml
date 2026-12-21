@@ -4719,16 +4719,25 @@ ApplicationWindow {
                             height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
                                 ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
                             width: dockApplications.entryWidth
-                            Rectangle {
+                            Item {
                                 id: recentSectionSeparator
                                 visible: applicationEntry.applicationInfo.recent_section_start === true
-                                x: shellWindow.verticalDock ? (parent.width - width) / 2 : -Math.ceil(apps.spacing / 2)
-                                y: shellWindow.verticalDock ? -Math.ceil(apps.spacing / 2) : (parent.height - height) / 2
-                                width: shellWindow.verticalDock ? Math.max(1, parent.width - 2 * apps.spacing)
-                                    : theme.tokens.space.hairline
-                                height: shellWindow.verticalDock ? theme.tokens.space.hairline
-                                    : Math.max(1, parent.height - 2 * apps.spacing)
-                                color: theme.tokens.colors.muted
+                                readonly property bool side: shellWindow.verticalDock
+                                readonly property int thickness: theme.tokens.space.hairline * (dockSurface.glass ? 2 : 1)
+                                readonly property real span: Math.max(1, (side ? parent.width : parent.height) - 2 * apps.spacing)
+                                readonly property real length: dockSurface.glass ? Math.min(span, shellWindow.dockMetric(42)) : span
+                                width: side ? length : thickness
+                                height: side ? thickness : length
+                                x: side ? Math.round((parent.width - width) / 2) : -Math.ceil((apps.spacing + width - 1) / 2)
+                                y: side ? -Math.ceil((apps.spacing + height - 1) / 2) : Math.round((parent.height - height) / 2)
+                                StripDivider {
+                                    transformOrigin: Item.TopLeft
+                                    rotation: parent.side ? -90 : 0
+                                    x: parent.side ? 0 : parent.width - width
+                                    y: parent.side ? width : 0
+                                    height: parent.length
+                                    color: theme.tokens.colors.muted
+                                }
                                 Accessible.ignored: true
                             }
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)

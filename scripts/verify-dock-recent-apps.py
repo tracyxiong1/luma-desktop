@@ -8,7 +8,7 @@ import runpy
 import signal
 import tempfile
 
-from PIL import ImageColor
+from PIL import Image, ImageColor
 
 from application_model import install_fixture_entry
 from capture import capture
@@ -39,7 +39,12 @@ def recent_target(desk, desktop_id):
                    if item['key'] == f'application:{row["id"]}' and item['in_view']), None)
     dock = next((item for item in desk.state()['windows'] if item['shell_panel'] == 'dock'
                  and item['visible'] and item['buffer']), None)
-    return (row, button, dock) if dock and button else None
+    ui = state.get('switcher_ui', {})
+    if not dock or not button or dock.get('layout_pending'):
+        return None
+    if 'dock_width' in ui and (ui['dock_width'], ui['dock_height']) != (dock['width'], dock['height']):
+        return None
+    return row, button, dock
 
 
 def reopen_files_placement(desk, profile, record):
@@ -213,22 +218,44 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     assert divider_index > 0
     assert previous['geometry'][axis] + previous['geometry'][extent] <= divider_box[axis]
     assert divider_box[axis] + divider_box[extent] <= divider['geometry'][axis]
-    _, _, dock = wait(lambda: recent_target(desk, latest[0]), 'the first recent target is in the Dock viewport')
     scale = desk.state()['outputs'][0]['scale']
-    offset = dock['geometry_offset']
-    left = dock['x'] - offset['x'] + divider_box['x']
-    top = dock['y'] - offset['y'] + divider_box['y']
-    bounds = (round(left * scale), round(top * scale),
-              round((left + divider_box['width']) * scale), round((top + divider_box['height']) * scale))
 
     def separator_pixels():
+        # The Dock can still resize after the last application exits.
+        target = recent_target(desk, latest[0])
+        if not target:
+            return None
+        dock = target[2]
+        current = view()
+        item = next((row for row in current['dock_buttons'] if row['key'] == divider['key']), None)
+        if not item or not item['recent_separator']['visible']:
+            return None
+        box = item['recent_separator']
+        offset = dock['geometry_offset']
+        left = dock['x'] - offset['x'] + box['x']
+        top = dock['y'] - offset['y'] + box['y']
+        bounds = (round(left * scale), round(top * scale),
+                  round((left + box['width']) * scale), round((top + box['height']) * scale))
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
         region = frame.crop(bounds)
+        if separator_color is None:
+            if axis == 'y':
+                region = region.transpose(Image.Transpose.TRANSPOSE)
+            assert region.width == 2, bounds
+            contrasts = [region.getpixel((1, i))[0] - region.getpixel((0, i))[0]
+                         for i in range(region.height)]
+            if axis == 'y':
+                contrasts = [-value for value in contrasts]
+            middle = contrasts[len(contrasts)//2]
+            if middle > 35 and max(contrasts[0], contrasts[-1]) < middle / 2:
+                frame.save(desk.run/'recent-divider.png')
+                return sum(value > 35 for value in contrasts), bounds, dock, box
+            return None
         matching = sum(max(abs(channel - expected) for channel, expected in zip(pixel, separator_color)) <= 4
                        for pixel in (region.getpixel((x, y)) for y in range(region.height) for x in range(region.width)))
-        return matching if matching >= max(region.size) // 2 else None
+        return (matching, bounds, dock, box) if matching >= max(region.size) // 2 else None
 
-    pixels = wait(separator_pixels, 'the separator is rendered at the group boundary')
+    pixels, bounds, dock, divider_box = wait(separator_pixels, 'the separator is rendered at the group boundary')
     work_area = desk.state()['outputs'][0]['work_area']
     desk.click(dock, divider_box)
     assert recents() == latest and desk.state()['outputs'][0]['work_area'] == work_area
@@ -324,6 +351,7 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--glass', action='store_true')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='right')
     parser.add_argument('--restore-files-position', action='store_true',
                         help='open a recently closed Files window from a different workspace')
@@ -338,7 +366,7 @@ def main():
     if args.restore_files_position:
         sources.extend(['files/main.py', 'crates/luma-compositor/src/window_placement.rs',
                         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/focus.rs'])
-    result=dict(passed=False, checks=[], remote=args.remote_input, dock_position=args.dock_position,
+    result=dict(passed=False, checks=[], glass=args.glass, remote=args.remote_input, dock_position=args.dock_position,
                 restore_files_position=args.restore_files_position, sources={
         name:hashlib.sha256((product/name).read_bytes()).hexdigest() for name in sources})
     if bundle:
@@ -358,7 +386,7 @@ def main():
             config=profile/'config/luma'
             config.mkdir(mode=0o700)
             preferences,pin_file=(config/name for name in ('appearance.json','dock-pins.json'))
-            appearance=dict(version=1,scheme='light',dock_position=args.dock_position)
+            appearance=dict(version=1,translucent_dock=args.glass,scheme='light',dock_position=args.dock_position)
             if args.restore_files_position:
                 appearance['dock_recent_apps']=True
             else:
@@ -385,7 +413,7 @@ def main():
                     else:
                         color = ImageColor.getrgb(SESSION['read'](product/'ui/tokens.json')['colors']['light']['muted'])
                         exercise(desk, preferences, pin_file, record, dock_position=args.dock_position,
-                                 separator_color=color)
+                                 separator_color=None if args.glass else color)
                 finally:
                     if remote:
                         remote.close(control)
