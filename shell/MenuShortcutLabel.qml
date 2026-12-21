@@ -6,25 +6,29 @@ Label {
     required property string shortcut
     property string fallback: ""
     readonly property string symbol: {
-        const keys = shortcut.split("+")
-        const key = keys.pop()
+        // Display modifiers in menu order regardless of the order exported
+        // by the application. Keep the original binding for hover and speech.
+        const plus = shortcut.endsWith("++")
+        const keys = (plus ? shortcut.slice(0, -1) : shortcut).split("+")
+        const key = keys.pop() || (plus ? "+" : "")
         if (!key || !keys.length) return shortcut
         let prefix = ""
-        for (const modifier of keys) {
-            switch (modifier) {
-            case "Super": prefix += "⌘"; break
-            case "Ctrl": prefix += "⌃"; break
-            case "Shift": prefix += "⇧"; break
-            case "Alt": prefix += "⌥"; break
-            default: return shortcut
-            }
+        for (const [modifier, glyph] of [["Ctrl", "⌃"], ["Alt", "⌥"], ["Shift", "⇧"], ["Super", "⌘"]]) {
+            if (keys.includes(modifier)) prefix += glyph
         }
+        if (prefix.length !== keys.length) return shortcut
         switch (key) {
         case "Left / Right": return prefix + " ← / →"
         case "Left": return prefix + " ←"
         case "Right": return prefix + " →"
         case "Up": return prefix + " ↑"
         case "Down": return prefix + " ↓"
+        case "Backspace": return prefix + " ⌫"
+        case "Delete": return prefix + " ⌦"
+        case "Escape": return prefix + " ⎋"
+        case "Tab": return prefix + " ⇥"
+        case "Home": return prefix + " ↖"
+        case "End": return prefix + " ↘"
         case "Return":
         case "Enter": return prefix + " ↵"
         default: return prefix + " " + key
@@ -38,7 +42,7 @@ Label {
     property bool functionKeyColumn: false
     readonly property string finalKey: symbol.slice(symbol.lastIndexOf("\u2009") + 1)
     readonly property bool splitKey: alignKey && compact && !pointer.hovered
-        && (/^[A-Z0-9←→↑↓↵]$/.test(finalKey)
+        && (/^[A-Z0-9←→↑↓↵↖↘⌫⌦⎋⇥+]$/.test(finalKey)
             || (functionKeyColumn && /^F[0-9]{1,2}$/.test(finalKey)))
     // Keep Control on the key's center line across fonts and locales.
     readonly property bool leadingControl: splitKey && symbol.startsWith("⌃")
