@@ -183,7 +183,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
     record('the same panel restores its wide layout and preserves the complete set of headers')
 
 
-def exercise(desk, session, record, xwayland, compact_result=None):
+def exercise(desk, session, record, xwayland, compact_result=None, check_glass=False):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -234,6 +234,30 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
               GLib.Variant('(sava{sv})', (sys.argv[3], parameters, {})),
               GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
 """, endpoint['bus'], endpoint['window_actions'], name, *parameters], env=env, check=True, timeout=5)
+
+    if check_glass:
+        header = wait(lambda: next((h for h in menu()['headers'] if h['label'] == 'Tools'), None),
+                      'Tools appears in the menu bar')
+        x, y, w, h = (round(header[k]) for k in ('x', 'y', 'width', 'height'))
+
+        def sample(name, low, high):
+            def matches():
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                crop = frame.crop((x, y, x+w, y+h)).convert('L')
+                peak = crop.getextrema()[1]
+                if 100 <= crop.getpixel((2, h//2)) <= 120 and low <= peak <= high:
+                    frame.save(desk.run/(name+'.png'))
+                    return peak
+            return wait(matches, name)
+
+        sample('tools-enabled', 245, 255)
+        exporter_action('toggle-tools')
+        wait(lambda: not menu()['entries'][0]['enabled'], 'Tools becomes unavailable')
+        sample('tools-disabled', 195, 230)
+        exporter_action('toggle-tools')
+        wait(lambda: menu()['entries'][0]['enabled'], 'Tools becomes available')
+        sample('tools-restored', 245, 255)
+        record('disabled Tools remains legible and visibly dimmer on glass over white')
 
     if compact_result is not None:
         exercise_compact_panel(desk, panel, window, exporter_action, record, compact_result)
@@ -534,7 +558,10 @@ def main():
             with closing(SessionProfile(profile_path)) as profile:
                 config = profile.path/'config/luma'
                 config.mkdir(mode=0o700)
-                (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true}\n')
+                from PIL import Image
+                Image.new('RGB', (1280, 720), 'white').save(config.parent/'wallpaper.png')
+                (config.parent/'wallpaper.png').chmod(0o600)
+                (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true,"translucent_menu_bar":true}\n')
         flags = (backend, '--profile', args.profile)
         launcher = None
         if args.installed_bundle:
@@ -569,6 +596,7 @@ def main():
                         wait(lambda: desk.state()['outputs'][0]['scale'] == args.scale,
                              'requested fractional scale is active')
                     exercise(desk, session, record, args.xwayland,
+                             check_glass=args.with_material and not (args.scale or args.installed_bundle or args.compact_panel),
                              compact_result=result if args.compact_panel else None)
                 finally:
                     if remote:

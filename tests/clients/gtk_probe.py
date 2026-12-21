@@ -30,7 +30,9 @@ class Probe(Gtk.Application):
             advanced.append('Finish Sample', 'win.finish')
             tools.append_submenu('Advanced', advanced)
             menu = Gio.Menu()
-            menu.append_submenu('Tools', tools)
+            root = Gio.MenuItem.new_submenu('Tools', tools)
+            root.set_detailed_action('win.tools')
+            menu.append_item(root)
             self.set_menubar(menu)
         self.window = Gtk.ApplicationWindow(application=self, title=self.title)
         if self.menu_fixture:
@@ -49,6 +51,11 @@ class Probe(Gtk.Application):
             apply.connect('activate', apply_sample)
             self.window.add_action(apply)
             self.window.add_action(finish)
+            tools_action = Gio.SimpleAction.new('tools', None)
+            self.window.add_action(tools_action)
+            toggle = Gio.SimpleAction.new('toggle-tools', None)
+            toggle.connect('activate', lambda *_: tools_action.set_enabled(not tools_action.get_enabled()))
+            self.window.add_action(toggle)
             revise = Gio.SimpleAction.new('revise-menu', None)
             def revise_menu(*_):
                 advanced.remove(0)
@@ -59,7 +66,7 @@ class Probe(Gtk.Application):
             def show_menu_changed(_action, parameter):
                 if parameter.get_boolean():
                     if not menu.get_n_items():
-                        menu.append_submenu('Tools', tools)
+                        menu.append_item(root)
                 else:
                     menu.remove_all()
             show_menu.connect('activate', show_menu_changed)

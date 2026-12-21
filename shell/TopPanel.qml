@@ -874,7 +874,8 @@ Window {
                     text: rootButton.text
                     font: rootButton.font
                     elide: Text.ElideRight
-                    color: rootButton.enabled ? panel.foreground : theme.tokens.colors.disabled
+                    color: rootButton.enabled ? panel.foreground
+                        : panel.glass ? "#b3ffffff" : theme.tokens.colors.disabled
                 }
                 background: HeaderHighlight {
                     color: rootButton.down || (rootButton.activeFocus && !panel.headerMenuOpen)
