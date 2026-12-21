@@ -467,7 +467,17 @@ Popup {
 
     readonly property var mainLabels: [controlTitle.text, soundTitle.text, displayTitle.text,
         powerTitle.text, networkTitle.text, bluetoothButton.text, clipboardButton.text]
-    background: PopupBackdrop { appearance: theme; reflectedEdge: true }
+    // Keep the outer arc concentric with the inset tiles, including the
+    // compositor blur mask. Restore the shared menu radius on dismissal.
+    readonly property int frameRadius: theme.highContrast ? theme.tokens.radius.panel
+        : theme.tokens.radius.large + padding
+    readonly property int presentedRadius: visible ? frameRadius : 0
+    onPresentedRadiusChanged: bridge.setControlCenterRadius(presentedRadius)
+    background: PopupBackdrop {
+        appearance: theme
+        reflectedEdge: true
+        radius: controls.frameRadius
+    }
     contentItem: Item {
         // Keep the first Tab on audio when available. Subsequent Tab presses
         // follow the normal focus chain, including the appearance choices.

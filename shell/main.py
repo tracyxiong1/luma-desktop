@@ -776,6 +776,7 @@ class Desktop(QObject):
         self._tile_margins = None
         self._drag_layout = None
         self._dock_preview_only = False
+        self._control_center_radius = 0
         self._dock_material = None
         self._dock_layout = None
         self._dock_items = None
@@ -1360,6 +1361,12 @@ class Desktop(QObject):
         self._dock_preview_only = enabled
         self.sync_preferences()
 
+    @Slot(int)
+    def setControlCenterRadius(self, radius):
+        self._control_center_radius = radius
+        self.sync_preferences()
+        self.record_state()
+
     def sync_preferences(self):
         if not self.ready:
             return
@@ -1408,7 +1415,7 @@ class Desktop(QObject):
         if radius != self._dock_material:
             self._dock_material = radius
             self.command("set_dock_material", radius=radius)
-        radius = self._appearance.tokens['radius']['panel'] if (
+        radius = (self._control_center_radius or self._appearance.tokens['radius']['panel']) if (
             self._appearance.translucentPopups and not self._appearance.highContrast) else None
         if radius != self._popup_material:
             self._popup_material = radius
@@ -1641,7 +1648,7 @@ class Desktop(QObject):
         if self.last_snapshot and self._state_log:
             destination = self._state_log
             temporary = destination.with_suffix('.tmp')
-            diagnostic = dict(self.last_snapshot, dock_applications=[
+            diagnostic = dict(self.last_snapshot, popup_material_radius=self._popup_material, dock_applications=[
                 {key: value for key, value in row.items() if key != 'windowsModel'}
                 for row in self._applications.rows], application_catalog=self._directory.entries,
                 launches=self._directory.launches, application_service_ready=self._directory.ready,

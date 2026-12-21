@@ -499,6 +499,14 @@ def verify_appearance_picker(desk, a11y, record, preference, initial):
     for mode in ('dark' if start == 'light' else 'light', 'auto', start):
         choose(mode)
     record('Control Center saves appearance without closing or changing schedule and contrast')
+    def material_radius():
+        return helpers.read(desk.run/'shell-state.json').get('popup_material_radius', -1)
+    contrast = initial.endswith('contrast')
+    assert material_radius() == (None if contrast else 24)
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.control.request('metrics').get('shell_popup_geometry')
+         and material_radius() == (None if contrast else 16), 'menu blur mask restored after closing Control Center')
+    record('high contrast disables blur' if contrast else 'Control Center restores the default menu blur radius on exit')
 
 
 def exercise_settings(desk, a11y, audio, record, configured):
@@ -946,7 +954,7 @@ def main():
         SessionProfile(base/'profile').close()
         preference = base/'profile/config/luma/appearance.json'
         preference.parent.mkdir(mode=0o700, exist_ok=True)
-        write_private_json(preference, dict(version=1, scheme=args.status_appearance.split('-')[0],
+        write_private_json(preference, dict(version=1, translucent_popups=True, scheme=args.status_appearance.split('-')[0],
                                             high_contrast=args.status_appearance.endswith('contrast'), light_at='06:15', dark_at='20:45'))
     paths = [Path(__file__), ROOT/'ui/tokens.json', ROOT/'ui/Luma/PowerStatusLabel.qml', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
