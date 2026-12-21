@@ -245,6 +245,12 @@ def main():
         wallpaper(target, sky, sky)
         sampled('sky-restored', lambda points: points == sky_pixels)
         check_highlights('sky', sky_pixels[0])
+        # Match the old fill so opacity alone cannot distinguish the states.
+        slate = (80, 84, 91)
+        wallpaper(target, slate, slate)
+        slate_pixels = sampled('slate-wallpaper', lambda points: all(
+            max(abs(a-b) for a, b in zip(p, slate)) <= 3 for p in points))
+        check_highlights('slate', slate_pixels[0])
         # White menu text uses the same background treatment in both schemes.
         # Wait for the Shell itself, then replace the wallpaper so stale light
         # frames cannot satisfy the dark-mode pixel check.

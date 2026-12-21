@@ -38,10 +38,10 @@ Window {
     readonly property color headerColor: glass ? "#071529" : theme.tokens.colors.header
     readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
     // A white overlay defeats the compositor brightness cap on pale scenes.
-    // Use a midtone that lifts dark skies but stays readable under white ink.
+    // Use separate shades so a matching wallpaper cannot hide both states.
     // A popup grab can leave a sibling's last hover latched.
-    readonly property color hoverTint: headerMenuOpen || (active && keyboardHint) ? "transparent" : glass ? "#6050545b" : theme.tokens.colors.panel
-    readonly property color selectedTint: glass ? "#c850545b" : theme.tokens.colors.selection
+    readonly property color hoverTint: headerMenuOpen || (active && keyboardHint) ? "transparent" : glass ? "#803b414b" : theme.tokens.colors.panel
+    readonly property color selectedTint: glass ? "#d81f2530" : theme.tokens.colors.selection
     readonly property int headerSize: width >= 1024 ? theme.tokens.font.control : theme.tokens.font.body
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
