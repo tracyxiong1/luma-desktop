@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Exercise the Files global menu through the native panel and real keyboard."""
 import argparse
+from datetime import datetime, timedelta
+import os
 import json
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageChops
 import runpy
 import tempfile
 
@@ -47,6 +49,9 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         bins = image.histogram()
         return sum(bins[150:] if dark else bins[:130])
 
+    if chinese:
+        stamp = (datetime.now() - timedelta(days=1)).replace(hour=12, minute=34).timestamp()
+        os.utime(home/'Documents', (stamp, stamp))
     window = desk.open_app('Files', FILES)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
@@ -222,6 +227,29 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             desk.send('mousemove', *(round(owner[k] - owner['geometry_offset'][k] + box[k] + box[size]/2)
                                      for k, size in [('x', 'width'), ('y', 'height')]))
 
+        current = ui()
+        assert current['toolbarNames'] == ['上层文件夹', '前往文件夹… (Ctrl+L)', '排序方式', '以图标显示',
+                                           '文件操作', '任务队列', '任务历史记录'], current['toolbarNames']
+        folder = next(row for row in current['visibleRows'] if row['name'] == 'Documents')
+        assert folder['modifiedLabel'] == '昨天 12:34' and not folder['modifiedTruncated'], folder
+        def snapshot():
+            return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+
+        desk.send('mousemove', 100, 100)
+        wait(lambda: not SESSION.read(desk.run/'shell-state.json')['switcher_ui'].get('dock_name_hint'),
+             'the launcher hint disappears')
+        baseline = snapshot()
+        baseline.save(desk.run/'files-chinese.png')
+        queue = current['queueButton']
+        hover_control(queue)
+        cx, cy = (round(window[k] - window['geometry_offset'][k] + queue[k] + queue[size]/2)
+                  for k, size in [('x', 'width'), ('y', 'height')])
+        area = (cx-28, cy+21, cx+28, cy+44)
+        def queue_hint():
+            frame = snapshot()
+            delta = ImageChops.difference(baseline.crop(area).convert('L'), frame.crop(area).convert('L'))
+            return frame if sum(delta.histogram()[50:]) >= 80 else None
+        wait(queue_hint, 'the localized Queue hint paints below the button').save(desk.run/'queue-hint.png')
         controls = ui()['chrome']
         for key, verb in [('close', '关闭'), ('minimize', '最小化')]:
             assert controls[key]['name'] == verb + '“' + controls['caption'] + '”'

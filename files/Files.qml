@@ -4804,11 +4804,11 @@ ApplicationWindow {
             }
         }
     }
-    Action { id: undoAction; text: "Undo"; enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
-    Action { id: historyAction; text: "History"; onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
+    Action { id: undoAction; text: qsTr("Undo"); enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
+    Action { id: historyAction; text: qsTr("History"); onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
     Action {
         id: queueAction
-        text: "Queue" + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : "")
+        text: qsTr("Queue") + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : "")
         onTriggered: {
             fileTasks.reloadQueue()
             queueDialog.open()
@@ -5223,7 +5223,7 @@ ApplicationWindow {
                         HistoryButton { id: forward; backwards: false; width: chrome.unified ? 28 : implicitWidth }
                     }
                 }
-                ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
+                ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: qsTr("Parent folder"); onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
                 ToolbarSymbol {
                     id: locationButton
                     visible: chrome.toggleAddress
@@ -5286,7 +5286,7 @@ ApplicationWindow {
                     id: refresh
                     visible: !root.shortBrowser && !chrome.packed
                     text: "↻"
-                    Accessible.name: "Refresh folder"
+                    Accessible.name: qsTr("Refresh folder")
                     onClicked: browser.refresh()
                 }
                 Item {
@@ -5369,7 +5369,7 @@ ApplicationWindow {
                     acceptedButtons: Qt.NoButton
                     clip: true
                     Accessible.role: Accessible.PageTabList
-                    Accessible.name: "Folder tabs"
+                    Accessible.name: qsTr("Folder tabs")
                     readonly property bool _lumaReportsAccessibleSelection: true
                     readonly property int selectedIndex: browser.activeTab
                     readonly property int selectedIdentity: browser.activeTabId
@@ -5785,20 +5785,20 @@ ApplicationWindow {
                         text: "↶"
                         visible: browser.hasClosedTabs
                         enabled: root.canReopenTab
-                        Accessible.name: "Reopen closed tab"
-                        hintText: "Reopen Closed Tab (Ctrl+Shift+T)"
+                        Accessible.name: qsTr("Reopen closed tab")
+                        hintText: qsTr("Reopen Closed Tab (Ctrl+Shift+T)")
                         onClicked: root.reopenTab(true)
                     }
                 }
-                ToolbarSymbol { id: newTab; visible: !chrome.packed; glyph: "addTab"; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
-                ToolbarSymbol { id: closeTab; visible: !chrome.packed; glyph: "closeTab"; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
+                ToolbarSymbol { id: newTab; visible: !chrome.packed; glyph: "addTab"; text: "+"; Accessible.name: qsTr("New tab"); onClicked: browser.newTab() }
+                ToolbarSymbol { id: closeTab; visible: !chrome.packed; glyph: "closeTab"; text: "×"; Accessible.name: qsTr("Close tab"); onClicked: root.closeCurrentTab() }
                 ToolbarSymbol {
                     id: tabPicker
                     glyph: "tabs"
                     parent: root.shortBrowser ? addressToolbar : tabToolbar
                     visible: tabButtons.count > 1
                     text: qsTr("Tabs")
-                    Accessible.name: "Show folder tabs"
+                    Accessible.name: qsTr("Show folder tabs")
                     function openTabs(search) {
                         if (!root.active || !root.canChangeView || listing.Drag.active || tabs.Drag.active) return
                         if (tabMenu.opened) {
@@ -6311,7 +6311,7 @@ ApplicationWindow {
                 // Keep the sidebar continuous beside the task footer, including its frame.
                 anchors.bottomMargin: chrome.unified && parent === sidebarSlot && statusFooter.visible
                     ? -statusFooter.height - statusFooter.Layout.bottomMargin : 0
-                Accessible.name: "Favorite folders and locations"
+                Accessible.name: qsTr("Favorite folders and locations")
                 color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
                 bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
                     ? theme.tokens.radius.window : 0
@@ -6450,7 +6450,7 @@ ApplicationWindow {
                         clip: true
                         model: browser.favoriteModel
                         keyNavigationEnabled: false
-                        Accessible.name: "Favorite folders"
+                        Accessible.name: qsTr("Favorite folders")
                         readonly property int handleWidth: 24
                         readonly property bool canReorder: count > 1 && root.canChangeView && !listing.Drag.active
                             && !favoriteOrderMenu.visible
@@ -6659,7 +6659,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     text: favoriteRow.favoriteEntry.label
-                                    Accessible.name: "Open favorite " + text
+                                    Accessible.name: qsTr("Open favorite %1").arg(text)
                                     Accessible.description: favoriteRow.favoriteEntry.path
                                     SidebarPathHint { row: openFavorite; list: favoriteList; receivingDrag: favoriteDrop.containsDrag }
                                     highlighted: browser.path === favoriteRow.favoriteEntry.path
@@ -6963,7 +6963,7 @@ ApplicationWindow {
                     readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + (chrome.navigationOnly ? 250 : 460)
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
                     anchors.fill: parent
-                    ToolbarPicker { id: sort; model: [qsTr("Name"), qsTr("Size"), qsTr("Modified"), qsTr("Kind")]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
+                    ToolbarPicker { id: sort; model: [qsTr("Name"), qsTr("Size"), qsTr("Modified"), qsTr("Kind")]; currentIndex: browser.sortIndex; Accessible.name: qsTr("Sort files"); onActivated: browser.setSort(currentIndex) }
                     ToolbarSymbol {
                         id: descending
                         glyph: checked ? "descending" : "ascending"
@@ -7307,7 +7307,7 @@ ApplicationWindow {
                         pick: (prefix, includeCurrent) => browser.pickNamePrefix(prefix, includeCurrent)
                     }
                     Accessible.role: Accessible.List
-                    Accessible.name: "Files in this folder"
+                    Accessible.name: qsTr("Files in this folder")
                     readonly property bool _lumaReportsAccessibleSelection: true
                     FileSelectionEvents {
                         id: selectionEvents
@@ -7522,8 +7522,8 @@ ApplicationWindow {
                         Accessible.selected: entryInfo.selected
                         Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
                             selectionEvents.queue(row, entryInfo.selected)
-                        Accessible.name: entryInfo.name + ", " + kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
-                        Accessible.description: (moveTarget ? "Move here. " : "") + "Modified " + entryInfo.modified_label
+                        Accessible.name: entryInfo.name + ", " + kind + ", " + entryInfo.size_label + (!entryInfo.readable ? qsTr(", not accessible") : (entryInfo.read_only ? qsTr(", read-only") : ""))
+                        Accessible.description: (moveTarget ? qsTr("Move here. ") : "") + qsTr("Modified %1").arg(entryInfo.modified_label)
                         Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
                         Component.onCompleted: selectionEventsReady = true
                         onClicked: selectRow()
@@ -7900,7 +7900,7 @@ ApplicationWindow {
                                     color: theme.tokens.colors.muted
                                     Accessible.ignored: true
                                 }
-                                Accessible.name: "Go to " + text
+                                Accessible.name: qsTr("Go to %1").arg(text)
                                 onActiveFocusChanged: {
                                     if (activeFocus && focusReason !== Qt.MouseFocusReason)
                                         breadcrumbs.reveal(crumbButton)
@@ -8094,7 +8094,7 @@ ApplicationWindow {
                 indeterminate: fileTasks.indeterminate
                 value: fileTasks.fraction
                 focusPolicy: Qt.TabFocus
-                Accessible.name: "File task progress"
+                Accessible.name: qsTr("File task progress")
                 Accessible.description: fileTasks.taskAnnouncement
             }
             Button {
@@ -8111,7 +8111,7 @@ ApplicationWindow {
                 Layout.column: 2
                 visible: fileTasks.showProgress
                 text: "Cancel"
-                Accessible.name: "Cancel file task"
+                Accessible.name: qsTr("Cancel file task")
                 enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"
                 onClicked: fileTasks.cancel()
             }
@@ -8246,7 +8246,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
-                        modifiedLabel: item.detailCells[2].text,
+                        modifiedLabel: item.detailCells[2].text, modifiedTruncated: item.detailCells[2].truncated,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
                 }
@@ -8448,6 +8448,8 @@ ApplicationWindow {
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
+            toolbarNames: [up, locationButton, sort, changeViewButton, actionsButton, queueButton, taskHistory]
+                .map(control => control.Accessible.name),
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons, resultButtons: resultButtons,
             batchResultPending: fileTasks.batchResultPending, batchResultError: fileTasks.batchResultError,
             batchDetailsId: batchDetailsDialog.visible ? batchDetailsDialog.detailsBatch : "",
