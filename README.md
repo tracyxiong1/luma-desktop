@@ -55,4 +55,4 @@ M1 至 M3 已有整版软件回归记录。实体触控板和参考 GPU 仍需�
 | [文档授权恢复](docs/tasks/m3-document-recovery.md) | 重登后的授权选择与待验证边界 |
 | [完整手册](GUIDE.md) | 构建参数、输入法、远程访问、发布与回归命令 |
 
-提交遵循 [Conventional Commits 约定](AGENTS.md#提交信息)，例如 `fix(shell): 修复窄屏菜单栏遮挡时钟的问题`。
+提交遵循 [Conventional Commits 约定](AGENTS.md#提交信息)，例如 `fix(shell): prevent menu items from overlapping the clock on narrow screens`。
