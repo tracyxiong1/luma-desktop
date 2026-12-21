@@ -825,6 +825,22 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             if not installed:
                 wait(lambda: next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key) >= 1.24,
                      'magnification settles independently of the name hint for '+key)
+            if key == 'apps' and not installed:
+                snapshot(desk, base/'apps-tool.png')
+                peak = next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key)
+                for stage, zoom in [('desktop', 1), ('apps-tool', peak)]:
+                    with Image.open(base/(stage+'.png')) as frame:
+                        cx = dock['x'] + box['x'] + box['width']/2
+                        cy = dock['y'] + dock['height']/2 - 24*(zoom-1)
+                        def card_pixel(dx, dy):
+                            return frame.getpixel((round((cx+dx*zoom)*scale),
+                                                   round((cy+dy*zoom)*scale)))
+                        rear, middle, shade = (card_pixel(dx, 0) for dx in (-13, -7, -3))
+                        assert rear[1] > rear[0]+40 and middle[0] > middle[1]+70, (rear, middle)
+                        assert middle[2] > shade[2]+10, (stage, middle, shade)
+                        face, mark = card_pixel(13, 1), card_pixel(7, 1)
+                        assert min(face) > 200 and mark[2] > mark[1]+110, (stage, face, mark)
+                record('application cards keep distinct layers, shadow and mark at rest and magnified')
             if key == 'windows' and not installed:
                 snapshot(desk, base/'window-tool.png')
                 x = dock['x'] + box['x'] + box['width']/2

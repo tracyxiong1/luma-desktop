@@ -188,22 +188,37 @@ Item {
                 tile("#836bff", "#24118e")
                 // Fan the application cards around the same lower edge.
                 for (const [x,y,angle,top,bottom] of [
-                        [23,35,-0.24,"#9ffffe","#008cff"],
-                        [32,30,0,"#ffd5ff","#d143ff"],
-                        [41,34,0.24,"#ffffff","#d5deff"]]) {
+                        [20,34,-0.32,"#83ffff","#006fff"],
+                        [32,29,0,"#ffb0fa","#a722ed"],
+                        [43,34,0.32,"#ffffff","#bdcfff"]]) {
                     p.save()
                     p.translate(x,y)
                     p.rotate(angle)
-                    rect(-13,-15,26,34,7,"#440c014f")
-                    rect(-12,-15,24,33,6,"#800f0568")
+                    // The next card casts its shadow onto the preceding one.
+                    p.save()
+                    p.shadowColor = "#aa160454"
+                    p.shadowOffsetX = -1.5 * rasterScale
+                    p.shadowOffsetY = 2 * rasterScale
+                    p.shadowBlur = 3 * rasterScale
+                    rect(-12,-15,24,32,6,"#93110862")
+                    p.restore()
                     rect(-12,-16,24,32,6,gradient(top,bottom,-16,16),"#caffffff")
-                    rect(-11,-15,22,21,5,gradient("#66ffffff","#00ffffff",-15,5))
+                    p.clip()
+                    p.beginPath()
+                    p.moveTo(-13,-17)
+                    p.lineTo(13,-17)
+                    p.lineTo(13,-8)
+                    p.bezierCurveTo(7,-1,-5,-4,-13,5)
+                    p.closePath()
+                    p.fillStyle = gradient("#08ffffff","#76ffffff",-16,4)
+                    p.fill()
+                    line(-6,14.5,6,14.5,"#82ffffff",1)
                     p.restore()
                 }
                 // Use the same curved rays as the system menu mark.
                 p.save()
-                p.translate(41,34)
-                p.rotate(0.24)
+                p.translate(43,34)
+                p.rotate(0.32)
                 const mark = gradient("#c954ff","#4025db",-9,9)
                 p.beginPath()
                 p.moveTo(0,-9)
@@ -211,6 +226,9 @@ Item {
                     p.bezierCurveTo(1.5,-3.25,3.25,-1.5,9,0)
                     p.rotate(Math.PI/2)
                 }
+                p.strokeStyle = "#adffffff"
+                p.lineWidth = 1.6
+                p.stroke()
                 p.fillStyle = mark
                 p.fill()
                 p.restore()
