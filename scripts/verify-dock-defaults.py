@@ -522,6 +522,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             for x, popup in ((seam-1, 'notification_center'), (seam, 'control_center')):
                 desk.send('mousemove', x, 0, 'click', 1)
                 wait(lambda: shell()['top_panel'][popup]['native_focused'], popup+' opens at the seam')
+                if not installed:
+                    wait(lambda: shell()['popup_material_radius'] == 24, popup+' uses the card radius')
                 if popup == 'control_center' and chinese:
                     labels = shell()['top_panel'][popup]['labels']
                     assert labels == ['控制中心', '声音输出', '显示器', '电源', '网络', '蓝牙', '剪贴板历史记录'], labels
@@ -563,15 +565,18 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         marked = []
                         for day in range(7):
                             cx = x + 14 + (day + .5) * (popup['width']-28)/7
-                            assert contrast(cx-12, y+118, 24, 20) >= 55, day
+                            if contrast(cx-12, y+118, 24, 20) < 55:
+                                return False
                             box = tuple(round(v*scale) for v in (cx-12, y+118, cx+12, y+138))
                             pixels = frame.crop(box).convert('RGB').get_flattened_data()
                             if sum(r > 180 and g < 80 and b < 90 for r, g, b in pixels) > len(pixels)/3:
                                 # Stay inside the disc so its pale surroundings cannot pass for text.
                                 inner = tuple(round(v*scale) for v in (cx-8, y+121, cx+8, y+135))
-                                assert frame.crop(inner).convert('L').getextrema()[1] > 215, day
+                                if frame.crop(inner).convert('L').getextrema()[1] <= 215:
+                                    return False
                                 marked.append(day)
-                        assert len(marked) == 1, marked
+                        if len(marked) != 1:
+                            return False
                         return True
                 wait(clock_frame, 'clock header and week appear together')
                 if not installed:
@@ -599,6 +604,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                     return False
                         return red > 100 if current else red == 0
                     wait(month_frame, 'clock expands to a painted month')
+                    if not installed:
+                        assert shell()['popup_material_radius'] == 24
                     for inset, current in ((32, False), (75, True)):
                         desk.send('mousemove', round((popup['x']+popup['width']-inset)*scale),
                                   round((popup['y']+110)*scale), 'click', 1)
@@ -611,6 +618,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel']['notification_center']['visible']
                      and not desk.control.request('metrics').get('shell_popup_geometry'), 'clock panel unmaps')
+                if not installed:
+                    wait(lambda: shell()['popup_material_radius'] == 16, 'clock releases its rounded blur mask')
             record('status targets meet at the top edge and adjacent pixels open the correct center')
             desk.send('key', 'Super_L+F2')
             wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard enters the menu bar')

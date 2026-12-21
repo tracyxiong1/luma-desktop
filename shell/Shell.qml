@@ -2489,7 +2489,7 @@ ApplicationWindow {
                     readonly property bool roundedLauncher: !barMenu && !theme.highContrast
                         && !compactLayout && height >= 420
                     readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
-                    onLauncherRadiusChanged: desktop.setLauncherRadius(launcherRadius)
+                    onLauncherRadiusChanged: desktop.setPopupRadius("launcher", launcherRadius)
                     bridge: desktop
                     title: workspacePage ? (alternatePage ? "Window" : "Desktops") : showingActions
                         ? desktop.directory.actionAppName || qsTr("Application actions")

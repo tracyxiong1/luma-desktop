@@ -505,7 +505,7 @@ Popup {
     readonly property int frameRadius: theme.highContrast ? theme.tokens.radius.panel
         : theme.tokens.radius.large + padding
     readonly property int presentedRadius: visible ? frameRadius : 0
-    onPresentedRadiusChanged: bridge.setControlCenterRadius(presentedRadius)
+    onPresentedRadiusChanged: bridge.setPopupRadius("controls", presentedRadius)
     background: PopupBackdrop {
         appearance: theme
         reflectedEdge: true

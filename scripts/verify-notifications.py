@@ -548,7 +548,8 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
             if frame.size != (1040, 660):
                 return False
             x, y = wider['x'], wider['y']
-            bottom = y + wider['height'] - 20
+            # Sample the straight edge below the 24px corner on both ends.
+            bottom = y + wider['height'] - 30
             equal = sum(frame.getpixel((x+offset, y+30)) == frame.getpixel((x+offset, bottom))
                         for offset in range(3, 9))
             live_center['width_only']['backdrop_pixels_matching'] = equal
@@ -1295,7 +1296,10 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
             def ink(left, top, right, bottom):
                 box = (x+round(left*scale), y+round(top*scale), x+round(right*scale), y+round(bottom*scale))
                 patch = image.crop(box).convert('L')
-                return sum(patch.histogram()[185:]) / (patch.width * patch.height)
+                # Light high contrast uses dark ink on an opaque menu bar.
+                bins = patch.histogram()
+                pixels = bins[:71] if appearance['high_contrast'] and not dark else bins[185:]
+                return sum(pixels) / (patch.width * patch.height)
             interior = ink(-3, 0, 0, 3)
             upper = ink(0, -3, 3, 0)
             whole = ink(-9, -9, 9, 9)

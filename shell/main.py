@@ -776,8 +776,7 @@ class Desktop(QObject):
         self._tile_margins = None
         self._drag_layout = None
         self._dock_preview_only = False
-        self._control_center_radius = 0
-        self._launcher_radius = 0
+        self._popup_radii = {}
         self._dock_material = None
         self._dock_layout = None
         self._dock_items = None
@@ -1362,15 +1361,12 @@ class Desktop(QObject):
         self._dock_preview_only = enabled
         self.sync_preferences()
 
-    @Slot(int)
-    def setLauncherRadius(self, radius):
-        self._launcher_radius = radius
-        self.sync_preferences()
-        self.record_state()
-
-    @Slot(int)
-    def setControlCenterRadius(self, radius):
-        self._control_center_radius = radius
+    @Slot(str, int)
+    def setPopupRadius(self, owner, radius):
+        # An outgoing popup can close after its replacement has appeared.
+        self._popup_radii.pop(owner, None)
+        if radius > 0:
+            self._popup_radii[owner] = radius
         self.sync_preferences()
         self.record_state()
 
@@ -1422,7 +1418,7 @@ class Desktop(QObject):
         if radius != self._dock_material:
             self._dock_material = radius
             self.command("set_dock_material", radius=radius)
-        radius = (self._control_center_radius or self._launcher_radius or self._appearance.tokens['radius']['panel']) if (
+        radius = next(reversed(self._popup_radii.values()), self._appearance.tokens['radius']['panel']) if (
             self._appearance.translucentPopups and not self._appearance.highContrast) else None
         if radius != self._popup_material:
             self._popup_material = radius

@@ -572,7 +572,15 @@ Popup {
         }
     }
 
-    background: PopupBackdrop { appearance: theme; reflectedEdge: true }
+    readonly property int frameRadius: theme.highContrast || scrollHeader || width < 360
+        ? theme.tokens.radius.panel : theme.tokens.radius.large + padding
+    readonly property int presentedRadius: visible ? frameRadius : 0
+    onPresentedRadiusChanged: bridge.setPopupRadius("notifications", presentedRadius)
+    background: PopupBackdrop {
+        appearance: theme
+        radius: center.frameRadius
+        reflectedEdge: true
+    }
     contentItem: ColumnLayout {
         id: centerContent
         spacing: theme.tokens.space.sm
