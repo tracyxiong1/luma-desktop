@@ -167,6 +167,19 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
                                x+round(9*scale), y+round(7*scale))).convert('L')
         medium = speaker_frame()
         medium.save(run/'volume-medium.png')
+        # Probe the empty track and the white fill independently of the
+        # popup position. Avoid the focus ring and the thumb outline.
+        def track_light(fraction, dx=0, dy=0):
+            left, top, width, height = track
+            px = round((left + 9 + (width-18)*fraction + dx)*scale)
+            py = round((top + height/2 + dy)*scale)
+            return medium.getpixel((px, py))[0]
+        levels = [track_light(.85, dy=dy) for dy in (-9, 0, 9)]
+        assert levels[0] + 10 < levels[1] < levels[2] - 5, levels
+        shadow = min(track_light(.45, dx=dx) for dx in (-12, -11))
+        assert shadow + 10 < min(track_light(.25), track_light(.45)), shadow
+        record('recessed track and thumb shadow separate the handle from the fill',
+               track_red=levels, shadow_red=shadow)
         before_wave = outer_wave(medium)
     send('mousemove', *point('Output volume', 'slider', .45), 'mousedown', 1)
     wait(lambda: pressed('Output volume', 'slider'), 'the actual slider captures the held pointer')

@@ -386,8 +386,15 @@ Popup {
             width: slider.width
             height: 22
             radius: height / 2
-            color: theme.highContrast ? theme.tokens.colors.border
-                : theme.scheme === "dark" ? "#59000000" : "#3313233a"
+            color: theme.tokens.colors.border
+            readonly property bool dark: theme.scheme === "dark"
+            gradient: theme.highContrast ? null : recessedTrack
+            property Gradient recessedTrack: Gradient {
+                GradientStop { position: 0; color: track.dark ? "#94000000" : "#6613233a" }
+                GradientStop { position: 0.22; color: track.dark ? "#65000000" : "#4113233a" }
+                GradientStop { position: 0.85; color: track.dark ? "#49000000" : "#2e13233a" }
+                GradientStop { position: 1; color: track.dark ? "#1affffff" : "#2413233a" }
+            }
             Rectangle {
                 width: parent.height + (parent.width - parent.height) * slider.position
                 height: parent.height
@@ -404,6 +411,18 @@ Popup {
                 height: width
                 radius: slider.radius
                 color: theme.highContrast ? theme.tokens.colors.surface : "white"
+                // Separate the white thumb from the white fill without
+                // changing the pointer mapping at either end of the track.
+                Rectangle {
+                    visible: !theme.highContrast
+                    z: -2
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    anchors.topMargin: -2
+                    anchors.bottomMargin: -4
+                    radius: height / 2
+                    color: "#14051528"
+                }
                 Rectangle {
                     visible: !theme.highContrast
                     z: -1
@@ -412,7 +431,7 @@ Popup {
                     anchors.topMargin: 0
                     anchors.bottomMargin: -2
                     radius: height / 2
-                    color: "#24051528"
+                    color: "#34051528"
                 }
                 border.color: theme.highContrast || slider.previewing
                     ? theme.tokens.colors.accent : "#550e1c32"
