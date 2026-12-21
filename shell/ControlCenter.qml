@@ -508,6 +508,7 @@ Popup {
             Layout.fillWidth: true
             ReceiptButton {
                 id: networksBack
+                capsule: true
                 Keys.onPressed: event => {
                     if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
                     event.accepted = true
@@ -540,6 +541,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             ReceiptButton {
+                capsule: true
                 text: qsTr("Next Adapter")
                 visible: networksPage.adapters.length > 1
                 enabled: !controls.wifiNetworks.busy
@@ -551,6 +553,7 @@ Popup {
                 }
             }
             ReceiptButton {
+                capsule: true
                 Layout.fillWidth: true
                 text: qsTr("Scan")
                 visible: networksPage.adapter !== null
@@ -562,6 +565,7 @@ Popup {
             }
         }
         ReceiptButton {
+            capsule: true
             Layout.fillWidth: true
             visible: controls.wifiNetworks.writable && networksPage.adapter !== null
             enabled: (networksPage.adapter?.canScan ?? false) && !controls.wifiNetworks.busy
@@ -619,7 +623,7 @@ Popup {
             Column {
                 id: networkRows
                 width: networksScroll.availableWidth
-                spacing: theme.tokens.space.xs
+                spacing: theme.tokens.space.sm
                 Repeater {
                     model: networksPage.adapter?.networks ?? []
                     Column {
@@ -642,17 +646,36 @@ Popup {
                                     ink: networkRow.modelData.connected ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 }
                             }
-                            Label {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: qsTr("%1 · %2 · %3%").arg(networkRow.modelData.name)
-                                    .arg(networkRow.modelData.protected ? qsTr("Protected") : qsTr("Open"))
-                                    .arg(networkRow.modelData.strength)
-                                    + (networkRow.modelData.connected ? qsTr(" · Connected") : "")
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: theme.tokens.colors.text
+                                Layout.minimumWidth: 0
+                                spacing: 1
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: networkRow.modelData.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideMiddle
+                                    font.weight: networkRow.modelData.connected ? Font.DemiBold : Font.Medium
+                                    color: theme.tokens.colors.text
+                                    Accessible.name: text + " · " + networkDetails.text
+                                }
+                                Label {
+                                    id: networkDetails
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: (networkRow.modelData.protected ? qsTr("Protected") : qsTr("Open"))
+                                        + " · " + networkRow.modelData.strength + "%"
+                                        + (networkRow.modelData.connected ? qsTr(" · Connected") : "")
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WordWrap
+                                    font.pixelSize: theme.tokens.font.small
+                                    color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                    Accessible.ignored: true
+                                }
                             }
                             ReceiptButton {
+                                capsule: true
                                 id: profileListButton
                                 visible: networkRow.modelData.profiles.length > 0
                                 enabled: !controls.wifiNetworks.busy
@@ -664,6 +687,7 @@ Popup {
                                 onActiveFocusChanged: if (activeFocus) networksPage.reveal(profileListButton)
                             }
                             ReceiptButton {
+                                capsule: true
                                 id: joinEntry
                                 visible: networkRow.modelData.joinMode.length > 0
                                 enabled: !controls.wifiNetworks.busy && (networksPage.adapter?.canScan ?? false)
@@ -675,6 +699,7 @@ Popup {
                                 onActiveFocusChanged: if (activeFocus) networksPage.reveal(joinEntry)
                             }
                             ReceiptButton {
+                                capsule: true
                                 id: disconnectEntry
                                 visible: controls.wifiNetworks.writable && networkRow.modelData.disconnectToken.length > 0
                                 enabled: !controls.wifiNetworks.busy

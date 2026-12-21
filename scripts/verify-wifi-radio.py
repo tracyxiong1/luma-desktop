@@ -82,13 +82,28 @@ class RadioFixture:
             stop(self.bus)
 
 
-def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
+def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, baseline=False, networks=False, saved=False, join=False,
              disconnect=False, forget=False, hidden=False, reconnect=False, enterprise=False):
     run, send = desk.run, desk.send
     if networks and radio.current().get('primary_type') == '802-11-wireless':
         def status():
             return helpers.read(run/'shell-state.json').get('top_panel', {})
         wait(lambda: status().get('network', {}).get('visible'), 'Wi-Fi status icon')
+        if chinese_menu:
+            activate_status(desk, status, 'network', '无线局域网已连接')
+            a11y.node('Wi-Fi 网络', 'heading')
+            a11y.node('返回控制中心', 'push button', focused=True)
+            a11y.node('设计工作室 · 加密 · 42% · 已连接', 'label')
+            a11y.node('WWWW-WWWW-WWWW-WWWW-WWWW-WWWW-02 · 开放 · 91%', 'label')
+            capture(desk.session['display'], desk.session['xauthority'], run/'menu-wifi-zh.png',
+                    desk.session['host_window'])
+            send('key', 'Return')
+            a11y.node('Wi-Fi 网络…', 'push button', focused=True)
+            send('key', 'Escape')
+            wait(lambda: not status()['control_center']['visible'], 'Chinese Wi-Fi menu closes')
+            assert not any(event['operation'] == 'scan' for event in radio.read_events())
+            record('Chinese menu preserves full accessible network names and returns without scanning')
+            return
         activate_status(desk, status, 'network', 'Wi-Fi connected')
         a11y.node('Wi-Fi Networks', 'heading')
         a11y.node('Back to Control Center', 'push button', focused=True)
@@ -1538,8 +1553,11 @@ def main():
     cases.add_argument('--hidden', action='store_true', help='exercise manually joining a hidden Wi-Fi network')
     cases.add_argument('--reconnect', action='store_true', help='exercise reconnecting a saved hidden Wi-Fi profile')
     cases.add_argument('--enterprise', action='store_true', help='exercise visible and hidden PEAP joins')
+    parser.add_argument('--chinese-menu', action='store_true', help='check localized menu with a long SSID')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
+    if args.chinese_menu and (not args.networks or args.baseline or args.installed_bundle):
+        parser.error('--chinese-menu requires --networks in the worktree')
     if args.read_only and (not args.remote_input or args.baseline):
         parser.error('--read-only requires --remote-input and the Wi-Fi implementation')
     options = dict(extra_args=('--profile', args.profile))
@@ -1567,7 +1585,7 @@ def main():
                   networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
                   forget=args.forget, hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml', 'shell/TopPanel.qml', 'shell/panel_network.py',
-               'shell/PanelSymbol.qml', 'scripts/validation_panel.py',
+               'shell/PanelSymbol.qml', 'shell/panel_translations.py', 'scripts/validation_panel.py',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
@@ -1589,6 +1607,10 @@ def main():
                 initial = topology_for()
                 if args.networks and not bundle and not args.baseline:
                     initial['primary_type'] = '802-11-wireless'
+                if args.chinese_menu:
+                    for key, name in enumerate(('设计工作室', '设计工作室', 'WWWW-WWWW-WWWW-WWWW-WWWW-WWWW-02',
+                                                '', '访客网络'), 1):
+                        initial['points'][AP+str(key)]['ssid'] = list(name.encode())
                 radio.serve('original', **initial)
                 address = radio.address
                 if args.remote_input and not args.read_only and not args.baseline:
@@ -1596,6 +1618,7 @@ def main():
                     address = f'unix:path={Path(temporary)/"no-default-bus"}'
                 with helpers.launch(run, home, base/'profile', remote=args.remote_input, **options,
                                     extra_env={'DBUS_SYSTEM_BUS_ADDRESS': address,
+                                               **({'LC_ALL': 'zh_CN.UTF-8'} if args.chinese_menu else {}),
                                                'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
                     result['compositor_build'] = session['compositor_build']
                     with ControlClient(session['runtime']) as control:
@@ -1604,7 +1627,7 @@ def main():
                         try:
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
-                                     baseline=args.baseline, read_only=args.read_only, networks=args.networks,
+                                     chinese_menu=args.chinese_menu, baseline=args.baseline, read_only=args.read_only, networks=args.networks,
                                      saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget,
                                      hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise)
                         finally:
