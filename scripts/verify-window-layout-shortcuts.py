@@ -2,12 +2,14 @@
 """Exercise window layout shortcuts with real native and authenticated RFB input."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import runpy
 import tempfile
 
+from capture import capture
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
@@ -24,7 +26,7 @@ frame, find_window, dock, expected_tile = (
 SUPER, CTRL, SHIFT = 'Super_L', 'Control_L', 'Shift_L'
 
 
-def exercise(desk, client, record):
+def exercise(desk, client, record, *, inspect_menu):
     note = desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
     identity = note['id']
     original = frame(note)
@@ -131,6 +133,24 @@ def exercise(desk, client, record):
     wait(lambda: panel()['window_focused'], 'the Window menu header is focused')
     desk.send('key', 'space')
     wait(lambda: panel()['menu']['visible'] and panel()['menu']['native_focused'], 'actual Window popup is live')
+    if inspect_menu:
+        accessibility = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+        with closing(accessibility(desk.session, desk.run)) as actor:
+            wait(lambda: actor.request('locate'), 'the Shell accessibility bus')
+            descriptions = {}
+            for key, first, second, _ in pairings:
+                label = f'Arrange {first.title()} & {second.title()}'
+                description = actor.node(label, 'push button')['description']
+                descriptions[label] = description
+                assert companion['title'] in description, descriptions
+                assert 'Ctrl+Super+Shift+' + key in description, descriptions
+            assert 'Ctrl+Super+R' in actor.node('Restore from Tile', 'push button')['description']
+            assert 'Ctrl+Super' not in actor.node('Tile Top Left', 'push button')['description']
+            if not desk.remote:
+                capture(desk.session['display'], desk.session['xauthority'], desk.run/'arrangements.png',
+                        desk.session['host_window'])
+            record('AT-SPI pairs the four directions with the XWayland companion and omits corner chords',
+                   descriptions=descriptions)
     chord('Left')
     assert frame(window(identity)) == previous and window(identity)['tile'] == 'bottom'
     desk.send('key', 'Escape')
@@ -159,7 +179,7 @@ def exercise(desk, client, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='window-layout-shortcuts-', dir=ROOT / '.local/verification'))
     print(target, flush=True)
@@ -169,7 +189,10 @@ def main():
     appearance = profile / 'config/luma/appearance.json'
     appearance.parent.mkdir(mode=0o700)
     write_private_json(appearance, dict(version=1, scheme='light', reduce_motion=True, tile_margins=True))
-    product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    if args.installed_bundle:
+        product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    else:
+        product, manifest, launch = ROOT, None, SESSION['launch']
     result = dict(passed=False, remote_input=args.remote_input, bundle=manifest, builds=[], checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
@@ -182,10 +205,11 @@ def main():
                              builds=result['builds']) as desk:
             client = X11Windows(desk.session['xwayland_display'], desk.session['xwayland_authority'])
             try:
-                exercise(desk, client, record)
+                exercise(desk, client, record, inspect_menu=not args.installed_bundle)
             finally:
                 client.close()
-        assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
+        if args.installed_bundle:
+            assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
         result['passed'] = True
     finally:
         (target / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

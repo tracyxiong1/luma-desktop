@@ -85,18 +85,6 @@ GridLayout {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => { if (!content.menu.handleMenuKey(event)) event.accepted = false }
     }
-    Label {
-        Layout.columnSpan: 4
-        Layout.fillWidth: true
-        elide: Text.ElideRight
-        leftPadding: 8
-        textFormat: Text.PlainText
-        color: theme.tokens.colors.muted
-        font.pixelSize: theme.tokens.font.small
-        readonly property var companion: content.targetInfo.companion
-        visible: !!companion
-        text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
-    }
     Repeater {
         id: actions
         model: [{operation: "activate", label: "Activate Window"},
@@ -107,7 +95,33 @@ GridLayout {
                 {operation: "unfullscreen", label: "Exit Full Screen"},
                 {operation: "center", label: "Center Window"},
                 {operation: "move_to_other_display", label: "Move to Other Display"}]
-                .concat(Array.from(content.bridge.tileMenuActions), [{operation: "close", label: "Close Window"}])
+                .concat(Array.from(content.bridge.tileMenuActions).filter(item => !item.operation.startsWith("arrange_")))
+        delegate: commandDelegate
+    }
+    Label {
+        Layout.columnSpan: 4
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        wrapMode: Text.Wrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
+        topPadding: 4
+        leftPadding: 8
+        rightPadding: 8
+        textFormat: Text.PlainText
+        color: theme.tokens.colors.muted
+        font.pixelSize: theme.tokens.font.small
+        readonly property var companion: content.targetInfo.companion
+        visible: !!companion
+        text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
+    }
+    Repeater {
+        model: Array.from(content.bridge.tileMenuActions).filter(item => item.operation.startsWith("arrange_"))
+            .concat([{operation: "close", label: "Close Window"}])
+        delegate: commandDelegate
+    }
+    Component {
+        id: commandDelegate
         MenuActionButton {
             appearance: theme
             id: action
