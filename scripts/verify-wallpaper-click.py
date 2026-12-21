@@ -8,6 +8,7 @@ import runpy
 import tempfile
 import time
 
+from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
@@ -97,13 +98,30 @@ def exercise(desk, preference, phase, record):
     if phase == 'fresh':
         wait(lambda: state()['wallpaper_click'] == 'always', 'first login enables wallpaper clicks')
         original = geometry(note_id)
+        def edge(shown):
+            session = desk.session
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            # The fixture lays out the physical buffers side by side.
+            x = 0
+            for output in state()['outputs']:
+                scale = output['scale']
+                y = output['physical_height']//2
+                band = [frame.getpixel((x+i, y))[0] for i in range(round(10*scale))]
+                contrast = max(band) - min(band)
+                if (shown and contrast < 85) or (not shown and contrast > 10):
+                    return None
+                x += output['physical_width']
+            return frame
+
         click_blank()
         wait_shown(True)
         wait(lambda: note_id not in metrics()['presented_windows'], 'Notes leaves the scene')
+        wait(lambda: edge(True), 'Show Desktop frame appears on each output').save(desk.run/'revealed.png')
         click_blank()
         wait(lambda: not shown() and active(note_id) and note_id in metrics()['presented_windows'],
              'the second click restores the focused Notes window')
         assert geometry(note_id) == original
+        wait(lambda: edge(False), 'desktop frame fades away').save(desk.run/'restored.png')
         record('first login reveals the desktop and restores the original focused window')
     else:
         click_blank()

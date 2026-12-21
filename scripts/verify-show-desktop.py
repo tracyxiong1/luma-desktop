@@ -53,7 +53,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     run = base/'desktop'
     source_paths = [Path(__file__).resolve(), ROOT/'scripts/capture.py', ROOT/'shell/Probe.qml',
-                    ROOT/'files/Files.qml', ROOT/'files/main.py']
+                    ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'shell/WallpaperWindow.qml']
     result = dict(passed=False, checks=[], remote=args.remote_input,
                   source_sha256=workspace.sources() | {
                       str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths
@@ -108,11 +108,25 @@ def main():
                     record('Super+D reveals desktop pixels and Dock while preserving live fullscreen and minimized windows',
                            fullscreen_pixel=before.getpixel(sample), desktop_pixel=hidden.getpixel(sample))
 
+                    # On first login an unmodified wallpaper click intentionally
+                    # restores the editor. A modified click must leave it hidden.
+                    assert desk.state()['wallpaper_click'] == 'always'
+                    desk.send('keydown', 'Shift_L')
                     desk.click(window(desk, note_id), dict(x=100, y=205, width=0, height=0))
+                    desk.send('keyup', 'Shift_L')
+                    desktop(desk, True)
                     desk.send('type', '--clearmodifiers', '--', 'hidden')
                     assert input_log.read_text() == 'before'
                     assert not window(desk, note_id)['active']
-                    record('pointer and text input on exposed desktop reach no hidden editor')
+                    record('modified pointer and text input on exposed desktop reach no hidden editor')
+                    desk.click(window(desk, note_id), dict(x=100, y=205, width=0, height=0))
+                    desktop(desk, False)
+                    wait(lambda: window(desk, note_id)['active'], 'a plain wallpaper click restores the editor')
+                    assert geometry(window(desk, note_id)) == fullscreen and input_log.read_text() == 'before'
+                    key(desk, 'd')
+                    desktop(desk, True)
+                    wait(rendered, 'the editor leaves the scene again')
+                    record('a plain wallpaper click restores the fullscreen window without forwarding the click')
 
                     if remote:
                         remote.close(control)

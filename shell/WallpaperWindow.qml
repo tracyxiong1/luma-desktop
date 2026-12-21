@@ -33,6 +33,26 @@ Window {
         }
     }
 
+    // Draw behind widgets on each output without adding an input surface.
+    Rectangle {
+        anchors.fill: parent
+        color: "transparent"
+        border.width: 5
+        border.color: "#94030a17"
+        opacity: backgroundWindow.bridge.workspaces.desktop_shown ? 1 : 0
+        Behavior on opacity {
+            enabled: !theme.reduceMotion
+            NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 5
+            radius: 12
+            color: "transparent"
+            border.color: theme.highContrast ? "white" : "#66ffffff"
+        }
+    }
+
     DesktopCalendar {
         id: calendarWidget
         x: 16
