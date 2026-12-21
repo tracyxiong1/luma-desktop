@@ -160,6 +160,19 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         rim, face, lower = [gray.getpixel((x, crop[1]+dy)) for dy in (6, 10, 30)]
         assert rim > face+5 and face > lower+6, (rim, face, lower)
         record('the reflected rim fades across the translucent name hint', levels=[rim, face, lower])
+        if check_shadow:
+            # The light Notes window crosses the left end of the name hint.
+            # A translucent fill alone preserves a one-pixel step at this edge.
+            y = crop[1] + 9
+            def samples(frame):
+                line = frame.crop((crop[0]+16, y, crop[0]+44, y+1)).convert('L')
+                return [line.getpixel((i, 0)) for i in range(line.width)]
+            def steepest(line):
+                return max(abs(b-a) for a, b in zip(line, line[1:]))
+            raw, filtered = samples(baseline), samples(image)
+            assert steepest(raw) > 140, raw
+            assert filtered[-1] - filtered[0] >= 15 and steepest(filtered) <= 6, filtered
+            record('the passive tooltip blurs the Notes edge without hiding it', raw=raw, filtered=filtered)
     if check_shadow and position == 'bottom' and width == 640 and scale == 1:
         # The right edge falls on the light Notes surface. Compare to the same
         # pixels before hover so the face border cannot satisfy this check.
