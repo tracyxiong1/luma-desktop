@@ -405,6 +405,15 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         wait(lambda: view()['listingStatus'] == '3 of 3 selected', 'footer tracks Select All')
         key('Escape')
         wait(lambda: view()['listingStatus'] == '3 items', 'footer tracks deselection')
+    if check_hints and wide.get('singleToolbar'):
+        search = wide['nameFilterButton']
+        assert toolbar[-1]['x'] + toolbar[-1]['width'] <= search['x']
+        assert search['x'] + search['width'] <= wide['resizeFrame']['width'] - 6
+        click(search)
+        wait(lambda: view()['nameFilterInput'].get('focused'), 'trailing search focuses the folder filter')
+        key('Escape')
+        wait(lambda: not view()['nameFilterOpen'], 'Escape closes the folder filter')
+        record('the rightmost toolbar control opens the folder filter')
     click(wide['fileActionsButton'])
     empty = wait(lambda: (ui := view())['compactActionsOpen'] and ui['compactActions'], 'the Actions menu opens')
     commands = {item['name']: item['geometry']['enabled'] for item in empty}
@@ -576,9 +585,9 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     return ui
             restored = wait(restored_row, 'one tab restores all view tools before Reopen')
             controls = [restored[name] for name in (
-                'up', 'locationButton', 'refresh', 'nameFilterButton', 'sort', 'descending', 'hidden',
+                'up', 'locationButton', 'refresh', 'sort', 'descending', 'hidden',
                 'iconSizeControl', 'changeView', 'reopenTab', 'newTab', 'newFolderTask', 'fileActionsButton',
-                'undoTask', 'queueButton', 'taskHistory') if name not in ('refresh', 'newTab', 'hidden') or restored[name]]
+                'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if name not in ('refresh', 'newTab', 'hidden') or restored[name]]
             assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
             assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
             assert restored['chrome']['drag']['width'] >= 96
@@ -623,9 +632,9 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                             or ui['listing']['y'] > 80 or ui['chrome']['drag']['width'] < 96):
                         return None
                     commands = [ui[key] for key in ('sidebarButton', 'back', 'forward', 'tabs', 'up',
-                                'locationButton', 'nameFilterButton', 'sort', 'descending', 'hidden',
+                                'locationButton', 'sort', 'descending', 'hidden',
                                 'iconSizeControl', 'changeView', 'reopenTab', 'newFolderTask',
-                                'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory') if ui.get(key)]
+                                'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if ui.get(key)]
                     if (ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x']
                             and all(a['x']+a['width'] <= b['x'] for a, b in zip(commands, commands[1:]))
                             and commands[-1]['x'] + commands[-1]['width'] <= width-6):

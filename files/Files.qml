@@ -183,7 +183,13 @@ ApplicationWindow {
         HeaderGroup {
             visible: taskToolbar.inlineActions && !theme.highContrast
             x: tabToolbar.x + inlineTaskSlot.x + undoTask.x - 3
-            width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
+            width: tabToolbar.x + inlineTaskSlot.x + (chrome.separateFilter
+                ? taskHistory.x + taskHistory.width : inlineTaskSlot.width) + 3 - x
+        }
+        HeaderGroup {
+            visible: chrome.separateFilter && !theme.highContrast
+            x: tabToolbar.x + inlineTaskSlot.x + trailingFilter.x - 3
+            width: trailingFilter.width + 6
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
@@ -210,19 +216,20 @@ ApplicationWindow {
         // Reserve the same 96px drag region and command sizes at both thresholds.
         readonly property int extraWidth: packed ? root.width - (splitNavigation ? 940 : 880)
             + (browser.hasClosedTabs ? 0 : 30) : 0
-        readonly property int taskCount: browser.hasClosedTabs ? 6 : 5
+        readonly property int taskCount: browser.hasClosedTabs ? 7 : 6
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
         // Keep the right gap fixed too, so the view switch stays under the pointer.
         readonly property int spareWidth: extraWidth - taskCount * (taskWidth - 28)
         readonly property int taskGap: Math.min(4, spareWidth)
+        readonly property bool separateFilter: packed && spareWidth - taskGap >= 8
         readonly property int commandSpace: packed ? Math.min(6, Math.floor(
-            (spareWidth - taskGap + (fileWindows.iconView ? 0 : 30)) / 9)) : 0
+            (spareWidth - taskGap - (separateFilter ? 8 : 0) + (fileWindows.iconView ? 0 : 30)) / 8)) : 0
         readonly property int commandWidth: 28 + commandSpace
         onToggleAddressChanged: if (toggleAddress && (address.activeFocus || address.edited)) pathOpen = true
         HeaderGroup {
             visible: chrome.packed && !theme.highContrast
             x: tabToolbar.x + headerNavigation.x - 3
-            width: nameFilterButton.x + nameFilterButton.width + 6
+            width: locationButton.x + locationButton.width + 6
         }
         HeaderGroup {
             visible: chrome.packed && !theme.highContrast
@@ -5155,7 +5162,7 @@ ApplicationWindow {
             HeaderGroup {
                 visible: chrome.navigationOnly && !theme.highContrast
                 x: addressToolbar.x + (historySlot.visible ? historySlot.x : up.x) - 3
-                width: addressToolbar.x + nameFilterButton.x + nameFilterButton.width + 3 - x
+                width: addressToolbar.x + inlineFilter.x + inlineFilter.width + 3 - x
             }
             HeaderGroup {
                 visible: chrome.navigationOnly && viewTools.inlineTools && !theme.highContrast
@@ -5254,20 +5261,28 @@ ApplicationWindow {
                     Accessible.name: "Refresh folder"
                     onClicked: browser.refresh()
                 }
-                ToolbarSymbol {
-                    glyph: root.nameFilterOpen ? "clear" : "search"
-                    id: nameFilterButton
-                    // Keep the tab strip in the keyboard path when it moves into the header.
-                    Keys.onTabPressed: event => {
-                        event.accepted = chrome.headerTabs && tabs.keyboardIndex >= 0
-                        if (event.accepted) tabs.focusTab(tabs.keyboardIndex)
+                Item {
+                    id: inlineFilter
+                    visible: !chrome.packed
+                    implicitWidth: nameFilterButton.implicitWidth
+                    implicitHeight: nameFilterButton.implicitHeight
+                    ToolbarSymbol {
+                        glyph: root.nameFilterOpen ? "clear" : "search"
+                        id: nameFilterButton
+                        parent: chrome.packed ? trailingFilter : inlineFilter
+                        anchors.fill: parent
+                        // Keep the tab strip in the keyboard path when it moves into the header.
+                        Keys.onTabPressed: event => {
+                            event.accepted = chrome.headerTabs && tabs.keyboardIndex >= 0
+                            if (event.accepted) tabs.focusTab(tabs.keyboardIndex)
+                        }
+                        enabled: root.canChangeView
+                        hoverEnabled: true
+                        text: root.nameFilterOpen ? (root.shortBrowser ? "×" : qsTr("Clear Filter"))
+                                                  : (root.shortBrowser ? "⌕" : qsTr("Filter"))
+                        Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
+                        onClicked: root.nameFilterOpen ? root.closeNameFilter(true) : root.openNameFilter()
                     }
-                    enabled: root.canChangeView
-                    hoverEnabled: true
-                    text: root.nameFilterOpen ? (root.shortBrowser ? "×" : qsTr("Clear Filter"))
-                                              : (root.shortBrowser ? "⌕" : qsTr("Filter"))
-                    Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
-                    onClicked: root.nameFilterOpen ? root.closeNameFilter(true) : root.openNameFilter()
                 }
                 Item {
                     id: inlineTrail
@@ -6232,6 +6247,13 @@ ApplicationWindow {
                 }
             }
             ToolbarSymbol { glyph: "history"; id: taskHistory; visible: !root.compactWidth; action: historyAction }
+            Item {
+                id: trailingFilter
+                visible: chrome.packed
+                Layout.leftMargin: chrome.separateFilter ? 10 : 2
+                implicitWidth: chrome.taskWidth
+                implicitHeight: nameFilterButton.implicitHeight
+            }
         }
         RowLayout {
             Layout.fillWidth: true
