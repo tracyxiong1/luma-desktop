@@ -279,13 +279,20 @@ Window {
         headerAt(index).forceActiveFocus(reason)
         record()
     }
+    function stepCatalogHeader(menu, direction) {
+        const headers = [systemButton, desktopTitle, fileButton, viewButton, goButton, desktopButton, windowButton]
+            .filter(header => header.visible && header.enabled)
+        const index = headers.indexOf(menu.currentHeader)
+        if (index >= 0)
+            menu.selectCatalogHeader(headers[(index + direction + headers.length) % headers.length])
+    }
     function selectMenu(direction) {
         const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, viewIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2, clockIndex]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
-            if (direction < 0 && selectedMenu === 0 && fileButton.visible && !desktopMenu.editingName) {
-                desktopMenu.selectCatalogHeader(goButton.visible ? goButton : fileButton)
+            if (fileButton.visible && !desktopMenu.editingName) {
+                stepCatalogHeader(desktopMenu, direction)
                 return
             }
             selectedMenu = next

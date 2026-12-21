@@ -337,9 +337,12 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         if shell()['top_panel'].get('go_button', {}).get('visible'):
             desk.send('key', 'Left')
             wait(lambda: shell()['top_panel']['selected_menu'] == 'go', 'Go precedes Spaces')
+        if shell()['top_panel'].get('view_button', {}).get('visible'):
+            desk.send('key', 'Left')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'view', 'View precedes Go')
         if shell()['top_panel'].get('file_button', {}).get('visible'):
             desk.send('key', 'Left')
-            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File precedes Go')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File precedes View or Go')
         if shell()['top_panel'].get('desktop_title', {}).get('visible'):
             desk.send('key', 'Left')
             wait(lambda: shell()['top_panel']['selected_menu'] == 'desktop', 'Desktop precedes File')
@@ -348,6 +351,11 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         desk.send('key', 'Down')
         wait(lambda: system_ready('system:desktop.restore'), 'Luma menu offers Restore Windows')
         if not installed:
+            desk.send('key', 'Left')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'window'
+                 and shell()['top_panel']['menu']['visible'], 'Left wraps from Luma to Window')
+            desk.send('key', 'Right')
+            wait(lambda: system_ready('system:desktop.restore'), 'Right wraps from Window to Luma')
             wait(lambda: shortcut_ready('Super+J'), 'Restore Windows displays the customized binding')
             capture(desk.session['display'], desk.session['xauthority'], run/'system-restore.png', desk.session['host_window'])
         desk.send('key', 'Return')
@@ -548,7 +556,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             else:
                 desk.send('key', 'Super_L+F2')
                 wait(lambda: shell()['top_panel']['desktop_focused'], 'Spaces focus')
-                desk.send('key', 'Left', 'Left', 'Down')
+                desk.send('key', 'Left', 'Left', 'Left', 'Down')
             wait(lambda: system_ready('org.luma.Files.desktop')
                  and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'File opens on New Window')
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
@@ -557,6 +565,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                           and (b['width'], b['height']) == menu_size else None, 'three visible Files actions')
             assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
             if not installed:
+                view = shell()['top_panel']['view_button']
                 original = shell()['switcher_ui']['catalog_actions']['opening']
                 # Reverse direction as soon as the system actions have focus,
                 # even if the previous Wayland reposition is still pending.
@@ -573,7 +582,10 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                         desk.send('key', 'Right')
                         wait(lambda: desktop_entry('desktop'), 'Luma returns to Desktop')
                     for key, name, anchor, size in [('Right', 'file', header, menu_size),
-                                                    ('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
+                                                    ('Right', 'view', view, menu_size),
+                                                    ('Right', 'go', go, go_size),
+                                                    ('Left', 'view', view, menu_size),
+                                                    ('Left', 'file', header, menu_size)]:
                         desk.send('key', key)
                         def moved():
                             state = shell()
@@ -581,14 +593,15 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                             box = desk.control.request('metrics').get('shell_popup_geometry')
                             return (box and abs(box['x'] - anchor['x']) <= 1 and (box['width'], box['height']) == size
                                     and state['top_panel']['selected_menu'] == name and actions['opening'] == original
-                                    and actions['focused'] == 'NewWindow')
+                                    and (actions['result_desktop_id'].startswith('system:desktop_items.')
+                                         if name == 'view' else actions['focused'] == 'NewWindow'))
                         try:
                             wait(moved, f'round {cycle+1}: the same popup resizes and reanchors to {name}')
                         except AssertionError:
                             capture(desk.session['display'], desk.session['xauthority'], run/'menu-failed.png',
                                     desk.session['host_window'])
                             raise
-                record('20 rounds of Desktop, File and Go switching with alternating Luma visits preserve the popup and action focus')
+                record('20 rounds of Desktop, File, View and Go switching with alternating Luma visits preserve the popup and action focus')
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
@@ -764,6 +777,11 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             state = shell()
             ui = state['switcher_ui']['catalog_actions']
             buttons = ui.get('search_scopes', [])
+            # Clear can expose the categories one layout pass before the
+            # result list moves down. Read both from the same Shell snapshot.
+            first = ui.get('result_popup_geometry')
+            if menu_bar and (not first or any(b['y'] + b['height'] > first['y'] for b in buttons)):
+                return None
             if (state['catalog_query'] == '' and ui['search_focused'] and len(buttons) == 4
                     and all(b['visible'] and b['width'] >= 90 for b in buttons)):
                 return buttons

@@ -3836,26 +3836,13 @@ ApplicationWindow {
                                 Keys.onRightPressed: {
                                     if (tile) return appGrid.focusResult(index + 1)
                                     if (orderParent) return applicationDirectory.openOrder()
-                                    if (applicationDirectory.systemMenu)
-                                        applicationDirectory.selectCatalogHeader(applicationDirectory.currentHeader === topPanel.systemAnchor
-                                            && topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor
-                                            : applicationDirectory.viewMenu ? topPanel.goAnchor
-                                            : !applicationDirectory.filesMenu ? topPanel.fileAnchor
-                                            : !applicationDirectory.goMenu && topPanel.viewAnchor.visible ? topPanel.viewAnchor
-                                            : applicationDirectory.goMenu || !topPanel.goAnchor.visible ? topPanel.spacesAnchor : topPanel.goAnchor)
+                                    if (applicationDirectory.systemMenu) topPanel.stepCatalogHeader(applicationDirectory, 1)
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
                                     if (tile) return appGrid.focusResult(index - 1)
                                     if (orderChoice) return applicationDirectory.closeOrder()
-                                    if (applicationDirectory.desktopTitleMenu)
-                                        applicationDirectory.selectCatalogHeader(topPanel.systemAnchor)
-                                    else if (applicationDirectory.viewMenu)
-                                        applicationDirectory.selectCatalogHeader(topPanel.fileAnchor)
-                                    else if (applicationDirectory.filesMenu)
-                                        applicationDirectory.selectCatalogHeader(applicationDirectory.goMenu
-                                            ? (topPanel.viewAnchor.visible ? topPanel.viewAnchor : topPanel.fileAnchor)
-                                            : topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor : topPanel.systemAnchor)
+                                    if (applicationDirectory.systemMenu) topPanel.stepCatalogHeader(applicationDirectory, -1)
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {
