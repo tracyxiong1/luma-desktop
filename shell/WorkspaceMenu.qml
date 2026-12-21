@@ -644,9 +644,11 @@ Popup {
                 GroupSeparator {}
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 8
+                    Layout.leftMargin: desktopsPage.width >= 310 ? 32 : 8
                     Layout.rightMargin: 8
-                    spacing: 2
+                    Layout.topMargin: 3
+                    Layout.bottomMargin: 3
+                    spacing: 4
                     Repeater {
                         model: [
                             {title: qsTr("Switch desktops"), binding: "Super+Left / Right"},

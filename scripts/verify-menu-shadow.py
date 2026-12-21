@@ -46,27 +46,30 @@ def exercise(desk, result):
     before.save(desk.run/'desktop.png')
     desk.click(top, header)
     wait(lambda: panel().get('menu', {}).get('native_focused'), 'Spaces menu')
-    box = wait(popup, 'native popup geometry')
-    x, y, w, h = (box[k] for k in ('x', 'y', 'width', 'height'))
-    points = [(x+w+4, y+h/2), (x+w/2, y+h+4), (x+w+40, y+h/2), (x+w/2, y-5)]
-    pixels = [(round(px*scale), round(py*scale)) for px, py in points]
-
-    def values(image):
+    def values(image, pixels):
         return [sum(image.getpixel(point)[:3]) for point in pixels]
 
-    original = values(before)
-    result.update(geometry=box, scale=scale, original=original)
-
     def shaded():
+        # Text wrapping can resize the popup after the first native commit.
+        box = popup()
+        if not box:
+            return None
+        x, y, w, h = (box[k] for k in ('x', 'y', 'width', 'height'))
+        points = [(x+w+4, y+h/2), (x+w/2, y+h+4), (x+w+40, y+h/2), (x+w/2, y-5)]
+        pixels = [(round(px*scale), round(py*scale)) for px, py in points]
         image = frame()
-        sampled = values(image)
-        result['open'] = sampled
-        if all(0.55*a < b < 0.94*a for a, b in zip(original[:2], sampled[:2])) and sampled[2:] == original[2:]:
-            return image
-    wait(shaded, 'soft shadow on right and bottom only').save(desk.run/'spaces.png')
+        original = values(before, pixels)
+        sampled = values(image, pixels)
+        result.update(geometry=box, scale=scale, original=original, open=sampled)
+        if (all(0.55*a < b < 0.94*a for a, b in zip(original[:2], sampled[:2]))
+                and sampled[2:] == original[2:] and box == popup()):
+            return image, pixels, original
+
+    image, pixels, original = wait(shaded, 'soft shadow on right and bottom only')
+    image.save(desk.run/'spaces.png')
     desk.send('mousemove', *pixels[0], 'click', 1)
     wait(lambda: not popup(), 'click through shadow dismisses menu')
-    wait(lambda: values(frame()) == original, 'no shadow left on the desktop')
+    wait(lambda: values(frame(), pixels) == original, 'no shadow left on the desktop')
 
 
 def main():
