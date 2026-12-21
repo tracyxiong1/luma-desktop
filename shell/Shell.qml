@@ -1495,14 +1495,16 @@ ApplicationWindow {
         required property var button
         property string text: button.Accessible.name
         property bool hintEnabled: visible
-        readonly property bool showNameHint: hintEnabled && button.hovered && !button.down
-            && !desktop.dockKeyboard.active
+        // Menu bar navigation shares dockKeyboard, but only a focused Dock
+        // owns the keyboard selection that should suppress pointer feedback.
+        readonly property bool keyboardSelection: desktop.rootFocused && desktop.dockKeyboard.active
+        readonly property bool showNameHint: hintEnabled && button.hovered && !button.down && !keyboardSelection
         onShowNameHintChanged: {
             if (showNameHint) dockHint.anchorItem = toolArtwork
             else if (dockHint.anchorItem === toolArtwork) dockHint.anchorItem = null
         }
         transformOrigin: Item.Bottom
-        readonly property bool trackingWave: visible && stripPointer.tracking && !desktop.dockKeyboard.active && !button.down
+        readonly property bool trackingWave: visible && stripPointer.tracking && !keyboardSelection && !button.down
         readonly property real signedDistance: {
             if (!trackingWave) return 0
             const pointer = stripPointer
@@ -4501,8 +4503,9 @@ ApplicationWindow {
                                 cancelDockPress: function() { cancelActivation() }
                                 HoverHandler {
                                     id: dockIconHover
-                                    // Cover the gutter without extending the click target.
-                                    margin: shellWindow.iconStrip ? apps.spacing / 2 : 0
+                                    // The previous button can end before its chooser. Let the
+                                    // next hover handler cover the whole fractional-pixel gap.
+                                    margin: shellWindow.iconStrip ? apps.spacing : 0
                                     enabled: theme.dockMagnification
                                     blocking: false
                                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad

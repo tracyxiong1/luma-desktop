@@ -796,10 +796,17 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             settings = buttons[-1]['geometry']
             grid = boxes['launcher']
             divider = (settings['x'] + settings['width'] + grid['x']) / 2
-            for dx, app_min, app_max, grid_min, grid_max in (
+            crossings = (
                     (-16, 1.22, 1.26, 1.10, 1.17),
                     (0, 1.17, 1.22, 1.17, 1.22),
-                    (16, 1.10, 1.17, 1.22, 1.26)):
+                    (16, 1.10, 1.17, 1.22, 1.26))
+            # Reverse across the seam, then jump back from the first two pins.
+            for step, (dx, app_min, app_max, grid_min, grid_max) in enumerate(
+                    crossings + crossings[-2::-1] + crossings):
+                if step == 5:
+                    desk.send('mousemove', round((dock['x'] + boundary)*scale),
+                              round((dock['y'] + dock['height']/2)*scale))
+                    wait(shared_peak, 'reset magnification at Files and Terminal')
                 desk.send('mousemove', round((dock['x'] + divider + dx)*scale),
                           round((dock['y'] + dock['height']/2)*scale))
 
@@ -812,8 +819,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             and grid_min < launcher['tool_scale'] < grid_max
                             and (dx or abs(app['icon_scale'] - launcher['tool_scale']) < .01))
 
-                wait(crossover, f'continuous Settings and Applications magnification at offset {dx}', 4)
-                if dx == 0:
+                try:
+                    wait(crossover, f'continuous Settings and Applications magnification at offset {dx}', 4)
+                except AssertionError:
+                    (base/'divider.json').write_text(json.dumps(dict(step=step, dx=dx, ui=ui()), indent=2))
+                    snapshot(desk, base/'divider.png')
+                    raise
+                if step == 1:
                     snapshot(desk, base/'between-sections.png')
             # Sample teeth and gaps at radius 20 in the 64-unit drawing.
             # The 48px icon scales about its bottom edge at the crossover.
@@ -828,7 +840,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 separation = min(ring[i] - max(ring[i-1], ring[i+1]) for i in range(0, 40, 2))
                 assert separation >= 55, (name, cx, cy, separation, ring)
                 record(f'{name}: all Settings teeth separate from both gaps by at least {separation} gray levels')
-            record('magnification transfers from Settings to Applications across the divider')
+            record('magnification crosses the Settings divider in both directions and after a jump from Files')
             for left, right in zip(tools, tools[1:]):
                 x = (boxes[left]['x'] + boxes[left]['width'] + boxes[right]['x']) / 2
                 desk.send('mousemove', round((dock['x'] + x)*scale),

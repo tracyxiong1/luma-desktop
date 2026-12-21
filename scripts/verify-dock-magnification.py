@@ -191,6 +191,14 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
                        'the surrounding Dock entries exist')
         axis, extent_key = ('y', 'height') if vertical else ('x', 'width')
 
+        # The launcher artwork can contain the probe color too. Measure the
+        # entire app strip together so any overlap between neighbors is visible.
+        bounds = [box] + [row['geometry'] for row in initial.values()]
+        strip = (math.floor((panel['x'] - offset['x'] + min(b['x'] for b in bounds))*scale),
+                 math.floor((panel['y'] - offset['y'] + min(b['y'] for b in bounds))*scale),
+                 math.ceil((panel['x'] - offset['x'] + max(b['x']+b['width'] for b in bounds))*scale),
+                 math.ceil((panel['y'] - offset['y'] + max(b['y']+b['height'] for b in bounds))*scale))
+
         def dimensions(frame, app):
             pixels = color_pixels(frame, NEIGHBORS[app])
             if pixels:
@@ -198,7 +206,7 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
             return None
 
         def painted_neighbors():
-            frame = capture_frame()
+            frame = capture_frame().crop(strip)
             visible = {app: dimensions(frame, app) for app in painted_apps}
             return visible if all(visible.values()) else None
 
@@ -225,7 +233,7 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
                         return None
                 elif direction == 'end' and right-changed['start']['near_end'] < 0.02:
                     return None
-                frame = capture_frame()
+                frame = capture_frame().crop(strip)
                 after = {app: dimensions(frame, app) for app in painted_apps}
                 if not all(after[app] and after[app][0] >= before[app][0]+2
                            for app in (near_start, near_end) if app in after):
@@ -245,8 +253,9 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
 
             def balanced():
                 frame = capture_frame()
-                left_pixels = color_pixels(frame, COLOR)
-                right_pixels = color_pixels(frame, NEIGHBORS[near_end])
+                icons = frame.crop(strip)
+                left_pixels = color_pixels(icons, COLOR)
+                right_pixels = color_pixels(icons, NEIGHBORS[near_end])
                 if not left_pixels or not right_pixels:
                     return None
                 widths = [p[2]-p[0] for p in (left_pixels, right_pixels)]
