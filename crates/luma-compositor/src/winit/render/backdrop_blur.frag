@@ -51,7 +51,7 @@ void main() {
         // physical pixels. Keep flat edges and other surfaces pixel aligned.
         float span = 0.5;
         if (dock_scale > 0.0)
-            span += 0.4 * smoothstep(0.0, 4.0, min(arc.x, arc.y));
+            span += 0.65 * smoothstep(0.0, 4.0, min(arc.x, arc.y));
         coverage = 1.0 - smoothstep(-span, span, distance);
         if (dock_scale > 0.0 && distance > -6.0 * dock_scale) {
             // Bend the existing blur taps inward along the rounded rim. This
