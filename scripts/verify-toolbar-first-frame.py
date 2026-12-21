@@ -1,4 +1,4 @@
-"""Compare the first and settled image of each Files toolbar and sidebar glyph."""
+"""Compare the first and settled frames of toolbar surfaces and Files icons."""
 import os
 from pathlib import Path
 
@@ -45,8 +45,32 @@ def check(component, size, **properties):
     view.close()
 
 
+def check_surface(scheme, width):
+    view = QQuickView()
+    view.setColor(QColor('#202127' if scheme == 'dark' else '#f5f5f7'))
+    view.setInitialProperties(dict(width=width, emphasis=1,
+                                   appearance=dict(scheme=scheme, highContrast=False)))
+    view.setSource(QUrl.fromLocalFile(str(FILES.parent/'ui/Luma/ToolbarSurface.qml')))
+    assert view.rootObject(), view.errors()
+    view.show()
+    first = view.grabWindow()
+    QTest.qWait(30)
+    settled = view.grabWindow()
+    x = first.width() // 2
+    def samples(frame):
+        return [frame.pixelColor(x, y).red() for y in (0, frame.height() // 2, frame.height() - 1)]
+    assert first == settled, (scheme, width, samples(first), samples(settled))
+    top, face, shadow = samples(first)
+    assert top > face > shadow, (scheme, width, samples(first))
+    view.close()
+
+
 if __name__ == '__main__':
     app = QGuiApplication([])
+    for scheme in ('light', 'dark'):
+        for width in (32, 96):
+            check_surface(scheme, width)
+    print('Light and dark toolbar surfaces match their first frame')
     for symbol in SYMBOLS:
         check('ToolbarGlyph.qml', 20, symbol=symbol, cutout=QColor('white'))
     for place in PLACES:

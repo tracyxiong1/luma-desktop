@@ -363,7 +363,16 @@ def main():
                 wait(lambda: files_ui().get('tabPicker'), 'two tabs after restoring the closed tab')
                 desk.send('mousemove', 30, 40)
 
-                wait(both_tabs, 'two complete Home tabs and a readable path').save(base/'tabs.png')
+                restored = wait(both_tabs, 'two complete Home tabs and a readable path')
+                restored.save(base/'tabs.png')
+                # Shrinking the tab strip must not leave a partial capsule
+                # behind in the clear drag area next to the restored tab.
+                drag = files_ui()['chrome']['drag']
+                drag_x, drag_y = desk.hit_point(window, drag)
+                radius = int(drag['width'] / 2) - 10
+                band = restored.crop((drag_x-radius, drag_y-2, drag_x+radius, drag_y+2)).convert('L')
+                lo, hi = band.getextrema()
+                assert hi - lo <= 4, (drag, lo, hi)
                 click_tool('iconSizeControl')
                 wait(lambda: files_ui()['iconSizePopup'], 'icon sizes open from the compact button')
                 desk.send('key', 'Escape')

@@ -5358,13 +5358,22 @@ ApplicationWindow {
                                     anchors.topMargin: tabTrack.visible ? 4 : 2
                                     anchors.bottomMargin: anchors.topMargin
                                     radius: tabTrack.visible ? height / 2 : theme.tokens.radius.medium
-                                    Luma.ToolbarSurface {
+                                    // Keep the selection inside the scrolling tab viewport.
+                                    // Use a solid rounded face so removed tabs leave no
+                                    // gradient behind when the strip shrinks.
+                                    Rectangle {
                                         visible: tabTrack.visible && tabButton.selected && !tabButton.visualFocus
-                                        // Lift the current tab above the darker recessed track.
-                                        color: dark ? "#636777" : "#180c1931"
                                         anchors.fill: parent
-                                        appearance: theme
-                                        emphasis: chrome.emphasis
+                                        radius: height / 2
+                                        color: theme.scheme === "dark" ? "#60000000" : "#250c1931"
+                                        opacity: 0.55 + 0.45 * chrome.emphasis
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            anchors.bottomMargin: 1
+                                            radius: height / 2
+                                            color: theme.scheme === "dark" ? "#474b56" : "#fcfdff"
+                                            border.color: theme.scheme === "dark" ? "#26ffffff" : "white"
+                                        }
                                     }
                                     color: tabButton.accented ? theme.tokens.colors.accent
                                         : tabTrack.visible && !tabButton.visualFocus
