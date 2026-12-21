@@ -465,7 +465,7 @@ Rectangle {
         readonly property color ink: hovered || down ? chrome.appearance.tokens.colors.onAccent
             : chrome.appearance.tokens.colors.text
         background: Rectangle {
-            radius: 7
+            radius: chrome.appearance.highContrast ? 7 : chrome.appearance.tokens.radius.panel - layoutPopup.padding
             color: entry.hovered || entry.down ? chrome.appearance.tokens.colors.accent : "transparent"
         }
         Accessible.description: contentItem.bindingText
@@ -666,12 +666,10 @@ Rectangle {
                         readonly property bool selected: enabled && (hovered || down)
                         readonly property color ink: selected ? chrome.appearance.tokens.colors.onAccent
                             : chrome.appearance.tokens.colors.text
-                        background: Rectangle {
-                            radius: 8
-                            color: tile.selected ? chrome.appearance.tokens.colors.accent : "transparent"
+                        background: Item {
                             // One recessed strip for halves, another for corners.
                             Rectangle {
-                                visible: !tile.selected && !chrome.appearance.highContrast
+                                visible: !chrome.appearance.highContrast
                                 anchors.fill: parent
                                 topLeftRadius: tile.index % 4 === 0 ? 8 : 0
                                 bottomLeftRadius: topLeftRadius
@@ -679,6 +677,13 @@ Rectangle {
                                 bottomRightRadius: topRightRadius
                                 color: chrome.appearance.tokens.colors.text
                                 opacity: chrome.appearance.scheme === "dark" ? 0.09 : 0.055
+                            }
+                            Rectangle {
+                                visible: tile.selected
+                                anchors.fill: parent
+                                anchors.margins: chrome.appearance.highContrast || tileGrid.compact ? 0 : 2
+                                radius: 8 - anchors.margins
+                                color: chrome.appearance.tokens.colors.accent
                             }
                         }
                         contentItem: Item {
@@ -688,7 +693,8 @@ Rectangle {
                                 width: 30
                                 height: 22
                                 radius: 4
-                                border.color: tile.ink
+                                border.color: tile.selected || chrome.appearance.highContrast
+                                    ? tile.ink : Qt.alpha(tile.ink, 0.55)
                                 color: "transparent"
                                 // Keep every pane in the same position as the
                                 // target work area, including the unoccupied ones.
