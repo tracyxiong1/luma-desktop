@@ -699,7 +699,9 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                                 'locationButton', 'sort', 'descending', 'hidden',
                                 'iconSizeControl', 'changeView', 'reopenTab', 'newFolderTask',
                                 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if ui.get(key) and displayed(ui, key)]
-                    if (ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x']
+                    green = ui['chrome']['fullscreen']
+                    if (ui['sidebarButton']['x'] >= green['x'] + green['width']
+                            and ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x'] - 11
                             and all(a['x']+a['width'] <= b['x'] for a, b in zip(commands, commands[1:]))
                             and commands[-1]['x'] + commands[-1]['width'] <= width-6):
                         return ui
@@ -715,6 +717,11 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             assert same_targets(narrow, view()), '880px address editing moves the trailing buttons'
             key('Escape')
             wait(lambda: compact_header() and view()['listingFocused'], '880px address editor closes')
+            ui = view()
+            feedback = ui['openFeedbackGeometry']
+            assert feedback['x'] >= ui['listing']['x'] + 12
+            assert feedback['y'] + feedback['height'] <= ui['resizeFrame']['height'] - 8
+            record('open feedback clears the sidebar and bottom window edge')
             if screenshot:
                 def painted_header():
                     window = desk.window(FILES)

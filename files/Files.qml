@@ -5209,7 +5209,7 @@ ApplicationWindow {
                         id: historyPair
                         parent: chrome.unified ? chrome : historySlot
                         x: chrome.splitNavigation ? chrome.leadingWidth + 8
-                            : chrome.unified ? chrome.leadingWidth - width - 8 : 0
+                            : chrome.unified ? chrome.leadingWidth - width - 11 : 0
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: chrome.unified ? 0 : 4
                         visible: !root.shortBrowser
@@ -8003,12 +8003,12 @@ ApplicationWindow {
             readonly property bool hasTaskFeedback: fileTasks.showProgress || !!fileTasks.taskAnnouncement
             Layout.fillWidth: true
             Layout.leftMargin: (chrome.unified ? sidebarSlot.width : 0) + Layout.rightMargin
-            Layout.bottomMargin: fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : 0
-            Layout.rightMargin: fileTasks.showProgress ? 14 : root.compactHeight ? 8 : 0
+            Layout.bottomMargin: fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : (root.compactHeight ? 0 : 8)
+            Layout.rightMargin: fileTasks.showProgress ? 14 : root.compactHeight ? 8 : 12
             visible: hasTaskFeedback || !!fileOpener.message
                 || (!root.shortBrowser && !listingStatus.visible)
             columns: 3
-            rowSpacing: 0
+            rowSpacing: root.compactHeight ? 0 : 3
             columnSpacing: 8
             Label {
                 id: footerText
@@ -8516,6 +8516,7 @@ ApplicationWindow {
             undoTask: box(undoTask), undoTaskVisible: undoTask.visible, taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
             taskProgressVisible: taskProgress.visible, taskCancelVisible: cancelTask.visible,
+            openFeedbackGeometry: openFeedback.visible ? box(openFeedback) : ({}),
             openFeedbackText: openFeedback.visible ? openFeedback.text : "",
             historyVisible: historyDialog.visible, historyCount: historyViewport.view.count, recoveryButtons: recoveryButtons,
             historyPage: historyDialog.currentPage, historyPages: historyDialog.view.pages,
