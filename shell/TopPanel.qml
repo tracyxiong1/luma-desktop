@@ -528,7 +528,8 @@ Window {
             anchors.topMargin: 2
             anchors.bottomMargin: 2
             anchors.rightMargin: parent.trailingInset
-            radius: theme.highContrast ? theme.tokens.radius.medium : theme.tokens.radius.control
+            radius: panel.glass ? Math.min(width, height) / 2
+                : theme.highContrast ? theme.tokens.radius.medium : theme.tokens.radius.control
             id: headerFace
             opacity: highlight.color.a > 0 ? 1 : highlight.hoverLevel
             color: highlight.color.a > 0 || opacity === 0 ? highlight.color : panel.hoverTint
