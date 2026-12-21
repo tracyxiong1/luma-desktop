@@ -501,15 +501,17 @@ ApplicationWindow {
                     opacity: (5 - index) * 0.018
                 }
             }
-            Rectangle {
+            PopupBackdrop {
                 id: hintFace
+                appearance: theme
+                border.color: !glass ? theme.tokens.colors.border
+                    : theme.scheme === "dark" ? "#55ffffff" : "#38131a26"
+                reflectedEdge: true
                 anchors.fill: parent
                 anchors.topMargin: hintWindow.shadowInset
                 anchors.leftMargin: hintWindow.shadowInset + hintWindow.leftTip
                 anchors.rightMargin: hintWindow.shadowInset + hintWindow.rightTip
                 anchors.bottomMargin: hintWindow.shadowInset + hintWindow.tipHeight
-                color: shellWindow.palette.toolTipBase
-                border.color: theme.tokens.colors.border
                 radius: 10
                 // Clip the diamond at the inner edge of the border. Using
                 // scene graph rectangles keeps the face and text in one frame.
@@ -548,7 +550,7 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 font.pixelSize: theme.tokens.font.body
                 horizontalAlignment: Text.AlignHCenter
-                color: shellWindow.palette.toolTipText
+                color: theme.tokens.colors.text
                 onTruncatedChanged: if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi)
                 Accessible.ignored: true
             }

@@ -26,7 +26,7 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, check_side_tools, check_shadow):
+def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, check_side_tools, check_shadow, glass):
     width, height = size
 
     def ui():
@@ -153,6 +153,13 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
 
     image, delta = wait(painted, 'the expected tooltip rectangle contains real compositor pixels')
     image.save(report/'dock-name-hint.png')
+    if glass and position == 'bottom' and width == 640 and scale == 1:
+        # Interior samples avoid the outer stroke and the text baseline.
+        x = (crop[0] + crop[2]) // 2
+        gray = image.convert('L')
+        rim, face, lower = [gray.getpixel((x, crop[1]+dy)) for dy in (6, 10, 30)]
+        assert rim > face+5 and face > lower+6, (rim, face, lower)
+        record('the reflected rim fades across the translucent name hint', levels=[rim, face, lower])
     if check_shadow and position == 'bottom' and width == 640 and scale == 1:
         # The right edge falls on the light Notes surface. Compare to the same
         # pixels before hover so the face border cannot satisfy this check.
@@ -510,6 +517,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dock-position', required=True, choices=('left', 'bottom', 'right'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--glass', action='store_true', help='enable translucent popup surfaces')
     parser.add_argument('--narrow', action='store_true', help='use a 320×360 native output')
     parser.add_argument('--scheme', default='light', choices=('light', 'dark'))
     parser.add_argument('--scale', default=1.5, type=float, choices=(1, 1.25, 1.5, 2))
@@ -537,7 +545,7 @@ def main():
             args.scale = 1
     base = Path(tempfile.mkdtemp(prefix='dock-name-hint-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme,
+    result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme, glass=args.glass,
                   remote=args.remote_input, cycle_output=args.cycle_output, pointer_resize=args.pointer_resize, checks=[])
 
     def record(name, **details):
@@ -558,10 +566,10 @@ def main():
             config.mkdir(mode=0o700)
             if args.minimized_apps:
                 write_private_json(config/'appearance.json', dict(version=1, scheme=args.scheme,
-                                   dock_separate_minimized=True, translucent_dock=True))
+                                   dock_separate_minimized=True, translucent_dock=True, translucent_popups=args.glass))
             else:
                 write_private_json(config/'appearance.json',
-                                   {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position})
+                                   {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position, 'translucent_popups': args.glass})
                 write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
                 for identity, name in (SHORT, LONG):
                     install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
@@ -592,7 +600,7 @@ def main():
                         exercise(desk, args.dock_position, size, args.scale, base, record,
                                  cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,
                                  expect_deferred_hint=args.expect_deferred_hint, check_side_tools=not bundle,
-                                 check_shadow=not bundle and args.scheme == 'light')
+                                 check_shadow=not bundle and args.scheme == 'light', glass=args.glass)
                 finally:
                     if remote:
                         remote.close(control)
