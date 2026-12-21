@@ -426,7 +426,6 @@ ApplicationWindow {
         documentModified: root.documentMode && noteDocument.dirty
         readonly property bool integrated: root.documentMode
         readonly property string noteTitle: !integrated ? "" : noteDocument.hasFile ? noteDocument.name : qsTr("Untitled")
-        blendIntoContent: integrated
         readonly property bool meetsPaper: integrated && !root.findOpen && !messageRow.visible
             && (root.compact || (!root.draftPending && !reopenWindows.enabled))
         contentFill: meetsPaper ? theme.tokens.colors.surface : theme.tokens.colors.window

@@ -69,7 +69,8 @@ Rectangle {
     readonly property int captionBand: stackedCaption ? 20 : 0
     implicitHeight: 44 + captionBand
     readonly property color tint: appearance.tokens.colors.header
-    property bool blendIntoContent: false
+    // Standard window bodies share the backdrop fill. Split toolbars opt out where needed.
+    property bool blendIntoContent: true
     property color contentFill: appearance.tokens.colors.window
     property real contentTintAtTop: 0
     readonly property bool blended: blendIntoContent && !appearance.highContrast
