@@ -1,7 +1,7 @@
 """Observe the primary link and its active Wi-Fi signal, independent of Control Center lifetime."""
 import os
 
-from PySide6.QtCore import SLOT, Slot
+from PySide6.QtCore import QTimer, SLOT, Slot
 from PySide6.QtDBus import QDBusArgument, QDBusObjectPath
 
 from system_service_status import DBUS, SystemServiceStatus
@@ -16,6 +16,8 @@ class PanelNetwork(SystemServiceStatus):
     def __init__(self, parent):
         super().__init__(SERVICE, parent, address=os.environ.get('LUMA_NETWORK_MANAGER_ADDRESS'))
         self._timer.setInterval(30000)
+        self._retry = QTimer(self, interval=2000, singleShot=True)
+        self._retry.timeout.connect(self._refresh)
         self._paths = set()
         self.watch(True)
         self._bus.connect(SERVICE, ROOT, PROPERTIES, 'PropertiesChanged', self, SLOT("_invalidate()"))
@@ -30,6 +32,12 @@ class PanelNetwork(SystemServiceStatus):
         self.read_properties(ROOT, SERVICE, ('State', 'PrimaryConnectionType'), self._link)
 
     def _link(self, values):
+        # A resumed daemon need not emit PropertiesChanged for an unchanged route.
+        # Retry incomplete reads promptly without polling disconnected links faster.
+        if values['State'] is None or values['PrimaryConnectionType'] is None:
+            self._retry.start()
+        else:
+            self._retry.stop()
         kind = {'802-3-ethernet': 'ethernet', '802-11-wireless': 'wifi'}.get(values['PrimaryConnectionType'])
         if kind == 'wifi' and values['State'] in (50, 60, 70):
             self.read_properties(ROOT, SERVICE, ('PrimaryConnection',), self._primary)

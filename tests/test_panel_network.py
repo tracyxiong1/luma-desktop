@@ -4,6 +4,8 @@ import sys
 import unittest
 from unittest.mock import Mock
 
+from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'shell'))
 from panel_network import PanelNetwork
@@ -22,6 +24,44 @@ class PanelLink(unittest.TestCase):
         for state in (50, 60, 70):
             for transport, kind in [('802-11-wireless', 'wifi'), ('802-3-ethernet', 'ethernet')]:
                 self.assertEqual(self.snapshot(state, transport), dict(status='active', kind=kind))
+
+    def test_timeout_retries_until_a_complete_snapshot(self):
+        observer = Mock()
+        for state, transport in [(None, None), (70, None), (None, '802-3-ethernet')]:
+            PanelNetwork._link(observer, dict(State=state, PrimaryConnectionType=transport))
+            observer._retry.start.assert_called_once_with()
+            observer._retry.reset_mock()
+        for state, transport in [(70, '802-3-ethernet'), (20, '')]:
+            PanelNetwork._link(observer, dict(State=state, PrimaryConnectionType=transport))
+            observer._retry.stop.assert_called_once_with()
+            observer._retry.start.assert_not_called()
+            observer._retry.reset_mock()
+
+    def test_unchanged_route_returns_without_a_bus_signal(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        loop = QEventLoop()
+
+        class QuietLink(PanelNetwork):
+            def watch(self, active):
+                self._bus = Mock()
+
+            def _refresh(self):
+                self._link(dict(State=70, PrimaryConnectionType='802-3-ethernet'))
+                loop.quit()
+
+        observer = QuietLink(app)
+        self.assertTrue(observer._retry.isSingleShot())
+        self.assertEqual(observer._retry.interval(), 2000)
+        observer._retry.setInterval(10)
+        observer._link(dict(State=None, PrimaryConnectionType=None))
+        self.assertNotIn('kind', observer.view)
+        guard = QTimer(loop, singleShot=True)
+        guard.timeout.connect(loop.quit)
+        guard.start(1000)
+        loop.exec()
+        self.assertEqual(observer.view, dict(status='active', kind='ethernet'))
+        self.assertFalse(observer._retry.isActive())
+        self.assertEqual(observer._timer.interval(), 30000)
 
     def test_only_valid_percentages_reach_the_panel(self):
         observer = Mock()
