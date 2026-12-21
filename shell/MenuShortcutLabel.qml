@@ -42,7 +42,7 @@ Label {
     property bool functionKeyColumn: false
     readonly property string finalKey: symbol.slice(symbol.lastIndexOf("\u2009") + 1)
     readonly property bool splitKey: alignKey && compact && !pointer.hovered
-        && (/^[A-Z0-9←→↑↓↵↖↘⌫⌦⎋⇥+]$/.test(finalKey)
+        && (/^[A-Z0-9←→↑↓↵↖↘⌫⌦⎋⇥+=-]$/.test(finalKey)
             || (functionKeyColumn && /^F[0-9]{1,2}$/.test(finalKey)))
     // Keep Control on the key's center line across fonts and locales.
     readonly property bool leadingControl: splitKey && symbol.startsWith("⌃")
