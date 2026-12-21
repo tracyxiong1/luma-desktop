@@ -640,6 +640,40 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             wait(lambda: not shell().get('catalog_popup_visible'), 'Go closes before Dock input')
             record('Go paints over the first-login wallpaper and closes without opening a window')
             first, second = (row['geometry'] for row in buttons[:2])
+            def check_moving_tip(key, label, cx):
+                positions = []
+                painted = []
+                # Stay between the pin grip and the window chooser.
+                for dx, shift in ((-18, 1.35), (18, -1.35)):
+                    desk.send('mousemove', round((dock['x'] + cx + dx)*scale),
+                              round((dock['y'] + dock['height']/2)*scale))
+                    def aligned_tip():
+                        hint = ui()['dock_name_hint']
+                        if hint.get('text') != label or hint.get('tip_x') is None:
+                            return None
+                        return hint if abs(hint['tip_x'] - cx - shift) <= 0.5 else None
+                    hint = wait(aligned_tip, key+' hint points at the displaced icon')
+                    assert abs(hint['x'] + hint['width']/2 - cx) <= .5, hint
+                    positions.append(hint['x'])
+                    def painted_tip():
+                        path = base/f'{key}-hint-{dx:+}.png'
+                        snapshot(desk, path)
+                        x = (dock['x'] + cx)*scale
+                        y = round((dock['y'] - 11)*scale)
+                        with Image.open(path) as image:
+                            strip = image.crop((round(x)-10, y, round(x)+10, y+1)).convert('L')
+                        pixels = [i for i in range(20) if strip.getpixel((i, 0)) > 140]
+                        if not 2 <= len(pixels) <= 8:
+                            return None
+                        center = round(x)-10 + (pixels[0]+pixels[-1]+1)/2
+                        if abs(center - (dock['x'] + hint['tip_x'])*scale) > 0.55:
+                            return None
+                        return center
+                    painted.append(wait(painted_tip, key+' tip paints under its label'))
+                assert painted[0] - painted[1] >= 1.5*scale, painted
+                assert positions[0] == positions[1], positions
+                record(key+' hint tip follows the artwork without moving its label')
+            check_moving_tip('terminal', rows()[1]['name'], centers[1])
             boundary = (first['x'] + first['width'] + second['x']) / 2
             desk.send('mousemove', round((dock['x'] + boundary)*scale),
                       round((dock['y'] + dock['height']/2)*scale))
@@ -747,6 +781,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if right == 'desktops':
                     snapshot(desk, base/'between-tools.png')
             record('all five tool gaps share magnification, including the Trash divider')
+            check_moving_tip('windows', tool_names['windows'], boxes['windows']['x'] + boxes['windows']['width']/2)
             # The icons pivot around their base. The reflected light must reach
             # inside the lower edge, leaving a separate dark contact shadow.
             for stage, keys in [('desktop', tools[1:5]), ('between-tools', ['windows', 'desktops'])]:

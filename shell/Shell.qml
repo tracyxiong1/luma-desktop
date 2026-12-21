@@ -338,10 +338,19 @@ ApplicationWindow {
         const offset = center && !verticalDock ? Math.round((button.width - popupWidth) / 2) : 0
         return dockPopupPosition(dock.x + point.x + offset, top, popupWidth)
     }
+    function hintTargetCenter(button) {
+        // Keep the native window stationary while the artwork moves inside its cell.
+        // The chooser occupies part of the app button, but not its artwork.
+        if (iconStrip && button.parent?.activationButton === button && button.parent.icon)
+            return button.parent.mapToItem(contentItem, button.parent.width / 2, button.parent.height / 2)
+        if (button instanceof ToolArtwork && iconStrip)
+            return button.parent.mapToItem(contentItem, button.x + button.width / 2, button.y + button.height / 2)
+        return button.mapToItem(contentItem, button.width / 2, button.height / 2)
+    }
     function dockNameHintPosition(button, hintWidth, hintHeight) {
         const dock = desktop.dockGeometry
         if (button instanceof ToolArtwork) {
-            const center = button.mapToItem(shellWindow.contentItem, button.width / 2, button.height / 2)
+            const center = shellWindow.hintTargetCenter(button)
             if (verticalDock)
                 return dockPopupPosition(0, dock.y + center.y - hintHeight / 2, hintWidth)
             return dockPopupPosition(dock.x + center.x - hintWidth / 2,
@@ -350,7 +359,9 @@ ApplicationWindow {
         const entry = button.parent
         const x = dockLayout.x + dockApplications.x + apps.x + entry.x + button.x - dockApplications.contentX
         const y = dockLayout.y + dockApplications.y + apps.y + entry.y + button.y - dockApplications.contentY
-        const left = dock.x + x + (button.width - hintWidth) / 2
+        const left = iconStrip && entry.activationButton === button && entry.icon
+            ? dock.x + hintTargetCenter(button).x - hintWidth / 2
+            : dock.x + x + (button.width - hintWidth) / 2
         const top = verticalDock ? Math.max(topPanel.height + theme.tokens.space.md,
             Math.min(dock.y + y + (button.height - hintHeight) / 2,
                      desktop.outputHeight - hintHeight - theme.tokens.space.md))
@@ -448,11 +459,14 @@ ApplicationWindow {
                 const button = dockHint.hintAnchor
                 const length = (shellWindow.verticalDock ? height : width) - 2 * shadowInset
                 if (!button) return length / 2
-                const center = button.mapToItem(shellWindow.contentItem, button.width / 2, button.height / 2)
-                const offset = shellWindow.verticalDock ? center.y - anchorPosition.y : center.x - anchorPosition.x
+                const center = shellWindow.hintTargetCenter(button)
+                const spread = !shellWindow.iconStrip || dockHint.source !== "pointer" ? 0
+                    : button instanceof ToolArtwork ? button.spread : (button.parent?.icon?.spread ?? 0)
+                const offset = shellWindow.verticalDock ? center.y - anchorPosition.y : center.x + spread - anchorPosition.x
                 const inset = Math.min(18, length / 2)
                 return Math.round(Math.max(inset, Math.min(length - inset, offset - shadowInset)))
             }
+            onTipCenterChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
             readonly property point anchorPosition: {
                 if (!dockHint.hintAnchor) return Qt.point(0, 0)
                 const pos = shellWindow.dockNameHintPosition(dockHint.hintAnchor, width, height)
@@ -467,6 +481,7 @@ ApplicationWindow {
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
                     x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
+                    tip_x: tipHeight ? anchorPosition.x + shadowInset + tipCenter : null,
                     lines: hintText.lineCount, truncated: hintText.truncated} : {}
             }
             TextMetrics {
@@ -1490,7 +1505,8 @@ ApplicationWindow {
         }
         readonly property real wave: trackingWave ? shellWindow.stripWeight(Math.abs(signedDistance)) : 0
         StripSpread { id: toolSpread; distance: toolArtwork.signedDistance; weight: toolArtwork.wave }
-        transform: Translate { x: toolSpread.value }
+        readonly property real spread: toolSpread.value
+        transform: Translate { x: toolArtwork.spread }
         scale: hoverMotion.value
         opacity: button.down ? 0.72 : 1
         Luma.MotionValue {
