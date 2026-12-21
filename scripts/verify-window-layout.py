@@ -797,7 +797,24 @@ def main():
             rows = open_layout(['Restore size', 'Enter fullscreen'], 2)
             assert all(0 <= row['y'] and row['y'] + row['height'] <= tiled['height'] for row in rows), rows
             assert not chrome()['chrome']['tileActions'][7]['enabled']
-            capture(session['display'], session['xauthority'], run/'green-compact-2x.png', session['host_window'])
+            if not args.installed_bundle:
+                left_tile = chrome()['chrome']['tileActions'][0]
+                ev('mousemove', *position(left_tile, 2))
+                wait(lambda: chrome()['chrome']['layoutHeading'] == 'Tile left'
+                     and chrome()['chrome']['layoutShortcut'].endswith('←'), 'compact tile heading and shortcut')
+                tx, ty = position(left_tile, 2)
+                left, top = tx - round(left_tile['width']), ty - round(left_tile['height'])
+                def compact_heading():
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    gray = frame.convert('L')
+                    label = gray.crop((left+10, top-38, left+130, top-2))
+                    keys = gray.crop((left+275, top-38, left+370, top-2))
+                    if sum(label.histogram()[:170]) > 100 and sum(keys.histogram()[:170]) > 45:
+                        return frame
+                wait(compact_heading, '2x label and shortcut are painted above the grid').save(run/'green-compact-2x.png')
+                record('the short 2x layout menu shows the hovered tile name and shortcut')
+            else:
+                capture(session['display'], session['xauthority'], run/'green-compact-2x.png', session['host_window'])
             ev('mousemove', *position(rows[0], 2), 'click', 1)
             mode(False, False, restored)
             record('the 2x corner menu fits the short tile and restores its fitted floating rectangle')

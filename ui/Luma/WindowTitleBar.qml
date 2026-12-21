@@ -594,6 +594,10 @@ Rectangle {
     Popup {
         id: layoutPopup
         property int choices: 0
+        // Reserve the lower rim when the menu sits inside a short tiled window.
+        readonly property real roomBelowControls: chrome.targetWindow.height - controls.y - controls.height - 4
+        readonly property int actionCount: fillRow.visible ? 2 : 1
+        readonly property int separatorHeight: tileGrid.compact ? 5 : 7
         function apply(choice) {
             close()
             chrome.appearance.windowLayout(chrome.targetWindow, choice)
@@ -613,9 +617,11 @@ Rectangle {
             HoverHandler { id: layoutHover; margin: 5 }
             Label {
                 id: moveHeading
-                visible: tileGrid.visible && chrome.targetWindow.height >= 224
+                visible: tileGrid.visible && layoutPopup.roomBelowControls >= 2 * layoutPopup.padding
+                    + height + tileGrid.implicitHeight + layoutPopup.separatorHeight
+                    + layoutPopup.actionCount * fullRow.height
                 width: parent.width
-                height: 22
+                height: tileGrid.compact ? 20 : 22
                 leftPadding: 9
                 verticalAlignment: Text.AlignVCenter
                 readonly property var hoveredTile: {
@@ -648,7 +654,8 @@ Rectangle {
                 id: tileGrid
                 columns: 4
                 readonly property bool hasCorners: (layoutPopup.choices & 0x1e0) !== 0
-                readonly property bool compact: chrome.targetWindow.height < 190
+                readonly property bool compact: layoutPopup.roomBelowControls < 2 * layoutPopup.padding
+                    + 22 + (hasCorners ? 2 * 36 + rowSpacing : 36) + 7 + layoutPopup.actionCount * 32
                 visible: hasCorners || (layoutPopup.choices & 15) !== 0
                 width: parent.width
                 rowSpacing: 2
@@ -741,7 +748,7 @@ Rectangle {
             Item {
                 visible: moveHeading.visible
                 width: parent.width
-                height: 7
+                height: layoutPopup.separatorHeight
                 Rectangle {
                     anchors.centerIn: parent
                     width: parent.width - 16
