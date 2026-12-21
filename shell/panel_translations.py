@@ -5,6 +5,24 @@ from PySide6.QtCore import QTranslator
 class PanelTranslator(QTranslator):
     labels = {
         'GtkApplicationMenu': {'Open Trash…': '打开废纸篓…'},
+        'Shell': {
+            'Applications': '应用程序', 'Application': '应用程序', 'Application actions': '应用程序操作',
+            'Search applications': '搜索应用程序', 'Clear search': '清除搜索',
+            'Search apps, > actions, >> plans, ? files, ?? text': '搜索应用、> 操作、>> 计划、? 文件、?? 文本',
+            'Search File Contents': '搜索文件内容', 'Search Files': '搜索文件', 'Desktop Actions': '桌面操作',
+            'Review Automation': '检查自动化计划', 'Search filenames': '搜索文件名',
+            'Search document text': '搜索文稿内容', 'Search desktop actions': '搜索桌面操作',
+            'Browse automation plans': '浏览自动化计划', 'Files': '文件', 'Text': '文本',
+            'System': '系统', 'Plans': '计划', 'Actions': '操作', 'Actions for %1': '“%1”的操作',
+            'Open': '打开', 'Open…': '打开…', 'Show': '显示', 'Run': '运行', 'Run step': '运行步骤',
+            'Starting…': '正在启动…', 'Running': '运行中', 'Unavailable': '不可用', 'Retry': '重试',
+            'Back to applications': '返回应用程序', 'Close file search': '关闭文件搜索',
+            'Close applications': '关闭应用程序列表', 'No actions available': '没有可用操作',
+            'No applications found': '未找到应用程序', '%1 application': '%1 个应用程序',
+            '%1 applications': '%1 个应用程序', 'Browse files and folders': '浏览文件和文件夹',
+            'Write and edit notes': '编写和编辑备忘录', 'Run shell commands': '运行终端命令',
+            'Customize your desktop': '自定桌面',
+        },
         'Dock': {
             'Actions for %1': '“%1”的操作', 'Windows for %1': '“%1”的窗口', 'Window actions': '窗口操作',
             'Back': '返回', 'Actions': '操作', 'Back to windows': '返回窗口列表', 'Application actions': '应用操作',

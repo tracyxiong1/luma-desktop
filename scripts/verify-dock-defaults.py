@@ -719,6 +719,30 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         record('tool names appear above the Dock without obscuring their icons')
         desk.click(dock, ui()['buttons']['launcher'])
         wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')
+        if not installed:
+            actions = wait(lambda: a if (a := ui()['catalog_actions']).get('search_focused')
+                           and a.get('scope_labels') else None, 'launcher search and scopes')
+            assert actions['search_placeholder'] == ('搜索应用程序' if chinese else 'Search applications')
+            assert actions['scope_labels'] == (['文件', '文本', '系统', '计划'] if chinese
+                                               else ['Files', 'Text', 'System', 'Plans'])
+            if chinese:
+                assert actions['search_status'].endswith(' 个应用程序'), actions['search_status']
+            def scopes_painted():
+                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                buttons = ui()['catalog_actions']['search_scopes']
+                if not popup or len(buttons) != 4:
+                    return False
+                snapshot(desk, base/'launcher-search.png')
+                with Image.open(base/'launcher-search.png') as frame:
+                    for button in buttons:
+                        x, y = (popup[k] + button[k] for k in ('x', 'y'))
+                        patch = frame.crop(tuple(round(v*scale) for v in
+                            (x+4, y+7, x+button['width']/2, y+29))).convert('RGB')
+                        colors = patch.getcolors(patch.width * patch.height)
+                        if sum(n for n, (r, g, b) in colors if b-r > 90) < 8:
+                            return False
+                return True
+            wait(scopes_painted, 'all four launcher category symbols are painted')
         desk.send('key', 'Escape')
         wait(lambda: not shell().get('catalog_popup_visible')
              and not desk.control.request('metrics')['shell_popup_geometry'],

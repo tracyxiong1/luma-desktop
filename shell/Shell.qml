@@ -2293,7 +2293,7 @@ ApplicationWindow {
                         : desktop.directory.fileMode ? qsTr("Search Files")
                         : automationMode ? qsTr("Review Automation")
                         : desktop.directory.systemMode ? qsTr("Desktop Actions") : qsTr("Applications")
-                    readonly property string emptyMessage: "No applications found"
+                    readonly property string emptyMessage: qsTr("No applications found")
                     // The content item's parent exposes the popup's dialog role.
                     Binding {
                         target: applicationDirectory.contentItem?.parent?.Accessible ?? null
@@ -2591,6 +2591,9 @@ ApplicationWindow {
                             } : null,
                             opening: openingKey,
                             search_focused: applicationSearch.activeFocus,
+                            search_placeholder: applicationSearch.placeholderText,
+                            search_status: catalogStatus.text,
+                            scope_labels: scopes.visible ? scopes.options.map(option => option.label) : [],
                             search_composing: applicationSearch.composing,
                             preedit_length: applicationSearch.preeditText.length,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
@@ -2786,7 +2789,7 @@ ApplicationWindow {
                                     bottomPadding: topPadding
                                     visible: applicationDirectory.showingActions
                                     text: applicationDirectory.narrowHeading ? "‹" : qsTr("Back")
-                                    Accessible.name: "Back to applications"
+                                    Accessible.name: qsTr("Back to applications")
                                     ToolTip.visible: applicationDirectory.narrowHeading && hovered
                                     ToolTip.text: Accessible.name
                                     onClicked: applicationDirectory.showApplications()
@@ -2837,7 +2840,7 @@ ApplicationWindow {
                                     border.width: directoryClose.visualFocus ? 2 : directoryClose.keycap || theme.highContrast ? 1 : 0
                                     border.color: directoryClose.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
-                                Accessible.name: desktop.directory.fileMode ? "Close file search" : "Close applications"
+                                Accessible.name: desktop.directory.fileMode ? qsTr("Close file search") : qsTr("Close applications")
                                 Accessible.description: "Return to the previous application"
                                 onClicked: applicationDirectory.close()
                                 Keys.onTabPressed: {
@@ -2964,7 +2967,7 @@ ApplicationWindow {
                                 }
                                 Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
                                     : desktop.directory.fileMode ? applicationDirectory.fileSearchName
-                                    : desktop.directory.systemMode ? qsTr("Search desktop actions") : "Search applications"
+                                    : desktop.directory.systemMode ? qsTr("Search desktop actions") : qsTr("Search applications")
                                 Accessible.description: applicationDirectory.automationMode
                                     ? (applicationDirectory.browsingHistory
                                         ? "Type instructions to review a new plan. Tab to browse saved plans."
@@ -3347,13 +3350,13 @@ ApplicationWindow {
                                 required property var catalogInfo
                                 required property int index
                                 readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
-                                readonly property string actionText: launchError.length ? "Unavailable"
-                                    : fileResult.length ? "Open…"
-                                    : systemAction.length ? (applicationDirectory.automationMode ? "Run step" : "Run")
-                                    : catalogInfo.state === "failed" ? "Retry"
-                                    : catalogInfo.state === "running" ? "Show"
-                                    : catalogInfo.state === "starting" ? "Starting…"
-                                    : catalogInfo.state === "running_no_window" ? "Running" : launchDesktopAction ? "Run" : "Open"
+                                readonly property string actionText: launchError.length ? qsTr("Unavailable")
+                                    : fileResult.length ? qsTr("Open…")
+                                    : systemAction.length ? (applicationDirectory.automationMode ? qsTr("Run step") : qsTr("Run"))
+                                    : catalogInfo.state === "failed" ? qsTr("Retry")
+                                    : catalogInfo.state === "running" ? qsTr("Show")
+                                    : catalogInfo.state === "starting" ? qsTr("Starting…")
+                                    : catalogInfo.state === "running_no_window" ? qsTr("Running") : launchDesktopAction ? qsTr("Run") : qsTr("Open")
                                 readonly property string artwork: catalogInfo.artwork || ""
                                 readonly property string appSummary: {
                                     switch (artwork) {
@@ -3645,10 +3648,10 @@ ApplicationWindow {
                                     MenuShortcutLabel {
                                         id: resultAction
                                         shortcut: applicationResult.menuShortcut
-                                        fallback: applicationResult.searchHighlight && applicationResult.actionText === "Open"
+                                        fallback: applicationResult.searchHighlight && applicationResult.actionText === qsTr("Open")
                                             ? qsTr("Open") + "  ↵" : applicationResult.actionText
                                         visible: applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
-                                            : (!applicationDirectory.wideSearch || text !== "Open"
+                                            : (!applicationDirectory.wideSearch || text !== qsTr("Open")
                                             || applicationResult.highlighted || applicationResult.hovered)
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
                                         Layout.column: 2
@@ -3663,7 +3666,7 @@ ApplicationWindow {
                                 anchors.centerIn: parent
                                 visible: !desktop.directory.fileMode && !applicationDirectory.automationMode
                                     && !catalogPinButton.visible && desktop.directory.count === 0
-                                text: applicationDirectory.showingActions ? "No actions available"
+                                text: applicationDirectory.showingActions ? qsTr("No actions available")
                                     : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
                                 color: theme.tokens.colors.muted
                                 Accessible.ignored: true
@@ -3762,8 +3765,8 @@ ApplicationWindow {
                                         : desktop.directory.fileMode ? desktop.directory.fileFeedback
                                         : desktop.directory.systemMode ? desktop.directory.systemFeedback
                                         : desktop.directory.message || (applicationDirectory.showingActions
-                                        ? (desktop.directory.count || catalogPinButton.visible ? "" : "No actions available") : desktop.directory.count === 0
-                                        ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
+                                        ? (desktop.directory.count || catalogPinButton.visible ? "" : qsTr("No actions available")) : desktop.directory.count === 0
+                                        ? applicationDirectory.emptyMessage : (desktop.directory.count === 1 ? qsTr("%1 application") : qsTr("%1 applications")).arg(desktop.directory.count))
                                     wrapMode: applicationDirectory.shortPlanLayout && applicationDirectory.browsingHistory
                                         ? Text.NoWrap : Text.Wrap
                                     elide: applicationDirectory.shortPlanLayout && applicationDirectory.browsingHistory
@@ -3920,8 +3923,8 @@ ApplicationWindow {
                                 bottomPadding: topPadding
                                 visible: applicationDirectory.canShowActions
                                 enabled: !applicationDirectory.pendingAction.length
-                                text: "Actions"
-                                Accessible.name: "Application actions"
+                                text: qsTr("Actions")
+                                Accessible.name: qsTr("Application actions")
                                 onClicked: applicationDirectory.showActions()
                                 onVisibleChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 onXChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
