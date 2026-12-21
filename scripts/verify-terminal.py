@@ -87,6 +87,12 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         idle.save(run/'terminal-idle.png')
         for center, key in zip(centers, ('chromeClose', 'chromeMinimize', 'chromeFullscreen')):
             assert idle.getpixel(center) == tuple(bytes.fromhex(colors[key][1:])), (center, idle.getpixel(center))
+            x, y = center
+            def span(dx, dy):
+                return sum(max(pixel)-min(pixel) > 70 for step in range(-9, 10)
+                           for pixel in [idle.getpixel((x+step*dx, y+step*dy))[:3]])
+            assert span(1, 0) == span(0, 1) == 12, (key, span(1, 0), span(0, 1))
+        record('all three terminal controls have equal 12px horizontal and vertical diameters')
         send('mousemove', centers[1][0]-8, centers[1][1]+9)
         def highlighted():
             frame = screen()
@@ -187,6 +193,15 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             wait(painted, 'green hover shows the tile diagrams').save(run/(name+'.png'))
 
         open_layout(window, 'terminal-layout')
+        if product == ROOT:
+            x, y = window['x'], window['y']
+            heading = (x+20, y+52, x+168, y+69)
+            initial = screen().crop(heading).tobytes()
+            send('mousemove', x+33, y+86)
+            def changed_heading():
+                frame = screen()
+                return frame if frame.crop(heading).tobytes() != initial else None
+            wait(changed_heading, 'tile hover changes the heading').save(run/'terminal-layout-left.png')
         send('key', 'Escape')
         wait_closed('Escape dismisses the layout menu over the shell')
         send('mousemove', window['x']+210, window['y']+100)
@@ -555,6 +570,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--chinese', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--terminal-backend', choices=('foot', 'vte'))
@@ -632,6 +648,8 @@ def main():
     try:
         assert artifact.is_file(), f'Missing the selected terminal runtime at {artifact}'
         environment = {'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}
+        if args.chinese:
+            environment['LC_ALL'] = 'zh_CN.UTF-8'
         if args.selected_folder:
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
             environment['GSETTINGS_SCHEMA_DIR'] = os.environ.get(

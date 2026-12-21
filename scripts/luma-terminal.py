@@ -21,6 +21,22 @@ from appearance_preferences import (Preferences, TOKENS_PATH, palette_colors, pr
 from terminal_session import APP_ID
 
 
+WINDOW_LABELS = {
+    'Close': '关闭', 'Minimize': '最小化', 'Enter Full Screen (F11 to exit)': '进入全屏幕（F11 退出）',
+    'Move & Resize': '移动与调整大小', 'Fill': '填充', 'Restore': '恢复原大小',
+    'Restore from Tile': '恢复原大小', 'Restore from Fill': '恢复原大小',
+    'Full Screen': '进入全屏幕', 'Enter Full Screen': '进入全屏幕',
+    'Tile left': '靠左平铺', 'Tile right': '靠右平铺', 'Tile top': '靠上平铺', 'Tile bottom': '靠下平铺',
+    'Tile top left': '左上角平铺', 'Tile top right': '右上角平铺',
+    'Tile bottom left': '左下角平铺', 'Tile bottom right': '右下角平铺',
+}
+
+
+def window_label(text):
+    language = GLib.get_language_names()[0].split('.')[0]
+    return WINDOW_LABELS.get(text, text) if language in ('zh_CN', 'zh_SG', 'zh_Hans', 'zh') else text
+
+
 def color(specification):
     rgba = Gdk.RGBA()
     if not rgba.parse('#' + specification):
@@ -43,20 +59,20 @@ def titlebar_css(colors, alpha):
             padding: 0; min-width: 20px; min-height: 28px;
             background: none; border: none; box-shadow: none; text-shadow: none;
         }}
-        headerbar.luma-terminal button label {{
+        headerbar.luma-terminal button label {{ font: bold 10px sans-serif; color: transparent; }}
+        headerbar.luma-terminal button .disc {{
             min-height: 12px; min-width: 12px; border-radius: 50%;
-            font: bold 10px sans-serif; color: transparent;
             box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12);
         }}
-        headerbar.luma-terminal button.close-dot label {{ background: {colors['chromeClose']}; }}
-        headerbar.luma-terminal button.min-dot label {{ background: {colors['chromeMinimize']}; }}
-        headerbar.luma-terminal button.full-dot label {{ background: {colors['chromeFullscreen']}; }}
-        headerbar.luma-terminal box.lights:backdrop:not(.revealed) button label {{
+        headerbar.luma-terminal button.close-dot .disc {{ background: {colors['chromeClose']}; }}
+        headerbar.luma-terminal button.min-dot .disc {{ background: {colors['chromeMinimize']}; }}
+        headerbar.luma-terminal button.full-dot .disc {{ background: {colors['chromeFullscreen']}; }}
+        headerbar.luma-terminal box.lights:backdrop:not(.revealed) button .disc {{
             background: {colors['chromeInactive']};
         }}
         headerbar.luma-terminal box.lights.revealed button label,
         headerbar.luma-terminal button:focus label {{ color: {colors['chromeSymbol']}; }}
-        headerbar.luma-terminal button:active label {{ box-shadow: inset 0 0 0 6px rgba(0,0,0,0.18); }}
+        headerbar.luma-terminal button:active .disc {{ box-shadow: inset 0 0 0 6px rgba(0,0,0,0.18); }}
         .terminal-layout {{
             background: {colors['panel']}; color: {colors['text']};
             border-radius: 12px; border: 1px solid {colors['border']};
@@ -197,7 +213,8 @@ def install_layout_menu(window, overlay, green):
     overlay.add_overlay(panel)
     grid = Gtk.Grid(column_homogeneous=True, column_spacing=2, row_spacing=2, margin=6)
     panel.add(grid)
-    title = Gtk.Label(label='Move & Resize', xalign=0, margin_start=6)
+    heading = window_label('Move & Resize')
+    title = Gtk.Label(label=heading, xalign=0, margin_start=6, ellipsize=Pango.EllipsizeMode.END)
     grid.attach(title, 0, 0, 4, 1)
     timer = None
 
@@ -215,9 +232,12 @@ def install_layout_menu(window, overlay, green):
     def command(label, name, callback, x, y, span=1):
         button = Gtk.Button(can_focus=False, focus_on_click=False)
         if isinstance(label, str):
-            button.set_label(label)
+            button.set_label(window_label(label))
         else:
             button.add(label)
+            button.connect('enter-notify-event', lambda *_: title.set_text(window_label(name)))
+            button.connect('leave-notify-event', lambda *_: title.set_text(heading))
+        name = window_label(name)
         button.get_accessible().set_name(name)
         button.set_tooltip_text(name)
         button.set_size_request(40, 30)
@@ -263,7 +283,11 @@ def install_layout_menu(window, overlay, green):
             button.set_sensitive(bool(choices & bit))
         title.set_visible(has_tiles and overlay.get_allocated_height() >= 190)
         restore.set_visible(bool(choices & 16))
-        fill.set_label('Restore from Fill' if window.is_maximized() else 'Fill')
+        title.set_text(heading)
+        action = window_label('Restore from Fill' if window.is_maximized() else 'Fill')
+        fill.set_label(action)
+        fill.set_tooltip_text(action)
+        fill.get_accessible().set_name(action)
         panel.show()
         return False
 
@@ -355,13 +379,22 @@ def install_titlebar(window, overlay):
             ('Enter Full Screen (F11 to exit)', 'full-dot', '⤢', window.fullscreen)):
         button = Gtk.Button()
         button.set_focus_on_click(False)
+        name = window_label(name)
         if style == 'full-dot':
             install_layout_menu(window, overlay, button)
         else:
             button.set_tooltip_text(name)
         button.get_accessible().set_name(name)
         button.get_style_context().add_class(style)
-        button.add(Gtk.Label(label=symbol, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
+        # Locale-dependent font metrics must not stretch the traffic-light disc.
+        face = Gtk.Overlay()
+        disc = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        disc.get_style_context().add_class('disc')
+        face.add(disc)
+        glyph = Gtk.Label(label=symbol, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        face.add_overlay(glyph)
+        face.set_overlay_pass_through(glyph, True)
+        button.add(face)
         button.connect('enter-notify-event', reveal)
         button.connect('leave-notify-event', reveal)
         button.connect('clicked', lambda _button, action=callback: action())
