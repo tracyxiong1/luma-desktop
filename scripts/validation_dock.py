@@ -5,6 +5,15 @@ import time
 from validation import wait
 
 
+def side_dock_height(state, output_height, size='medium'):
+    limit, thickness = {'small': (448, 76), 'medium': (520, 88), 'large': (616, 104)}[size]
+    if state.get('dock_fits_side_items') and state['dock_items'] < 3:
+        rows = state['dock_items']
+        length = 342 + rows * 54 + max(0, rows - 1) * 8
+        limit = (length * thickness + 44) // 88
+    return min(limit, output_height - 60)
+
+
 def bottom_dock_width(state, output_width, size='medium'):
     """Expected logical width, including the fixed layout of earlier bundles."""
     base, step = {'small': (448, 74), 'medium': (520, 86), 'large': (616, 102)}[size]

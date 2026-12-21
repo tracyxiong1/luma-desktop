@@ -15,7 +15,7 @@ from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import bottom_dock_width, activate_window_menu
+from validation_dock import bottom_dock_width, side_dock_height, activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +71,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                 dock_rect = ((out_width-length)//2, out_height-thickness-inset, length, thickness)
                 work = dict(x=0, y=28, width=out_width, height=out_height-28-reserved)
             else:
-                length = min(length, out_height-60)
+                length = side_dock_height(state, out_height, size)
                 x = 16 if side == 'left' else out_width-thickness-16
                 dock_rect = (x, 28+(out_height-28-length)//2, thickness, length)
                 work = dict(x=reserved if side == 'left' else 0, y=28,
@@ -143,13 +143,16 @@ def exercise(desk, profile, phase, record, result, *, position=False):
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
         if not result.get('bundle') and (side != 'bottom' and panel['height'] >= 376 or size == 'small') and phase == 'create':
             if side != 'bottom':
+                state = desk.state()
+                rows = min(3, state['dock_items']) if state.get('dock_fits_side_items') else 3
+                spacious = panel['height'] >= (342, 396, 458, 518)[rows]
                 def tools_ready():
                     ui = shell()['switcher_ui']
                     controls = {row['key']: row['geometry'] for row in ui['dock_controls']}
                     tools = [controls[k] for k in ('apps', 'windows', 'desktops', 'top-menus')]
                     stack = [box, *tools, ui['dock_area'], controls['trash']]
-                    row_height = 25 if result['contrast'] else 44 if panel['height'] >= 518 else 30
-                    return ((row_height != 44 or ui['dock_scroll']['viewport_height'] >= 3*54 + 2*8)
+                    row_height = 25 if result['contrast'] else 44 if spacious else 30
+                    return ((row_height != 44 or ui['dock_scroll']['viewport_height'] >= rows*54 + max(0, rows-1)*8)
                             and all(t['height'] == row_height for t in tools)
                             and all(a['y'] + a['height'] <= b['y'] for a, b in zip(stack, stack[1:])))
                 wait(tools_ready, 'side tools fit between launcher and application viewport')
@@ -176,7 +179,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                 return hint
             if not result['contrast']:
                 wait(positioned_hint, 'Applications hint follows the launcher on '+side)
-            suffix = '-compact' if side != 'bottom' and panel['height'] < 518 else ''
+            suffix = '-compact' if side != 'bottom' and not spacious else ''
             frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}{suffix}.png',
                     desk.session['host_window'])
             if side != 'bottom' and not suffix and not result['contrast']:

@@ -287,11 +287,13 @@ ApplicationWindow {
     readonly property bool shortSidebar: verticalDock && height < 280
     // Stack the two buttons in each group only if two app rows also fit:
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
-    readonly property bool pairedUtilities: verticalDock && height < dockMetric(376)
+    readonly property bool pairedUtilities: verticalDock && !spaciousSidebar && height < dockMetric(376)
     readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38 : dockMetric(54)
-    // Spend spare sidebar height on artwork without taking a row away
-    // from the three default pins. Smaller outputs retain compact controls.
-    readonly property bool spaciousSidebar: verticalDock && dockArtwork && height >= dockMetric(518)
+    // Preserve full-size tools when the compositor removes unused app rows.
+    // Constrained outputs still fall back to the compact layout.
+    readonly property int sidebarEntries: dockRepeater.count + minimizedRepeater.count
+    readonly property bool spaciousSidebar: verticalDock && dockArtwork && height >= dockMetric(
+        sidebarEntries === 0 ? 342 : sidebarEntries === 1 ? 396 : sidebarEntries === 2 ? 458 : 518)
     readonly property int sideIconSize: dockMetric(spaciousSidebar ? 40 : 36)
     // Expand the four side tools only after reserving two full app rows.
     readonly property int dockUtilityRowHeight: shortTools ? Math.floor((dockUtilityHeight - dockMetric(theme.tokens.space.xs)) / 2)

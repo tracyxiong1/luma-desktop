@@ -109,6 +109,19 @@ impl DockSize {
         (60 * thickness + 44) / 88 + (2 * thickness + 44) / 88
     }
 
+    fn side_height(self, items: u32) -> i32 {
+        // Keep six utilities and a divider gap, then one 54px row per
+        // application with 8px between rows. Overflow scrolls as before.
+        let (limit, thickness) = self.dimensions();
+        let height = match items {
+            0 => 342,
+            1 => 396,
+            2 => 458,
+            _ => return limit,
+        };
+        (height * thickness + 44) / 88
+    }
+
     fn bottom_width(self, items: u32, output_width: i32) -> i32 {
         // Six fixed controls share the app pitch. Include both insets and
         // dividers, subtracting the trailing gap after the last control.
@@ -193,7 +206,7 @@ impl Luma {
     }
 
     pub(crate) fn dock_bounds(&self, output: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let (length, thickness) = self.dock_size.dimensions();
+        let thickness = self.dock_size.dimensions().1;
         let (location, size) = match self.dock_edge {
             DockEdge::Bottom => {
                 let (thickness, _) = self.dock_size.bottom_metrics(output.size.w, output.size.h);
@@ -208,7 +221,11 @@ impl Luma {
             }
             DockEdge::Left | DockEdge::Right => {
                 let usable_height = output.size.h - MENU_BAR_HEIGHT;
-                let height = length.min(usable_height - 2 * DOCK_MARGIN).max(1);
+                let height = self
+                    .dock_size
+                    .side_height(self.dock_items)
+                    .min(usable_height - 2 * DOCK_MARGIN)
+                    .max(1);
                 let width = thickness.min(output.size.w - 2 * DOCK_MARGIN).max(1);
                 let x = if self.dock_edge == DockEdge::Left {
                     output.loc.x + DOCK_MARGIN
@@ -612,6 +629,17 @@ mod tests {
         assert_eq!(DockSize::Small.bottom_metrics(400, 480).0, 66);
         assert_eq!(DockSize::Large.bottom_metrics(320, 480).0, 90);
         assert_eq!(DockSize::Medium.bottom_metrics(320, 240).0, 48);
+    }
+
+    #[test]
+    fn side_dock_reserves_only_visible_rows_until_scroll() {
+        for size in [DockSize::Small, DockSize::Medium, DockSize::Large] {
+            let heights = [0, 1, 2, 3].map(|items| size.side_height(items));
+            assert!(heights.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(heights[3], size.dimensions().0);
+            assert_eq!(heights[3], size.side_height(u32::MAX));
+        }
+        assert_eq!(DockSize::Medium.side_height(1), 396);
     }
 
     #[test]

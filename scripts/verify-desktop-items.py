@@ -249,6 +249,9 @@ def exercise_side_dock(desk, document, appearance, record):
                 return None
             if side == 'bottom':
                 return dock if len(entries) == 18 and max(e['x']+e['width'] for e in entries) == 1268 else None
+            # One application keeps a single row, centered below the menu bar.
+            if (dock['y'], dock['height']) != (216, 396):
+                return None
             edge = dock['x'] if side == 'right' else 1280
             if dock['width'] >= dock['height'] or max(e['x'] + e['width'] for e in entries) != edge - 12:
                 return None

@@ -15,7 +15,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import bottom_dock_width, activate_window_menu
+from validation_dock import bottom_dock_width, side_dock_height, activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,7 +85,7 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
             width = bottom_dock_width(snapshot, out['width'])
             thickness = snapshot.get('dock_bottom_thickness', 88)
             return (out['x']+(out['width']-width)//2, out['y']+out['height']-snapshot.get('dock_bottom_edge_inset', 16)-thickness, width, thickness)
-        height = min(520, out['height']-60)
+        height = side_dock_height(desk.state(), out['height'])
         inset = 16 if position == 'left' else out['width']-104
         return (out['x']+inset, out['y']+28+(out['height']-28-height)//2, 88, height)
 
@@ -368,9 +368,15 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
         wait(lambda: (output()['width'], output()['height']) == (640, 480), 'the new actual output size')
         wait_dock(False)
         to_edge()
-        compact = wait_dock(True)
+        wait_dock(True)
+        # Visibility can change before the resized surface commits its buffer.
+        def compact_ready():
+            panel = dock()
+            if not panel or not panel['visible'] or panel['layout_pending']:
+                return None
+            return panel if tuple(panel[k] for k in ('x', 'y', 'width', 'height')) == dock_geometry(output()) else None
+        compact = wait(compact_ready, 'the resized Dock commits at the new edge')
         assert compact['id'] == original['id']
-        assert tuple(compact[key] for key in ('x', 'y', 'width', 'height')) == dock_geometry(output())
         work_area(True, window_id)
         record('after resizing the same Dock reveals at the new edge and the work area stays expanded')
 

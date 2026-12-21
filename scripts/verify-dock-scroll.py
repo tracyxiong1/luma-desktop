@@ -17,7 +17,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import bottom_dock_width, activate_window, drag_bottom_thumb
+from validation_dock import bottom_dock_width, side_dock_height, activate_window, drag_bottom_thumb
 from validation_remote import RemoteInput
 
 
@@ -441,7 +441,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                        env=desk.env, check=True, timeout=5)
         wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height,
              'the private output resizes')
-        size = (104, min(616, height - 60)) if sidebar else (bottom_dock_width(desk.state(), width), desk.state().get("dock_bottom_thickness", 88))
+        size = (104, side_dock_height(desk.state(), height, 'large')) if sidebar else (bottom_dock_width(desk.state(), width), desk.state().get("dock_bottom_thickness", 88))
         return wait(lambda: dock if (dock := dock_frame()) and (dock['width'], dock['height']) == size
                     and (dock['buffer']['width'], dock['buffer']['height']) == size else None,
                     'the Dock presents at the new dimensions')
