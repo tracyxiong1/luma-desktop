@@ -410,22 +410,30 @@ ApplicationWindow {
             .map(output => [output.name, output.width, output.height, output.scale].join(":")).join(";")
         function finishOutputReset() { resettingForOutput = false }
         onOutputLayoutChanged: {
-            if (!keyboardAnchor && !pointerAnchor && !fileDropAnchor) return
+            if (!hintAnchor) return
             // The compositor retires the old popup role when it relays out the Dock.
             // Present the passive hint again from its current hover or keyboard anchor.
             resettingForOutput = true
             Qt.callLater(finishOutputReset)
         }
-        readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor || pointerAnchor
+        // Use the same outside edge as name hints. An attached ToolTip
+        // would be clipped to the Dock and cover the result of the drop.
+        readonly property bool trashResult: trashButton.visible && trashButton.enabled
+            && desktop.dockGeometry.visible && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
+            && !desktop.dockTrash.busy && desktop.dockTrash.message.length > 0
+            && !(pointerReady && pointerAnchor && pointerAnchor !== trashButtonArtwork)
+        readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor
+            || (trashResult ? trashButtonArtwork : pointerAnchor)
         readonly property string source: dragAnchor ? "drag" : fileDropAnchor
             ? (fileDropAnchor.rejectsFileDrop ? "file-rejected" : "file-drop")
-            : keyboardAnchor ? "keyboard" : "pointer"
+            : keyboardAnchor ? "keyboard" : trashResult ? "trash-result" : "pointer"
         readonly property bool requested: !resettingForOutput
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
-                || (pointerAnchor !== null && pointerReady))
+                || trashResult || (pointerAnchor !== null && pointerReady))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
             : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTranslate("Dock", "Choose an app that opens files")
-                : qsTranslate("Dock", "Drop files on an application icon")) : hintAnchor ? hintAnchor.text : ""
+                : qsTranslate("Dock", "Drop files on an application icon"))
+            : source === "trash-result" ? desktop.dockTrash.message : hintAnchor ? hintAnchor.text : ""
         readonly property Timer pointerDelay: Timer {
             interval: 600
             onTriggered: dockHint.pointerReady = true
@@ -6830,6 +6838,8 @@ ApplicationWindow {
             }
             DockButton {
                 id: trashButton
+                // Clear the drag-generated hover before normal pointer input resumes.
+                hoverEnabled: stripPointer.motionReady && !trashDrop.containsDrag
                 readonly property real toolScale: trashButtonArtwork.scale
                 Layout.column: shellWindow.verticalDock ? 0 : 4
                 Layout.row: shellWindow.verticalDock ? 4 : 0
@@ -6846,10 +6856,6 @@ ApplicationWindow {
                 readonly property string contentsLabel: hasItems ? qsTranslate("Dock", "Trash contains items")
                     : desktop.dockTrash.contents === "empty" ? qsTranslate("Dock", "Trash is empty") : ""
                 Accessible.description: desktop.dockTrash.message || contentsLabel || qsTranslate("Dock", "Drop files here to move them to Trash")
-                ToolTip.text: desktop.dockTrash.message || contentsLabel || Accessible.name
-                ToolTip.visible: enabled && !trashDrop.containsDrag
-                    && !desktop.dockTrash.busy && desktop.dockTrash.message.length > 0
-                ToolTip.delay: 500
                 readonly property string windowTarget: desktop.dockTrashTarget
                 readonly property string launchTarget: "org.luma.Files.desktop"
                 readonly property string launchDesktopAction: "OpenTrash"

@@ -602,6 +602,22 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         if trash_presence:
             desk.send('mousemove', 60, 160)
             presence('full')
+            if check_badge:
+                def result_hint():
+                    hint = shell()['switcher_ui'].get('dock_name_hint', {})
+                    return hint if hint.get('source') == 'trash-result' and 'Undo' in hint['text'] else None
+                hint = wait(result_hint, 'the completed drop offers the Files undo path outside the Dock')
+                dock = dock_surface()
+                assert not hint['truncated'], hint
+                if position == 'bottom':
+                    assert hint['y'] + hint['height'] <= 0, hint
+                elif position == 'left':
+                    assert hint['x'] >= dock['width'], hint
+                else:
+                    assert hint['x'] + hint['width'] <= 0, hint
+                capture(desk.session['display'], desk.session['xauthority'], base/'trash-result.png',
+                        desk.session['host_window'])
+                record('the Trash result hint clears the Dock and preserves the undo path')
             glyph = wait(filled_glyph, 'the actual glyph changes after the Dock drop')
             glyph.save(base/'trash-full.png')
             wait(lambda: trash_glyph('trash-full-tile.png', check_paper=check_badge and position == 'bottom'),
