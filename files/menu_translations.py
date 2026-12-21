@@ -15,7 +15,7 @@ class FilesTranslator(QTranslator):
         '1 item': '1 项', '{total} items': '{total} 项',
         'Not accessible': '无法访问', 'Read-only': '只读', 'Read-only folder': '只读文件夹',
         'Refresh to check for changes': '刷新以检查更改',
-        '%1 — Files': '个人 — Files',
+        'Files': '文件管理器', '%1 — Files': '个人 — 文件管理器',
         'Loading…': '正在载入…', 'This folder is empty': '此文件夹为空',
         'No matching names': '没有匹配的名称', 'Trash is empty': '废纸篓为空',
         'No matching locations': '没有匹配的位置', 'No matching tabs': '没有匹配的标签页',

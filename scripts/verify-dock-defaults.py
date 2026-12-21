@@ -33,7 +33,7 @@ def snapshot(desk, image):
         capture(session['display'], session['xauthority'], image, session['host_window'])
 
 
-def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False, chinese=False):
+def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False, chinese=False, keyboard_export=False):
     tool_names = {
         'apps': '切换应用' if chinese else 'Switch applications',
         'windows': '应用窗口' if chinese else 'App Windows',
@@ -1085,14 +1085,27 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 assert origin == expected, (origin, expected, work)
                 record(f'first Files window centers at {origin} between menu bar and Dock')
 
+                header_samples = []
+
+                def presented_header():
+                    top = shell()['top_panel']
+                    if top['window'] != str(window['id']):
+                        return None
+                    button = top['window_button']
+                    live = dict(panelWidth=top['width'], window=top['window'], exported=top['application_menu']['visible'],
+                                x=button['x'], width=button['width'])
+                    sample = dict(live=live, swapped=top['swapped_header'], hovered=button['hovered'])
+                    if not header_samples or header_samples[-1] != sample:
+                        header_samples.append(sample)
+                    return top if live == sample['swapped'] else None
+
                 def open_window_menu(*, await_export=False):
-                    button = wait(lambda: top['window_button'] if
-                                  (top := shell()['top_panel'])['window'] == str(window['id']) else None,
-                                  'panel targets the active Files window')
+                    button = wait(presented_header, 'panel presents the active Files window')['window_button']
                     desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0)
                     if await_export:
-                        aimed = wait(lambda: t if (t := shell()['top_panel'])['window_button']['hovered']
-                                     or t['application_menu']['visible'] else None, 'pointer reaches Window')
+                        aimed = wait(lambda: t if (t := presented_header()) and
+                                     (t['window_button']['hovered'] or t['application_menu']['visible'])
+                                     else None, 'pointer reaches Window')
                         if not aimed['application_menu']['visible']:
                             wait(lambda: shell()['top_panel']['application_menu']['entries'], 'Files exports under pointer')
                             held = shell()['top_panel']
@@ -1112,7 +1125,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     menu = shell()['top_panel']['menu']
                     return (menu.get('native_focused') and menu.get('window') == str(window['id'])
                             and expected <= {row['name'] for row in menu['actions']})
-                start, opening = open_window_menu(await_export=not installed and not chinese)
+                if keyboard_export:
+                    desk.send('key', 'Super_L+F2')
+                    wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard reaches Spaces during startup')
+                    desk.send('key', 'Right')
+                    aimed = wait(lambda: t if (t := presented_header()) and t['window_focused'] else None,
+                                 'keyboard reaches Window during startup')
+                    start = aimed['window_button']['x']
+                    wait(lambda: shell()['top_panel']['application_menu']['entries'], 'Files exports under keyboard focus')
+                    held = shell()['top_panel']
+                    assert held['window_focused'] and held['window_button']['x'] == start
+                    assert not aimed['application_menu']['visible'], 'Files already exported before keyboard focus'
+                    assert not held['application_menu']['visible']
+                    desk.send('key', 'Return')
+                    wait(files_menu, 'keyboard opens Window for Files')
+                    opening = shell()['top_panel']['menu']['opening']
+                    record(f'Keyboard focus holds Window at {start} through Files export')
+                else:
+                    start, opening = open_window_menu(await_export=not installed and not chinese)
 
                 def painted_files_menu(width=output['width'], loading=False):
                     bounds = desk.control.request('metrics').get('shell_popup_geometry')
@@ -1154,6 +1184,23 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                          and top['application_menu']['headers']
                          and not desk.control.request('metrics').get('shell_popup_geometry'),
                          'dismissal reveals exported headers')
+                    if keyboard_export:
+                        def keyboard_owner():
+                            state = desk.state()
+                            panel = shell()['top_panel']
+                            files = next((w for w in state['windows'] if w['id'] == window['id']), {})
+                            sample = (state['dock_keyboard'], panel['native_focused'], files.get('active'))
+                            if not owners or owners[-1] != sample:
+                                owners.append(sample)
+                                write_private_json(base/'files-focus.json', owners)
+                            if files.get('active'):
+                                return 'files'
+                            if state['dock_keyboard']['active'] and panel['native_focused']:
+                                return 'panel'
+                        owners = []
+                        if wait(keyboard_owner, 'focus after keyboard popup dismissal') == 'panel':
+                            desk.send('key', 'Escape')
+                        wait(lambda: keyboard_owner() == 'files', 'return keyboard focus to Files')
                     start, opening = open_window_menu()
                 wait(painted_files_menu, 'the Files window menu paints its selected row')
                 files_origin = shell()['top_panel']['application_geometry']['x']
@@ -1176,6 +1223,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if chinese:
                     names = {row['name'] for row in shell()['top_panel']['menu']['actions']}
                     assert {'填充', '进入全屏幕'} <= names and not names & {'退出填充', '退出全屏幕', '退出平铺'}, names
+                write_private_json(base/'files-header-samples.json', header_samples)
                 initial = shell()['top_panel']['window_button']['x']
                 assert initial == start, (initial, start)
                 record(f"Files menu follows the Window header at {start} → {initial}")
@@ -1216,7 +1264,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     restored = desk.window('org.luma.Files')
                     assert all(restored[k] == window[k] for k in ('x', 'y', 'width', 'height'))
                     record('Fill and Restore share a keyboard position and restore the original frame')
-                    assert window['title'] == '个人 — Files', window['title']
+                    assert window['title'] == '个人 — 文件管理器', window['title']
                     def active_frame():
                         current = desk.window(entry.removesuffix('.desktop'))
                         if not current or not current['active']:
@@ -1488,15 +1536,18 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--keyboard-export', action='store_true', help='focus Window before Files exports its menu')
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
     parser.add_argument('--system-chrome', action='store_true', help='launch the installed Chrome as the fourth app')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--chinese', action='store_true', help='exercise Simplified Chinese menu labels')
     args = parser.parse_args()
+    if args.keyboard_export and args.installed_bundle:
+        parser.error("--keyboard-export requires the worktree Shell diagnostics")
     locale_options = {'extra_env': {'LC_ALL': 'zh_CN.UTF-8'}} if args.chinese else {}
     base = Path(tempfile.mkdtemp(prefix='dock-defaults-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, checks=[], headless=args.headless)
+    result = dict(passed=False, checks=[], headless=args.headless, keyboard_export=args.keyboard_export)
     launch = SESSION['launch']
     if args.installed_bundle:
         product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
@@ -1533,7 +1584,7 @@ def main():
                         remote = RemoteInput(session, run, control) if args.headless else None
                         try:
                             exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record,
-                                     args.system_chrome, home=home, chinese=args.chinese, installed=bool(args.installed_bundle))
+                                     args.system_chrome, home=home, chinese=args.chinese, keyboard_export=args.keyboard_export, installed=bool(args.installed_bundle))
                         finally:
                             if remote:
                                 remote.close(control)

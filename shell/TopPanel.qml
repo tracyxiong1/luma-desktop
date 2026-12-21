@@ -77,6 +77,7 @@ Window {
     property string pendingHeaderWindow: ""
     readonly property bool aimingAtWorkspace: desktopButton.hovered || windowButton.hovered
         || desktopButton.down || windowButton.down
+        || desktopButton.visualFocus || windowButton.visualFocus
     function holdWorkspaceHeaders() {
         if (!bridge.gtkMenu.entries.length)
             pendingHeaderWindow = bridge.menuInfo.window || ""
@@ -354,6 +355,7 @@ Window {
                 button: {x: appMenuButton.x + appMenuButton.parent.x,
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
+            swapped_header: swappedHeader,
             window_button: {hovered: windowButton.hovered, x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
             notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
                 width: notificationButton.width, height: notificationButton.height, focused: notificationButton.activeFocus},
@@ -394,7 +396,14 @@ Window {
                 actions: desktopMenu ? desktopMenu.workspaceSnapshot(panel.contentItem) : [],
                 focused_action: desktopMenu?.focusedAction ?? ""}})
     }
-    onFrameSwapped: record()
+    // Menu exports notify observers before RowLayout has positioned the new roots.
+    // Keep the last swap sample separate from the live input diagnostics.
+    property var swappedHeader: ({})
+    onFrameSwapped: {
+        swappedHeader = {panelWidth: width, window: bridge.menuInfo.window, exported: appMenuButton.visible,
+                         x: windowButton.x + windowButton.parent.x, width: windowButton.width}
+        record()
+    }
     Connections {
         target: bridge.gtkMenu
         function onChanged() { Qt.callLater(panel.record) }

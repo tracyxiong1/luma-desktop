@@ -2385,7 +2385,7 @@ def main():
         translator = FilesTranslator(app)
         app.installTranslator(translator)
     app.setApplicationName('Luma Files')
-    app.setApplicationDisplayName('Files')
+    app.setApplicationDisplayName(app.translate('Files', 'Files'))
     app.setDesktopFileName('org.luma.Files')
     appearance = Appearance(app)
     outputs = OutputObserver(app)
