@@ -228,9 +228,23 @@ def exercise_menu(desk, args, record):
         if sum(preview.histogram()[:150]) > preview.width * preview.height / 4:
             return frame
 
-    wait(wallpaper_frame, 'Wallpaper preview replaces search results').save(desk.run/'settings-heading.png')
+    frame = wait(wallpaper_frame, 'Wallpaper preview replaces search results')
+    frame.save(desk.run/'settings-heading.png')
     if not args.installed_bundle:
         page = ui()['wallpaper']
+        box = page['preview']
+        window = desk.window(APP_ID)
+        x, y = (round(window[k] + box[k]) for k in ('x', 'y'))
+        cx, cy = x + round(box['width']/2), y + round(box['height']/2)
+        gray = frame.convert('L')
+        for edge, sign in ((x, -1), (x + round(box['width']), 1)):
+            assert gray.getpixel((edge + sign*3, cy)) < 50
+            assert gray.getpixel((edge + sign*15, cy)) > 210
+        foot = y + round(box['height']) + 25
+        assert gray.getpixel((cx, foot)) + 25 < gray.getpixel((cx + 48, foot))
+        assert abs(page['choose']['x'] + page['fit_choice']['x'] + page['fit_choice']['width']
+                   - 2*box['x'] - box['width']) <= 2, page
+        record('the preview has a distinct bezel and stand with centered actions')
         assert page['visible_click'] == page['wallpaper_click'], page
         assert page['visible_order'] == page['desktop_item_order'], page
         assert page['visible_fit'] == page['image_fit'], page

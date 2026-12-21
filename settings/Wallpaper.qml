@@ -81,7 +81,7 @@ ScrollView {
             font.pixelSize: theme.tokens.font.page
             font.bold: true
         }
-        ComboBox {
+        PreferenceChoice {
             id: outputChoice
             Layout.leftMargin: theme.tokens.space.page
             visible: model.length > 1
@@ -91,21 +91,66 @@ ScrollView {
             valueRole: "name"
             Accessible.name: "Wallpaper display"
         }
-        Rectangle {
+        Item {
             id: previewArea
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            Layout.preferredHeight: 160
-            radius: theme.tokens.radius.medium
-            color: theme.tokens.colors.surface
-            clip: true
+            Layout.preferredHeight: root.settingsWindow.height >= 540 ? 198 : 160
+            readonly property bool dark: theme.scheme === "dark"
+            readonly property int stand: 26
+            // Keep the simulated display outside the wallpaper's sampling area.
+            Rectangle {
+                anchors.horizontalCenter: previewFrame.horizontalCenter
+                anchors.top: previewFrame.bottom
+                width: Math.min(48, previewFrame.width * 0.32)
+                height: previewArea.stand
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#555860" }
+                    GradientStop { position: 0.45; color: "#a4a7af" }
+                    GradientStop { position: 0.9; color: "#d9dce2" }
+                    GradientStop { position: 1; color: "#92969d" }
+                }
+            }
+            Rectangle {
+                anchors.horizontalCenter: previewFrame.horizontalCenter
+                y: previewFrame.y + previewFrame.height + previewArea.stand - 2
+                width: Math.min(76, previewFrame.width * 0.50)
+                height: 4
+                radius: 2
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#e4e7ed" }
+                    GradientStop { position: 1; color: "#777b85" }
+                }
+            }
+            Repeater {
+                model: theme.highContrast ? 0 : 5
+                Rectangle {
+                    required property int index
+                    anchors.fill: previewFrame
+                    anchors.margins: -6 - index
+                    transform: Translate { y: 2 }
+                    radius: 10 + index
+                    color: "#0a1020"
+                    opacity: (5 - index) * 0.022
+                }
+            }
+            Rectangle {
+                anchors.fill: previewFrame
+                anchors.margins: -6
+                radius: 10
+                color: "#17181b"
+                border.color: theme.highContrast ? theme.tokens.colors.text
+                    : previewArea.dark ? "#858790" : "#54565c"
+            }
             Rectangle {
                 id: previewFrame
                 readonly property real displayWidth: root.wallpaper ? Math.max(1, root.wallpaper.output.width) : 4
                 readonly property real displayHeight: root.wallpaper ? Math.max(1, root.wallpaper.output.height) : 3
-                readonly property real previewScale: Math.min(previewArea.width / displayWidth, previewArea.height / displayHeight)
-                anchors.centerIn: parent
+                readonly property real previewScale: Math.max(0, Math.min((previewArea.width - 20) / displayWidth,
+                    (previewArea.height - previewArea.stand - 12) / displayHeight))
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round((previewArea.height - previewArea.stand - height) / 2)
                 width: displayWidth * previewScale
                 height: displayHeight * previewScale
                 color: preview.backdrop
@@ -123,7 +168,7 @@ ScrollView {
             }
         }
         GridLayout {
-            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
             columns: root.availableWidth - 2 * theme.tokens.space.page >= chooseButton.implicitWidth + clearButton.implicitWidth
                 + fitChoice.implicitWidth + 2 * columnSpacing ? 3 : 2
             columnSpacing: theme.tokens.space.md
@@ -146,7 +191,8 @@ ScrollView {
             }
             PreferenceChoice {
                 id: fitChoice
-                Layout.alignment: Qt.AlignRight
+                Layout.columnSpan: parent.columns === 2 ? 2 : 1
+                Layout.alignment: Qt.AlignHCenter
                 opacity: enabled || theme.highContrast ? 1 : 0.58
                 textRole: "label"
                 valueRole: "value"
