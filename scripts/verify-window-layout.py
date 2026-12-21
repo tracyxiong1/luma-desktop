@@ -422,6 +422,26 @@ def main():
                     wait(lambda: not actions(), 'dismiss layout after canceled press')
                     ev('mousemove', *position(chrome()['chrome']['drag']))
                 record('switching Alt during a green press cancels activation and restores the hover menu')
+                open_layout(floating_actions)
+                ev('mousemove', *position(chrome()['chrome']['tileActions'][0]))
+                wait(lambda: chrome()['chrome']['layoutShortcut'] == '⌃⌘ ←', 'left tile shortcut appears')
+                ev('key', 'ctrl+Super_L+Left')
+                tiled = wait(lambda: w if (w := note())['tile'] == 'left' and not w['layout_pending'] else None,
+                             'tile via displayed shortcut')
+                wait(lambda: not actions(), 'tiling dismisses the floating layout menu', 2)
+
+                def tiled_editor():
+                    # The compositor can commit geometry before X11 presents the new frame.
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    x, y = tiled['x'], tiled['y']
+                    # This blank editor strip crosses the old menu's fullscreen command.
+                    strip = frame.crop((x+32, y+203, x+185, y+215))
+                    return frame if strip.convert('L').getextrema() == (255, 255) else None
+
+                wait(tiled_editor, 'tiled editor visible without the old menu').save(run/'shortcut-tile.png')
+                ev('key', 'ctrl+Super_L+r')
+                mode(False, False, original_rect)
+                record('the advertised tile shortcut closes the stale layout menu and restore returns to floating')
             directions = ('left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right')
             x0, y0, width, height = rect(output()['work_area'])
             for index, direction in enumerate(directions):

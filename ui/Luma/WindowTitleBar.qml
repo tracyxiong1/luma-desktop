@@ -476,6 +476,10 @@ Rectangle {
     }
     Connections {
         target: chrome.targetWindow
+        // Compositor shortcuts can tile a window without changing its
+        // visibility. Discard the old choices even if the pointer stays inside.
+        function onWidthChanged() { if (layoutPopup.visible) layoutPopup.close() }
+        function onHeightChanged() { if (layoutPopup.visible) layoutPopup.close() }
         function onVisibilityChanged() {
             layoutDelay.stop()
             layoutPopup.close()
