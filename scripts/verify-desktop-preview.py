@@ -19,13 +19,19 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--remote", action="store_true")
+    parser.add_argument('--dock-scale', type=float, choices=(1.25, 1.5, 2), help='check the scaled Dock only')
     args = parser.parse_args()
+    if args.remote and args.dock_scale:
+        parser.error('scaled Dock captures use the local host window')
     base = Path(tempfile.mkdtemp(prefix='desktop-preview-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run = base/'session'
+    flags = ['--desktop-preview']
+    if args.dock_scale:
+        flags.extend(['--max-output-size', '3200x2400'])
     with tempfile.TemporaryDirectory(dir=base) as home:
         with SESSION['launch'](run, Path(home), None, demo=False, remote=args.remote,
-                               extra_args=['--desktop-preview']) as (_, session):
+                               extra_args=flags) as (_, session):
             assert session['session_profile'] is None
             config = run/'config/luma'
             appearance = read_private_json(config/'appearance.json', 4096)
@@ -65,23 +71,43 @@ def main():
                     return capture(session['display'], session['xauthority'], None, session['host_window'])
 
                 desk = SESSION['Desktop'](run, session, control, remote)
+                scale = args.dock_scale or 1
+                if args.dock_scale:
+                    response = control.request('configure_output', width=1024, height=768, scale=scale)
+                    assert response['status'] == 'accepted', response
+                    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
+                         'scaled output presented')
                 state = SESSION['read'](run/'shell-state.json')
                 dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
                 pins_by_id = {r['pin_id']: 'application:'+str(r['id']) for r in state['dock_applications']}
                 buttons = {b['key']: b['geometry'] for b in state['switcher_ui']['dock_controls']}
 
-                def dividers(left=0, right=0):
+                def dividers(left=0, over_trash=False):
+                    right = 0
+                    if over_trash:
+                        # Trash has less room to grow than square icons. Compute the
+                        # expected change in the midpoint from the two zoom factors.
+                        ui = SESSION['read'](run/'shell-state.json')['switcher_ui']
+                        tools = ui['dock_controls']
+                        right = (tools[-2]['tool_scale'] - tools[-1]['tool_scale']) * 48 / 4
+                        if right >= -1:
+                            return None
                     image = painted(screenshot())
                     if image is None:
                         return None
-                    # The glass hairline has a dark neighbor and a bright center.
-                    # Check actual pixels after the layout and hover animations.
+                    # A dark stroke and a bright stroke must have the same
+                    # physical width, with clear glass on both sides.
+                    stroke = round(scale)
+                    cy = round((dock['y'] + dock['height']/2) * scale)
                     for key, offset in (('launcher', left), ('trash', right)):
-                        cx = round(dock['x'] + buttons[key]['x']) - 4 + offset
-                        cy = round(dock['y'] + dock['height']/2)
-                        band = image.crop((cx-1, cy-6, cx+2, cy+6)).convert('L')
-                        for row in range(band.height):
-                            if band.getpixel((1, row)) - max(band.getpixel((0, row)), band.getpixel((2, row))) < 30:
+                        edge = buttons[key]['x'] - 4.5
+                        # Surface position and the local grid snap independently.
+                        cx = int(dock['x'] * scale + .5) + int((edge + offset) * scale + .5)
+                        band = image.crop((cx-stroke-1, cy-6, cx+stroke+1, cy+6)).convert('L')
+                        for y in range(band.height):
+                            row = [band.getpixel((x, y)) for x in range(band.width)]
+                            if (max(row[1:1+stroke]) > row[0]-8 or
+                                    min(row[1+stroke:-1]) < row[-1]+30):
                                 return None
                     return image
 
@@ -91,16 +117,18 @@ def main():
                          'apply the motion preference')
 
                 wait(dividers, 'both dividers painted beside the initial pins').save(base/'desktop.png')
-                for key, name, offsets in ((pins_by_id[pins[-1]], 'settings', (2, 0)),
-                                           ('launcher', 'launcher', (-2, 0)),
-                                           ('trash', 'trash', (0, -2)),
-                                           (pins_by_id[pins[0]], 'files-pin', (0, 0))):
+                for key, name, offsets in ((pins_by_id[pins[-1]], 'settings', (2, False)),
+                                           ('launcher', 'launcher', (-2, False)),
+                                           ('trash', 'trash', (0, True)),
+                                           (pins_by_id[pins[0]], 'files-pin', (0, False))):
                     desk.send('mousemove', *desk.hit_point(dock, buttons[key]))
                     wait(lambda: dividers(*offsets), 'divider spacing at '+name).save(base/(name+'.png'))
                     if key == 'trash':
                         reduced_motion(True)
                         wait(dividers, 'both dividers settle while still over Trash').save(base/'reduced.png')
                         reduced_motion(False)
+                if args.dock_scale:
+                    return
                 desk.click(dock, buttons[pins_by_id[pins[0]]])
                 wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'Files opens')
                 desk.send('mousemove', 20, 200)

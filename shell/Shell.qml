@@ -2222,7 +2222,13 @@ ApplicationWindow {
         GradientStop { position: 1; color: "transparent" }
     }
     component StripDivider: Rectangle {
+        id: divider
+        // Give the highlight and its shadow equal whole-pixel widths at fractional scales.
+        readonly property real pixelScale: desktop.panelDisplays[0]?.scale ?? 1
         width: theme.tokens.space.hairline
+        transform: Scale {
+            xScale: Math.round(divider.width * divider.pixelScale) / (divider.width * divider.pixelScale)
+        }
         height: shellWindow.dockMetric(42)
         color: theme.highContrast ? theme.tokens.colors.border
              : dockSurface.glass || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
@@ -2322,7 +2328,9 @@ ApplicationWindow {
                     }
                     return (left - right) * shellWindow.stripIconSize / 4
                 }
-                x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2 + shift)
+                readonly property real restingEdge: dockLayout.x + modelData.x
+                    - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2
+                x: Math.round((restingEdge + shift) * pixelScale) / pixelScale
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
