@@ -191,6 +191,11 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
                 if not dialog or dialog['width'] != 288 or dialog['layout_pending']:
                     return None
                 ui = state['content']['ui']
+                dock = desktop_items.panel(desk, 'dock')
+                if not dock or dialog['y'] + dialog['height'] > dock['y'] - 4:
+                    return None
+                if any(not row['in_view'] for row in ui['handlers'] if row['index'] < 2):
+                    return None
                 if not ui.get('pathEndVisible'):
                     return None
                 buttons = [ui[key] for key in ('defaults', 'cancel', 'open')]
@@ -200,7 +205,7 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
             buttons = wait(compact_actions, 'all three actions fit inside the resized chooser')
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'open-with-320.png',
                     desk.session['host_window'])
-            record('the file chooser fits a 320px output', buttons=buttons)
+            record('the file chooser stays clear of the Dock on a 320px output', buttons=buttons)
             desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
             wait(lambda: (dialog := desktop_items.presented_chooser(desk)) and dialog['width'] == 600,
                  'the chooser returns to its original width')
@@ -263,6 +268,9 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
         record('a right click and pointer activation copy the highlighted desktop path into Notes')
     except BaseException:
         result['reveal_entry_failure'] = reveal_entry_state(desk)
+        result['reveal_entry_failure']['active_windows'] = [
+            {key: row.get(key) for key in ('id', 'app_id', 'shell_panel', 'visible')}
+            for row in desk.state()['windows'] if row.get('active')]
         raise
 
 

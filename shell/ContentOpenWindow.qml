@@ -17,10 +17,16 @@ Window {
     flags: Qt.Window | Qt.FramelessWindowHint
     width: Math.min(600, Math.max(1, bridge.outputWidth - 32))
     height: Math.min(heightLimit, controller.revealingItem ? 252 : Math.ceil(form.implicitHeight + 2 * form.anchors.margins))
-    readonly property int heightLimit: Math.max(1, bridge.outputHeight - 64)
+    readonly property int heightLimit: {
+        const limit = Math.max(1, bridge.outputHeight - 64)
+        const dock = bridge.dockGeometry
+        // Leave room for the chooser's 32 px top inset and an 8 px gap.
+        return dock.visible && bridge.dockPosition === "bottom"
+            ? Math.min(limit, Math.max(1, dock.y - 40)) : limit
+    }
     readonly property bool compactLayout: width < 360
     readonly property bool shortLayout: heightLimit < 280
-    readonly property bool veryShortLayout: shortLayout && heightLimit < 200
+    readonly property bool veryShortLayout: shortLayout && heightLimit < 230
     readonly property bool emptyChoice: !controller.revealingItem && !controller.busy && !controller.handlers.length
     readonly property size outputSize: Qt.size(bridge.outputWidth, bridge.outputHeight)
     readonly property real outputScale: bridge.panelDisplays[0]?.scale ?? 1
@@ -173,12 +179,15 @@ Window {
             Layout.fillWidth: true
             Layout.fillHeight: root.controller.revealingItem
             Layout.minimumHeight: 20
-            Layout.preferredHeight: root.veryShortLayout ? 24 : root.shortLayout ? 36
+            Layout.preferredHeight: root.heightLimit < 200 ? 24 : root.shortLayout ? 36
+                : !root.controller.revealingItem && root.heightLimit < 400 ? 48
                 : root.compactLayout && !root.controller.revealingItem ? 64 : 84
             clip: true
             TextArea {
                 id: itemPath
                 padding: root.veryShortLayout ? 3 : 9
+                topPadding: root.shortLayout ? 2 : padding
+                bottomPadding: topPadding
                 background: Rectangle {
                     radius: theme.tokens.radius.control
                     color: theme.tokens.colors.surface
