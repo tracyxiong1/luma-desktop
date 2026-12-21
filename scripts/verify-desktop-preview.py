@@ -19,6 +19,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument('--dock-scale', type=float, choices=(1.25, 1.5, 2), help='check the scaled Dock only')
     args = parser.parse_args()
     if args.remote and args.dock_scale:
@@ -26,7 +27,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='desktop-preview-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run = base/'session'
-    flags = ['--desktop-preview']
+    flags = ['--desktop-preview', '--profile', args.profile]
     if args.dock_scale:
         flags.extend(['--max-output-size', '3200x2400'])
     with tempfile.TemporaryDirectory(dir=base) as home:
