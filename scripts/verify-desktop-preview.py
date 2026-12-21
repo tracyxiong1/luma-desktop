@@ -64,6 +64,60 @@ def main():
                 frame = wait(lambda: painted(capture(session['display'], session['xauthority'], None,
                                                      session['host_window'])), 'desktop visible locally')
             frame.save(base/'desktop.png')
+            if not args.remote:
+                with ControlClient(session['runtime']) as control:
+                    desk = SESSION['Desktop'](run, session, control, None)
+                    state = SESSION['read'](run/'shell-state.json')
+                    dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+                    files = next(r for r in state['dock_applications'] if r['pin_id'] == pins[0])
+                    button = next(b for b in state['switcher_ui']['dock_controls']
+                                  if b['key'] == 'application:'+str(files['id']))
+                    desk.click(dock, button['geometry'])
+                    wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'Files opens')
+                    desk.send('mousemove', 20, 200)
+
+                    def files_ui():
+                        return SESSION['read'](run/'files-state.json').get('ui', {})
+
+                    wait(lambda: files_ui().get('chrome', {}).get('height') == 52, 'unified Files title bar')
+
+                    def controls_painted():
+                        chrome = files_ui()['chrome']
+                        window = desk.window('org.luma.Files')
+                        image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                        inset = chrome['height'] // 2
+                        for index, key in enumerate(('close', 'minimize', 'fullscreen')):
+                            box = chrome[key]
+                            cx = int(inset + 20 * index)
+                            if not box['x'] < cx < box['x'] + box['width']:
+                                return None
+                            # Check the painted diameter, not just the larger input target.
+                            for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4)):
+                                pixel = image.getpixel((window['x'] + cx + dx, window['y'] + int(inset) + dy))
+                                rgb = bytes.fromhex(box['fill'][1:])
+                                if max(abs(a-b) for a, b in zip(pixel, rgb)) > 25:
+                                    return None
+                        return image
+
+                    wait(controls_painted, 'evenly inset window controls').save(base/'files.png')
+                    window = desk.window('org.luma.Files')
+                    resize = files_ui()['resizeFrame']
+                    handle = next(h for h in resize['handles'] if h['name'] == 'right')
+                    x, y = desk.hit_point(window, dict(x=resize['origin']['x'] + handle['x'],
+                                                       y=resize['origin']['y'] + handle['y'],
+                                                       width=handle['w'], height=handle['h']))
+                    desk.send('mousemove', x, y, 'mousedown', 1)
+                    try:
+                        wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
+                             'grab the Files resize handle')
+                        desk.send('mousemove', x-180, y)
+                        wait(lambda: files_ui()['chrome']['height'] == 44,
+                             'switch to compact toolbar')
+                    finally:
+                        desk.send('mouseup', 1)
+                    wait(controls_painted, 'compact window controls').save(base/'compact.png')
+                    desk.click(desk.window('org.luma.Files'), files_ui()['chrome']['close'])
+                    wait(lambda: not desk.window('org.luma.Files'), 'compact close button dismisses Files')
 
 
 if __name__ == '__main__':
