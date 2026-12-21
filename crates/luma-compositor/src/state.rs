@@ -34,6 +34,13 @@ use smithay::{
     xwayland::X11Wm,
 };
 
+pub(crate) struct PopupColumns {
+    pub width: i32,
+    pub left_height: i32,
+    pub right_top: i32,
+    pub right_height: i32,
+}
+
 pub struct Luma {
     pub input_method_pid: Arc<std::sync::atomic::AtomicI32>,
     pub input_method_connected: bool,
@@ -133,7 +140,7 @@ pub struct Luma {
     pub shell_pid: Option<i32>,
     pub(crate) menu_bar_material: bool,
     pub(crate) dock_material_radius: Option<u32>,
-    pub(crate) popup_columns: Option<(WlSurface, i32, i32, i32)>,
+    pub(crate) popup_columns: Option<(WlSurface, PopupColumns)>,
     pub(crate) popup_material_radius: Option<u32>,
     pub(crate) background_effects: crate::background_effect::BackgroundEffects,
     pub(crate) session_lock: crate::session_lock::SessionProtection,

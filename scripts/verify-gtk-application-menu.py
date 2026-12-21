@@ -335,13 +335,33 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         wait(lambda: (bounds := desk.control.request('metrics').get('shell_popup_geometry'))
              and bounds['x'] == round(tools['x']) and bounds['height'] == 76, 'direct menu omits the duplicate heading')
         capture(session['display'], session['xauthority'], desk.run/'tools-menu.png', session['host_window'])
-        desk.send('key', 'Down', 'Right')
+        bounds = desk.control.request('metrics')['shell_popup_geometry']
+        scale = desk.state()['outputs'][0]['scale']
+        opening = menu()['opening']
+        desk.send('mousemove', round((bounds['x'] + 180)*scale), round((bounds['y'] + 54)*scale))
         level(2, 'Advanced')
-        record('the exported Tools header opens directly and retains nested navigation')
+        def expanded():
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            return popup if popup and popup['width'] == 2*bounds['width'] and popup['x'] == bounds['x'] else None
+        child = wait(expanded, 'Advanced opens alongside Tools')
+        assert menu()['opening'] == opening
+        capture(session['display'], session['xauthority'], desk.run/'tools-cascade.png', session['host_window'])
+        desk.send('mousemove', round((bounds['x'] + 100)*scale), round((bounds['y'] + 22)*scale))
+        level(1, 'Tools')
+        wait(lambda: menu()['selection'] == 0, 'pointer restores Apply Sample in the parent')
+        desk.send('mousemove', round((bounds['x'] + 180)*scale), round((bounds['y'] + 54)*scale))
+        level(2, 'Advanced')
+        child = wait(expanded, 'returning to Advanced restores the second column')
+        assert menu()['opening'] == opening
+        record('hover opens Advanced beside Tools and returns to its parent in the original popup')
     else:
         pointer_open()
         advanced()
-    desk.send('key', 'Return')
+    if panel()['width'] >= 970:
+        desk.send('mousemove', round((child['x'] + bounds['width'] + 80)*scale),
+                  round((child['y'] + 54)*scale), 'click', 1)
+    else:
+        desk.send('key', 'Return')
     wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1'
                      for w in desk.state()['windows']), 'newly enabled action actually executes')
     record('the pointer opens the application menu and the newly enabled action can be selected')

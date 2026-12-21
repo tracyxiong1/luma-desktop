@@ -287,7 +287,7 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
             def shown():
                 panel_dock = dock()
                 box = desk.control.request('metrics').get('shell_popup_geometry')
-                if panel_dock and panel_dock['y']+panel_dock['height']+16 == height and box:
+                if panel_dock and panel_dock['y']+panel_dock['height']+6 == height and box:
                     top = panel_dock['y']
                     if box['height'] >= min(330, top-28-6):
                         return box, top

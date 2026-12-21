@@ -726,6 +726,7 @@ Window {
                 onLoaded: Qt.callLater(panel.record)
                 sourceComponent: Component {
                     GtkApplicationMenu {
+                        barHeight: panel.height
                         parent: appMenuButton
                         bridge: panel.bridge
                         bottomLimit: panel.popupBottom(parentPosition.x, width)

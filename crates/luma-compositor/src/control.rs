@@ -964,16 +964,29 @@ impl Control {
                             }
                         }
                         "set_popup_columns" => {
-                            let dimensions = ["width", "left_height", "right_top"].map(|key| {
-                                request[key].as_i64().filter(|n| (0..=4096).contains(n))
-                            });
+                            let dimensions = ["width", "left_height", "right_top", "right_height"]
+                                .map(|key| {
+                                    if key == "right_height" && request.get(key).is_none() {
+                                        return Some(0);
+                                    }
+                                    request[key].as_i64().filter(|n| (0..=4096).contains(n))
+                                });
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
-                            } else if let [Some(w), Some(h), Some(y)] = dimensions {
+                            } else if let [Some(w), Some(h), Some(y), Some(r)] = dimensions {
                                 state.popup_columns =
                                     state.active_shell_popup().and_then(|(_, popup)| {
-                                        (w > 0 && h > 0)
-                                            .then(|| (popup.clone(), w as i32, h as i32, y as i32))
+                                        (w > 0 && h > 0).then(|| {
+                                            (
+                                                popup.clone(),
+                                                crate::state::PopupColumns {
+                                                    width: w as i32,
+                                                    left_height: h as i32,
+                                                    right_top: y as i32,
+                                                    right_height: r as i32,
+                                                },
+                                            )
+                                        })
                                     });
                                 state.needs_redraw = true;
                                 reply["status"] = json!("accepted");

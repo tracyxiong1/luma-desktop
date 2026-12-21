@@ -8,7 +8,9 @@ Popup {
     required property var bridge
     required property point parentPosition
     required property int bottomLimit
+    required property int barHeight
     readonly property bool explicitPosition: true
+    readonly property bool trackNativePointer: cascade
     readonly property var source: bridge.gtkMenu
     property string originalWindow: ""
     property string originalTopology: ""
@@ -23,18 +25,24 @@ Popup {
     readonly property var page: {
         let rows = source.entries
         let title = ""
+        let previous = []
+        let selected = -1
         for (const step of (previewRoot ? [directRoot] : path)) {
-            const row = step.menuId === undefined ? rows[step.index]
-                : rows.find(item => item.menu_id === step.menuId)
+            selected = step.menuId === undefined ? step.index
+                : rows.findIndex(item => item.menu_id === step.menuId)
+            const row = rows[selected]
             if (!row || row.kind !== "submenu" || !isSelectable(row))
                 return {rows: [], title: "", available: false}
+            previous = rows
             rows = row.children
             title = row.label
         }
-        return {rows: rows, title: title, available: true}
+        return {rows, title, previous, selected, available: true}
     }
     readonly property int depth: path.length
-    readonly property bool showParent: depth > (directRoot ? 1 : 0)
+    readonly property bool nested: depth > (directRoot ? 1 : 0)
+    readonly property bool showParent: nested && !cascade
+    readonly property var previousRows: nested ? page.previous ?? [] : []
     readonly property int rowCount: page.rows.length
     readonly property bool indicatorColumn: page.rows.some(row => row.indicator === "radio" || row.indicator === "check")
     // Luma applications export stable hints alongside translated labels. They identify
@@ -90,21 +98,49 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     FontMetrics { id: metrics; font: menu.font }
-    readonly property int widthLimit: {
+    function columnSize(rows) {
         let preferred = 350
-        if (settingsMenu || page.rows.some(row => row.divider_before)) {
+        if (settingsMenu || rows.length <= 9 || rows.some(row => row.divider_before)) {
             preferred = 248
-            for (const row of page.rows) {
+            for (const row of rows) {
                 const text = metrics.advanceWidth(row.label) + metrics.advanceWidth(row.shortcut || "")
                 preferred = Math.max(preferred, Math.ceil(text) + 84)
             }
         }
-        if (indicatorColumn && symbolColumn) preferred += 21
+        if (symbolColumn && rows.some(row => row.indicator)) preferred += 21
         return Math.max(1, Math.min(350, preferred, bridge.outputWidth - 24))
     }
-    readonly property real heightLimit: Math.max(1, Math.min(
-        rowCount * rowHeight + (showParent ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
-        settingsMenu ? bridge.outputHeight : 330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property int singleWidth: columnSize(page.rows)
+    readonly property int columnWidth: Math.max(singleWidth, nested ? columnSize(previousRows) : 0)
+    readonly property int parentHeight: previousRows.length * rowHeight + 2 * padding
+    readonly property int menuHeightBudget: Math.max(1, Math.min(settingsMenu ? bridge.outputHeight : 330,
+        bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property int childHeight: rowCount * rowHeight + (showLoading ? 24 : 0) + 2 * padding
+    // A long or narrow menu keeps the scrollable page and Back button.
+    readonly property int cascadeBudget: {
+        const dock = bridge.dockGeometry
+        const bottom = bridge.dockPosition === "bottom" && dock.visible ? dock.y : bridge.outputHeight
+        return Math.min(330, bottom - menu.barHeight - theme.tokens.space.sm)
+    }
+    readonly property bool cascade: nested && previousRows.length > 0
+        && columnWidth * 2 + 24 <= bridge.outputWidth
+        && Math.max(childHeight, parentHeight) <= cascadeBudget
+    readonly property int childTop: cascade ? Math.max(0, Math.min(page.selected * rowHeight,
+        menuHeightBudget - childHeight)) : 0
+    readonly property int widthLimit: cascade ? 2 * columnWidth : singleWidth
+    readonly property real heightLimit: Math.min(menuHeightBudget, cascade
+        ? Math.max(parentHeight, childTop + childHeight) : childHeight + (showParent ? 38 : 0))
+    leftPadding: padding + (cascade ? columnWidth : 0)
+    topPadding: padding + childTop
+    bottomPadding: padding + (cascade ? Math.max(0, heightLimit - childTop - childHeight) : 0)
+    readonly property var columns: cascade ? {width: columnWidth, parentHeight: parentHeight,
+        childTop: childTop, childHeight: childHeight} : null
+    onColumnsChanged: if (opened) Qt.callLater(syncColumns)
+    function syncColumns() {
+        if (!opened) return
+        if (columns) bridge.setPopupColumns(columns.width, columns.parentHeight, columns.childTop, columns.childHeight)
+        else bridge.setPopupColumns(0, 0, 0)
+    }
     readonly property var nativeMenuWindow: contentItem.Window.window
     width: widthLimit
     height: heightLimit
@@ -137,17 +173,19 @@ Popup {
         layoutRevision += 1
         Qt.callLater(reposition)
     }
-    function fitHeight() {
+    function fitFrame() {
         // The Wayland window can finish resizing before Qt updates the popup frame.
         if (!opened || nativeMenuWindow?.height !== heightLimit) return
         const frame = contentItem.parent
-        if (frame && frame === background.parent && frame.height !== heightLimit)
-            frame.height = heightLimit
+        if (frame && frame === background.parent) {
+            if (frame.height !== heightLimit) frame.height = heightLimit
+            if (nativeMenuWindow.width === widthLimit && frame.width !== widthLimit) frame.width = widthLimit
+        }
     }
     function reposition() {
         if (!opened) return
         bridge.repositionPopup(menu, widthLimit, heightLimit)
-        fitHeight()
+        fitFrame()
     }
     function revealSelection() {
         if (opened && list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
@@ -222,6 +260,7 @@ Popup {
         return true
     }
     function focusRow(index) {
+        branchDelay.stop()
         if (!visible) return
         list.currentIndex = index
         if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
@@ -294,6 +333,21 @@ Popup {
     property bool awaitingFocus: false
     Connections {
         target: menu.bridge
+        function onPopupPointerMoved(popup, x, y, held) {
+            if (popup !== menu || held || menu.preparing || !menu.opened || !menu.cascade) return
+            parentDelay.stop()
+            const pos = parentRows.mapFromGlobal(x, y)
+            const index = parentRows.indexAt(pos.x, pos.y)
+            if (index < 0 || index === menu.page.selected || !menu.isSelectable(menu.previousRows[index])) return
+            // Crossing the parent on the way out must not resize a popup
+            // while another surface is receiving a click.
+            if (list.currentItem?.activationKey) {
+                list.currentItem.cancel()
+                return
+            }
+            parentDelay.index = index
+            parentDelay.start()
+        }
         function onNativeFocusChanged() { Qt.callLater(menu.prepareOpening) }
     }
     onOpened: {
@@ -307,8 +361,35 @@ Popup {
         beginPreparation(-1, 0)
         if (!preparing || !directRoot) enterRoot()
     }
-    onPathChanged: clearLabelPrefix()
+    Timer {
+        id: branchDelay
+        interval: 180
+        property int index: -1
+        onTriggered: {
+            const entry = menu.page.rows[index]
+            if (menu.opened && !menu.preparing && list.currentIndex === index && listPointer.hovered
+                    && entry?.kind === "submenu" && menu.isSelectable(entry) && !list.currentItem?.down)
+                menu.openSubmenu(index)
+        }
+    }
+    Timer {
+        id: parentDelay
+        interval: 100
+        property int index: -1
+        onTriggered: {
+            if (!menu.opened || !menu.cascade || menu.preparing || !parentHover.hovered) return
+            menu.back()
+            Qt.callLater(menu.focusRow, index)
+        }
+    }
+    onPathChanged: {
+        parentDelay.stop()
+        branchDelay.stop()
+        listPointer.lastPosition = Qt.point(-1,-1)
+        clearLabelPrefix()
+    }
     onClosed: {
+        branchDelay.stop()
         source.dismiss(originalWindow)
         awaitingFocus = false
         pending = null
@@ -347,7 +428,145 @@ Popup {
             else Qt.callLater(menu.restoreSelection, menu.bridge.windowMenuOpening(menu))
         }
     }
-    background: PopupBackdrop { appearance: theme }
+    component MenuRow: ItemDelegate {
+        id: row
+        required property int index
+        required property var entry
+        property bool indicators: menu.indicatorColumn
+        readonly property bool submenu: entry.kind === "submenu"
+        readonly property bool heading: entry.kind === "heading"
+        readonly property bool radio: entry.indicator === "radio"
+        readonly property bool hasIndicator: radio || entry.indicator === "check"
+        readonly property string shortcut: entry.shortcut ?? ""
+        width: ListView.view.width
+        height: menu.rowHeight
+        Rectangle {
+            visible: row.entry.divider_before === true
+            x: 7
+            width: parent.width - 14
+            height: 1
+            color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.18)
+            Accessible.ignored: true
+        }
+        text: entry.label ?? ""
+        enabled: menu.isSelectable(entry)
+        checked: entry.checked === true
+        highlighted: ListView.isCurrentItem && enabled
+        property color ink: highlighted ? theme.tokens.colors.onAccent
+            : enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+        // Inset the painted selection only. The entire row still
+        // accepts pointer input, including the gap at a divider.
+        topInset: 2
+        bottomInset: 2
+        background: Rectangle {
+            radius: theme.tokens.radius.small
+            color: !row.highlighted ? "transparent" : row.down
+                ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+        }
+        Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text
+        Accessible.description: shortcut ? qsTr("Shortcut: %1").arg(shortcut) : ""
+        Accessible.role: {
+            if (heading) return Accessible.Heading
+            if (radio) return Accessible.RadioButton
+            return hasIndicator ? Accessible.CheckBox : Accessible.MenuItem
+        }
+        Accessible.focusable: !heading
+        Accessible.checkable: hasIndicator
+        contentItem: RowLayout {
+            Loader {
+                visible: row.indicators
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 18
+                id: indicatorGlyph
+                readonly property bool search: menu.settingsMenu && row.shortcut === "Ctrl+F"
+                active: visible && ((row.hasIndicator && row.checked) || search)
+                sourceComponent: Item {
+                    PanelSymbol {
+                        anchors.centerIn: parent
+                        glyph: indicatorGlyph.search ? "search"
+                            : row.radio ? "menu_radio" : "menu_check"
+                        ink: row.ink
+                    }
+                }
+            }
+            Loader {
+                id: commandGlyph
+                Layout.preferredWidth: 16
+                Layout.preferredHeight: 18
+                readonly property string symbol: menu.commandSymbol(row.entry)
+                active: symbol.length > 0
+                visible: menu.symbolColumn
+                sourceComponent: Item {
+                    PanelSymbol {
+                        anchors.centerIn: parent
+                        glyph: commandGlyph.symbol
+                        ink: row.ink
+                    }
+                }
+            }
+            Label {
+                color: row.ink
+                Layout.fillWidth: true
+                text: row.text
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.bold: row.heading
+                Accessible.ignored: true
+            }
+            MenuShortcutLabel {
+                alignKey: true
+                color: row.highlighted || !row.enabled ? row.ink : theme.tokens.colors.muted
+                visible: row.shortcut.length > 0
+                Layout.maximumWidth: row.width * 0.45
+                shortcut: row.shortcut
+                elide: Text.ElideRight
+            }
+            Label {
+                color: row.ink
+                visible: row.submenu
+                font.pixelSize: 19
+                text: "›"
+                Accessible.ignored: true
+            }
+        }
+    }
+    background: Item {
+        PopupBackdrop {
+            appearance: theme
+            width: menu.cascade ? menu.columnWidth : parent.width
+            height: menu.cascade ? menu.parentHeight : parent.height
+            ListView {
+                id: parentRows
+                HoverHandler { id: parentHover; blocking: false }
+                visible: menu.cascade
+                anchors.fill: parent
+                anchors.margins: menu.padding
+                interactive: false
+                model: menu.cascade ? menu.previousRows.length : 0
+                currentIndex: menu.cascade ? menu.page.selected : -1
+                delegate: MenuRow {
+                    entry: menu.previousRows[index] ?? {}
+                    indicators: menu.previousRows.some(item => item.indicator)
+                    focusPolicy: Qt.NoFocus
+                    Accessible.ignored: true
+                    // The ancestor is a visual path. Keep the command and the
+                    // pointer grab on the active list, including during Dock clicks.
+                    enabled: false
+                    highlighted: index === menu.page.selected
+                    ink: highlighted ? theme.tokens.colors.onAccent
+                        : menu.isSelectable(entry) ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                }
+            }
+        }
+        PopupBackdrop {
+            visible: menu.cascade
+            appearance: theme
+            x: menu.columnWidth
+            y: menu.childTop
+            width: menu.columnWidth
+            height: menu.childHeight
+        }
+    }
     contentItem: ColumnLayout {
         spacing: theme.tokens.space.xs
         Item {
@@ -420,6 +639,7 @@ Popup {
             // Track motion even within one row so a parked pointer never
             // competes with arrow keys, and a small movement takes over again.
             HoverHandler {
+                id: listPointer
                 property point lastPosition: Qt.point(0, 0)
                 function followPointer() {
                     const pos = point.position
@@ -428,13 +648,25 @@ Popup {
                     if (!menu.opened || menu.preparing || !list.enabled
                             || point.pressedButtons !== Qt.NoButton || list.moving) return
                     const index = list.indexAt(pos.x + list.contentX, pos.y + list.contentY)
-                    if (index < 0 || index >= menu.rowCount || index === list.currentIndex
-                            || !menu.isSelectable(menu.page.rows[index])) return
+                    if (branchDelay.index !== index) branchDelay.stop()
+                    if (index < 0 || index >= menu.rowCount || !menu.isSelectable(menu.page.rows[index])) return
+                    if (menu.page.rows[index].kind === "submenu" && !branchDelay.running
+                            && 2 * Math.max(menu.singleWidth, menu.columnSize(menu.page.rows[index].children ?? []))
+                                + 24 <= menu.bridge.outputWidth
+                            && Math.max(menu.rowCount, menu.page.rows[index].children?.length ?? 0)
+                                * menu.rowHeight + 2 * menu.padding <= menu.cascadeBudget) {
+                        branchDelay.index = index
+                        branchDelay.start()
+                    }
+                    if (index === list.currentIndex) return
                     menu.clearLabelPrefix()
                     list.currentItem?.cancel()
                     list.currentIndex = index
                 }
-                onHoveredChanged: if (!hovered) lastPosition = Qt.point(0, 0)
+                onHoveredChanged: if (!hovered) {
+                    lastPosition = Qt.point(0, 0)
+                    branchDelay.stop()
+                }
                 onPointChanged: if (hovered) followPointer()
             }
             keyNavigationEnabled: false
@@ -453,49 +685,8 @@ Popup {
                 else if (!menu.jumpToLabel(event)) return
                 event.accepted = true
             }
-            delegate: ItemDelegate {
-                id: row
-                required property int index
-                readonly property var entry: menu.page.rows[index] ?? {}
-                readonly property bool submenu: entry.kind === "submenu"
-                readonly property bool heading: entry.kind === "heading"
-                readonly property bool radio: entry.indicator === "radio"
-                readonly property bool hasIndicator: radio || entry.indicator === "check"
-                readonly property string shortcut: entry.shortcut ?? ""
-                width: ListView.view.width
-                height: menu.rowHeight
-                Rectangle {
-                    visible: row.entry.divider_before === true
-                    x: 7
-                    width: parent.width - 14
-                    height: 1
-                    color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.18)
-                    Accessible.ignored: true
-                }
-                text: entry.label ?? ""
-                enabled: menu.isSelectable(entry)
-                checked: entry.checked === true
-                highlighted: ListView.isCurrentItem && enabled
-                readonly property color ink: highlighted ? theme.tokens.colors.onAccent
-                    : enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                // Inset the painted selection only. The entire row still
-                // accepts pointer input, including the gap at a divider.
-                topInset: 2
-                bottomInset: 2
-                background: Rectangle {
-                    radius: theme.tokens.radius.small
-                    color: !row.highlighted ? "transparent" : row.down
-                        ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
-                }
-                Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text
-                Accessible.description: shortcut ? qsTr("Shortcut: %1").arg(shortcut) : ""
-                Accessible.role: {
-                    if (heading) return Accessible.Heading
-                    if (radio) return Accessible.RadioButton
-                    return hasIndicator ? Accessible.CheckBox : Accessible.MenuItem
-                }
-                Accessible.focusable: !heading
-                Accessible.checkable: hasIndicator
+            delegate: MenuRow {
+                entry: menu.page.rows[index] ?? {}
                 property string opening: ""
                 property string revision: ""
                 property int layoutRevision: 0
@@ -505,6 +696,7 @@ Popup {
                     activationKey = 0
                 }
                 function arm() {
+                    branchDelay.stop()
                     opening = !menu.preparing && menu.bridge.captureInput() ? menu.bridge.windowMenuOpening(menu) : ""
                     revision = menu.source.generation
                     layoutRevision = menu.layoutRevision
@@ -521,63 +713,6 @@ Popup {
                     if (original.length && original === menu.bridge.windowMenuOpening(menu)
                             && revision === menu.source.generation && layoutRevision === menu.layoutRevision)
                         submit()
-                }
-                contentItem: RowLayout {
-                    Loader {
-                        visible: menu.indicatorColumn
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 18
-                        id: indicatorGlyph
-                        readonly property bool search: menu.settingsMenu && row.shortcut === "Ctrl+F"
-                        active: visible && ((row.hasIndicator && row.checked) || search)
-                        sourceComponent: Item {
-                            PanelSymbol {
-                                anchors.centerIn: parent
-                                glyph: indicatorGlyph.search ? "search"
-                                    : row.radio ? "menu_radio" : "menu_check"
-                                ink: row.ink
-                            }
-                        }
-                    }
-                    Loader {
-                        id: commandGlyph
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 18
-                        readonly property string symbol: menu.commandSymbol(row.entry)
-                        active: symbol.length > 0
-                        visible: menu.symbolColumn
-                        sourceComponent: Item {
-                            PanelSymbol {
-                                anchors.centerIn: parent
-                                glyph: commandGlyph.symbol
-                                ink: row.ink
-                            }
-                        }
-                    }
-                    Label {
-                        color: row.ink
-                        Layout.fillWidth: true
-                        text: row.text
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        font.bold: row.heading
-                        Accessible.ignored: true
-                    }
-                    MenuShortcutLabel {
-                        alignKey: true
-                        color: row.highlighted || !row.enabled ? row.ink : theme.tokens.colors.muted
-                        visible: row.shortcut.length > 0
-                        Layout.maximumWidth: row.width * 0.45
-                        shortcut: row.shortcut
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        color: row.ink
-                        visible: row.submenu
-                        font.pixelSize: 19
-                        text: "›"
-                        Accessible.ignored: true
-                    }
                 }
                 onPressed: arm()
                 onCanceled: cancel()

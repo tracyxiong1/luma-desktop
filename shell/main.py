@@ -1348,9 +1348,10 @@ class Desktop(QObject):
         return self._clipboard_history
 
     @Slot(int, int, int)
-    def setPopupColumns(self, width, height, top):
+    @Slot(int, int, int, int)
+    def setPopupColumns(self, width, height, top, child_height=0):
         if self.ready:
-            self.command("set_popup_columns", width=width, left_height=height, right_top=top)
+            self.command("set_popup_columns", width=width, left_height=height, right_top=top, right_height=child_height)
 
     @Slot(bool)
     def setDockPreviewOnly(self, enabled):

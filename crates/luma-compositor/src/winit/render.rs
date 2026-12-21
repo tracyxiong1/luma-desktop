@@ -753,21 +753,26 @@ fn output_elements(
                         continue;
                     }
                     let mut child = None;
-                    if let Some((surface, width, height, top)) = &state.popup_columns {
+                    if let Some((surface, columns)) = &state.popup_columns {
                         if !passive
                             && surface == active
                             && state.is_menu_bar(window)
-                            && bounds.size.w == 2 * width
-                            && *height <= bounds.size.h
-                            && *top < bounds.size.h
+                            && bounds.size.w == 2 * columns.width
+                            && columns.left_height <= bounds.size.h
+                            && columns.right_top < bounds.size.h
+                            && columns.right_top + columns.right_height <= bounds.size.h
                         {
-                            bounds.size.w = *width;
+                            bounds.size.w = columns.width;
                             let mut right = bounds;
-                            right.loc.x += width;
-                            right.loc.y += top;
-                            right.size.h -= top;
+                            right.loc.x += columns.width;
+                            right.loc.y += columns.right_top;
+                            right.size.h = if columns.right_height > 0 {
+                                columns.right_height
+                            } else {
+                                right.size.h - columns.right_top
+                            };
                             child = Some((BackdropKind::Submenu, right));
-                            bounds.size.h = *height;
+                            bounds.size.h = columns.left_height;
                         }
                     }
                     let mut faces = Vec::with_capacity(2);
