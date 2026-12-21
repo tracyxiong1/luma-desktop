@@ -631,8 +631,10 @@ ApplicationWindow {
         contentItem: Item {
             Canvas {
                 anchors.centerIn: parent
-                width: 20
-                height: 20
+                // Keep a two-pixel sample grid when moving to a fractional output.
+                width: 40
+                height: width
+                scale: 0.5
                 property color ink: !control.enabled ? theme.tokens.colors.disabled
                     : control.glyphInk
                 property string symbol: control.glyph
@@ -641,6 +643,7 @@ ApplicationWindow {
                 onPaint: {
                     const p = getContext("2d")
                     p.reset()
+                    p.scale(2, 2)
                     p.lineWidth = 1.5
                     p.strokeStyle = ink
                     p.fillStyle = ink
@@ -7947,15 +7950,14 @@ ApplicationWindow {
                                 }
                                 width: Math.min(breadcrumbs.width, Math.ceil(crumbMeasure.advanceWidth)
                                     + leftPadding + rightPadding + crumbLabel.leftPadding)
-                                Label {
+                                PlaceSymbol {
                                     visible: crumbButton.crumbEntry.depth > 0
                                     anchors.left: parent.left
-                                    anchors.leftMargin: crumbButton.showPlace ? 5 : 0
+                                    anchors.leftMargin: crumbButton.showPlace ? 0 : -4
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: crumbButton.crumbEntry.home && breadcrumbs.contentX >= crumbButton.x ? "‹" : "›"
-                                    font.pixelSize: 16
-                                    color: theme.tokens.colors.muted
-                                    Accessible.ignored: true
+                                    location: "Disclosure"
+                                    rotation: crumbButton.crumbEntry.home && breadcrumbs.contentX >= crumbButton.x ? 180 : 0
+                                    ink: theme.tokens.colors.muted
                                 }
                                 Accessible.name: qsTr("Go to %1").arg(text)
                                 onActiveFocusChanged: {

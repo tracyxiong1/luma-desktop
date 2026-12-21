@@ -755,6 +755,24 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                      and not desk.window(FILES)['layout_pending'] and ui['resizeFrame'],
                      'the window fits the fractional output')
         window = desk.window(FILES)
+        if screenshot and check_hints:
+            def fractional_actions():
+                ui = view()
+                box = ui['fileActionsButton']
+                current = desk.window(FILES)
+                x, y = (round((current[k] - current['geometry_offset'][k] + box[k] + box[size]/2)*1.5)
+                        for k, size in (('x', 'width'), ('y', 'height')))
+                image = capture(desk.session['display'], desk.session['xauthority'], None,
+                                desk.session['host_window'])
+                if image.size != (960, 720):
+                    return None
+                icon = image.crop((x-15, y-15, x+15, y+15)).convert('L')
+                histogram = icon.histogram()
+                if sum(histogram[145:] if dark else histogram[:145]) >= 45:
+                    return image
+
+            wait(fractional_actions, 'Actions glyph at 1.5x').save(desk.run/'toolbar-fractional.png')
+            record('Actions remains visible at the button center after fractional resizing')
         handle = next(row for row in frame['handles'] if row['name'] == 'bottomRight')
         offset = window['geometry_offset']
         x = round((window['x'] - offset['x'] + frame['origin']['x'] + handle['x'] + handle['w']/2)*1.5)
