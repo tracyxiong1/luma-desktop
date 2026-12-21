@@ -236,13 +236,16 @@ ApplicationWindow {
     readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
     // Fit the first three pins beside the six fixed controls before
     // scrolling. Keep their pitch stable when additional applications open.
+    readonly property bool utilitiesOnly: iconStrip && !dockRepeater.count && !minimizedRepeater.count
+    // Six controls share five gaps. Only Trash needs a separator on an empty desktop.
+    readonly property int utilitySpace: width - 2 * dockMetric(8) - stripDividerGap - 5 * stripGap
     readonly property int fittedCell: {
         if (!iconStrip) return 0
         // A separate preview needs roughly two pitches. Leave room for
         // one whole card beside an app, then scroll additional entries.
         const previews = minimizedRepeater.count
         const slots = 6 + Math.min(3, dockRepeater.count + 2 * previews)
-        const usable = width - 2 * (dockMetric(8) + stripDividerGap)
+        const usable = width - 2 * dockMetric(8) - (utilitiesOnly ? 1 : 2) * stripDividerGap
         let cell = Math.floor((usable + stripGap) / slots) - stripGap
         if (previews) {
             const reserved = previewWidth + 2 * stripGap + theme.tokens.space.hairline
@@ -266,6 +269,7 @@ ApplicationWindow {
     readonly property int previewWidth: dockMetric(76)
     readonly property int stripCell: {
         if (!iconStrip) return 0
+        if (utilitiesOnly) return Math.floor(utilitySpace / 6)
         if (fittedCell) return fittedCell
         // An unpinned desktop should not reserve three blank app positions.
         const entries = dockRepeater.count
@@ -2332,7 +2336,8 @@ ApplicationWindow {
             // Explicit cells keep the app viewport out of the launcher's row
             // when switching between the bottom strip and a sidebar.
             columns: 5
-            anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.dockSpacing
+            anchors.leftMargin: shellWindow.utilitiesOnly ? shellWindow.dockMetric(8) + (shellWindow.utilitySpace % 6) / 2
+                : shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.dockSpacing
             anchors.rightMargin: anchors.leftMargin
             // Keep a separate hit target below overflowing icons. Move the
             // row up into the inset so the magnified artwork still fits.
@@ -4616,7 +4621,7 @@ ApplicationWindow {
                         }
                     }
                 }
-                visible: !shellWindow.switcherState.active
+                visible: !shellWindow.switcherState.active && !shellWindow.utilitiesOnly
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 // Keep the leading edge on the 8px inset (12 physical pixels at 1.5×).

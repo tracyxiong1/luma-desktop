@@ -195,6 +195,18 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         button = wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search')
         assert button['visible']
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        def icon_spacing():
+            ui = shell()['switcher_ui']
+            if ui['dock_buttons']:
+                return False
+            boxes = {row['key']: row['geometry'] for row in ui['dock_controls']}
+            controls = [boxes[k] for k in ('launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash')]
+            gaps = [b['x'] - a['x'] - a['width'] for a, b in zip(controls, controls[1:])]
+            return min(gaps) > 0 and max(gaps[:-1]) - min(gaps[:-1]) <= 1 and gaps[-1] > max(gaps[:-1])
+
+        if not installed and not contrast:
+            wait(icon_spacing, 'only Trash has an extra gap in the empty Dock')
+
         def labelled_dock(empty):
             ui = shell()['switcher_ui']
             if bool(ui.get('dock_buttons')) == empty:
@@ -422,11 +434,17 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                          'Settings title bar')
             if contrast:
                 wait(lambda: labelled_dock(False), 'Settings gets an app slot beside stacked controls')
+            else:
+                wait(lambda: any(row['window_count'] and row['geometry']['width'] > 0
+                                 for row in shell()['switcher_ui']['dock_buttons']),
+                     'the first application has a Dock slot')
             desk.click(settings, close)
             wait(lambda: not desk.window('org.luma.Settings'), 'Settings closes')
             if contrast:
                 wait(lambda: labelled_dock(True), 'labelled controls expand after Settings closes')
                 record('contrast Dock reflows from four equal controls to pairs and back around Settings')
+            else:
+                wait(icon_spacing, 'uniform Dock gaps return after Settings closes')
             record('the Luma menu launches the installed System Settings application')
             title = wait(lambda: t if (t := shell()['top_panel']['desktop_title'])['visible'] else None,
                          'Desktop title returns after Settings closes')
