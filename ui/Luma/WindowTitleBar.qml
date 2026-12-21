@@ -593,7 +593,9 @@ Rectangle {
                 readonly property bool compact: chrome.targetWindow.height < 190
                 visible: hasCorners || (layoutPopup.choices & 15) !== 0
                 width: parent.width
-                spacing: 2
+                rowSpacing: 2
+                // Give each pixel of the shared strip to exactly one button.
+                function boundary(column) { return Math.round(width * column / columns) }
                 Repeater {
                     id: tileButtons
                     model: [qsTr("Tile left"), qsTr("Tile right"), qsTr("Tile top"), qsTr("Tile bottom"),
@@ -603,7 +605,8 @@ Rectangle {
                         id: tile
                         required property int index
                         required property string modelData
-                        width: (parent.width - 6) / 4
+                        readonly property int columnIndex: index % tileGrid.columns
+                        width: tileGrid.boundary(columnIndex + 1) - tileGrid.boundary(columnIndex)
                         height: tileGrid.compact ? 26 : 36
                         padding: 0
                         // Bit 4 is reserved for restoring the floating rectangle.
@@ -629,9 +632,7 @@ Rectangle {
                             // One recessed strip for halves, another for corners.
                             Rectangle {
                                 visible: !tile.selected && !chrome.appearance.highContrast
-                                x: tile.index % 4 === 0 ? 0 : -tileGrid.spacing / 2
-                                width: parent.width - x + (tile.index % 4 === 3 ? 0 : tileGrid.spacing / 2)
-                                height: parent.height
+                                anchors.fill: parent
                                 topLeftRadius: tile.index % 4 === 0 ? 8 : 0
                                 bottomLeftRadius: topLeftRadius
                                 topRightRadius: tile.index % 4 === 3 ? 8 : 0

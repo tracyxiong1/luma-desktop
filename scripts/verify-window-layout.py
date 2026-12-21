@@ -330,8 +330,21 @@ def main():
                 open_layout(floating_actions)
                 tile = chrome()['chrome']['tileActions'][index]
                 assert tile['enabled'], (direction, tile, note()['tile_refusals'])
-                ev('mousemove', *position(tile))
-                if not args.installed_bundle:
+                if args.installed_bundle:
+                    ev('mousemove', *position(tile))
+                else:
+                    # Traverse each internal seam, then click the tile at its edge.
+                    tiles = chrome()['chrome']['tileActions']
+                    if index % 4:
+                        previous = tiles[index-1]
+                        assert previous['x'] + previous['width'] == tile['x'], tiles
+                        edge = round(note()['x'] + tile['x'])
+                        ev('mousemove', edge-1, position(tile)[1])
+                        prior = 'Tile ' + directions[index-1].replace('_', ' ')
+                        wait(lambda: chrome()['chrome']['layoutHeading'] == prior, prior + ' at last pixel')
+                    else:
+                        edge = round(note()['x'] + tile['x'] + tile['width']) - 1
+                    ev('mousemove', edge, position(tile)[1])
                     label = 'Tile ' + direction.replace('_', ' ')
                     wait(lambda: chrome()['chrome']['layoutHeading'] == label, label + ' replaces the group heading')
                     if index in (0, 7):
