@@ -96,7 +96,7 @@ Popup {
         }
     }
     readonly property int rowHeight: settingsMenu && !theme.highContrast ? 28 : 32
-    readonly property int labelInset: symbolColumn ? 4 : 0
+    readonly property int labelInset: symbolColumn || settingsMenu ? 4 : 0
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside

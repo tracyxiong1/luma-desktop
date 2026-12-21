@@ -242,7 +242,11 @@ def exercise_menu(desk, args, record):
             assert gray.getpixel((edge + sign*15, cy)) > 210
         foot = y + round(box['height']) + 25
         assert gray.getpixel((cx, foot)) + 25 < gray.getpixel((cx + 48, foot))
-        assert abs(page['choose']['x'] + page['fit_choice']['x'] + page['fit_choice']['width']
+        actions = [page[key] for key in ('choose', 'fit_choice', 'clear', 'tide')]
+        for left, right in zip(actions, actions[1:]):
+            assert left['x'] + left['width'] < right['x'], actions
+            assert abs(left['y'] + left['height']/2 - right['y'] - right['height']/2) <= 1, actions
+        assert abs(actions[0]['x'] + actions[-1]['x'] + actions[-1]['width']
                    - 2*box['x'] - box['width']) <= 2, page
         record('the preview has a distinct bezel and stand with centered actions')
         assert page['visible_click'] == page['wallpaper_click'], page
@@ -289,6 +293,22 @@ def exercise_menu(desk, args, record):
     record('the final View command fits the short desktop and opens with the pointer', size=[width, height])
     rows = select('File', 'Close Window', 'Battery')
     assert rows[0]['shortcut'] == 'Ctrl+W'
+
+    def painted_close():
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        if not box or box['height'] != 40 or box['x'] + box['width'] > width:
+            return None
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        x, y = box['x'], box['y'] + 20
+        def ink(left, right):
+            strip = frame.crop((x + left, y - 9, x + right, y + 9)).convert('RGB')
+            return sum(n for n, rgb in strip.getcolors(strip.width * strip.height) if min(rgb) >= 195)
+        # The symbol, title and shortcut must all be painted on the selected row.
+        if (ink(10, 28) >= 7 and not ink(28, 35) and ink(36, 125) >= 40
+                and ink(box['width'] - 46, box['width'] - 10) >= 9):
+            return frame
+
+    wait(painted_close, 'Close Window icon, label gap and shortcut').save(desk.run/'settings-file.png')
     desk.send('key', 'Return')
     wait(lambda: not desk.window(APP_ID) and not menu()['opened'], 'File closes the Settings window')
     record('File closes Settings through its window close handler')
