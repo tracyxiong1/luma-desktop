@@ -317,6 +317,16 @@ def main():
         placement['drag'](desk, dict(x=110, y=12, width=66, height=12),
                           round((right_edge-left-note_width)/scale), 0, window=window(NOTES))
 
+        def toolbar_positioned():
+            left, _, width, _ = bounds(NOTES)
+            return left + width == right_edge
+
+        try:
+            wait(toolbar_positioned, 'Notes toolbar reaches its expected right margin')
+        except AssertionError:
+            shot('notes-position-failed')
+            raise AssertionError(f'Notes bounds {bounds(NOTES)}, expected right edge {right_edge}') from None
+
         def tool_present(label, key):
             left, top, width, _ = bounds(NOTES)
             if left + width != right_edge:

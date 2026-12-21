@@ -12,8 +12,9 @@ ApplicationWindow {
 
     // Keep selection visible behind another window without advertising keyboard focus.
     readonly property bool subdued: !chrome.decoratedActive && !theme.highContrast
-    readonly property color sidebarSelection: !subdued ? theme.tokens.colors.selection
-        : chrome.inactiveSidebarSelection
+    readonly property color sidebarSelection: chrome.sidebarHighlight(theme.tokens.colors.selection)
+    readonly property color sidebarIcon: theme.highContrast ? theme.tokens.colors.accent
+        : chrome.focusColor(theme.tokens.colors.muted, theme.tokens.colors.accent)
     readonly property color passiveSelection: !subdued ? theme.tokens.colors.selection
         : theme.scheme === "dark" ? "#48484d" : "#dcdce0"
 
@@ -5633,7 +5634,7 @@ ApplicationWindow {
                                     rightPadding: tabButton.grouped ? 18 : 0
                                     Image {
                                         visible: parent.folderTitle
-                                        opacity: chrome.decoratedActive || theme.highContrast ? 1 : 0.52
+                                        opacity: theme.highContrast ? 1 : 0.52 + 0.48 * chrome.emphasis
                                         anchors.left: parent.left
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 20
@@ -6294,7 +6295,7 @@ ApplicationWindow {
             Rectangle {
                 id: sidebar
                 readonly property color headingInk: chrome.lightSidebarGlass && chrome.splitMaterial
-                    ? Qt.darker(theme.tokens.colors.muted, 1.3) : theme.tokens.colors.muted
+                    ? chrome.focusColor(theme.tokens.colors.muted, Qt.darker(theme.tokens.colors.muted, 1.3)) : theme.tokens.colors.muted
                 visible: !chrome.collapsed
                 // Dock the sidebar once keyboard focus has left the drawer.
                 parent: root.compactWidth || (placesDrawer.visible && placesDrawer.activeFocus)
@@ -6398,7 +6399,7 @@ ApplicationWindow {
                                 PlaceSymbol {
                                     anchors.centerIn: parent
                                     location: browser.currentFavorite ? "StarFilled" : "Star"
-                                    ink: !root.subdued && (browser.currentFavorite || favoriteToggle.hovered) ? theme.tokens.colors.accent : theme.tokens.colors.muted
+                                    ink: browser.currentFavorite || favoriteToggle.hovered ? root.sidebarIcon : theme.tokens.colors.muted
                                 }
                             }
                             enabled: browser.canToggleFavorite
@@ -6642,7 +6643,7 @@ ApplicationWindow {
                                             && favoriteList.indexAt(favoriteList.contentX + reorderArea.mouseX,
                                                 favoriteList.contentY + reorderArea.mouseY) === favoriteRow.index
                                         location: dragging || targeted ? "Grip" : "Folder"
-                                        ink: root.subdued || location === "Grip" ? theme.tokens.colors.muted : theme.tokens.colors.accent
+                                        ink: location === "Grip" ? theme.tokens.colors.muted : root.sidebarIcon
                                     }
                                     Accessible.ignored: true
                                 }
@@ -6663,7 +6664,7 @@ ApplicationWindow {
                                             visible: parent.leftPadding > 0
                                             anchors.verticalCenter: parent.verticalCenter
                                             location: "Folder"
-                                            ink: root.subdued ? theme.tokens.colors.muted : theme.tokens.colors.accent
+                                            ink: root.sidebarIcon
                                         }
                                         text: openFavorite.text
                                         textFormat: Text.PlainText
@@ -6894,7 +6895,7 @@ ApplicationWindow {
                                     location: placeRow.modelData.mount ? "Filesystem"
                                         : placeRow.modelData.standard ? placeRow.modelData.label : "Folder"
                                     ink: !placeRow.enabled ? theme.tokens.colors.disabled
-                                        : root.subdued ? theme.tokens.colors.muted : theme.tokens.colors.accent
+                                        : root.sidebarIcon
                                 }
                                 rightPadding: placeRow.readOnlyLocation ? (width < 120 ? 15 : 18) : 0
                                 Item {

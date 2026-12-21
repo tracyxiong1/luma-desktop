@@ -149,6 +149,7 @@ Item {
     property alias owner: title.menuBarOwner
     readonly property real progress: title.emphasis
     readonly property color ink: title.captionInk
+    readonly property color selection: title.sidebarHighlight(paletteData.colors.selection)
     readonly property bool inSync: title.closeButton.activation === title.minimizeButton.activation
         && title.closeButton.activation === title.fullscreenButton.activation
         && title.closeButton.activation.value === title.resizeFrame.emphasis
@@ -179,6 +180,8 @@ Item {
     view.show()
     QTest.qWait(30)
     assert item.property('ink') == QColor(colors['muted'])
+    resting = item.property('selection')
+    assert resting == QColor('#22000000')
     item.setProperty('owner', True)
     for _ in range(50):
         QTest.qWait(5)
@@ -186,13 +189,16 @@ Item {
         if 0 < progress < 1:
             break
     assert 0 < progress < 1 and item.property('inSync')
+    selection = item.property('selection')
+    assert resting.alpha() < selection.alpha() < 255, selection
     ink = item.property('ink')
     for a, b, actual in zip(QColor(colors['muted']).getRgb(), QColor(colors['text']).getRgb(), ink.getRgb()):
         assert abs(a + (b-a)*progress - actual) <= 1
     item.setProperty('owner', False)
-    assert item.property('ink') == ink
+    assert item.property('ink') == ink and item.property('selection') == selection
     QTest.qWait(tokens['motion']['control'] + 80)
     assert item.property('ink') == QColor(colors['muted'])
+    assert item.property('selection') == resting
     view.close()
     print('window frame, caption and all three controls share focus progress')
 

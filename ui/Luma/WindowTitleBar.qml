@@ -20,6 +20,11 @@ Rectangle {
         }
     }
     readonly property color inactiveSidebarSelection: appearance.scheme === "dark" ? "#32ffffff" : "#22000000"
+    // Composite over the translucent inactive selection so the midpoint
+    // stays legible on both light and dark sidebar materials.
+    function sidebarHighlight(active: color): color {
+        return appearance.highContrast ? active : Qt.tint(inactiveSidebarSelection, Qt.alpha(active, emphasis))
+    }
     MotionValue {
         id: focusTransition
         targetValue: chrome.decoratedActive ? 1 : 0
@@ -78,11 +83,11 @@ Rectangle {
         materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
     readonly property color sidebarTint: materialActive
         ? focusColor(appearance.tokens.colors.sidebar, appearance.tokens.colors.surface) : appearance.tokens.colors.sidebar
-    readonly property bool lightSidebarGlass: materialActive && decoratedActive
+    readonly property bool lightSidebarGlass: materialActive
         && appearance.scheme === "light" && !appearance.highContrast
     readonly property color sidebarFill: Qt.rgba(sidebarTint.r, sidebarTint.g, sidebarTint.b,
         !materialActive ? 1 : appearance.tokens.material.sidebarTintAlpha
-            + (appearance.scheme === "light" && !appearance.highContrast
+            + (lightSidebarGlass
                 ? (appearance.tokens.material.activeLightSidebarTintAlpha - appearance.tokens.material.sidebarTintAlpha) * emphasis : 0))
     // Layout follows the visible sidebar even when blur is unavailable.
     // Changing opacity must not move the visual boundary above the controls.
