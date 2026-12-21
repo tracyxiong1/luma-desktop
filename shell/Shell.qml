@@ -900,7 +900,7 @@ ApplicationWindow {
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
                     inline_label: item.inlineLabel.visible && !item.inlineLabel.truncated ? item.inlineLabel.text : "",
-                    status_mark: {kind: item.statusMark.kind, color: item.statusMark.ink.toString(),
+                    status_mark: {kind: item.statusMark.kind, transitions: item.statusMark.transitions, color: item.statusMark.ink.toString(),
                                   geometry: buttonGeometry(item.statusMark, !switcherState.active)},
                     geometry: buttonGeometry(item, !switcherState.active)})
                 windowMenus.push(item.menuSnapshot())
@@ -4675,6 +4675,17 @@ ApplicationWindow {
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: shellWindow.dockMetric(16)
                                             height: shellWindow.shortTools ? 8 : shellWindow.dockMetric(shortMark ? 9 : 14)
+                                            property int transitions: 0
+                                            Luma.MotionValue {
+                                                id: minimizedMark
+                                                targetValue: dockStatus.shortMark && dockStatus.kind === "minimized"
+                                                    && !theme.dockSeparateMinimized ? 1 : 0
+                                                duration: theme.tokens.motion.control
+                                                animated: shellWindow.iconStrip && !theme.reduceMotion && !theme.highContrast
+                                                    && !theme.dockSeparateMinimized && !shellWindow.switcherState.active
+                                                    && (dockStatus.kind === "running" || dockStatus.kind === "minimized")
+                                                onRunningChanged: if (running) dockStatus.transitions++
+                                            }
                                             readonly property bool shortMark: shellWindow.iconStrip || applicationButton.sideArtwork
                                             readonly property string kind: applicationInfo.recent ? "recent"
                                                 : applicationInfo.launch_state === "running" && applicationInfo.minimized
@@ -4701,10 +4712,10 @@ ApplicationWindow {
                                                 readonly property int diameter: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
                                                 // A grouped minimized window collapses to a short line.
                                                 // Separate previews already identify the minimized window.
-                                                readonly property bool collapsed: dockStatus.shortMark
-                                                    && dockStatus.kind === "minimized" && !theme.dockSeparateMinimized
-                                                readonly property int markWidth: collapsed ? shellWindow.dockMetric(10) : diameter
-                                                readonly property int markHeight: collapsed ? shellWindow.dockMetric(3) : diameter
+                                                readonly property real markWidth: diameter
+                                                    + (shellWindow.dockMetric(10) - diameter) * minimizedMark.value
+                                                readonly property real markHeight: diameter
+                                                    + (shellWindow.dockMetric(3) - diameter) * minimizedMark.value
                                                 width: markWidth + (dockStatus.onGlass ? 2 : 0)
                                                 height: markHeight + (dockStatus.onGlass ? 2 : 0)
                                                 radius: height / 2

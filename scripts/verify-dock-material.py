@@ -8,6 +8,7 @@ import runpy
 import tempfile
 
 from capture import capture
+from profile_record import write_private_json
 from session_profile import SessionProfile
 from control_client import ControlClient
 from releasectl import Releases
@@ -24,6 +25,7 @@ SETTINGS, LEFT, RIGHT = (menu[name] for name in ('SETTINGS', 'LEFT', 'RIGHT'))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--reduce-motion', action='store_true')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--profile', choices=('debug', 'release'), default='debug')
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -381,7 +383,18 @@ def main():
             wait(lambda: dock_rect() == (x, y, width, height), 'original bottom geometry returns')
             dim = status_mark(0)
             record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
+            def mark_state(kind):
+                ui = helpers.read(run/'shell-state.json')['switcher_ui']
+                return next((row['status_mark'] for row in ui['dock_buttons']
+                             if row['desktop_id'] == 'org.luma.Notes.desktop'
+                             and row['status_mark']['kind'] == kind), None)
+
+            if args.reduce_motion:
+                write_private_json(preference, dict(helpers.read(preference), reduce_motion=True))
+                wait(lambda: helpers.read(run/'shell-state.json')['switcher_ui']['motion']['reduced'],
+                     'Shell adopts reduced motion before minimization')
             original = note()['id']
+            initial = mark_state('running')
             activate_window_menu(desk.control, run, original, desk.send, operation='minimize')
             wait(lambda: desk.state()['dock_keyboard']['active'], 'minimize returns keyboard focus to the Dock')
             status_mark(0, 'minimized', focused=True)
@@ -389,8 +402,16 @@ def main():
             wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock focus ring retires')
             dim_line = status_mark(0, 'minimized')
             bright_line = status_mark(255, 'minimized')
+            collapsed = mark_state('minimized')
             activate_window_menu(desk.control, run, original, desk.send)
             assert note()['id'] == original and not note()['minimized']
+            restored = wait(lambda: mark_state('running'), 'Notes returns to its running mark')
+            step = 0 if args.reduce_motion else 1
+            assert collapsed['transitions'] == initial['transitions'] + step, (initial, collapsed)
+            assert restored['transitions'] == collapsed['transitions'] + step, (collapsed, restored)
+            assert initial['geometry'] == collapsed['geometry'] == restored['geometry']
+            record('minimize and restore keep the mark centered and respect reduced motion',
+                   reduced=args.reduce_motion, transitions=restored['transitions'] - initial['transitions'])
             activate_window_menu(desk.control, run, settings['id'], desk.send)
             record('grouped Notes changes to a line on both backgrounds and restores the same window',
                    dim=dim_line, bright=bright_line)
