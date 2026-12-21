@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Exercise the Dock application grid and its shared search and activation path."""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+
+
+def exercise(desk, result):
+    def shell():
+        return SESSION['read'](desk.run/'shell-state.json')
+
+    def ui():
+        return shell()['switcher_ui']
+
+    def actions():
+        return ui()['catalog_actions']
+
+    def selected(index, columns=4):
+        target = shell()['filtered_catalog'][index]['desktop_id']
+        def current():
+            state = actions()
+            return (state if state.get('grid_columns') == columns and state.get('result_in_view')
+                    and state['result_desktop_id'] == target and state['result_popup_geometry'] else None)
+        return wait(current, f'visible item {index} in {columns} columns')
+
+    def click(box):
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        x, y = (round(popup[k] + box[k] + box[size] / 2) for k, size in [('x','width'), ('y','height')])
+        desk.send('mousemove', x, y, 'click', 1)
+
+    def painted(name, item):
+        path = desk.run/(name+'.png')
+        def presented():
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            box = actions()['result_popup_geometry']
+            if not popup or not box:
+                return False
+            frame = capture(desk.session['display'], desk.session['xauthority'], path, desk.session['host_window'])
+            x, y = (round(popup[k] + box[k]) for k in ('x', 'y'))
+            r, g, b = frame.getpixel((x+9, y+9))[:3]
+            return b-r > 25 and (r > 150 if item['grid_columns'] else r < 70)
+        wait(presented, 'painted '+name)
+
+    wait(lambda: ui().get('buttons', {}).get('launcher'), 'Dock initialized')
+    dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+    assert desk.state()['outputs'][0]['scale'] == 1
+    desk.click(dock, ui()['buttons']['launcher'])
+    wait(lambda: ui()['catalog_popup_native_focused'] and actions()['search_focused'], 'Applications')
+    first = selected(0)
+    opening = first['opening']
+    painted('grid', first)
+    desk.send('key', 'Down')
+    wait(lambda: actions()['result_focused'], 'keyboard enters first tile')
+    for key, index in [('Right', 1), ('Down', 5), ('Left', 4), ('Up', 0),
+                       ('End', len(shell()['filtered_catalog'])-1), ('Home', 0), ('Right', 1)]:
+        desk.send('key', key)
+        state = selected(index)
+        if index < 3:
+            assert not state['result_title']['truncated'], state['result_title']
+    desk.send('key', 'Tab', 'key', 'space')
+    wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'actions for selected tile')
+    desk.send('key', 'Left')
+    wait(lambda: not actions()['desktop_id'], 'back from actions')
+    assert selected(1)['opening'] == opening
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1)
+        wait(lambda: actions()['grid_columns'] == 0, 'compact list')
+        assert selected(1, 0)['result_focused']
+        desk.remote.configure_output(1280, 800, 1)
+        assert selected(1)['result_focused']
+    desk.send('key', 'ctrl+g')
+    row = selected(1, 0)
+    painted('list', row)
+    click(row['view_toggle'])
+    tile = selected(1)
+    assert tile['opening'] == opening
+    desk.send('key', 'ctrl+a')
+    desk.send('type', '--clearmodifiers', '--', 'org.luma.Settings.desktop')
+    wait(lambda: actions()['grid_columns'] == 0 and actions()['result_desktop_id'] == 'org.luma.Settings.desktop',
+         'typing searches in list view')
+    desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+    wait(lambda: actions()['result_desktop_id'] == 'org.luma.Files.desktop', 'first pin returns')
+    first = selected(0)
+    assert first['opening'] == opening
+    click(first['result_popup_geometry'])
+    wait(lambda: desk.window('org.luma.Files') and desk.window('org.luma.Files')['active'], 'grid opens Files')
+    result.update(columns=4, keyboard=True, toggle=True, search=True, launch=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', choices=('debug', 'release'), default='release')
+    parser.add_argument('--chinese', action='store_true')
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='launcher-grid-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, profile, run = base/'home', base/'profile', base/'session'
+    home.mkdir()
+
+    result = dict(passed=False, remote=args.remote_input, chinese=args.chinese)
+    try:
+        with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                               extra_env={'LC_ALL': 'zh_CN.UTF-8'} if args.chinese else {},
+                               extra_args=('--profile', args.profile)) as (_, session), ControlClient(session['runtime']) as control:
+            result['compositor'] = session['compositor_build']
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(SESSION['Desktop'](run, session, control, remote), result)
+            finally:
+                if remote:
+                    remote.close(control)
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

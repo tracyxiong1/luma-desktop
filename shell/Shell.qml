@@ -2659,6 +2659,36 @@ ApplicationWindow {
                         onTriggered: applicationDirectory.fileNotice = applicationDirectory.fileAnnouncement
                     }
                     readonly property bool showingActions: desktop.directory.actionDesktop.length > 0
+                    property bool preferGrid: true
+                    readonly property bool canBrowse: !fromPanel && wideSearch && height >= 420
+                        && searchMode === "app" && !applicationSearch.length
+                    readonly property bool wantsGrid: canBrowse && preferGrid
+                    property bool gridMode: false
+                    readonly property var applicationList: gridMode ? appGrid : resultList
+                    // Capture the selection before the old view releases its delegates.
+                    // Preserve it only when both views show the same application catalog.
+                    onWantsGridChanged: {
+                        const preserve = opened && !showingActions && searchMode === "app"
+                            && !applicationSearch.length && applicationList?.currentItem
+                        const index = preserve ? applicationList.currentIndex : -1
+                        const focused = preserve && applicationList.activeFocus
+                        if (preserve) cancelAttempt()
+                        gridMode = wantsGrid
+                        if (index < 0) return
+                        applicationList.forceLayout()
+                        if (focused) applicationList.focusResult(index)
+                        else {
+                            applicationList.currentIndex = Math.min(index, applicationList.count - 1)
+                            if (applicationList.currentIndex >= 0)
+                                applicationList.positionViewAtIndex(applicationList.currentIndex, ListView.Contain)
+                        }
+                        Qt.callLater(shellWindow.recordSwitcherUi)
+                    }
+                    function toggleView() {
+                        if (!canBrowse) return
+                        applicationSearch.forceActiveFocus()
+                        preferGrid = !preferGrid
+                    }
                     readonly property bool canShowActions: searchMode === "app" && !showingActions && applicationList.currentItem !== null
                         && applicationList.currentItem.hasActions
                     onActionErrorChanged: Qt.callLater(shellWindow.recordSwitcherUi)
@@ -2671,6 +2701,8 @@ ApplicationWindow {
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
+                            grid_columns: gridMode ? appGrid.columns : 0,
+                            view_toggle: headerSurface && viewToggle.visible ? shellWindow.buttonGeometry(viewToggle, true, headerSurface) : null,
                             result_display_name: item ? item.displayName : "",
                             result_desktop_id: item ? item.launchTarget : "",
                             result_title: item ? item.titleSnapshot() : null,
@@ -2733,7 +2765,8 @@ ApplicationWindow {
                     function showApplications() {
                         cancelAttempt()
                         actionError = ""
-                        applicationList.focusResult(desktop.directory.backToApplications())
+                        const index = desktop.directory.backToApplications()
+                        applicationList.focusResult(index)
                     }
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                     function cancelKeyboard() {
@@ -3021,7 +3054,45 @@ ApplicationWindow {
                                 }
                                 Layout.preferredHeight: wide ? 46 : implicitHeight
                                 Binding on leftPadding { when: applicationSearch.wide; value: theme.highContrast ? 42 : 36 }
-                                Binding on rightPadding { when: applicationSearch.wide; value: clearSearch.visible ? 40 : 12 }
+                                Binding on rightPadding { when: applicationSearch.wide; value: clearSearch.visible || viewToggle.visible ? 40 : 12 }
+                                ToolButton {
+                                    id: viewToggle
+                                    visible: applicationDirectory.canBrowse && !applicationSearch.composing
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 32
+                                    height: 32
+                                    hoverEnabled: true
+                                    focusPolicy: Qt.NoFocus
+                                    Accessible.name: applicationDirectory.gridMode ? qsTr("List view") : qsTr("Grid view")
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 600
+                                    ToolTip.text: Accessible.name + "  Ctrl+G"
+                                    onClicked: applicationDirectory.toggleView()
+                                    background: Rectangle {
+                                        radius: 9
+                                        color: viewToggle.down ? theme.tokens.colors.selection
+                                            : viewToggle.hovered ? theme.tokens.colors.surface : "transparent"
+                                    }
+                                    contentItem: Item {
+                                        Grid {
+                                            anchors.centerIn: parent
+                                            columns: 2
+                                            spacing: 3
+                                            Repeater {
+                                                model: applicationDirectory.gridMode ? 6 : 4
+                                                Rectangle {
+                                                    required property int index
+                                                    width: applicationDirectory.gridMode ? (index % 2 ? 11 : 3) : 7
+                                                    height: applicationDirectory.gridMode ? 3 : 7
+                                                    radius: 1.5
+                                                    color: theme.tokens.colors.text
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 ToolButton {
                                     id: clearSearch
                                     anchors.right: parent.right
@@ -3157,7 +3228,10 @@ ApplicationWindow {
                                 }
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onPressed: event => {
-                                    if (scopes.visible && scopes.enabled
+                                    if (viewToggle.visible && event.modifiers === Qt.ControlModifier && event.key === Qt.Key_G) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) applicationDirectory.toggleView()
+                                    } else if (scopes.visible && scopes.enabled
                                             && event.modifiers === Qt.ControlModifier
                                             && event.key >= Qt.Key_1 && event.key <= Qt.Key_4) {
                                         event.accepted = true
@@ -3332,8 +3406,52 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        GridView {
+                            id: appGrid
+                            Layout.row: 3
+                            Layout.columnSpan: 2
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            visible: applicationDirectory.gridMode
+                            clip: true
+                            readonly property int columns: Math.max(3, Math.floor(width / 106))
+                            cellWidth: Math.floor(width / columns)
+                            cellHeight: Math.max(94, Math.floor(height / Math.max(1, Math.floor(height / 96))))
+                            model: visible ? desktop.directory.model : null
+                            delegate: resultList.delegate
+                            keyNavigationEnabled: false
+                            Accessible.role: Accessible.List
+                            Accessible.name: qsTr("Applications")
+                            ScrollBar.vertical: ScrollBar {}
+                            onCurrentItemChanged: {
+                                if (activeFocus && currentItem) currentItem.forceActiveFocus()
+                                if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                            }
+                            function revealFocusedResult() {
+                                if (currentIndex >= 0) positionViewAtIndex(currentIndex, GridView.Contain)
+                            }
+                            function focusResult(index) {
+                                if (!count) return applicationSearch.forceActiveFocus()
+                                applicationDirectory.cancelAttempt()
+                                currentIndex = Math.max(0, Math.min(index, count - 1))
+                                revealFocusedResult()
+                                forceActiveFocus()
+                                if (currentItem) currentItem.forceActiveFocus()
+                            }
+                            function previousResult() {
+                                if (currentIndex < columns) applicationSearch.forceActiveFocus()
+                                else focusResult(currentIndex - columns)
+                            }
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                                    const page = columns * Math.max(1, Math.floor(height / cellHeight))
+                                    focusResult(currentIndex + (event.key === Qt.Key_PageUp ? -page : page))
+                                    event.accepted = true
+                                } else event.accepted = false
+                            }
+                        }
                         ListView {
-                            id: applicationList
+                            id: resultList
                             // Keep both columns in one native grab and one activation model.
                             interactive: applicationDirectory.orderStart < 0
                             highlightFollowsCurrentItem: interactive
@@ -3342,13 +3460,13 @@ ApplicationWindow {
                                 const stride = Math.max(1, Math.floor((height + spacing) / (54 + spacing)))
                                 return Math.max(54, Math.floor((height + spacing) / stride) - spacing)
                             }
-                            visible: !applicationDirectory.shortPlanLayout || count > 0
+                            visible: !applicationDirectory.gridMode && (!applicationDirectory.shortPlanLayout || count > 0)
                             Layout.row: 3
                             Layout.columnSpan: 2
                             Layout.fillWidth: true
                             Layout.fillHeight: !applicationDirectory.shortPlanLayout
                             Layout.preferredHeight: applicationDirectory.shortPlanLayout ? contentHeight : -1
-                            model: applicationDirectory.switchingCatalogPage ? null : desktop.directory.model
+                            model: applicationDirectory.switchingCatalogPage || applicationDirectory.gridMode ? null : desktop.directory.model
                             clip: true
                             spacing: applicationDirectory.systemMenu ? 0 : theme.tokens.space.xs
                             currentIndex: -1
@@ -3376,7 +3494,7 @@ ApplicationWindow {
                                 ? (desktop.directory.actionAppName ? qsTr("Actions for %1").arg(desktop.directory.actionAppName)
                                     : qsTr("Application actions")) : "Application results"
                             Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
-                            ScrollBar.vertical: ScrollBar { policy: applicationList.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+                            ScrollBar.vertical: ScrollBar { policy: resultList.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
                             onHeightChanged: Qt.callLater(revealFocusedResult)
                             function revealFocusedResult() {
                                 if (!activeFocus || !currentItem || !applicationDirectory.opened) return
@@ -3389,11 +3507,11 @@ ApplicationWindow {
                             Timer {
                                 id: prefixTimeout
                                 interval: 850
-                                onTriggered: applicationList.menuPrefix = ""
+                                onTriggered: resultList.menuPrefix = ""
                             }
                             Connections {
                                 target: applicationDirectory
-                                function onOpenedChanged() { applicationList.menuPrefix = "" }
+                                function onOpenedChanged() { resultList.menuPrefix = "" }
                             }
                             function selectByName(event) {
                                 if (!applicationDirectory.systemMenu || !event.text.trim()
@@ -3538,7 +3656,10 @@ ApplicationWindow {
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
-                                width: applicationDirectory.cascading ? applicationDirectory.columnWidth - 12 : ListView.view.width
+                                readonly property bool tile: GridView.view === appGrid
+                                readonly property bool currentResult: tile ? GridView.isCurrentItem : ListView.isCurrentItem
+                                width: tile ? appGrid.cellWidth - 4 : applicationDirectory.cascading
+                                    ? applicationDirectory.columnWidth - 12 : resultList.width
                                 transform: Translate {
                                     x: applicationResult.orderChoice ? applicationDirectory.columnWidth : 0
                                     y: applicationResult.orderChoice ? applicationDirectory.orderTop
@@ -3558,19 +3679,19 @@ ApplicationWindow {
                                     color: theme.tokens.colors.border
                                     Accessible.ignored: true
                                 }
-                                height: applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight + sectionGap : applicationDirectory.compactResultRows ? implicitHeight
+                                height: tile ? appGrid.cellHeight - 4 : applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight + sectionGap : applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight)
                                     : applicationDirectory.wideSearch && applicationDirectory.searchMode === "app"
                                     ? applicationList.appRowHeight : 62
-                                bottomPadding: applicationDirectory.shortFileResults ? theme.tokens.space.hairline
+                                bottomPadding: tile ? 3 : applicationDirectory.shortFileResults ? theme.tokens.space.hairline
                                     : applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
                                 topPadding: bottomPadding + sectionGap
                                 readonly property bool trashReview: applicationDirectory.filesMenu
                                     && launchDesktopAction === "ReviewEmptyTrash"
                                 enabled: index >= 0 && (systemAction.length ? desktop.ready : desktop.directory.ready
                                     && (!trashReview || (trashButton.hasItems && !desktop.dockTrash.busy)))
-                                focus: ListView.isCurrentItem
-                                highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
+                                focus: currentResult
+                                highlighted: activeFocus || (applicationSearch.activeFocus && currentResult
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
                                 Accessible.checkable: systemAction.startsWith("system:desktop_order.")
                                 Accessible.checked: systemAction === "system:desktop_order." + theme.desktopItemOrder
@@ -3584,7 +3705,7 @@ ApplicationWindow {
                                 Accessible.focusable: enabled
                                 Accessible.focused: activeFocus
                                 Accessible.selectable: true
-                                Accessible.selected: ListView.isCurrentItem
+                                Accessible.selected: currentResult
                                 readonly property string launchTarget: catalogInfo.desktop_id
                                 function titleSnapshot() {
                                     return {lines: resultTitle.lineCount, truncated: resultTitle.truncated, shortcut: menuShortcut,
@@ -3648,8 +3769,16 @@ ApplicationWindow {
                                     if (activeFocus) applicationList.currentIndex = index
                                     else invalidate()
                                 }
-                                onHeightChanged: if (activeFocus && applicationDirectory.compactLayout)
-                                    Qt.callLater(applicationList.revealFocusedResult)
+                                // The first layout after switching views can change the cell
+                                // height without another frame on the Dock parent window.
+                                onYChanged: if (currentResult && applicationDirectory.opened)
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                onHeightChanged: {
+                                    if (activeFocus && applicationDirectory.compactLayout)
+                                        Qt.callLater(applicationList.revealFocusedResult)
+                                    if (currentResult && applicationDirectory.opened)
+                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
                                 onLaunchTargetChanged: invalidate(true)
                                 onLaunchFingerprintChanged: invalidate(true)
                                 onLaunchOwnerKeyChanged: invalidate(true)
@@ -3662,9 +3791,10 @@ ApplicationWindow {
                                 }
                                 Component.onDestruction: invalidate()
                                 Keys.priority: Keys.BeforeItem
-                                Keys.onDownPressed: applicationList.focusResult(index + 1)
+                                Keys.onDownPressed: applicationList.focusResult(index + (tile ? appGrid.columns : 1))
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
+                                    if (tile) return appGrid.focusResult(index + 1)
                                     if (orderParent) return applicationDirectory.openOrder()
                                     if (applicationDirectory.systemMenu)
                                         applicationDirectory.selectCatalogHeader(applicationDirectory.currentHeader === topPanel.systemAnchor
@@ -3676,6 +3806,7 @@ ApplicationWindow {
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
+                                    if (tile) return appGrid.focusResult(index - 1)
                                     if (orderChoice) return applicationDirectory.closeOrder()
                                     if (applicationDirectory.desktopTitleMenu)
                                         applicationDirectory.selectCatalogHeader(topPanel.systemAnchor)
@@ -3694,7 +3825,10 @@ ApplicationWindow {
                                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat && !activationHandle.length) beginActivation(event.key)
-                                    } else event.accepted = applicationList.selectByName(event)
+                                    } else if (viewToggle.visible && event.modifiers === Qt.ControlModifier && event.key === Qt.Key_G) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) applicationDirectory.toggleView()
+                                    } else event.accepted = !tile && resultList.selectByName(event)
                                 }
                                 Keys.onReleased: event => {
                                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
@@ -3714,7 +3848,7 @@ ApplicationWindow {
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
                                 }
-                                readonly property bool searchHighlight: applicationDirectory.wideSearch
+                                readonly property bool searchHighlight: !tile && applicationDirectory.wideSearch
                                     && !applicationDirectory.systemMenu && applicationDirectory.searchMode === "app"
                                     && !theme.highContrast && highlighted && enabled
                                     && !launchError.length && catalogInfo.state !== "failed"
@@ -3735,15 +3869,16 @@ ApplicationWindow {
                                     border.color: applicationResult.highlighted ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
                                 contentItem: GridLayout {
-                                    columns: 3
+                                    columns: applicationResult.tile ? 1 : 3
                                     columnSpacing: theme.tokens.space.sm
                                     rowSpacing: applicationDirectory.denseSearchResults ? 0 : theme.tokens.space.xxs
                                     Item {
                                         visible: !applicationDirectory.systemMenu && !applicationResult.launchDesktopAction && !applicationResult.systemAction
                                         Layout.row: 0
                                         Layout.column: 0
-                                        Layout.rowSpan: 2
-                                        Layout.preferredWidth: applicationDirectory.denseSearchResults
+                                        Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                                        Layout.rowSpan: applicationResult.tile ? 1 : 2
+                                        Layout.preferredWidth: applicationResult.tile ? 48 : applicationDirectory.denseSearchResults
                                             || applicationResult.actionOnDetailLine ? 24 : 36
                                         Layout.preferredHeight: Layout.preferredWidth
                                         ApplicationIcon {
@@ -3775,13 +3910,18 @@ ApplicationWindow {
                                         id: resultTitle
                                         text: applicationResult.displayName
                                         textFormat: Text.PlainText
-                                        Layout.row: 0
-                                        Layout.column: 1
+                                        Layout.row: applicationResult.tile ? 1 : 0
+                                        Layout.column: applicationResult.tile ? 0 : 1
+                                        horizontalAlignment: applicationResult.tile ? Text.AlignHCenter : Text.AlignLeft
+                                        Layout.minimumWidth: 0
                                         Layout.columnSpan: applicationResult.actionOnDetailLine ? 2 : 1
                                         Layout.fillWidth: true
                                         elide: Text.ElideRight
-                                        wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
-                                        maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
+                                        Layout.preferredHeight: applicationResult.tile ? 36 : -1
+                                        verticalAlignment: applicationResult.tile ? Text.AlignTop : Text.AlignVCenter
+                                        wrapMode: applicationResult.tile || applicationDirectory.compactLayout
+                                            ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+                                        maximumLineCount: applicationResult.tile || applicationDirectory.compactLayout ? 2 : 1
                                         color: applicationResult.solidHighlight ? theme.menuSelection.ink
                                             : applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                         TextMetrics {
@@ -3790,7 +3930,7 @@ ApplicationWindow {
                                             font.pixelSize: theme.tokens.font.subtitle
                                             text: applicationDirectory.compactLayout ? resultTitle.text : ""
                                         }
-                                        font.pixelSize: applicationDirectory.compactResultRows ? theme.tokens.font.body
+                                        font.pixelSize: applicationResult.tile ? theme.tokens.font.small : applicationDirectory.compactResultRows ? theme.tokens.font.body
                                             : applicationDirectory.compactLayout && naturalTitle.advanceWidth > width * 1.8
                                             ? theme.tokens.font.control : theme.tokens.font.subtitle
                                         Accessible.ignored: true
@@ -3806,7 +3946,7 @@ ApplicationWindow {
                                             && !applicationResult.fileResult && !applicationResult.systemAction
                                             && !catalogInfo.duplicate_name && applicationResult.detailText === catalogInfo.desktop_id
                                             ? qsTr("Application") : applicationResult.detailText
-                                        visible: !applicationDirectory.systemMenu && (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
+                                        visible: !applicationResult.tile && !applicationDirectory.systemMenu && (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
                                             && (text.length > 0 || (!applicationDirectory.shortActions && !applicationResult.systemAction))
                                         textFormat: Text.PlainText
                                         Layout.row: 1
@@ -3826,7 +3966,7 @@ ApplicationWindow {
                                         shortcut: applicationResult.menuShortcut
                                         fallback: applicationResult.searchHighlight && applicationResult.actionText === qsTr("Open")
                                             ? qsTr("Open") + "  ↵" : applicationResult.actionText
-                                        visible: applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
+                                        visible: applicationResult.tile ? false : applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
                                             : (!applicationDirectory.wideSearch || text !== qsTr("Open")
                                             || applicationResult.highlighted || applicationResult.hovered)
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0

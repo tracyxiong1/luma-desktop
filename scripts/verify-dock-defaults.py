@@ -1027,9 +1027,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     row = ui()['catalog_actions'].get('result_popup_geometry')
                     if not row:
                         return False
+                    assert ui()['catalog_actions']['grid_columns'] == 4
                     for index in range(len(PINS)):
-                        cx = popup['x'] + row['x'] + 24
-                        cy = popup['y'] + row['y'] + row['height']/2 + index*(row['height']+4)
+                        cx = popup['x'] + row['x'] + row['width']/2 + index*(row['width']+4)
+                        cy = popup['y'] + row['y'] + 32
                         tile = frame.crop(tuple(round(v*scale) for v in
                             (cx-12, cy-12, cx+12, cy+12))).convert('L')
                         low, high = tile.getextrema()

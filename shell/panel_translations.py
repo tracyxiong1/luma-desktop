@@ -12,6 +12,7 @@ class PanelTranslator(QTranslator):
         'Shell': {
             'Applications': '应用程序', 'Application': '应用程序', 'Application actions': '应用程序操作',
             'Search applications': '搜索应用程序', 'Clear search': '清除搜索',
+            'Grid view': '网格视图', 'List view': '列表视图',
             'Search apps, > actions, >> plans, ? files, ?? text': '搜索应用、> 操作、>> 计划、? 文件、?? 文本',
             'Search File Contents': '搜索文件内容', 'Search Files': '搜索文件', 'Desktop Actions': '桌面操作',
             'Review Automation': '检查自动化计划', 'Search filenames': '搜索文件名',
