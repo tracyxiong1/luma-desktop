@@ -265,7 +265,13 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     points = ([(x, (y0+y1)//2) for x in range(x0, x1)] if axis == 'x'
               else [((x0+x1)//2, y) for y in range(y0, y1)])
     for point in points:
-        desk.send('mousemove', *point, 'click', 1)
+        desk.send('mousemove', *point, 'mousedown', 1)
+        try:
+            time.sleep(0.15)
+            depressed = [row['key'] for row in view()['dock_buttons'] if row.get('down')]
+            assert not depressed, (point, depressed)
+        finally:
+            desk.send('mouseup', 1)
     deadline = time.monotonic() + 0.5
     while True:
         launches = {entry['instance'] for entry in shell()['launches']}
@@ -275,6 +281,16 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
         time.sleep(0.025)
     assert desk.state()['outputs'][0]['work_area'] == work_area
     assert not any(window_for(entry) for entry in latest)
+    for point in points:
+        desk.send('mousemove', *point, 'click', 3)
+        deadline = time.monotonic() + 0.3
+        while True:
+            opened = [m for m in view()['window_menus'] if m['visible']]
+            assert not opened, (point, opened)
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.025)
+    record('right-clicking the divider does not open an adjacent application menu', points=points)
     desk.send('key', 'Super_L+F6')
     wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == 'launcher',
          'keyboard navigation enters the Dock')

@@ -923,7 +923,7 @@ ApplicationWindow {
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
                     recent_separator: buttonGeometry(item.recentSeparator, !switcherState.active),
-                    hovered: item.activationButton.hovered, icon_opacity: item.icon.opacity,
+                    hovered: item.activationButton.hovered, down: item.activationButton.down, icon_opacity: item.icon.opacity,
                     icon_scale: item.icon.scale, icon_spread: item.icon.spread, icon_size: item.icon.width,
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
@@ -4884,6 +4884,7 @@ ApplicationWindow {
                             DockButton {
                                 id: applicationButton
                                 dockKey: "application:" + applicationInfo.id
+                                onDownChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 dockEntry: true
                                 hoverEnabled: true
                                 readonly property bool allowFeedback: visible && desktop.dockGeometry.visible
@@ -4907,18 +4908,23 @@ ApplicationWindow {
                                     else if (dockHint.anchorItem === applicationButton) dockHint.anchorItem = null
                                 }
                                 cancelDockPress: function() { cancelActivation() }
-                                HoverHandler {
-                                    id: dockIconHover
-                                    // The previous button can end before its chooser. Let the
-                                    // next hover handler cover the whole fractional-pixel gap.
-                                    margin: shellWindow.iconStrip ? apps.spacing : 0
-                                    enabled: theme.dockMagnification
-                                    blocking: false
-                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                                    onHoveredChanged: {
-                                        if (hovered) dockApplications.magnificationAnchor = applicationEntry
-                                        else if (dockApplications.magnificationAnchor === applicationEntry)
-                                            dockApplications.magnificationAnchor = null
+                                // Keep the enlarged hover range off the button itself. A press
+                                // in the gap must not depress the neighbouring application.
+                                Item {
+                                    anchors.fill: parent
+                                    HoverHandler {
+                                        id: dockIconHover
+                                        // The previous button can end before its chooser. Let the
+                                        // next hover handler cover the whole fractional-pixel gap.
+                                        margin: shellWindow.iconStrip ? apps.spacing : 0
+                                        enabled: theme.dockMagnification
+                                        blocking: false
+                                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                        onHoveredChanged: {
+                                            if (hovered) dockApplications.magnificationAnchor = applicationEntry
+                                            else if (dockApplications.magnificationAnchor === applicationEntry)
+                                                dockApplications.magnificationAnchor = null
+                                        }
                                     }
                                 }
                                 keyboardMenu: function() {
