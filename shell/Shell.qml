@@ -2885,6 +2885,7 @@ ApplicationWindow {
                     readonly property bool shortPlanLayout: automationMode && height < 360
                     readonly property bool compactResultRows: systemMenu || shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
                     readonly property bool wideSearch: !showingActions && !compactLayout && !shortLayout && !automationMode
+                    readonly property bool compactScopes: fromPanel && height < 400 && scopes.visible
                     readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout || wideSearch)
                     padding: workspacePage ? theme.tokens.space.xl : systemMenu ? 6 : theme.tokens.space.section
                     topPadding: barMenu ? padding : shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
@@ -3023,6 +3024,7 @@ ApplicationWindow {
                             search_focused: applicationSearch.activeFocus,
                             search_placeholder: applicationSearch.placeholderText,
                             search_status: catalogStatus.text,
+                            scope_legend: scopeLegend.visible ? scopeLegend.text : "",
                             scope_labels: scopes.visible ? scopes.options.map(option => option.label) : [],
                             search_composing: applicationSearch.composing,
                             preedit_length: applicationSearch.preeditText.length,
@@ -3220,7 +3222,8 @@ ApplicationWindow {
                         columns: 2
                         columnSpacing: theme.tokens.space.xs
                         rowSpacing: applicationDirectory.compactResultRows ? theme.tokens.space.xxs
-                            : applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
+                            : applicationDirectory.shortLayout ? theme.tokens.space.xs
+                            : applicationDirectory.compactScopes ? theme.tokens.space.sm : theme.tokens.space.lg
                         GridLayout {
                             visible: !applicationDirectory.systemMenu
                             Layout.row: 0
@@ -3741,8 +3744,9 @@ ApplicationWindow {
                             highlightFollowsCurrentItem: interactive
                             displayMarginEnd: interactive ? 0 : count * applicationDirectory.menuRowHeight
                             readonly property int appRowHeight: {
-                                const stride = Math.max(1, Math.floor((height + spacing) / (54 + spacing)))
-                                return Math.max(54, Math.floor((height + spacing) / stride) - spacing)
+                                const minimum = applicationDirectory.compactScopes && !theme.highContrast ? 48 : 54
+                                const stride = Math.max(1, Math.floor((height + spacing) / (minimum + spacing)))
+                                return Math.max(minimum, Math.floor((height + spacing) / stride) - spacing)
                             }
                             visible: !applicationDirectory.gridMode && (!applicationDirectory.shortPlanLayout || count > 0)
                             Layout.row: 3
@@ -4541,6 +4545,7 @@ ApplicationWindow {
                                 }
                             }
                             Label {
+                                id: scopeLegend
                                 visible: !scopes.visible && applicationDirectory.wideSearch && applicationDirectory.width >= 460
                                     && !applicationSearch.text.length && !desktop.directory.message && !catalogFeedback.visible
                                 text: qsTr("> System   >> Plans   ? Files   ?? Text")

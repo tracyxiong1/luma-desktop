@@ -528,6 +528,12 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                 desk.send('key', 'ctrl+a', 'key', 'BackSpace')
                                 wait(lambda: len(ui()['catalog_actions']['search_scopes']) == 4, 'search categories return')
                             record('all four compact Search categories focus their query and return after clearing')
+                            def four_results():
+                                data = ui()['catalog_actions']
+                                row = data.get('result_popup_geometry')
+                                return row and 48 <= row['height'] and 4*row['height']+12 <= data['result_viewport']['height']
+                            wait(four_results, 'four complete application rows below the categories', 3)
+                            record('compact categories leave room for four full application rows')
                             desk.send('key', 'f')
                             wait(lambda: shell().get('catalog_query') == 'f', 'narrow Search handles typing')
                             def painted_clear():
@@ -572,6 +578,28 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
                             wait(lambda: shell()['top_panel']['search_button']['visible'], 'Search returns after resize')
                             record('resizing with Search open restores keyboard navigation beside the hidden header')
+                            desk.send('windowsize', '--sync', desk.session['host_window'], width, 430)
+                            wait(lambda: desk.state()['outputs'][0]['height'] == 430, 'shorter desktop')
+                            search = shell()['top_panel']['search_button']
+                            desk.send('mousemove', round(search['x'] + search['width']/2), 0, 'click', 1)
+                            wait(lambda: ui()['catalog_popup_native_focused'] and ui()['catalog_actions']['search_focused'],
+                                 'short Search reopens with focus')
+                            desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+                            legend = '> 系统   >> 计划   ? 文件   ?? 文本' if chinese else '> System   >> Plans   ? Files   ?? Text'
+                            def painted_legend():
+                                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                                if not popup or ui()['catalog_actions'].get('scope_legend') != legend:
+                                    return False
+                                snapshot(desk, base/'short-search.png')
+                                with Image.open(base/'short-search.png') as frame:
+                                    y = popup['y'] + popup['height']
+                                    return sum(frame.crop((245, y-40, 425, y-15)).convert('L').histogram()[:130]) > 60
+                            wait(painted_legend, 'localized compact scope legend', 4)
+                            desk.send('key', 'Escape')
+                            wait(lambda: not shell()['catalog_popup_visible'], 'short Search closes')
+                            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+                            wait(lambda: desk.state()['outputs'][0]['height'] == height, 'desktop height restored')
+                            record('shorter Search paints localized prefix hints')
                     if width == 480:
                         box = ui()['dock_buttons'][0]['geometry']
                         area = panel()
