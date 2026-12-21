@@ -385,6 +385,7 @@ Window {
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
                 entries: bridge.gtkMenu.entries, depth: appMenu?.depth ?? 0, title: appMenu?.page.title ?? "",
+                preview_releases: appMenu?.previewReleases ?? 0,
                 preparing: appMenu?.preparing ?? false, loading: appMenu?.showLoading ?? false,
                 selection: appMenu?.selection ?? -1,
                 label_fits: appMenuButton.availableWidth >= appMenuButton.contentItem.implicitWidth,
@@ -875,6 +876,7 @@ Window {
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onDepthChanged: Qt.callLater(panel.record)
+                        onPreviewReleasesChanged: Qt.callLater(panel.record)
                         onPreparingChanged: Qt.callLater(panel.record)
                         onShowLoadingChanged: Qt.callLater(panel.record)
                         onSelectionChanged: Qt.callLater(panel.record)

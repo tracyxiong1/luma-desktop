@@ -200,11 +200,18 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
                 assert unchanged == reduced, (unchanged, reduced)
                 return True
             wait(notice, 'loading footer under the final preview', timeout=1)
-            desk.send('key', 'Return')
+            # RFB writes are asynchronous. Resume only after the preview itself
+            # has consumed the activation keys on this opening.
+            keys = ('Return', 'KP_Enter', 'space')
+            before = menu()['preview_releases']
+            desk.send('key', *keys)
+            wait(lambda: (m := menu())['opening'] == opening and m['preparing']
+                 and m['preview_releases'] == before + len(keys), 'preview consumes all activation keys', timeout=1)
         finally:
             os.kill(note['pid'], signal.SIGCONT)
         wait(lambda: ready_page(2) and menu()['opening'] == opening, 'only the final menu becomes interactive')
-        assert chrome()['editorPixels'] == 20, 'Return during preview must not zoom the note'
+        assert chrome()['editorPixels'] == 20, 'preview activation keys must not zoom the note'
+        assert menu()['preview_releases'] == before + len(keys)
         desk.send('key', 'Left')
         wait(lambda: ready_page(1), 'keyboard moves to Edit')
         desk.send('key', 'Escape')
@@ -232,7 +239,7 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         wait(lambda: panel()['native_focused'] and not menu()['opened'], 'dismiss File')
         desk.send('key', 'Escape')
         wait(lambda: desk.window(NOTES['APP'])['active'], 'return to Notes')
-        return
+        return keys
 
     if first:
         check_close('clean', False)
@@ -381,10 +388,10 @@ def main():
                 if args.reduce_motion:
                     prefs = base/'profile/config/luma/appearance.json'
                     write_private_json(prefs, dict(SESSION.read(prefs), reduce_motion=True))
-                exercise(SESSION.Desktop(run, session, control, client), False, chinese=True, reduced=args.reduce_motion)
+                consumed = exercise(SESSION.Desktop(run, session, control, client), False, chinese=True, reduced=args.reduce_motion)
             finally:
                 client.close(control)
-        (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['chinese'], reduce_motion=args.reduce_motion))+'\n')
+        (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['chinese'], preview_keys=consumed, reduce_motion=args.reduce_motion))+'\n')
         return
     for name in ('fresh', 'relogin'):
         run = base/name

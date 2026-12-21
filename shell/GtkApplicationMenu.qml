@@ -19,6 +19,7 @@ Popup {
     property string labelPrefix: ""
     readonly property bool preparing: pending !== null
     property bool showLoading: false
+    property int previewReleases: 0
     // A direct header already identifies the branch. Use its cached layout
     // during AboutToShow, but only make it interactive after preparation.
     readonly property bool previewRoot: !!directRoot && path.length === 0
@@ -354,6 +355,7 @@ Popup {
         Qt.callLater(focusRow, child.index)
     }
     onAboutToShow: {
+        previewReleases = 0
         originalWindow = source.window
         originalTopology = source.topology
         path = []
@@ -610,11 +612,26 @@ Popup {
         }
     }
     contentItem: ColumnLayout {
+        // Keep activation keys inside the disabled preview. Arrow navigation
+        // still works while the application prepares the selected menu.
+        function previewActivation(key) {
+            return menu.previewRoot && menu.preparing
+                && (key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space)
+        }
         Keys.onPressed: event => {
+            if (previewActivation(event.key)) {
+                event.accepted = true
+                return
+            }
             if (!menu.previewRoot || !menu.preparing || (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right))
                 return
             event.accepted = true
             if (!event.isAutoRepeat) menu.stepHeader(event.key === Qt.Key_Left ? -1 : 1)
+        }
+        Keys.onReleased: event => {
+            if (!previewActivation(event.key)) return
+            event.accepted = true
+            if (!event.isAutoRepeat) ++menu.previewReleases
         }
         spacing: theme.tokens.space.xs
         Item {
