@@ -171,6 +171,14 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         scheme = 'dark' if dark else 'light'
         colors = json.loads((ROOT/'ui/tokens.json').read_text())['highContrastColors' if contrast else 'colors']
         panel_rgb = tuple(bytes.fromhex(colors[scheme]['panel'][1:]))
+        def is_divider(pixel):
+            if contrast:
+                return pixel[:3] == tuple(bytes.fromhex(colors[scheme]['border'][1:]))
+            ink = bytes.fromhex(colors[scheme]['text'][1:])
+            # Qt rounds premultiplied channels when compositing 18% text over the panel.
+            return all(abs(value - round(bg * .82 + fg * .18)) <= 1
+                       for value, bg, fg in zip(pixel, panel_rgb, ink))
+
         selected_rgb = tuple(bytes.fromhex(colors[scheme if contrast else 'light']['accent'][1:]))
         from appearance_preferences import Preferences
         if contrast or dark:
@@ -277,7 +285,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     if high-low < 75:
                         return None
                     divider = (box['x']+menu_width//2, box['y']+divider_y)
-                    if frame.getpixel(divider)[:3] != tuple(bytes.fromhex(colors[scheme]['border'][1:])):
+                    if not is_divider(frame.getpixel(divider)):
                         return None
                     # The final row is Settings. Require ink on both sides of
                     # the gear so a cropped or blank Canvas cannot pass.
@@ -525,7 +533,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 if image.getpixel((bounds['x']+204, bounds['y']+root_y))[:3] != selected_rgb:
                     return False
                 divider = image.getpixel((bounds['x'] + menu_width//2, bounds['y'] + trash_divider))
-                if divider[:3] != tuple(bytes.fromhex(colors[scheme]['border'][1:])):
+                if not is_divider(divider):
                     return False
                 image.save(run/'desktop-go-menu.png')
                 return True
@@ -624,10 +632,9 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 x, y = bounds['x'], bounds['y']
                 if image.getpixel((x+204, y+first_y))[:3] != selected_rgb:
                     return False
-                border = tuple(bytes.fromhex(colors[scheme]['border'][1:]))
                 for dy in range(second_y, third_y+1):
-                    expected = border if dy == divider_y else panel_rgb
-                    if image.getpixel((x+204, y+dy))[:3] != expected:
+                    pixel = image.getpixel((x+204, y+dy))[:3]
+                    if not (is_divider(pixel) if dy == divider_y else pixel == panel_rgb):
                         return False
                 for center in (second_y, third_y):
                     symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
