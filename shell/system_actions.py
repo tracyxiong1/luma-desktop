@@ -40,6 +40,7 @@ class SystemActions(WorkspaceActions):
         super().__init__(registration)
         self.notifications = notifications
         self.desktop_preferences = {}
+        self.appearance = None
         self.owners = {}
         self.plans = {}
         self.notification_pending = None
@@ -94,7 +95,17 @@ class SystemActions(WorkspaceActions):
             yield Choice(f'system:{kind}.{verb.lower()}', f'{verb} {label}', kind,
                          visibility=not preference.shown)
 
+    def order_choices(self):
+        if self.appearance and self.desktop_preferences['desktop_items'].shown:
+            for key, label in (('name', 'Name'), ('modified', 'Date Modified'),
+                               ('size', 'Size'), ('extension', 'File Extension')):
+                yield Choice('system:desktop_order.' + key, 'Sort by ' + label, 'desktop_order', key)
+
     def service_operation(self, choice):
+        if choice.operation == 'desktop_order':
+            if choice not in self.order_choices():
+                raise ActionError('desktop_action_unavailable')
+            return (('type', choice.operation), ('order', choice.destination))
         if choice.visibility is not None:
             preference = self.desktop_preferences.get(choice.operation)
             if not preference or preference.shown == choice.visibility:
@@ -114,7 +125,7 @@ class SystemActions(WorkspaceActions):
         return self.begin(state, choice.operation, choice.destination, '', receipt)
 
     def finish_choice(self, handle, state, choice, receipt):
-        if choice.visibility is not None or choice.quiet is not None or choice.operation == LOCK.operation:
+        if choice.visibility is not None or choice.quiet is not None or choice.operation in (LOCK.operation, 'desktop_order'):
             action = self.take_press(handle)
             if action.operation != self.service_operation(choice):
                 raise ActionError('desktop_action_unavailable')
@@ -148,6 +159,11 @@ class SystemActions(WorkspaceActions):
             return None
         choice, inverse = self.plans.pop(action.action_id)
         accepted = message.get('status') == 'accepted' and message.get('consumed') is True
+        if choice.operation == 'desktop_order':
+            authorized = accepted and message.get('action_state') == 'submitted' and message.get('replayed') is not True
+            applied = authorized and choice in self.order_choices() and self.appearance.chooseDesktopItemOrder(choice.destination)
+            self.feedback = 'Completed: ' + choice.name if applied else 'Desktop order was not changed.'
+            return action.action_id, applied
         if choice.visibility is not None:
             preference = self.desktop_preferences[choice.operation]
             if not accepted or message.get('action_state') != 'submitted' or message.get('replayed') is True:

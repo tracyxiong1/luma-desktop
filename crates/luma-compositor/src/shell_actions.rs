@@ -71,6 +71,7 @@ enum Action {
     ArmPointerMenu,
     LockSession(LockEntry),
     NotificationQuiet(bool),
+    DesktopOrder(&'static str),
     DesktopVisibility {
         calendar: bool,
         enabled: bool,
@@ -336,6 +337,17 @@ impl Request {
                 };
                 Action::LockSession(entry)
             }
+            Some("desktop_order") => {
+                fields(&value["action"], &["type", "order"])?;
+                let order = match value["action"]["order"].as_str() {
+                    Some("name") => "name",
+                    Some("modified") => "modified",
+                    Some("size") => "size",
+                    Some("extension") => "extension",
+                    _ => return Err("invalid_desktop_order"),
+                };
+                Action::DesktopOrder(order)
+            }
             Some(kind @ ("desktop_items" | "desktop_calendar")) => {
                 fields(&value["action"], &["type", "enabled"])?;
                 Action::DesktopVisibility {
@@ -594,6 +606,7 @@ impl Request {
             Action::LockSession(_)
                 | Action::NotificationQuiet(_)
                 | Action::DesktopVisibility { .. }
+                | Action::DesktopOrder(_)
         ) && !matches!(
             actor,
             Actor::Input {
@@ -611,6 +624,7 @@ impl Request {
             Action::LockSession(_)
                 | Action::NotificationQuiet(_)
                 | Action::DesktopVisibility { .. }
+                | Action::DesktopOrder(_)
                 | Action::OpenApplication(_)
                 | Action::Workspace {
                     operation: crate::workspaces::WorkspaceOperation::Create
@@ -1070,7 +1084,8 @@ impl Luma {
             | Action::ArmPointerMenu
             | Action::LockSession(_)
             | Action::NotificationQuiet(_)
-            | Action::DesktopVisibility { .. } => None,
+            | Action::DesktopVisibility { .. }
+            | Action::DesktopOrder(_) => None,
             Action::OpenApplication(target) => {
                 self.check_content_plan_source(target, request.content_source.as_ref())?;
                 self.launch_intents
@@ -1181,6 +1196,7 @@ impl Luma {
                         | Action::LockSession(_)
                         | Action::NotificationQuiet(_)
                         | Action::DesktopVisibility { .. }
+                        | Action::DesktopOrder(_)
                 ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
@@ -1231,7 +1247,8 @@ impl Luma {
                 } else if let (
                     Action::Workspace { .. }
                     | Action::NotificationQuiet(_)
-                    | Action::DesktopVisibility { .. },
+                    | Action::DesktopVisibility { .. }
+                    | Action::DesktopOrder(_),
                     Some(context),
                 ) = (&request.action, popup_context)
                 {
@@ -1293,6 +1310,7 @@ impl Luma {
                     | Action::LockSession(_)
                     | Action::NotificationQuiet(_)
                     | Action::DesktopVisibility { .. }
+                    | Action::DesktopOrder(_)
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
@@ -1322,7 +1340,9 @@ impl Luma {
         }
         if matches!(
             request.action,
-            Action::NotificationQuiet(_) | Action::DesktopVisibility { .. }
+            Action::NotificationQuiet(_)
+                | Action::DesktopVisibility { .. }
+                | Action::DesktopOrder(_)
         ) {
             // The Shell applies the preference after this one-shot authorization.
             let id = request.id.clone();
@@ -1801,6 +1821,24 @@ mod tests {
         value["action"] = json!({"type":"lock_session","source":"unknown"});
         assert_eq!(Request::parse(&value), Err("unsupported_lock_source"));
     }
+    #[test]
+    fn desktop_order_requires_a_popup_and_known_sort_key() {
+        let mut value = request();
+        for key in ["name", "modified", "size", "extension"] {
+            value["action"] = json!({"type":"desktop_order","order":key});
+            assert_eq!(Request::parse(&value), Err("popup_context_required"));
+            value["popup_context"] = json!("2");
+            assert_eq!(
+                Request::parse(&value).unwrap().action,
+                Action::DesktopOrder(key)
+            );
+            value.as_object_mut().unwrap().remove("popup_context");
+        }
+        value["popup_context"] = json!("2");
+        value["action"]["order"] = json!("unknown");
+        assert_eq!(Request::parse(&value), Err("invalid_desktop_order"));
+    }
+
     #[test]
     fn desktop_visibility_requires_a_popup_and_an_exact_boolean() {
         for kind in ["desktop_items", "desktop_calendar"] {

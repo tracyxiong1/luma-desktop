@@ -1084,6 +1084,8 @@ ApplicationWindow {
         Component.onDestruction: cancel()
     }
     component SystemMenuSymbol: Canvas {
+        readonly property bool orderChecked: action === "system:desktop_order." + theme.desktopItemOrder
+        onOrderCheckedChanged: requestPaint()
         onAvailableChanged: if (available) requestPaint()
         onVisibleChanged: if (visible) requestPaint()
         width: 36
@@ -1215,6 +1217,12 @@ ApplicationWindow {
                 pen.lineTo(6, 5)
                 pen.arc(9, 5, 3, Math.PI, 2*Math.PI)
                 pen.lineTo(12, 8)
+            } else if (action.startsWith("system:desktop_order.")) {
+                if (orderChecked) {
+                    pen.moveTo(3, 9)
+                    pen.lineTo(7, 13)
+                    pen.lineTo(15, 4)
+                }
             } else if (action.startsWith("system:desktop_items.")) {
                 for (const x of [2, 10]) {
                     for (const y of [2, 10]) pen.roundedRect(x, y, 6, 6, 1.3, 1.3)
@@ -2437,8 +2445,8 @@ ApplicationWindow {
                     parent: openingHeader ?? (fromPanel ? topPanel.searchAnchor : launcherButton)
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
-                    readonly property int lastActionGap: systemMenu
-                        && desktop.directory.model.separatedActionIndex >= 0 ? 9 : 0
+                    readonly property var sectionStarts: systemMenu ? desktop.directory.model.sectionStarts : []
+                    readonly property int separatorHeight: 9
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
@@ -2459,7 +2467,7 @@ ApplicationWindow {
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
                     readonly property int catalogHeight: Math.min(shellWindow.launcherPopupHeight,
-                        12 + lastActionGap + Math.max(1, desktop.directory.count) * menuRowHeight + (actionError.length ? 40 : 0))
+                        12 + sectionStarts.length * separatorHeight + Math.max(1, desktop.directory.count) * menuRowHeight + (actionError.length ? 40 : 0))
                     height: workspacePage ? workspaceHeight : systemMenu ? catalogHeight : shellWindow.launcherPopupHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
@@ -3433,8 +3441,8 @@ ApplicationWindow {
                                 readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
-                                readonly property int sectionGap: index === desktop.directory.model.separatedActionIndex
-                                    ? applicationDirectory.lastActionGap : 0
+                                readonly property int sectionGap: applicationDirectory.sectionStarts.indexOf(index) >= 0
+                                    ? applicationDirectory.separatorHeight : 0
                                 topInset: sectionGap
                                 containmentMask: sectionGap ? background : null
                                 Rectangle {
@@ -3460,6 +3468,8 @@ ApplicationWindow {
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
+                                Accessible.checkable: systemAction.startsWith("system:desktop_order.")
+                                Accessible.checked: systemAction === "system:desktop_order." + theme.desktopItemOrder
                                 Accessible.role: applicationDirectory.systemMenu ? Accessible.MenuItem : Accessible.ListItem
                                 readonly property string displayName: applicationDirectory.goMenu && launchDesktopAction === "NewWindow"
                                     ? qsTranslate("DesktopCommand", "Home") : applicationDirectory.goMenu && launchDesktopAction === "OpenTrash"

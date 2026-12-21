@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -412,6 +413,35 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if verb == 'show':
                     assert presented('items') and presented('calendar')
                     snapshot(desk, base/'desktop-content.png')
+                    files = ['A.txt', 'B.csv', 'C.md']
+                    for name, size, stamp in zip(files, [2, 3, 1], [2, 1, 3]):
+                        item = sample.parent/name
+                        item.write_bytes(b'x' * size)
+                        os.utime(item, (stamp, stamp))
+                    def painted_order():
+                        rows = shell()['desktop_items_ui']['rows']
+                        return [r['name'] for r in sorted(rows, key=lambda r: (r['y'], -r['x']))]
+                    wait(lambda: painted_order() == [sample.name, *files], 'initial name order')
+                    view = top['view_button']
+                    for key, offset, indices in [('modified', 3, [2, 0, 1]), ('size', 4, [1, 0, 2]),
+                                                 ('extension', 5, [1, 2, 0]), ('name', 2, [0, 1, 2])]:
+                        desk.send('mousemove', round((view['x']+view['width']/2)*scale), 0, 'click', 1)
+                        wait(lambda: title_row('system:desktop_items.hide', 'view'), 'View opens with visible items')
+                        desk.send('key', 'Home', *(['Down'] * offset))
+                        wait(lambda: title_row('system:desktop_order.'+key, 'view'), 'select sort by '+key)
+                        if key == 'extension':
+                            snapshot(desk, base/'view-sort.png')
+                        desk.send('key', 'Return')
+                        expected = [sample.name] + [files[i] for i in indices]
+                        wait(lambda: not shell()['catalog_popup_visible'] and painted_order() == expected,
+                             'desktop grid reorders by '+key)
+                        assert read_private_json(path.with_name('appearance.json'), 4096).get('desktop_item_order', 'name') == key
+                        last = shell()['system_actions']['last']
+                        assert last['consumed'] and not last['replayed'] and last['action'] == {
+                            'type': 'desktop_order', 'order': key}, last
+                    for name in files:
+                        (sample.parent/name).unlink()
+                    record('View saves all four sort orders and rearranges the live desktop grid')
                 record(menu+' can '+verb+' items and calendar through the shared Settings preferences')
             sample.rmdir()
             sample.parent.rmdir()

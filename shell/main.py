@@ -207,25 +207,27 @@ class ApplicationModel(WindowModel):
 
 class CatalogModel(WindowModel):
     sort_by_identity = False
-    separatedActionIndexChanged = Signal()
+    sectionStartsChanged = Signal()
 
-    @Property(int, notify=separatedActionIndexChanged)
-    def separatedActionIndex(self):
+    @Property('QVariantList', notify=sectionStartsChanged)
+    def sectionStarts(self):
         if len(self.rows) < 2:
-            return -1
+            return []
+        starts = [i for i, row in enumerate(self.rows)
+                  if i and row.get('system_action') == 'system:desktop_order.name']
         last = self.rows[-1]
         # Go ends with Trash, File with the destructive review action.
         if (last.get('desktop_action') == 'ReviewEmptyTrash'
                 or (last.get('desktop_id') == 'org.luma.Files.desktop' and last.get('desktop_action') == 'OpenTrash')
                 or (self.rows[0].get('system_action') and last['desktop_id'] == 'org.luma.Settings.desktop')):
-            return len(self.rows) - 1
-        return -1
+            starts.append(len(self.rows) - 1)
+        return starts
 
     def update(self, windows):
-        previous = self.separatedActionIndex
+        previous = self.sectionStarts
         super().update(windows)
-        if previous != self.separatedActionIndex:
-            self.separatedActionIndexChanged.emit()
+        if previous != self.sectionStarts:
+            self.sectionStartsChanged.emit()
 
     def roleNames(self):
         return {self.WindowRole: b"catalogInfo"}
@@ -558,6 +560,9 @@ class ApplicationDirectory(QObject):
                         if state.get('revision'):
                             entries.extend(choice.row(state['revision'])
                                            for choice in desktop._system_actions.visibility_choices())
+                            if self.view_menu:
+                                entries.extend(choice.row(state['revision'])
+                                               for choice in desktop._system_actions.order_choices())
                     entries.extend(entry for entry in self.entries
                                    if entry['desktop_id'] == 'org.luma.Settings.desktop')
         elif self.action_desktop_id:
@@ -2409,6 +2414,8 @@ class Desktop(QObject):
             choices = self.system_choices()
             if self._directory.desktop_menu:
                 choices.extend(self._system_actions.visibility_choices())
+                if self._directory.view_menu:
+                    choices.extend(self._system_actions.order_choices())
             choice = next((entry for entry in choices if entry.key == target), None)
         if choice is None or choice.key != target:
             raise ActionError('desktop_action_unavailable')
@@ -3231,6 +3238,7 @@ def main():
             desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
         desktop_items = DesktopItems(desktop, appearance)
         desktop_calendar = DesktopCalendar(desktop)
+        desktop._system_actions.appearance = appearance
         desktop._system_actions.desktop_preferences = dict(desktop_items=desktop_items.preference,
                                                             desktop_calendar=desktop_calendar.preference)
         for preference in desktop._system_actions.desktop_preferences.values():
