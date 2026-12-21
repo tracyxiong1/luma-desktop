@@ -418,6 +418,7 @@ ApplicationWindow {
         })
         return true
     }
+    readonly property string closeCommandLabel: browser.tabs.length > 1 ? qsTr("Close Tab") : qsTr("Close Window")
     function closeCurrentTab() {
         const focusWasInStrip = tabs.focusedTab !== null
         if (browser.tabs.length === 1) root.close()
@@ -4940,7 +4941,7 @@ ApplicationWindow {
             FileCommand { command: propertiesAction }
             Platform.MenuSeparator {}
             FileCommand { label: qsTr("Reopen Closed Tab"); hint: "Ctrl+Shift+T"; available: root.canReopenTab; onTriggered: root.reopenTab(false) }
-            FileCommand { label: browser.tabs.length > 1 ? qsTr("Close Tab") : qsTr("Close Window"); hint: "Ctrl+W"; onTriggered: root.closeCurrentTab() }
+            FileCommand { label: root.closeCommandLabel; hint: "Ctrl+W"; onTriggered: root.closeCurrentTab() }
         }
         Platform.Menu {
             id: exportedEditMenu
@@ -5798,8 +5799,24 @@ ApplicationWindow {
                         onClicked: root.reopenTab(true)
                     }
                 }
-                ToolbarSymbol { id: newTab; visible: !chrome.packed; glyph: "addTab"; text: "+"; Accessible.name: qsTr("New tab"); onClicked: browser.newTab() }
-                ToolbarSymbol { id: closeTab; visible: !chrome.packed; glyph: "closeTab"; text: "×"; Accessible.name: qsTr("Close tab"); onClicked: root.closeCurrentTab() }
+                ToolbarSymbol {
+                    id: newTab
+                    visible: !chrome.packed
+                    glyph: "addTab"
+                    text: "+"
+                    Accessible.name: qsTr("New Tab")
+                    hintText: Accessible.name + " (Ctrl+T)"
+                    onClicked: browser.newTab()
+                }
+                ToolbarSymbol {
+                    id: closeTab
+                    visible: !chrome.packed
+                    glyph: "closeTab"
+                    text: "×"
+                    Accessible.name: root.closeCommandLabel
+                    hintText: Accessible.name + " (Ctrl+W)"
+                    onClicked: root.closeCurrentTab()
+                }
                 ToolbarSymbol {
                     id: tabPicker
                     glyph: "tabs"
@@ -6178,7 +6195,7 @@ ApplicationWindow {
                         text: qsTr("Duplicate Tab")
                         onTriggered: browser.duplicateTab(browser.activeTabId)
                     }
-                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Close Tab"); onTriggered: root.closeCurrentTab() }
+                    CompactMenuItem { included: root.shortBrowser; hint: "Ctrl+W"; text: root.closeCommandLabel; onTriggered: root.closeCurrentTab() }
                     CompactMenuItem { included: root.shortBrowser && root.canReopenTab; text: qsTr("Reopen Closed Tab"); onTriggered: root.reopenTab(false) }
                     MenuSeparator {}
                     CompactActionItem { objectName: "copyFiles"; command: copyFilesAction }
@@ -8420,7 +8437,7 @@ ApplicationWindow {
             propertiesScroll: propertiesDialog.visible ? propertiesScroll.contentY : 0,
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
-            up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: hidden.visible ? box(hidden) : {},
+            up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), closeTabHint: closeTab.hintText, hidden: hidden.visible ? box(hidden) : {},
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),

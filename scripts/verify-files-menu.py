@@ -229,6 +229,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                                      for k, size in [('x', 'width'), ('y', 'height')]))
 
         current = ui()
+        assert current['closeTabHint'] == '关闭窗口 (Ctrl+W)'
         assert current['toolbarNames'] == ['上层文件夹', '前往文件夹… (Ctrl+L)', '排序方式', '以图标显示',
                                            '文件操作', '任务队列', '任务历史记录'], current['toolbarNames']
         folder = next(row for row in current['visibleRows'] if row['name'] == 'Documents')
@@ -710,6 +711,7 @@ def check_tabs(desk, home, ui, expect, mode='light'):
             return targets
 
     first, second = wait(pair, 'two equal-width folder tabs')
+    assert ui()["closeTabHint"] == "Close Tab (Ctrl+W)"
     viewport = ui()["tabs"]
     for target in (first, second):
         box = target["geometry"]
@@ -755,6 +757,7 @@ def check_tabs(desk, home, ui, expect, mode='light'):
     desk.click(current, close)
     expect(folder)
     wait(lambda: len(ui()['tabTargets']) == 1 and not ui()['tabTargets'][0]['close'], 'single title has no close button')
+    assert ui()["closeTabHint"] == "Close Window (Ctrl+W)"
     desk.send('key', 'ctrl+shift+t')
     expect(home, folder, active=0)
     print('Close and reopen the background folder tab', flush=True)
