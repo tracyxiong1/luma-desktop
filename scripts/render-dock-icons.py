@@ -7,7 +7,7 @@ from pathlib import Path
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtGui import QColor, QGuiApplication, QImage
 from PySide6.QtQml import QQmlComponent, QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -68,6 +68,34 @@ def render(glyph, dark):
         view.close()
 
 
+def check_monograms():
+    # Monograms use name-derived colors and have no stored texture.
+    for size in (36, 48):
+        view = open_tile('monogram', False, True)
+        try:
+            root = view.rootObject()
+            root.setProperty('size', size)
+            tile = root.childItems()[0]
+            scale = view.devicePixelRatio()
+            for color in ('#315ac2', '#d0afff'):
+                tile.setProperty('monogramColor', QColor(color))
+                frames = []
+                for variant in range(16):
+                    tile.setProperty('monogramVariant', variant)
+                    first = view.grabWindow()
+                    assert tile.property('ready')
+                    center = int((12 + size / 2) * scale)
+                    assert first.pixelColor(center, center).alpha() == 255
+                    assert first.pixelColor(int(12 * scale), int(12 * scale)).alpha() == 0
+                    assert first not in frames, (scale, size, color, variant)
+                    frames.append(first)
+                    QTest.qWait(20)
+                    assert first == view.grabWindow(), (scale, size, color, variant)
+        finally:
+            view.close()
+    print('Monogram colors and folds match the first frame at 36 and 48 px')
+
+
 def check_resize():
     live = open_tile('Files', False, False)
     cached = open_tile('Files', False, True)
@@ -121,6 +149,7 @@ def main():
                 print(path.name)
     if args.check:
         check_resize()
+        check_monograms()
         print(f'{len(GLYPHS)} default Dock icons visible immediately and match the settled scene in both schemes')
 
 

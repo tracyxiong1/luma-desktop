@@ -11,13 +11,22 @@ Item {
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
     // The default strip can be mapped before Canvas uploads its first texture.
     // Use the same 2x artwork, including the shadow margin, synchronously.
-    // Custom sizes and generated monograms keep their size-specific drawing.
+    // Custom sizes retain their size-specific drawing.
     property bool usePrerendered: true
     readonly property bool defaultSize: width === (glyph === "trash" || glyph === "full" ? 53 : 48)
     readonly property bool exactTexture: defaultSize && Screen.devicePixelRatio === 1
-    readonly property bool ready: !supported || tileImage.status === Image.Ready || raster.paintedOnce
+    readonly property bool ready: !supported || monogram.status === Loader.Ready || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
     Accessible.ignored: true
+    Loader {
+        id: monogram
+        anchors.fill: parent
+        active: artwork.glyph === "monogram"
+        sourceComponent: MonogramTile {
+            base: artwork.monogramColor
+            variant: artwork.monogramVariant
+        }
+    }
     Image {
         id: tileImage
         anchors.centerIn: parent
@@ -34,7 +43,7 @@ Item {
     }
     Canvas {
         id: raster
-        visible: !artwork.exactTexture || tileImage.status !== Image.Ready
+        visible: !monogram.active && (!artwork.exactTexture || tileImage.status !== Image.Ready)
         onVisibleChanged: if (visible) requestPaint()
         property bool paintedOnce: false
         onPainted: paintedOnce = true
@@ -51,10 +60,6 @@ Item {
         readonly property bool dark: artwork.dark
         onDarkChanged: requestPaint()
         readonly property string glyph: artwork.glyph
-        readonly property color monogramColor: artwork.monogramColor
-        readonly property int variant: artwork.monogramVariant
-        onVariantChanged: requestPaint()
-        onMonogramColorChanged: requestPaint()
         onGlyphChanged: requestPaint()
         onPaint: {
             const p = getContext("2d")
@@ -132,40 +137,6 @@ Item {
                 p.restore()
             }
             switch (glyph) {
-            case "monogram": {
-                // Vary the reflected colour and the fold independently of the
-                // badge palette. Keep a quiet band behind the initials.
-                const hue = monogramColor.hslHue
-                const shift = (variant % 8 - 3.5) * 0.042
-                const light = monogramColor.hslLightness
-                const accent = Qt.hsla((1 + hue + shift) % 1, 0.83, light > 0.6 ? 0.78 : 0.49, 1)
-                tile(monogramColor.toString(), Qt.darker(monogramColor, 1.22).toString())
-                p.save()
-                outline()
-                p.clip()
-                if (variant >= 8) {
-                    p.translate(64, 0)
-                    p.scale(-1, 1)
-                }
-                const bloom = p.createRadialGradient(7, 1, 0, 7, 1, 52)
-                bloom.addColorStop(0, accent.toString())
-                bloom.addColorStop(1, "#00ffffff")
-                p.fillStyle = bloom
-                p.fillRect(0, 0, 64, 64)
-                p.beginPath()
-                p.moveTo(0, 58)
-                p.bezierCurveTo(24, 44, 44, 61, 65, 26)
-                p.lineTo(65, 65)
-                p.lineTo(0, 65)
-                p.closePath()
-                p.fillStyle = gradient("#00112761", accent.toString(), 35, 68)
-                p.fill()
-                p.strokeStyle = "#42ffffff"
-                p.lineWidth = 0.9
-                p.stroke()
-                p.restore()
-                break
-            }
             case "launcher": {
                 tile("#ffffff", "#bac7dc", "#303648", "#080c17")
                 const colors = [["#ff8767","#ed253c"], ["#ffcf40","#ff8304"], ["#80eb69","#16ae55"],
