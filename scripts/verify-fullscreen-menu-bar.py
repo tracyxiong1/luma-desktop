@@ -17,6 +17,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
+from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
@@ -64,6 +65,8 @@ def exercise(desk, dual_output, record, *, check_hover):
     desk.click(notes, dict(x=0, y=0, width=notes['width'], height=notes['height']))
     wait(lambda: SESSION['read'](desk.run / 'qt-ime.json').get('focused'), 'the original editor is the pointer focus')
     move(96)
+    geometry = ('id', 'x', 'y', 'width', 'height')
+    original = tuple(window()[k] for k in geometry)
     full = fullscreen(True)
     bar_id = panel()['id']
     shown(False)
@@ -181,10 +184,35 @@ def exercise(desk, dual_output, record, *, check_hover):
     exit_action = wait(lambda: next((row['geometry'] for row in menu_state()['menu']['actions']
                                      if row['name'] == 'Exit Full Screen' and row['visible'] and row['enabled']), None),
                        'the revealed menu offers the actual Exit Full Screen action')
+    if check_hover:
+        bounds = wait(lambda: metrics().get('shell_popup_geometry'), 'fullscreen menu has a native surface')
+        assert bounds['width'] == 240, bounds
+        names = {row['name'] for row in menu_state()['menu']['actions']}
+        assert not names & {'Full Screen', 'Fill', 'Restore from Fill', 'Center Window',
+                            'Restore from Tile'}, names
+        assert not any(name.startswith(('Tile ', 'Arrange ')) for name in names), names
+        if not desk.remote and not dual_output:
+            session = desk.session
+            capture(session['display'], session['xauthority'], desk.run / 'fullscreen-window-menu.png',
+                    session['host_window'])
     desk.click(panel(), exit_action)
     wait(lambda: not window()['fullscreen'] and not window()['layout_pending'],
          'a real menu action exits fullscreen on the original window')
+    assert tuple(window()[k] for k in geometry) == original
     record('the revealed Window menu executes Exit Full Screen on the original window')
+
+    if check_hover:
+        for operation, desired in (('fullscreen', True), ('unfullscreen', False)):
+            move(96)
+            reply = activate_window_menu(desk.control, desk.run, note_id, desk.send, operation=operation)
+            assert reply['window_action']['action_state'] == 'submitted', reply
+            wait(lambda: (w := window())['fullscreen'] is desired and not w['layout_pending'],
+                 'Dock commits '+operation)
+            if desk.state()['dock_keyboard']['active']:
+                desk.send('key', 'Escape')
+                wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock returns keyboard focus')
+        assert tuple(window()[k] for k in geometry) == original
+        record('Dock enters and exits fullscreen on the same window and restores its original frame')
 
     move(96)
     fullscreen(True)

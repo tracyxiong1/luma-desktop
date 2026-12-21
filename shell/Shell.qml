@@ -2311,6 +2311,7 @@ ApplicationWindow {
                     property Item openingHeader: null
                     property Item switchedHeader: null
                     property string originalWindow: ""
+                    property bool originalFullscreen: false
                     readonly property bool barMenu: !!openingHeader
                     workspacePage: barMenu && !switchedHeader
                     readonly property Item currentHeader: workspacePage
@@ -2327,7 +2328,9 @@ ApplicationWindow {
                     }
                     function prepareHeader(header) {
                         openingHeader = header
-                        originalWindow = desktop.menuInfo.window
+                        const target = desktop.menuInfo
+                        originalWindow = target.window
+                        originalFullscreen = target.fullscreen
                         alternatePage = header === topPanel.windowAnchor
                         switchedHeader = alternatePage || header === topPanel.spacesAnchor ? null : header
                         // Set the grid's implicit height before creating the native popup.
@@ -2406,8 +2409,8 @@ ApplicationWindow {
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
                     // Use the captured target so a withdrawal cannot resize a held menu.
-                    readonly property bool emptyWindowPage: workspacePage && alternatePage && !originalWindow
-                    width: workspacePage ? Math.min(emptyWindowPage ? (theme.highContrast ? 276 : 240) : 360,
+                    readonly property bool compactWindowPage: workspacePage && alternatePage && (!originalWindow || originalFullscreen)
+                    width: workspacePage ? Math.min(compactWindowPage ? (theme.highContrast ? 276 : 240) : 360,
                         Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
                         : systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth)
                         : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth

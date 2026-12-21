@@ -92,6 +92,9 @@ def tile_action_restrictions(window):
 
 def hidden_window_commands(window, enabled):
     """Select state-dependent menu labels without hiding size-restricted layouts."""
+    if window['fullscreen'] and not window['layout_pending']:
+        # Leave the full-screen space before changing the floating layout.
+        return ['fullscreen', 'maximize', 'unmaximize', 'center', *TILE_LABELS, *ARRANGEMENTS]
     hidden = ['fullscreen' if 'unfullscreen' in enabled else 'unfullscreen']
     if 'unmaximize' not in enabled:
         hidden.append('unmaximize')

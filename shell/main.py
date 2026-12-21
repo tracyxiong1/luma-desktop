@@ -1203,6 +1203,7 @@ class Desktop(QObject):
         return dict(name=menu_label(window, application, self._directory.launches),
                     app_id=window.get("app_id") if window else "",
                     window=str(window['id']) if window else '',
+                    fullscreen=bool(window and window.get('fullscreen') and not window.get('layout_pending')),
                     pid=window.get('pid') if window else None,
                     x11_owner=owner,
                     x11_id=window.get('x11_id') if owner and not window.get('blocked_by') else None,
