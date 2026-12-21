@@ -2326,12 +2326,13 @@ ApplicationWindow {
                 GradientStop { position: 1; color: "#42081930" }
             }
         }
+        // Start both washes on the outer curve. An inset exposes a second
+        // highlight where the compositor's reflection is already fading.
         Rectangle {
             visible: parent.glass
             opacity: theme.scheme === "dark" ? 0.45 : 1
             anchors.fill: parent
-            anchors.margins: 1
-            radius: parent.radius - 1
+            radius: parent.radius
             gradient: Gradient {
                 orientation: shellWindow.verticalDock ? Gradient.Horizontal : Gradient.Vertical
                 // The compositor follows the curved rim. Keep the inner wash
@@ -2352,8 +2353,7 @@ ApplicationWindow {
         Rectangle {
             id: dockEnds
             anchors.fill: parent
-            anchors.margins: 1
-            radius: parent.radius - 1
+            radius: parent.radius
             visible: dockSurface.glass && !shellWindow.switcherState.active
             opacity: theme.scheme === "dark" ? 0.58 : 1
             readonly property real falloff: Math.min(0.5, radius / Math.max(1,

@@ -127,6 +127,15 @@ def main():
 
                 desktop_image = wait(dividers, 'both dividers painted beside the initial pins')
                 desktop_image.save(base/'desktop.png')
+                if scale == 2:
+                    # A one-logical-pixel inset used to create a second bright
+                    # stripe two physical pixels inside the glass.
+                    x, y = dock['x'] * 2, dock['y'] * 2
+                    for dx, dy, sx, sy in ((0, dock['height'], 1, 0), (96, 0, 0, 1)):
+                        levels = [desktop_image.getpixel((x + dx + i*sx, y + dy + i*sy))[1]
+                                  for i in range(5)]
+                        assert all(b <= a + 3 for a, b in zip(levels, levels[1:])), levels
+
 
                 # A vertical slice through the lower Control Center thumb
                 # should show two distinct gaps between the thumb and rim.
