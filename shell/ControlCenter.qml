@@ -129,7 +129,10 @@ Popup {
         }
         const top = item.mapToItem(flick.contentItem, 0, 0).y
         const current = flick.contentY
-        const position = top < current ? top : Math.max(current, top + item.height - flick.height)
+        // Keep keyboard targets clear of the visual scroll edges, including
+        // when a short viewport can barely accommodate the focused control.
+        const inset = flick === viewport ? Math.min(viewport.edgeDepth, Math.max(0, (flick.height - item.height) / 2)) : 0
+        const position = Math.min(top - inset, Math.max(current, top + item.height + inset - flick.height))
         if (position !== current) {
             flick.cancelFlick()
             flick.contentY = Math.max(0, Math.min(position, flick.contentHeight - flick.height))
@@ -458,6 +461,7 @@ Popup {
         implicitHeight: viewport.implicitHeight
         Flickable {
             id: viewport
+            readonly property int edgeDepth: theme.highContrast ? 0 : Math.min(10, Math.floor(height / 8))
             implicitWidth: controls.activePage?.implicitWidth ?? 0
             implicitHeight: controls.activePage?.implicitHeight ?? 0
             width: parent.width
@@ -471,10 +475,27 @@ Popup {
             acceptedButtons: Qt.NoButton
             flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar { id: scrollIndicator; policy: ScrollBar.AsNeeded }
             onHeightChanged: Qt.callLater(controls.revealFocusedControl)
             onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
             onContentYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
+        }
+        component ScrollEdge: Rectangle {
+            width: viewport.width - scrollIndicator.width
+            height: viewport.edgeDepth
+            Accessible.ignored: true
+            gradient: Gradient {
+                GradientStop { position: 0; color: Qt.alpha(theme.tokens.colors.panel, 0.94) }
+                GradientStop { position: 1; color: Qt.alpha(theme.tokens.colors.panel, 0) }
+            }
+        }
+        ScrollEdge {
+            visible: viewport.interactive && !viewport.atYBeginning
+        }
+        ScrollEdge {
+            visible: viewport.interactive && !viewport.atYEnd
+            y: viewport.height - height
+            rotation: 180
         }
     }
     ClipboardHistoryPage {

@@ -740,7 +740,13 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
     activate_window_menu(desk.control, desk.run, note['id'], desk.send)
     desk.send('key', 'Super_L+F2')
     a11y.node('Desktops menu', 'push button', focused=True)
-    desk.send('key', 'Right', 'Right')
+    if 'clock_geometry' not in helpers.read(desk.run/'shell-state.json')['top_panel']:
+        desk.send('key', 'Right', 'Right')
+    else:
+        desk.send('key', 'End')
+        wait(lambda: helpers.read(desk.run/'shell-state.json')['top_panel']['selected_menu'] == 'clock',
+             'End reaches the menu bar clock')
+        desk.send('key', 'Left')
     a11y.node('Control Center', 'push button', focused=True)
     desk.send('key', 'Down')
     wait(lambda: center().get('native_focused'), 'the actual control center is focused')
@@ -784,7 +790,12 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
     record('the pointer wheel scrolls the outer popup without moving keyboard focus')
 
     focused('Luma_Display_4', 'radio button')
-    visible('Luma_Display_4', 'radio button')
+    device = visible('Luma_Display_4', 'radio button')
+    if 'installed_bundle' not in result:
+        _, y, _, h = device['rect']
+        margin = min(y-box['y'], box['y']+box['height']-y-h)
+        assert margin >= 20, (box, device['rect'])
+        record('focused output stays clear of both scroll fades', focus_margin=margin)
     if live_resize:
         opening = center()['opening']
 
@@ -815,11 +826,12 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
         def last_in_list():
             row = a11y.find('Luma_Display_4', 'radio button', focused=True)
             toggle = a11y.find('Hide output devices', 'push button')
-            if not (row and toggle):
+            slider = a11y.find('Output volume', 'slider')
+            if not (row and toggle and slider):
                 return None
             x, y, w, h = row['rect']
-            # The output list and its toggle share the sound group's spacing.
-            top = toggle['rect'][1] + toggle['rect'][3] + group_gap
+            # The picker now sits beside the heading, above the volume slider.
+            top = max(node['rect'][1] + node['rect'][3] for node in (toggle, slider)) + group_gap
             result['expanded_focused_device'] = dict(rect=row['rect'], list_y=top, list_height=128,
                                                      popup=grown_popup, opening=opening)
             if (grown_popup['x'] <= x < x+w <= grown_popup['x']+grown_popup['width']
