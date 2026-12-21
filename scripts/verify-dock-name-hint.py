@@ -295,6 +295,22 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 record('the glass reflection stops at the tip opening', levels=levels)
         record('the compact Dock hint follows the pointer to a different icon', geometry=short)
 
+    if worktree and position != 'bottom':
+        snapshot = ui()
+        scroll = snapshot['dock_scroll']
+        boxes = [row['geometry'] for row in snapshot['dock_buttons']]
+        pitch = boxes[1]['y'] - boxes[0]['y']
+        viewport = scroll['viewport_height']
+        if scroll['content_height'] > viewport:
+            assert pitch > 0 and viewport >= boxes[0]['height'], (scroll, boxes)
+            assert (viewport - boxes[0]['height']) % pitch == 0, (scroll, boxes)
+            record('sidebar fits complete rows', viewport=viewport, pitch=pitch)
+            desk.send('click', 5)
+            wait(lambda: ui()['dock_scroll']['position'] == pitch, 'one notch reveals the next full row')
+            desk.send('click', 4)
+            wait(lambda: ui()['dock_scroll']['position'] == 0, 'one reverse notch restores the first row')
+            record('wheel moves by exactly one sidebar row in both directions')
+
     if worktree and position != 'bottom' and width == 640:
         for _ in range(6):
             for identity, name in (LONG, SHORT):

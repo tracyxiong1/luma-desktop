@@ -4580,6 +4580,19 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active && !shellWindow.utilitiesOnly
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                // Share unused space between the dividers so the next row stays hidden.
+                readonly property int sidebarSlack: {
+                    if (!shellWindow.verticalDock) return 0
+                    const room = dockLayout.height - 4 * dockLayout.rowSpacing
+                        - shellWindow.dockUtilityHeight - 2 * shellWindow.dockGroupHeight
+                        - trashButton.Layout.preferredHeight
+                    const row = shellWindow.dockMetric(54)
+                    const stride = row + apps.spacing
+                    if (room < row || shellWindow.sidebarEntries * stride - apps.spacing <= room) return 0
+                    return (room + apps.spacing) % stride
+                }
+                Layout.topMargin: Math.floor(sidebarSlack / 2)
+                Layout.bottomMargin: sidebarSlack - Layout.topMargin
                 // Keep the leading edge on the 8px inset (12 physical pixels at 1.5×).
                 // Reserve the extra magnification space at the trailing divider.
                 Layout.rightMargin: shellWindow.stripDividerGap - 2 * shellWindow.stripBleed
@@ -4786,9 +4799,9 @@ ApplicationWindow {
                             return
                         }
                         // Translate the ordinary wheel to the active Dock axis.
-                        // A wheel notch must land on a full row when only one fits.
+                        // A wheel notch must land on a full row in either sidebar.
                         const row = shellWindow.dockMetric(54)
-                        const step = shellWindow.shortSidebar && dockApplications.viewportExtent <= row + 1
+                        const step = shellWindow.verticalDock
                             ? Math.min(row, dockApplications.viewportExtent) + apps.spacing : 72
                         const distance = event.pixelDelta.y || event.angleDelta.y * (step / 120)
                         dockApplications.cancelFlick()
