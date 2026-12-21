@@ -5411,11 +5411,16 @@ ApplicationWindow {
                                 readonly property bool trackNativeEnter: true
                                 readonly property var nativeMenuWindow: contentItem.Window.window
                                 property point openingPosition: Qt.point(0, 0)
-                                // Keep the menu's right edge by the Dock as its width changes.
-                                readonly property point parentPosition: desktop.dockPosition === "right"
-                                    ? Qt.point(-width - theme.tokens.space.md, openingPosition.y)
-                                    : shellWindow.verticalDock ? openingPosition
-                                    : Qt.point(openingPosition.x, -Math.ceil(height) - theme.tokens.space.md)
+                                // Preserve the icon centre while the list grows or shrinks.
+                                readonly property point parentPosition: {
+                                    const gap = theme.tokens.space.md
+                                    if (!shellWindow.verticalDock)
+                                        return Qt.point(openingPosition.x, -Math.ceil(height) - gap)
+                                    const dock = desktop.dockGeometry
+                                    const top = Math.round(dock.y + openingPosition.y - height / 2)
+                                    const y = Math.max(topPanel.height, Math.min(top, desktop.outputHeight - Math.ceil(height) - gap))
+                                    return Qt.point(desktop.dockPosition === "right" ? -width - gap : dock.width + gap, y - dock.y)
+                                }
                                 function reposition() {
                                     if (opened) desktop.repositionPopup(windowsMenu)
                                 }
@@ -5733,10 +5738,9 @@ ApplicationWindow {
                                         ? Math.min(280, Math.max(168, Math.ceil(Math.max(dockPinButton.implicitWidth,
                                             dockOpen.implicitWidth) + 2 * (padding + theme.tokens.space.panel))))
                                         : 280
-                                    // On the side, let Wayland constrain the top using the actual size.
                                     const target = anchor || applicationEntry
                                     if (shellWindow.verticalDock) {
-                                        openingPosition = shellWindow.popupAlongDockButton(target, width, 0)
+                                        openingPosition = target.mapToItem(shellWindow.contentItem, 0, target.height / 2)
                                     } else {
                                         const center = target.mapToItem(shellWindow.contentItem, target.width / 2, 0)
                                         const dock = desktop.dockGeometry
@@ -6097,7 +6101,7 @@ ApplicationWindow {
                                         // exact popup/item/opening lifetime validation.
                                     }
                                 }
-                                background: PopupBackdrop { appearance: theme }
+                                background: PopupBackdrop { appearance: theme; reflectedEdge: true }
                                 contentItem: ColumnLayout {
                                     id: windowMenuLayout
                                     spacing: theme.tokens.space.xs
@@ -6805,7 +6809,7 @@ ApplicationWindow {
                         focus: true
                         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                         palette: Luma.ControlPalette { appearance: theme }
-                        background: PopupBackdrop { appearance: theme }
+                        background: PopupBackdrop { appearance: theme; reflectedEdge: true }
                         width: shellWindow.dockPopupWidth(216)
                         padding: theme.tokens.space.xs
                         readonly property bool dockTrashMenu: true

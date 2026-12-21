@@ -337,10 +337,16 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
         if 'truncated' in opened['pin_action']:
             for name in ('pin_action', 'open_action'):
                 assert not opened[name]['truncated'] and opened[name]['in_view'], opened[name]
-            bounds = desk.control.request('metrics')['shell_popup_geometry']
+            def mapped_bounds():
+                geometry = desk.control.request('metrics')['shell_popup_geometry']
+                return geometry if geometry['width'] and geometry['height'] else None
+
+            bounds = wait(mapped_bounds, 'the compositor maps the recent menu buffer')
             assert 168 <= bounds['width'] < 220 and bounds['height'] == 80, bounds
             if dock_position == 'bottom':
                 assert abs(bounds['x'] + bounds['width']/2 - points[-1][0]) <= 1, (bounds, points)
+            else:
+                assert abs(bounds['y'] + bounds['height']/2 - points[-1][1]) <= 1, (bounds, points)
             record('short commands fit a compact recent menu', bounds=bounds)
 
         def marked():
@@ -418,7 +424,7 @@ def main():
             config=profile/'config/luma'
             config.mkdir(mode=0o700)
             preferences,pin_file=(config/name for name in ('appearance.json','dock-pins.json'))
-            appearance=dict(version=1,translucent_dock=args.glass,scheme='light',dock_position=args.dock_position)
+            appearance=dict(version=1,translucent_dock=args.glass,translucent_popups=args.glass,scheme='light',dock_position=args.dock_position)
             if args.restore_files_position:
                 appearance['dock_recent_apps']=True
             else:
