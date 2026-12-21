@@ -355,10 +355,10 @@ Rectangle {
             id: fullscreenControl
             opticalOffset: -1
             x: 42; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
-            text: (chrome.zoomModifier
+            hintText: chrome.zoomModifier
                 ? (chrome.targetWindow.visibility === Window.Maximized ? qsTr("Restore size") : qsTr("Fill work area"))
-                : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen")))
-                + " — " + chrome.caption
+                : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen"))
+            text: hintText + " — " + chrome.caption
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
             windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked

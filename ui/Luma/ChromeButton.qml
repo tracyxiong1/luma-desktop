@@ -6,6 +6,7 @@ Button {
     required property var appearance
     required property color indicatorColor
     required property string symbol
+    property string hintText: text
     // Align the disc, modified marker and hover glyph on one pixel grid.
     property int opticalOffset: 0
     readonly property int centerX: Math.floor(width / 2) + opticalOffset
@@ -165,9 +166,10 @@ Button {
     WindowHint {
         id: hint
         appearance: button.appearance
-        visible: button.hovered && !button.down && (button.symbol === "close" || button.symbol === "minimize")
+        visible: button.hovered && !button.down && (button.symbol === "close" || button.symbol === "minimize"
+                                                    || button.symbol === "zoom")
         delay: 600
         // Hidden tooltip objects must not publish another copy of the button name.
-        text: button.hovered || visible ? button.text : ""
+        text: button.hovered || visible ? button.hintText : ""
     }
 }

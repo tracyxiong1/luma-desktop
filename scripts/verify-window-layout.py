@@ -307,11 +307,15 @@ def main():
                         ev('sleep', .65)
                         green = chrome()['chrome']['fullscreen']
                         assert green['symbol']['shape'] == 'zoom' and not actions(), green
-                        frame = capture(session['display'], session['xauthority'],
-                                        run/('alt-fill.png' if fill else 'alt-restore.png'), session['host_window'])
                         # The green disc sits one pixel left of the floored hit target center.
                         cx = int(note()['x'] + green['x'] + green['width']//2 - 1)
                         cy = position(green)[1]
+                        def zoom_hint():
+                            image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                            ink = image.crop((cx-30, cy+21, cx+75, cy+43)).convert('L')
+                            return image if sum(ink.histogram()[:120]) > 45 else None
+                        frame = wait(zoom_hint, 'Alt action hint painted below green')
+                        frame.save(run/('alt-fill.png' if fill else 'alt-restore.png'))
                         arms = [(0, -3), (0, 2), (-3, 0), (2, 0)]
                         corners = [(x, y) for x in (-3, 2) for y in (-3, 2)]
                         assert all(frame.getpixel((cx+x, cy+y))[1] < 135 for x, y in arms)
