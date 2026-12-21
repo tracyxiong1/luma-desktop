@@ -295,6 +295,16 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 record('the glass reflection stops at the tip opening', levels=levels)
         record('the compact Dock hint follows the pointer to a different icon', geometry=short)
 
+    if worktree and position != 'bottom' and width == 640:
+        for _ in range(6):
+            for identity, name in (LONG, SHORT):
+                hover(identity)
+                current = wait(lambda: value if (value := hint()).get('text') == name
+                               and value.get('name_presented') else None, 'side Dock switches to '+name)
+                assert current['lines'] == 1 and not current['truncated'], current
+                assert current['clipped_frames'] == 0, current
+        record('side Dock switches between long and short names without a truncated frame')
+
     original_point = hover(LONG[0])
     wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')
     scroll_before_menu = ui()['dock_scroll']['position']

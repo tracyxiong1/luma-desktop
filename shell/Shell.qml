@@ -508,10 +508,26 @@ ApplicationWindow {
             visible: dockHint.requested
             readonly property int faceWidth: Math.max(shellWindow.verticalDock ? 0 : minimumTipWidth,
                 Math.min(280, Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
-            width: shellWindow.dockPopupWidth(faceWidth + leftTip + rightTip + 2 * shadowInset)
+            // Lay out the label from the measured name, not the previous
+            // native window size while Wayland processes the resize.
+            readonly property int layoutWidth: shellWindow.dockPopupWidth(faceWidth + leftTip + rightTip + 2 * shadowInset)
+            width: layoutWidth
             height: hintText.implicitHeight + 2 * verticalPadding + tipHeight + 2 * shadowInset
+            property int clippedFrames: 0
+            property bool namePresented: false
+            onFrameSwapped: {
+                if (visible && (hintText.truncated || width < layoutWidth || height < hintText.height + hintText.y)) {
+                    clippedFrames++
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+                if (visible && !namePresented) {
+                    namePresented = true
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+            }
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
+                    clipped_frames: clippedFrames, name_presented: namePresented,
                     x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
                     tip_x: tipHeight ? anchorPosition.x + shadowInset + tipCenter : null,
                     lines: hintText.lineCount, truncated: hintText.truncated} : {}
@@ -565,12 +581,10 @@ ApplicationWindow {
             }
             Text {
                 id: hintText
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: hintWindow.horizontalPadding + hintWindow.shadowInset + hintWindow.leftTip
-                anchors.rightMargin: hintWindow.horizontalPadding + hintWindow.shadowInset + hintWindow.rightTip
-                anchors.topMargin: hintWindow.verticalPadding + hintWindow.shadowInset
+                x: hintWindow.horizontalPadding + hintWindow.shadowInset + hintWindow.leftTip
+                y: hintWindow.verticalPadding + hintWindow.shadowInset
+                width: Math.max(1, hintWindow.layoutWidth - 2 * (hintWindow.horizontalPadding + hintWindow.shadowInset)
+                    - hintWindow.leftTip - hintWindow.rightTip)
                 text: dockHint.text
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -580,6 +594,7 @@ ApplicationWindow {
                 font.weight: Font.Medium
                 horizontalAlignment: Text.AlignHCenter
                 color: theme.tokens.colors.text
+                onTextChanged: hintWindow.namePresented = false
                 onTruncatedChanged: if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi)
                 Accessible.ignored: true
             }
