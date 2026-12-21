@@ -563,15 +563,16 @@ ApplicationWindow {
         readonly property bool current: window.sidebarSection === sectionKey
         readonly property bool accented: current && (chrome.emphasis >= 0.5 || theme.highContrast)
         Layout.fillWidth: true
-        implicitHeight: 28
-        leftPadding: 7
-        rightPadding: 6
+        // Keep the compact density when the sidebar shares a short window.
+        implicitHeight: window.height >= 560 ? 32 : 28
+        leftPadding: 9
+        rightPadding: 8
         verticalPadding: 4
         Accessible.name: text
         Accessible.selected: current
         onClicked: window.openSection(sectionKey)
         background: Rectangle {
-            radius: 7
+            radius: height / 2
             color: entry.current ? chrome.sidebarHighlight(entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
                 : entry.hovered || entry.down ? theme.tokens.colors.selection : "transparent"
             border.color: entry.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
