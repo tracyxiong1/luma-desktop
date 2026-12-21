@@ -183,7 +183,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
     record('the same panel restores its wide layout and preserves the complete set of headers')
 
 
-def exercise(desk, session, record, xwayland, compact_result=None, check_glass=False, switch_cycles=1):
+def exercise(desk, session, record, xwayland, compact_result=None, check_glass=False, switch_cycles=1, high_contrast=False):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -377,6 +377,14 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
                 r, _, b = frame.getpixel((round((cx+dx)*scale), round(cy*scale)))[:3]
                 if b-r <= 100:
                     return False
+            if high_contrast:
+                # Sample the middle of each inset stroke, away from text.
+                # The parent retains its solid fill while only the child has focus.
+                for dy in (-12, 12):
+                    parent = frame.getpixel((round((cx-40)*scale), round((cy+dy)*scale)))[:3]
+                    active = frame.getpixel((round((cx+180)*scale), round((cy+dy)*scale)))[:3]
+                    if parent[2] - parent[0] <= 100 or min(active) < 230:
+                        return False
             box = tuple(round(v*scale) for v in (cx-8, cy-8, cx+8, cy+8))
             red = frame.crop(box).getchannel('R')
             mark = red.point(lambda v: 255 if v > 140 else 0).getbbox()
@@ -537,7 +545,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
-    parser.add_argument('--with-material', action='store_true')
+    appearance = parser.add_mutually_exclusive_group()
+    appearance.add_argument('--with-material', action='store_true')
+    appearance.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--switch-cycles', type=int, default=2,
                         help='repeat the held Return and single Dock click sequence')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -562,7 +572,7 @@ def main():
                'crates/luma-compositor/src/focus.rs',
                'protocols/gtk-shell.xml', 'scripts/x11_client_identity.py', 'scripts/run-session.py',
                'dependencies/smithay/source.json', 'dependencies/smithay/0024-x11-gtk-menu-properties.patch')
-    result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, with_material=args.with_material,
+    result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, with_material=args.with_material, high_contrast=args.high_contrast,
                   compact_panel=args.compact_panel, scale=args.scale, switch_cycles=args.switch_cycles,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
@@ -573,7 +583,7 @@ def main():
 
     try:
         backend = '--with-x11' if args.xwayland else '--with-gtk'
-        profile_path = base/'profile' if args.with_material else None
+        profile_path = base/'profile' if args.with_material or args.high_contrast else None
         if profile_path is not None:
             with closing(SessionProfile(profile_path)) as profile:
                 config = profile.path/'config/luma'
@@ -581,7 +591,10 @@ def main():
                 from PIL import Image
                 Image.new('RGB', (1280, 720), 'white').save(config.parent/'wallpaper.png')
                 (config.parent/'wallpaper.png').chmod(0o600)
-                (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true,"translucent_menu_bar":true}\n')
+                if args.high_contrast:
+                    (config/'appearance.json').write_text('{"version":1,"scheme":"light","high_contrast":true}\n')
+                else:
+                    (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true,"translucent_menu_bar":true}\n')
         flags = (backend, '--profile', args.profile)
         launcher = None
         if args.installed_bundle:
@@ -617,6 +630,7 @@ def main():
                              'requested fractional scale is active')
                     exercise(desk, session, record, args.xwayland,
                              switch_cycles=args.switch_cycles,
+                             high_contrast=args.high_contrast,
                              check_glass=args.with_material and not (args.scale or args.installed_bundle or args.compact_panel),
                              compact_result=result if args.compact_panel else None)
                 finally:
