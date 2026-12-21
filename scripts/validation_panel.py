@@ -10,7 +10,19 @@ def activate_status(desk, panel, key, label):
     icon = panel()[key]
     scale = desk.state()['outputs'][0]['scale']
     center = icon['x'] + icon['width']/2
-    before = frame()
+    # These fresh profiles use the glass bar on the default dark wallpaper.
+    # Check the pixel below a bright stroke against clear wallpaper on its left.
+    def painted_icon():
+        image = frame()
+        left = round((center-15)*scale)
+        shaded = sum(image.getpixel((x, y-round(scale)))[0] > 100
+                     and image.getpixel((x, y))[2] < image.getpixel((left, y))[2]-4
+                     for x in range(round((center-12)*scale), round((center+12)*scale))
+                     for y in range(round(4*scale), round(24*scale)))
+        return image if shaded >= 3 else None
+
+    before = wait(painted_icon, key+' lower edge on glass')
+    before.save(desk.run/(key+'-on-glass.png'))
     desk.send('mousemove', round(center*scale), round(14*scale))
     hint = wait(lambda: h if (h := panel()['header_hint']).get('text') == label else None,
                 'anchored '+key+' hint')

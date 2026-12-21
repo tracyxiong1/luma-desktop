@@ -926,15 +926,17 @@ Window {
             background: HeaderHighlight {
                 color: batteryButton.down ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
             }
-            Canvas {
+            component BatteryInk: Canvas {
+                property bool shadow: false
                 anchors.centerIn: parent
+                anchors.verticalCenterOffset: shadow ? 1 : 0
                 width: 52
                 height: 28
                 scale: 0.5
                 readonly property var level: batteryButton.supply
                 readonly property bool contrast: theme.highContrast
                 onContrastChanged: requestPaint()
-                readonly property color ink: panel.foreground
+                readonly property color ink: shadow ? panel.glyphShadow : panel.foreground
                 onLevelChanged: requestPaint()
                 onInkChanged: requestPaint()
                 onVisibleChanged: if (visible) requestPaint()
@@ -954,8 +956,8 @@ Window {
                     pen.globalAlpha = 1
                     const fill = 18 * (level.percentage ?? 0) / 100
                     if (fill > 0) {
-                        if (!contrast && level.state === 1) pen.fillStyle = "#30d158"
-                        else if (!contrast && level.warning) pen.fillStyle = "#ff453a"
+                        if (!shadow && !contrast && level.state === 1) pen.fillStyle = "#30d158"
+                        else if (!shadow && !contrast && level.warning) pen.fillStyle = "#ff453a"
                         pen.beginPath()
                         pen.roundedRect(2.5, 3, fill, 8, Math.min(1.5, fill/2), 1.5)
                         pen.fill()
@@ -986,6 +988,8 @@ Window {
                     }
                 }
             }
+            BatteryInk { visible: panel.glass; shadow: true }
+            BatteryInk {}
         }
         ToolButton {
             id: networkButton
@@ -1013,6 +1017,13 @@ Window {
             }
             background: HeaderHighlight {
                 color: networkButton.down || panel.controlCenter?.fromWifi ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
+            }
+            PanelSymbol {
+                visible: panel.glass
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: 1
+                glyph: networkButton.kind
+                ink: panel.glyphShadow
             }
             PanelSymbol {
                 anchors.centerIn: parent
