@@ -115,7 +115,7 @@ class PanelTranslator(QTranslator):
             'Show less': '收起', 'Unknown application': '未知应用程序', 'Untitled notification': '无标题通知',
         },
         'TopPanel': {
-            'Desktop': '桌面', 'File': '文件', 'Go': '前往', 'Spaces': '空间', 'Window': '窗口',
+            'Desktop': '桌面', 'File': '文件', 'View': '显示', 'Go': '前往', 'Spaces': '空间', 'Window': '窗口',
             'Desktop menu': '桌面菜单', 'Window menu': '窗口菜单', 'Desktops menu': '空间菜单',
             'App': '应用', 'App Menu': '应用菜单', 'Application Menu': '应用菜单',
             'Current application: %1': '当前应用：%1', 'Luma desktop actions': 'Luma 桌面操作',

@@ -2369,8 +2369,9 @@ ApplicationWindow {
                         // Set the grid's implicit height before creating the native popup.
                         if (alternatePage) layoutWindowPage()
                     }
+                    readonly property bool viewMenu: currentHeader === topPanel.viewAnchor
                     readonly property bool desktopTitleMenu: currentHeader === topPanel.desktopTitleAnchor
-                    readonly property bool filesMenu: systemMenu && !desktopTitleMenu && currentHeader !== topPanel.systemAnchor
+                    readonly property bool filesMenu: systemMenu && !viewMenu && !desktopTitleMenu && currentHeader !== topPanel.systemAnchor
                     readonly property bool goMenu: currentHeader === topPanel.goAnchor
                     property bool switchingCatalogPage: false
                     function pointAtCatalogRow(x, y) {
@@ -2416,8 +2417,8 @@ ApplicationWindow {
                         // Detach the old delegates before publishing a different
                         // page. Keep the native popup and its input grab intact.
                         switchingCatalogPage = true
-                        if (header === topPanel.systemAnchor || header === topPanel.desktopTitleAnchor) {
-                            desktop.directory.search(">", true, header === topPanel.desktopTitleAnchor)
+                        if (header === topPanel.systemAnchor || header === topPanel.desktopTitleAnchor || header === topPanel.viewAnchor) {
+                            desktop.directory.search(">", true, header === topPanel.desktopTitleAnchor, header === topPanel.viewAnchor)
                         } else if (!desktop.directory.showFilesMenu(header === topPanel.goAnchor)) {
                             switchingCatalogPage = false
                             close()
@@ -2463,7 +2464,7 @@ ApplicationWindow {
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
-                        headerLeft)), topPanel.height) : filesMenu || desktopTitleMenu ? Qt.point(headerLeft, topPanel.height)
+                        headerLeft)), topPanel.height) : filesMenu || desktopTitleMenu || viewMenu ? Qt.point(headerLeft, topPanel.height)
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? searchPosition()
                         : shellWindow.popupAlongDockButton(
@@ -2761,7 +2762,7 @@ ApplicationWindow {
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
                         // Each surface owns its text field, but the directory is shared.
-                        desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu, desktopTitleMenu)
+                        desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu, desktopTitleMenu, viewMenu)
                         desktop.directory.popup(true)
                         if (filesMenu && !desktop.directory.showFilesMenu(goMenu)) {
                             close()
@@ -3270,6 +3271,7 @@ ApplicationWindow {
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
                             Accessible.name: applicationDirectory.desktopTitleMenu ? qsTr("Desktop menu")
+                                : applicationDirectory.viewMenu ? qsTranslate("TopPanel", "View")
                                 : applicationDirectory.goMenu ? qsTr("Go") : applicationDirectory.filesMenu ? qsTr("File")
                                 : applicationDirectory.systemMenu ? qsTr("Desktop Actions")
                                 : desktop.directory.contentSearch ? "Document text results"
@@ -3550,15 +3552,20 @@ ApplicationWindow {
                                     if (applicationDirectory.systemMenu)
                                         applicationDirectory.selectCatalogHeader(applicationDirectory.currentHeader === topPanel.systemAnchor
                                             && topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor
+                                            : applicationDirectory.viewMenu ? topPanel.goAnchor
                                             : !applicationDirectory.filesMenu ? topPanel.fileAnchor
+                                            : !applicationDirectory.goMenu && topPanel.viewAnchor.visible ? topPanel.viewAnchor
                                             : applicationDirectory.goMenu || !topPanel.goAnchor.visible ? topPanel.spacesAnchor : topPanel.goAnchor)
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
                                     if (applicationDirectory.desktopTitleMenu)
                                         applicationDirectory.selectCatalogHeader(topPanel.systemAnchor)
+                                    else if (applicationDirectory.viewMenu)
+                                        applicationDirectory.selectCatalogHeader(topPanel.fileAnchor)
                                     else if (applicationDirectory.filesMenu)
-                                        applicationDirectory.selectCatalogHeader(applicationDirectory.goMenu ? topPanel.fileAnchor
+                                        applicationDirectory.selectCatalogHeader(applicationDirectory.goMenu
+                                            ? (topPanel.viewAnchor.visible ? topPanel.viewAnchor : topPanel.fileAnchor)
                                             : topPanel.desktopTitleAnchor.visible ? topPanel.desktopTitleAnchor : topPanel.systemAnchor)
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }

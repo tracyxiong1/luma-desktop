@@ -332,11 +332,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 assert top['name'] == '桌面', top['name']
             assert title['visible'] and title['width'] > 0 and not top['truncated'], title
             desk.send('mousemove', round((title['x'] + title['width']/2)*scale), 0, 'click', 1)
-            def title_row(action):
+            def title_row(action, menu='desktop'):
                 state = shell()
                 view = state['switcher_ui']
                 selected = view['catalog_actions']
-                return (view['catalog_popup_native_focused'] and state['top_panel']['selected_menu'] == 'desktop'
+                return (view['catalog_popup_native_focused'] and state['top_panel']['selected_menu'] == menu
                         and selected['result_focused'] and selected['result_desktop_id'] == action)
             wait(lambda: title_row('system:desktop.show'), 'Desktop opens at the top edge')
             if chinese:
@@ -360,6 +360,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             record('Desktop opens from the top edge and shares selection between pointer and keyboard')
             sample = home/'Desktop'/'Sample folder'
             sample.mkdir(parents=True)
+            menu = 'view' if chinese else 'desktop'
+            trigger = top['view_button'] if chinese else title
+            assert top['file_button']['x'] + top['file_button']['width'] <= top['view_button']['x']
+            assert top['view_button']['x'] + top['view_button']['width'] <= top['go_button']['x']
             def presented(kind):
                 state = shell()
                 if kind == 'calendar':
@@ -368,9 +372,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             for verb, value in [('show', '1'), ('hide', '0')]:
                 for kind, steps in [('items', 1), ('calendar', 2)]:
                     preference = Path(desk.session['session_profile'])/'config'/('show-desktop-'+kind)
-                    desk.send('mousemove', round((title['x']+title['width']/2)*scale), 0, 'click', 1)
+                    if menu == 'view':
+                        steps -= 1
+                    desk.send('mousemove', round((trigger['x']+trigger['width']/2)*scale), 0, 'click', 1)
                     try:
-                        wait(lambda: shell()['catalog_popup_visible']
+                        page = wait(lambda: shell()['catalog_popup_visible']
                              and ui()['catalog_popup_native_focused']
                              and desk.control.request('metrics').get('shell_popup_geometry'),
                              'Desktop popup is mapped for '+verb+' '+kind)
@@ -384,7 +390,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     else:
                         desk.send('mousemove', round((page['x']+60)*scale),
                                   round((page['y']+19+26*steps)*scale))
-                    wait(lambda: title_row(f'system:desktop_{kind}.{verb}'), verb+' '+kind)
+                    wait(lambda: title_row(f'system:desktop_{kind}.{verb}', menu), verb+' '+kind)
+                    if menu == 'view' and kind == 'calendar' and verb == 'show':
+                        snapshot(desk, base/'desktop-view.png')
                     if verb == 'show':
                         desk.send('key', 'Return')
                     else:
@@ -404,7 +412,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if verb == 'show':
                     assert presented('items') and presented('calendar')
                     snapshot(desk, base/'desktop-content.png')
-                record('Desktop can '+verb+' items and calendar through the shared Settings preferences')
+                record(menu+' can '+verb+' items and calendar through the shared Settings preferences')
             sample.rmdir()
             sample.parent.rmdir()
             strip = [top[key] for key in ('search_button', 'notification_button', 'control_button', 'clock_geometry')]
@@ -571,19 +579,31 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         and top['selected_menu'] == name and items == expected
                         and actions.get('opening') == opening and actions['focused'] == 'NewWindow'
                         and state['switcher_ui']['catalog_popup_native_focused'])
-            for name in ('file', 'go'):
+            def viewing():
+                state = shell()
+                actions = state['switcher_ui']['catalog_actions']
+                return (state['top_panel']['selected_menu'] == 'view'
+                        and actions.get('opening') == opening
+                        and actions.get('result_desktop_id') == 'system:desktop_items.show'
+                        and state['switcher_ui']['catalog_popup_native_focused'])
+            assert top['view_button']['visible']
+            for name in ('file', 'view', 'go'):
                 button = top[name+'_button']
                 desk.send('mousemove', round((button['x']+button['width']/2)*scale), 0)
-                wait(lambda: switched(name), 'same popup follows pointer to '+name)
+                wait(viewing if name == "view" else lambda: switched(name), 'same popup follows pointer to '+name)
             desk.send('keydown', 'Return')
             try:
                 desk.send('key', 'Left')
-                wait(lambda: switched('file'), 'Left cancels held Home and selects File')
+                wait(viewing, 'Left cancels held Home and selects View')
+                desk.send('key', 'Left')
+                wait(lambda: switched('file'), 'Left reaches File')
             finally:
                 desk.send('keyup', 'Return')
             desk.send('key', 'Right')
+            wait(viewing, 'Right reaches View')
+            desk.send('key', 'Right')
             wait(lambda: switched('go'), 'Right returns to Go without launching the old command')
-            record('File and Go switch under pointer and keyboard without carrying a held confirmation')
+            record('File, View and Go switch under pointer and keyboard without carrying a held confirmation')
             def workspace_page(page):
                 menu = shell()['top_panel']['menu']
                 first = ('新建桌面', '未选中窗口') if chinese else ('New Desktop', 'No selected window')

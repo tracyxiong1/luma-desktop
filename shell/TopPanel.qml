@@ -14,6 +14,8 @@ Window {
     readonly property int clockIndex: 15
     readonly property int desktopTitleIndex: 14
     readonly property Item fileAnchor: fileButton
+    readonly property Item viewAnchor: viewButton
+    readonly property int viewIndex: 16
     readonly property Item goAnchor: goButton
     readonly property Item spacesAnchor: desktopButton
     readonly property Item windowAnchor: windowButton
@@ -77,7 +79,7 @@ Window {
             ? (bridge.menuInfo.window || "") : ""
     }
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
-    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, goButton]
+    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, viewButton, goButton]
     readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
         : batteryButton.visible && batteryButton.hovered ? batteryButton
         : networkButton.visible && networkButton.hovered ? networkButton
@@ -241,6 +243,7 @@ Window {
         if (index === clockIndex) return timeLabel
         if (index === desktopTitleIndex) return desktopTitle
         if (index === systemIndex) return systemButton
+        if (index === viewIndex) return viewButton
         if (index === goIndex) return goButton
         if (index === fileIndex) return fileButton
         return index < 6 ? menuHeaders[index] : exportedButtons.itemAt(index - 6)
@@ -263,7 +266,7 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2, clockIndex]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, viewIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2, clockIndex]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -327,7 +330,7 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: selectedMenu === clockIndex ? "clock" : selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: selectedMenu === clockIndex ? "clock" : selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === viewIndex ? "view" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -350,6 +353,8 @@ Window {
                 quiet_until_ms: notifications.quietUntilMs,
                 search_open: notificationCenter?.searchOpen ?? false,
                 x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
+            view_button: {visible: viewButton.visible, x: viewButton.x + viewButton.parent.x,
+                y: viewButton.y + viewButton.parent.y, width: viewButton.width, height: viewButton.height},
             go_button: {visible: goButton.visible, x: goButton.x + goButton.parent.x,
                 y: goButton.y + goButton.parent.y, width: goButton.width, height: goButton.height},
             desktop_title: {visible: desktopTitle.visible, x: desktopTitle.x + desktopTitle.parent.x,
@@ -393,7 +398,7 @@ Window {
         // pointer. Switch pages only on motion routed to this popup.
         function onPopupPointerMoved(popup, x, y, held) {
             if (popup && popup === desktopMenu && !held && !popup.editingName) {
-                for (const header of [systemButton, desktopTitle, fileButton, goButton, desktopButton, windowButton]) {
+                for (const header of [systemButton, desktopTitle, fileButton, viewButton, goButton, desktopButton, windowButton]) {
                     if (header.visible && header.contains(header.mapFromGlobal(x, y))) {
                         popup.selectCatalogHeader(header)
                         return
@@ -786,6 +791,13 @@ Window {
             visible: panel.desktopMenusFit && !panel.bridge.menuInfo.window && !appMenuButton.visible
                 && panel.bridge.directory.filesMenuAvailable
             Accessible.name: qsTr("File")
+        }
+        CatalogHeader {
+            id: viewButton
+            menuIndex: panel.viewIndex
+            text: qsTr("View")
+            visible: fileButton.visible && panel.width >= 800
+            Accessible.name: text
         }
         CatalogHeader {
             id: goButton

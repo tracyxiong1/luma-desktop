@@ -278,7 +278,7 @@ class ApplicationDirectory(QObject):
         self.recent_closed_apps = []
         self.query = self.error = ''
         self.system_menu = False
-        self.desktop_menu = False
+        self.desktop_menu = self.view_menu = False
         self.action_desktop_id = ''
         self.unavailable_places = set()
         self.files_menu = ''
@@ -327,7 +327,7 @@ class ApplicationDirectory(QObject):
     def showFilesMenu(self, locations):
         if self.system_menu:
             self.system_menu = False
-            self.desktop_menu = False
+            self.desktop_menu = self.view_menu = False
             self.query = ''
         return self.showActions(FOLDER_HANDLER, 'go' if locations else 'file')
 
@@ -502,12 +502,14 @@ class ApplicationDirectory(QObject):
     @Slot(str)
     @Slot(str, bool)
     @Slot(str, bool, bool)
-    def search(self, query, system_menu=False, desktop_menu=False):
+    @Slot(str, bool, bool, bool)
+    def search(self, query, system_menu=False, desktop_menu=False, view_menu=False):
         if system_menu:
             self.action_desktop_id = ''
             self.files_menu = ''
         self.system_menu = system_menu
-        self.desktop_menu = system_menu and desktop_menu
+        self.desktop_menu = system_menu and (desktop_menu or view_menu)
+        self.view_menu = system_menu and view_menu
         self.query = query
         if self.automationMode:
             self.parent()._automation.edit(query.lstrip()[2:].strip())
@@ -551,7 +553,7 @@ class ApplicationDirectory(QObject):
                                                    and choice.quiet == desktop.notifications.doNotDisturb)], query)
                 if self.system_menu and not query:
                     if self.desktop_menu:
-                        entries = [row for row in entries if row['system_action'] in
+                        entries = [] if self.view_menu else [row for row in entries if row['system_action'] in
                                    ('system:desktop.show', 'system:desktop.restore')]
                         if state.get('revision'):
                             entries.extend(choice.row(state['revision'])
