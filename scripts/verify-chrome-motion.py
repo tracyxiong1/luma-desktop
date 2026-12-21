@@ -27,11 +27,13 @@ def check(scheme, shape, key):
     assert button, view.errors()
     # Drive group hover explicitly without opening a tooltip over the tiny test window.
     button.setProperty("hoverEnabled", False)
+    # Leave room for the focus ring outside the 21 px control at fractional DPR.
+    view.resize(24, 28)
     if shape == 'close':
         button.setProperty('documentModified', True)
     view.show()
     def check_first_frame(window, expected):
-        # Capture before the event loop can upload the first Canvas texture.
+        # Capture before processing deferred paint events.
         first = window.grabWindow()
         scale = window.devicePixelRatio()
         x = window.rootObject().property('centerX')
@@ -171,8 +173,26 @@ def check(scheme, shape, key):
     focused.setInitialProperties(dict(indicatorColor=active, appearance=appearance, symbol=shape,
                                       windowActive=True, opticalOffset=button.property('opticalOffset')))
     focused.setSource(view.source())
+    focused.resize(24, 28)
     focused.show()
     check_first_frame(focused, active)
+    first = focused.grabWindow()
+    QTest.qWait(40)
+    assert first == focused.grabWindow(), (scheme, shape, 'resting disc changed after first frame')
+    control = focused.rootObject()
+    control.setProperty('appearance', dict(appearance, reduceMotion=True))
+    control.setProperty('groupHovered', True)
+    for glyph in (('expand', 'restore', 'zoom') if shape == 'expand' else (shape,)):
+        control.setProperty('symbol', glyph)
+        frame = focused.grabWindow()
+        QTest.qWait(35)
+        assert frame == focused.grabWindow(), (scheme, glyph, 'delayed glyph')
+        scale = focused.devicePixelRatio()
+        cx = control.property('centerX') * scale
+        cy = frame.height() / 2
+        pixels = [frame.pixelColor(x, y) for x in range(int(cx-4*scale), int(cx+4*scale))
+                  for y in range(int(cy-4*scale), int(cy+4*scale))]
+        assert min(c.lightness() for c in pixels) < active.lightness() - 35, (scheme, glyph)
     focused.close()
     print(scheme, shape, shade.name(), 'reversal and instant modes passed')
 
