@@ -341,11 +341,16 @@ Rectangle {
         }
         return false
     }
+    function availableLayouts() {
+        if (!canFullscreen || modalBlocked || targetWindow.visibility === Window.FullScreen) return 0
+        return appearance.windowLayout(targetWindow, 0)
+    }
     function openWindowMenu(anchor, x, y, keyboard) {
         layoutPopup.close()
         if (windowMenu) return
         // A new accessible popup and rows let readers distinguish rapid reopenings.
         windowMenu = windowMenuComponent.createObject(chrome, {
+            choices: availableLayouts(),
             keyboardOpening: keyboard,
             waitingForOpeningAltRelease: keyboard,
             pointerNavigation: !keyboard || !windowMenuPointer.hovered,
@@ -477,8 +482,7 @@ Rectangle {
         interval: 500
         onTriggered: {
             if (chrome.layoutAllowed && greenHovered && !fullscreenControl.down) {
-                layoutPopup.choices = chrome.targetWindow.visibility === Window.FullScreen
-                    ? 0 : chrome.appearance.windowLayout(chrome.targetWindow, 0)
+                layoutPopup.choices = chrome.availableLayouts()
                 layoutPopup.open()
             }
         }
@@ -884,6 +888,7 @@ Rectangle {
     component WindowMenuItem: MenuItem {
         id: action
         required property string kind
+        property bool expanding: chrome.targetWindow.visibility === Window.Windowed
         readonly property bool selected: enabled && (highlighted || down)
         padding: 0
         implicitHeight: chrome.targetWindow.height < 180 ? 24 : 28
@@ -896,8 +901,7 @@ Rectangle {
             kind: action.kind
             label: action.text
             selected: action.selected
-            expand: chrome.targetWindow.visibility === Window.Windowed
-                || (kind === "fullscreen" && chrome.targetWindow.visibility === Window.Maximized)
+            expand: action.expanding
             ink: !action.enabled ? chrome.appearance.tokens.colors.disabled
                 : selected ? chrome.appearance.tokens.colors.onAccent : chrome.appearance.tokens.colors.text
         }
@@ -933,6 +937,7 @@ Rectangle {
             padding: 5
             margins: 6
             background: MenuSurface { appearance: chrome.appearance }
+            property int choices: 0
             property bool keyboardOpening: false
             property bool waitingForOpeningAltRelease: false
             property bool pointerNavigation: true
@@ -968,8 +973,30 @@ Rectangle {
                 chrome.windowMenu = null
                 popup.destroy()
             }
-            WindowMenuItem { kind: "fill"; text: chrome.targetWindow.visibility === Window.Maximized ? qsTr("Restore size") : qsTr("Fill work area"); enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
-            WindowMenuItem { kind: "fullscreen"; text: chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen"); enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
+            WindowMenuItem {
+                kind: "fill"
+                readonly property bool tiled: (popup.choices & 16) !== 0
+                expanding: !tiled && chrome.targetWindow.visibility !== Window.Maximized
+                text: expanding ? qsTr("Fill work area") : qsTr("Restore size")
+                enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
+                onTriggered: tiled ? chrome.appearance.windowLayout(chrome.targetWindow, 16) : chrome.zoom()
+            }
+            WindowMenuItem {
+                kind: "center"
+                text: qsTr("Center")
+                expanding: false
+                visible: (popup.choices & 512) !== 0 && chrome.targetWindow.height >= 150
+                enabled: visible && !chrome.modalBlocked
+                height: visible ? implicitHeight : 0
+                onTriggered: chrome.appearance.windowLayout(chrome.targetWindow, 512)
+            }
+            WindowMenuItem {
+                kind: "fullscreen"
+                expanding: chrome.targetWindow.visibility !== Window.FullScreen
+                text: expanding ? qsTr("Enter fullscreen") : qsTr("Exit fullscreen")
+                enabled: chrome.canFullscreen && !chrome.modalBlocked
+                onTriggered: chrome.fullscreen()
+            }
             WindowMenuItem { kind: "minimize"; text: qsTr("Minimize"); enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
             MenuSeparator {
                 enabled: false

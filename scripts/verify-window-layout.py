@@ -54,6 +54,8 @@ def main():
             product, result['installed_bundle'] = release.validate(name)
             launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                         'launch', '--bundle', name, '--']
+        title_bar = (product/'ui/Luma/WindowTitleBar.qml').read_text()
+        title_center = not args.installed_bundle or 'kind: "center"' in title_bar
         flags=['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         process = subprocess.Popen([*launcher,'--with-demo',*flags,'--output-dir',str(run)],
             cwd=product,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
@@ -180,7 +182,13 @@ def main():
 
                 open_keyboard_menu()
                 ev('key', 'Down')
-                wait(lambda: title_state().get('menuSelection') == 'Enter fullscreen', 'Down selects the next action')
+                if title_center:
+                    wait(lambda: painted_selection('Center'), 'Down selects Center').save(run/'title-center.png')
+                    ev('key', 'Down')
+                wait(lambda: title_state().get('menuSelection') == 'Enter fullscreen', 'Down selects fullscreen')
+                if title_center:
+                    ev('key', 'Up')
+                    wait(lambda: title_state().get('menuSelection') == 'Center', 'Up selects Center')
                 ev('key', 'Up')
                 wait(lambda: title_state().get('menuSelection') == 'Fill work area', 'Up returns to the first action')
                 choose_menu('Fill work area')
@@ -291,7 +299,7 @@ def main():
                 wait(lambda: not actions(), 'choosing an action closes the layout panel')
 
             center = ['Center']
-            if args.installed_bundle and 'id: centerRow' not in (product/'ui/Luma/WindowTitleBar.qml').read_text():
+            if args.installed_bundle and 'id: centerRow' not in title_bar:
                 center = []
             floating_actions = ['Fill work area', *center, 'Enter fullscreen']
             restore_actions = ['Restore size', *center, 'Enter fullscreen']
@@ -870,6 +878,15 @@ def main():
                 assert note()['id'] == original['id']
                 capture(session['display'], session['xauthority'], run/'green-centered.png', session['host_window'])
                 record('Center keeps the floating size and centers Notes inside the work area', centered=centered)
+                if args.title_keyboard_menu and title_center:
+                    for action in ('Restore size', 'Center'):
+                        ev('key', 'ctrl+Super_L+Left')
+                        wait(lambda: note()['tile'] == 'left' and not note()['layout_pending'], 'tile before '+action)
+                        open_keyboard_menu('Restore size')
+                        choose_menu(action)
+                        mode(False, False, centered)
+                        assert note()['tile'] is None and note()['id'] == original['id']
+                    record('Alt+Space restores or centers a tiled window and preserves the same Notes document')
             result['final_note']=note()
         result['passed']=True
     except Exception as error:
