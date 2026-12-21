@@ -495,7 +495,21 @@ def main():
     blur = install_titlebar(window, overlay)
     terminal = Vte.Terminal()
     columns, rows = configure(terminal, settings)
-    overlay.add(terminal)
+    # Paint the profile background behind VTE so only the padded corners
+    # are transparent. VTE still draws cell backgrounds and selections.
+    terminal.set_clear_background(False)
+    body = Gtk.EventBox()
+    body.get_style_context().add_class('terminal-body')
+    background = color(settings['colors']['background']).to_string()
+    css = Gtk.CssProvider()
+    css.load_from_data(f"""
+        .terminal-body {{ background: {background}; border-radius: 0 0 14px 14px; }}
+        window.maximized .terminal-body, window.fullscreen .terminal-body {{ border-radius: 0; }}
+    """.encode())
+    body.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    body.add(terminal)
+    body.show()
+    overlay.add(body)
     window.add(overlay)
     window.realize()
     terminal.show()

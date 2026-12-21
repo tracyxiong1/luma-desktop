@@ -160,6 +160,13 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                 raise
             frame.save(run/(name+'.png'))
             assert frame.getpixel((mid, row+90)) == idle.getpixel((mid, row+90))
+            bottom = window['y'] + window['height'] - 2
+            for side, tint in ((1, left), (-1, right)):
+                edge = window['x'] if side == 1 else window['x'] + window['width'] - 1
+                corner = frame.getpixel((edge + side, bottom))
+                assert (corner[0] - corner[2]) * (tint[0] - tint[2]) > 0, corner
+                assert frame.getpixel((edge + 15*side, bottom)) == idle.getpixel((mid, row+90))
+        record('both bottom corners reveal changing wallpaper outside the opaque terminal body')
         appearance('light', application_blur=True, high_contrast=True)
         palette('terminal-blur-contrast', 'highContrastColors', 'light')
         preference.unlink()
@@ -269,6 +276,12 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         record('all eight terminal tiles use the work area and restore the original floating rectangle')
         send('mousemove', *centers[2], 'click', 1)
         wait(lambda: (w := active()) and w['fullscreen'], 'green button enters fullscreen')
+        def square_bottom():
+            frame = screen()
+            bg = idle.getpixel((mid, row+90))
+            return frame if all(frame.getpixel((x, frame.height-2)) == bg
+                                for x in (1, frame.width-2)) else None
+        wait(square_bottom, 'fullscreen covers both bottom corners').save(run/'terminal-fullscreen.png')
         send('key', 'F11')
         wait(lambda: (w := active()) and not w['fullscreen'] and w['width'] == window['width'],
              'F11 restores the terminal')
