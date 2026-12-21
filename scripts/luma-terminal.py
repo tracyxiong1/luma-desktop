@@ -44,7 +44,7 @@ def color(specification):
     return rgba
 
 
-def titlebar_css(colors, alpha):
+def titlebar_css(colors, alpha, high_contrast):
     return f"""
         headerbar.luma-terminal {{
             min-height: 44px; padding: 0 12px; border: none;
@@ -81,12 +81,15 @@ def titlebar_css(colors, alpha):
             min-width: 0; min-height: 0; padding: 0; background: none; border: none;
             color: {colors['text']}; box-shadow: none; text-shadow: none; border-radius: 7px;
         }}
-        .terminal-layout .diagram {{ border: 1px solid {colors['text']}; border-radius: 4px; }}
-        .terminal-layout .pane {{ background: {colors['accent']}; border-radius: 2px; }}
-        .terminal-layout button:hover .diagram {{ border-color: {colors['onAccent']}; }}
-        .terminal-layout button:hover .pane {{ background: {colors['onAccent']}; }}
+        .terminal-layout .heading {{ color: {colors['muted']}; font-size: 12px; font-weight: 600; }}
+        .terminal-layout .diagram {{ border: 1px solid {colors['text']}; border-radius: 5px; padding: 2px; }}
+        .terminal-layout .pane {{ background: {colors['text']}; border-radius: 2px; opacity: {0 if high_contrast else 0.12}; }}
+        .terminal-layout .pane.target {{ background: {colors['accent']}; opacity: 1; }}
+        .terminal-layout button:hover:not(:disabled) .diagram {{ border-color: {colors['onAccent']}; }}
+        .terminal-layout button:hover:not(:disabled) .pane {{ background: {colors['onAccent']}; }}
+        .terminal-layout button:disabled .pane.target {{ background: {colors['text']}; }}
         .terminal-layout button:disabled .diagram {{ opacity: 0.35; }}
-        .terminal-layout button:hover {{ background: {colors['accent']}; color: {colors['onAccent']}; }}
+        .terminal-layout button:hover:not(:disabled) {{ background: {colors['accent']}; color: {colors['onAccent']}; }}
         .terminal-layout button:disabled {{ color: {colors['disabled']}; }}
         window.maximized headerbar.luma-terminal {{ border-radius: 0; }}
     """.encode()
@@ -215,6 +218,8 @@ def install_layout_menu(window, overlay, green):
     panel.add(grid)
     heading = window_label('Move & Resize')
     title = Gtk.Label(label=heading, xalign=0, margin_start=6, ellipsize=Pango.EllipsizeMode.END)
+    title.get_style_context().add_class('heading')
+    title.set_size_request(-1, 18)
     grid.attach(title, 0, 0, 4, 1)
     timer = None
 
@@ -255,15 +260,19 @@ def install_layout_menu(window, overlay, green):
     for index, position in enumerate(positions):
         # Bit 4 restores the pre-tile rectangle.
         choice = 1 << (index if index < 4 else index + 1)
-        diagram = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        columns = 1 if index in (2, 3) else 2
+        rows = 1 if index < 2 else 2
+        diagram = Gtk.Grid(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                           column_spacing=2, row_spacing=2)
         diagram.get_style_context().add_class('diagram')
-        pane = Gtk.Box(margin_start=12 if 'right' in position else 2,
-                       margin_end=12 if 'left' in position else 2,
-                       margin_top=9 if 'bottom' in position else 2,
-                       margin_bottom=9 if 'top' in position else 2)
-        pane.get_style_context().add_class('pane')
-        diagram.set_size_request(26, 18)
-        diagram.pack_start(pane, True, True, 0)
+        for row in range(rows):
+            for column in range(columns):
+                pane = Gtk.Box()
+                pane.set_size_request(24 if columns == 1 else 11, 16 if rows == 1 else 7)
+                pane.get_style_context().add_class('pane')
+                if column == int('right' in position) and row == int('bottom' in position):
+                    pane.get_style_context().add_class('target')
+                diagram.attach(pane, column, row, 1, 1)
         tiles[choice] = command(diagram, 'Tile '+position, lambda bit=choice: request(bit), index % 4, 1+index//4)
     restore = command('Restore', 'Restore from Tile', lambda: request(16), 0, 3, 4)
     fill = command('Fill', 'Fill', lambda: window.unmaximize() if window.is_maximized() else window.maximize(), 0, 4, 4)
@@ -339,7 +348,7 @@ def install_titlebar(window, overlay):
         nonlocal timer
         now = time.time()
         palette = palette_colors(tokens, preference, preference.effective_scheme(now))
-        provider.load_from_data(titlebar_css(palette, tokens['material']['titleBarTintAlpha']))
+        provider.load_from_data(titlebar_css(palette, tokens['material']['titleBarTintAlpha'], preference.high_contrast))
         blur.requested = preference.application_blur and not preference.high_contrast
         blur.update()
         timer = None

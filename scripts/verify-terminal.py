@@ -196,7 +196,19 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         if product == ROOT:
             x, y = window['x'], window['y']
             heading = (x+20, y+52, x+168, y+69)
-            initial = screen().crop(heading).tobytes()
+            frame = screen()
+            initial = frame.crop(heading).tobytes()
+            accent = tuple(bytes.fromhex(colors['accent'][1:]))
+            panel = tuple(bytes.fromhex(colors['panel'][1:]))
+            # Read each miniature in row-major quadrant order, including the
+            # unselected panes so missing dividers cannot pass as blank space.
+            targets = ('1010', '0101', '1100', '0011', '1000', '0100', '0010', '0001')
+            for index, mask in enumerate(targets):
+                cx, cy = x+35+42*(index%4), y+86+32*(index//4)
+                pixels = [frame.getpixel((cx+dx, cy+dy))[:3] for dy in (-4, 4) for dx in (-6, 6)]
+                assert ''.join('1' if p == accent else '0' for p in pixels) == mask, (index, pixels)
+                assert all(p == accent or 12 < panel[0]-p[0] < 50 for p in pixels), (index, pixels)
+            record('eight layout diagrams distinguish target and remaining screen regions')
             send('mousemove', x+33, y+86)
             def changed_heading():
                 frame = screen()
