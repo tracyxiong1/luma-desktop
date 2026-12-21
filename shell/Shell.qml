@@ -4297,7 +4297,8 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             spacing: theme.tokens.space.md
                             visible: applicationDirectory.wideSearch && !applicationDirectory.systemMenu
-                                && applicationDirectory.width >= 460 && applicationDirectory.height >= 400
+                                && applicationDirectory.width >= 460
+                                && applicationDirectory.height >= (applicationDirectory.fromPanel ? 340 : 400)
                                 && !applicationSearch.text.length && !desktop.directory.message && !catalogFeedback.visible
                             onVisibleChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                             // Paths share the label's first scene-graph frame. Canvas
@@ -4322,7 +4323,7 @@ ApplicationWindow {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
-                                    Layout.preferredHeight: 36
+                                    Layout.preferredHeight: applicationDirectory.height < 400 ? 30 : 36
                                     focusPolicy: Qt.NoFocus
                                     hoverEnabled: true
                                     padding: 0

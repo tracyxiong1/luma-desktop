@@ -32,6 +32,7 @@ class PanelTranslator(QTranslator):
             'Search applications': '搜索应用程序', 'Clear search': '清除搜索',
             'Grid view': '网格视图', 'List view': '列表视图',
             'Search apps, > actions, >> plans, ? files, ?? text': '搜索应用、> 操作、>> 计划、? 文件、?? 文本',
+            '> System   >> Plans   ? Files   ?? Text': '> 系统   >> 计划   ? 文件   ?? 文本',
             'Search File Contents': '搜索文件内容', 'Search Files': '搜索文件', 'Desktop Actions': '桌面操作',
             'Review Automation': '检查自动化计划', 'Search filenames': '搜索文件名',
             'Search document text': '搜索文稿内容', 'Search desktop actions': '搜索桌面操作',

@@ -500,6 +500,34 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         wait(lambda: ui()['catalog_popup_native_focused'] and ui()['catalog_actions']['search_focused'],
                              'compact desktop search receives input')
                         if width == 528:
+                            def compact_categories():
+                                actions = ui()['catalog_actions']
+                                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                                buttons = actions.get('search_scopes', [])
+                                if not popup or len(buttons) != 4:
+                                    return None
+                                assert actions['scope_labels'] == (['文件', '文本', '系统', '计划'] if chinese
+                                                                   else ['Files', 'Text', 'System', 'Plans'])
+                                snapshot(desk, base/'compact-categories.png')
+                                with Image.open(base/'compact-categories.png') as image:
+                                    for button in buttons:
+                                        x, y = (round(popup[k]+button[k]) for k in ('x', 'y'))
+                                        row = image.crop((x, y, x+round(button['width']), y+round(button['height'])))
+                                        blue = ImageChops.subtract(row.getchannel('B'), row.getchannel('R'))
+                                        if sum(blue.histogram()[91:]) < 10:
+                                            return None
+                                return [tuple(round(popup[k]+button[k]+button[size]/2)
+                                              for k, size in (('x', 'width'), ('y', 'height'))) for button in buttons]
+
+                            for index, prefix in enumerate(('?', '??', '>', '>>')):
+                                points = wait(compact_categories, 'four compact Search categories are painted')
+                                desk.send('mousemove', *points[index], 'click', 1)
+                                wait(lambda: shell()['catalog_query'].strip() == prefix
+                                     and ui()['catalog_actions']['scope_hint'] and ui()['catalog_actions']['search_focused'],
+                                     'compact Search switches to '+prefix)
+                                desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+                                wait(lambda: len(ui()['catalog_actions']['search_scopes']) == 4, 'search categories return')
+                            record('all four compact Search categories focus their query and return after clearing')
                             desk.send('key', 'f')
                             wait(lambda: shell().get('catalog_query') == 'f', 'narrow Search handles typing')
                             def painted_clear():
