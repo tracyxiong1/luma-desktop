@@ -169,6 +169,15 @@ def main():
         ratio = min(map(contrast, neutral))
         assert ratio >= 4.5, (ratio, neutral)
         record('white menu text retains contrast over a white wallpaper', pixels=neutral, ratio=ratio)
+        # Count shaded pixels directly under the white strokes, separately
+        # for the app title, menu headers and clock on a uniform background.
+        with Image.open(run/'white-wallpaper.png') as frame:
+            def shaded(left, right):
+                return sum(frame.getpixel((x, y-1))[0] > 185 and frame.getpixel((x, y))[0] < neutral[0][0]-15
+                           for x in range(left, right) for y in range(3, 25))
+            counts = [shaded(54, 150), shaded(165, 290), shaded(frame.width-88, frame.width-20)]
+            assert min(counts) >= 12, counts
+            record('glass menu text casts a lower edge over pale wallpaper', shaded=counts)
         # The first menu is centered at x=28. Sample above its glyph, inside
         # the rounded highlight, while the white wallpaper remains in place.
         def highlight(name, previous):

@@ -826,8 +826,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 wait(lambda: next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key) >= 1.24,
                      'magnification settles independently of the name hint for '+key)
             if key == 'apps' and not installed:
-                snapshot(desk, base/'apps-tool.png')
                 peak = next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key)
+                # The Shell can publish the final scale before its last frame
+                # reaches the display. Wait for the raised rim in the capture.
+                def cards_raised():
+                    snapshot(desk, base/'apps-tool.png')
+                    with Image.open(base/'apps-tool.png') as frame:
+                        x = dock['x'] + box['x'] + box['width']/2
+                        y = dock['y'] + dock['height']/2 + 24 - 46*peak
+                        return frame.getpixel((round(x*scale), round(y*scale)))[2] > 220
+                wait(cards_raised, 'application card rim reaches the magnified position')
                 for stage, zoom in [('desktop', 1), ('apps-tool', peak)]:
                     with Image.open(base/(stage+'.png')) as frame:
                         cx = dock['x'] + box['x'] + box['width']/2

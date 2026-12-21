@@ -431,8 +431,16 @@ Window {
             color: parent.color
             border.width: (theme.highContrast || panel.glass) && color.a > 0 ? 1 : 0
             border.color: !panel.glass ? panel.foreground
-                : parent.color === panel.selectedTint ? "#36ffffff" : "#29ffffff"
+                : parent.color === panel.selectedTint ? "#42ffffff" : "#29ffffff"
         }
+    }
+    // Keep the same baseline and contrast before and after an app exports its menus.
+    component PanelLabel: Label {
+        style: panel.glass && enabled ? Text.Raised : Text.Normal
+        styleColor: "#60000b1c"
+        textFormat: Text.PlainText
+        verticalAlignment: Text.AlignVCenter
+        color: panel.foreground
     }
     component MenuHeader: ToolButton {
         id: header
@@ -454,6 +462,12 @@ Window {
         }
         readonly property bool statusIcon: compactIcon === "search" || compactIcon === "controls" || compactIcon === "notifications"
         readonly property bool showIcon: statusIcon || (panel.iconHeaders && compactIcon.length > 0)
+        contentItem: PanelLabel {
+            text: header.text
+            font: header.font
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+        }
         palette.buttonText: panel.foreground
         palette.windowText: panel.foreground
         font.pixelSize: theme.tokens.font.body
@@ -597,7 +611,7 @@ Window {
             Layout.preferredWidth: 24 + 2 * extension
             Accessible.name: qsTr("Luma desktop actions")
         }
-        Label {
+        PanelLabel {
             id: currentApp
             // Match the exported application button before GTK publishes its roots.
             leftPadding: panel.inlineMenus && panel.bridge.menuInfo.window && !panel.bridge.tileMessage
@@ -608,10 +622,8 @@ Window {
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
             text: panel.bridge.tileMessage || (panel.bridge.menuInfo.window ? panel.bridge.menuInfo.name : qsTr("Desktop"))
-            textFormat: Text.PlainText
             elide: Text.ElideRight
             font.bold: true
-            color: panel.foreground
             Accessible.name: panel.bridge.tileMessage || qsTr("Current application: %1").arg(text)
         }
         CatalogHeader {
@@ -624,13 +636,10 @@ Window {
             Layout.preferredWidth: panel.titleWidth + leftPadding + rightPadding
             leftPadding: panel.inlineMenus ? appMenuButton.leftPadding : extension
             rightPadding: leftPadding
-            contentItem: Label {
+            contentItem: PanelLabel {
                 text: currentApp.text
-                textFormat: Text.PlainText
                 font: currentApp.font
-                verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
-                color: panel.foreground
             }
         }
         MenuHeader {
@@ -648,13 +657,10 @@ Window {
             text: namedHeader ? panel.bridge.menuInfo.name : panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
             Layout.maximumWidth: namedHeader ? Math.min(300, panel.width * 0.32) : Infinity
             font.bold: namedHeader
-            contentItem: Text {
+            contentItem: PanelLabel {
                 text: appMenuButton.text
                 font: appMenuButton.font
-                textFormat: Text.PlainText
                 elide: Text.ElideRight
-                color: panel.foreground
-                verticalAlignment: Text.AlignVCenter
             }
             background: HeaderHighlight {
                 color: appMenuButton.down || appMenuButton.visualFocus || (panel.appMenu?.visible && !panel.appMenu.directRoot)
@@ -722,13 +728,11 @@ Window {
                 Accessible.name: text
                 Layout.preferredWidth: panel.rootWidth(text)
                 Layout.maximumWidth: 100
-                contentItem: Text {
+                contentItem: PanelLabel {
                     text: rootButton.text
                     font: rootButton.font
-                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: rootButton.enabled ? panel.foreground : theme.tokens.colors.disabled
-                    verticalAlignment: Text.AlignVCenter
                 }
                 background: HeaderHighlight {
                     color: rootButton.down || rootButton.visualFocus
@@ -1175,14 +1179,12 @@ Window {
                 notificationButton.fromClock = true
                 notificationButton.ensurePopup()?.openAccessible()
             }
-            contentItem: Label {
+            contentItem: PanelLabel {
                 id: clockFace
                 horizontalAlignment: Text.AlignRight
                 text: timeLabel.text
                 font.weight: Font.Medium
                 font.features: { "tnum": 1 }
-                color: panel.foreground
-                verticalAlignment: Text.AlignVCenter
                 Accessible.ignored: true
             }
             background: HeaderHighlight {
