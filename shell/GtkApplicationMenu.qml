@@ -494,6 +494,16 @@ Popup {
             radius: theme.highContrast ? theme.tokens.radius.small : theme.tokens.radius.panel - menu.padding
             color: !row.highlighted ? "transparent" : row.down
                 ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: Math.max(0, parent.radius - 1)
+                visible: theme.highContrast && row.highlighted && row.enabled && list.activeFocus
+                color: "transparent"
+                border.width: 2
+                border.color: theme.tokens.colors.focusContrast
+                Accessible.ignored: true
+            }
         }
         Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text
         Accessible.description: shortcut ? qsTr("Shortcut: %1").arg(shortcut) : ""

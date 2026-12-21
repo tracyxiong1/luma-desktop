@@ -88,6 +88,10 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
              and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0, 'native '+title+' submenu')
         session = desk.session
         expected_height = 2 * padding + pitch * len(shortcuts[titles.index(title)])
+        if contrast_save is not None:
+            colors = SESSION.read(ROOT/'ui/tokens.json')['highContrastColors']['dark']
+            accent, ring = (bytes.fromhex(colors[key][1:]) for key in ('accent', 'focusContrast'))
+
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
             if not box or box['height'] != expected_height:
@@ -96,8 +100,19 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
             # Require the enabled selection, not the cached layout shown during preparation.
             selected = menu()['selection']
             x, y = box['x'] + 130, box['y'] + padding + pitch//2 + selected*pitch
+            if selected < 0:
+                return None
             red, _, blue = frame.getpixel((x, y))[:3]
-            if selected >= 0 and blue - red > 80:
+            if contrast_save is not None:
+                def matches(dy, color):
+                    pixel = frame.getpixel((x, y+dy))[:3]
+                    return all(abs(a-b) <= 8 for a, b in zip(pixel, color))
+                # Two inset strokes with a one-pixel accent rim on either side.
+                if not all(matches(dy, ring) for dy in (-13, -12, 11, 12)):
+                    return None
+                if not all(matches(dy, accent) for dy in (-14, -11, 10, 13)):
+                    return None
+            if contrast_save is not None or blue - red > 80:
                 # Dark mode uses dark lettering over a light blue selection.
                 def foreground(rgb):
                     return max(rgb) <= 100 if red > 90 else min(rgb) >= 195
@@ -279,6 +294,14 @@ def exercise(desk, first, *, contrast_save=None, chinese=False, reduced=False):
         wait(lambda: desk.window(NOTES['APP'])['active'] and ready(), 'Notes regains focus after Settings')
         check_close('reactivated', True)
         if contrast_save is not None:
+            open_menu('File')
+            opening = menu()['opening']
+            open_menu('Edit', opening)
+            open_menu('View', opening)
+            desk.send('key', 'Escape')
+            wait(lambda: not menu()['opened'], 'dismiss the high contrast menu')
+            desk.send('mousemove', x+100, y+60, 'click', 1)
+            wait(lambda: desk.window(NOTES['APP'])['active'], 'return to the unsaved note')
             desk.send('key', 'ctrl+s')
             NOTES['save_dialog'](desk, contrast_save)
             NOTES['note_state'](desk.run, note, 'D', name=contrast_save.name, dirty=False)
