@@ -6,6 +6,8 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from PIL import Image
+
 from control_client import ControlClient
 from validation import wait
 from validation_remote import RemoteInput
@@ -15,7 +17,7 @@ DOCK = runpy.run_path(str(ROOT/'scripts/verify-dock-defaults.py'))
 SESSION = DOCK['SESSION']
 
 
-def exercise(desk, result):
+def exercise(desk, result, sort=False):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -40,6 +42,60 @@ def exercise(desk, result):
             desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
             wait(lambda: shell()['top_panel']['width'] == width, 'panel reflow')
         title = shell()['top_panel']['desktop_title']
+    if sort:
+        view = shell()['top_panel']['view_button']
+        assert view['visible'], view
+        def focused(target):
+            row = selected()
+            return row['native'] and row['focused'] and row['command'] == target
+        def open_view():
+            desk.send('mousemove', round((view['x'] + view['width']/2)*scale), 0, 'click', 1)
+        open_view()
+        wait(lambda: focused('system:desktop_items.show'), 'View opens', 5)
+        desk.send('key', 'Return')
+        wait(lambda: not shell()['catalog_popup_visible'] and not bounds(), 'show desktop items', 5)
+        for index in range(12):
+            order = 'modified' if index % 2 == 0 else 'name'
+            sample = dict(cycle=index+1, order=order)
+            result['cycles'].append(sample)
+            open_view()
+            wait(lambda: focused('system:desktop_items.hide'), 'View opens', 5)
+            desk.send('key', 'Home', 'Down', 'Down', 'Right')
+            wait(lambda: focused('system:desktop_order.name') and (bounds() or {}).get('width') == 480,
+                 'Sort By expands', 5)
+            desk.send('key', 'Left')
+            wait(lambda: focused('submenu:order'), 'return to View', 5)
+            desk.send('key', 'Right')
+            wait(lambda: focused('system:desktop_order.name'), 'reopen Sort By', 5)
+            if order == 'modified':
+                desk.send('key', 'Down')
+            wait(lambda: focused('system:desktop_order.'+order), 'select '+order, 5)
+            sample['before'] = selected()
+            sample['bounds'] = bounds()
+            if index == 0:
+                path = desk.run.parent/'sort-reopened.png'
+                def painted():
+                    box = bounds()
+                    if not box or box['width'] != 480:
+                        return False
+                    DOCK['snapshot'](desk, path)
+                    with Image.open(path) as frame:
+                        def selected_at(x, y):
+                            r, _, b = frame.getpixel((round((box['x']+x)*scale),
+                                                      round((box['y']+y)*scale)))[:3]
+                            return b-r > 100
+                        return selected_at(185, 80) and selected_at(425, 106) and not selected_at(425, 80)
+                wait(painted, 'Sort By and Date Modified both paint after reopening', 5)
+            desk.send('keydown', 'Return')
+            try:
+                wait(lambda: (bounds() or {}).get('width') == 480, 'reopened menu reaches full width', 5)
+            finally:
+                desk.send('keyup', 'Return')
+            wait(lambda: not shell()['catalog_popup_visible'] and not bounds(), 'apply '+order, 5)
+            last = shell()['system_actions']['last']
+            assert last['consumed'] and last['action'] == dict(type='desktop_order', order=order), last
+            print(index+1, order, sample['bounds'], flush=True)
+        return
     items_shown = False
     calendar_shown = False
     openings = set()
@@ -94,10 +150,11 @@ def exercise(desk, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--headless', action='store_true')
+    parser.add_argument('--sort', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='desktop-reopen-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, cycles=[], headless=args.headless)
+    result = dict(passed=False, cycles=[], headless=args.headless, sort=args.sort)
     run = base/'session'
     flags = ['--profile', 'release'] + (['--headless'] if args.headless else [])
     try:
@@ -112,7 +169,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.headless else None
                 desk = SESSION['Desktop'](run, session, control, remote)
                 try:
-                    exercise(desk, result)
+                    exercise(desk, result, args.sort)
                 except Exception as exc:
                     result['error'] = str(exc)
                     result['metrics'] = control.request('metrics')

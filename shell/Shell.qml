@@ -2661,8 +2661,9 @@ ApplicationWindow {
                     // live popup width. Keep the requested size independent.
                     readonly property int workspaceWidth: Math.min(alternatePage ? windowPageWidth : 360,
                         Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                    readonly property int catalogWidth: columnWidth * (cascading ? 2 : 1)
                     width: workspacePage ? workspaceWidth
-                        : systemMenu ? columnWidth * (cascading ? 2 : 1)
+                        : systemMenu ? catalogWidth
                         : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
                     // Float Search slightly above the work area center. Keep
                     // the full search surface clear of a side or bottom Dock.
@@ -2693,7 +2694,9 @@ ApplicationWindow {
                         const frame = contentItem.parent
                         if (frame && frame === background.parent) {
                             if (frame.height !== target) frame.height = target
-                            if (nativeMenuWindow.width === width && frame.width !== width) frame.width = width
+                            const targetWidth = workspacePage ? workspaceWidth : catalogWidth
+                            if (nativeMenuWindow.width === targetWidth && frame.width !== targetWidth)
+                                frame.width = targetWidth
                         }
                         if (workspacePage) Qt.callLater(revealFocus)
                     }
@@ -2714,7 +2717,7 @@ ApplicationWindow {
                     // arrive after the user has already switched back.
                     function fitCatalogPage() {
                         if (!systemMenu || !opened) return
-                        desktop.repositionPopup(applicationDirectory, width, catalogHeight)
+                        desktop.repositionPopup(applicationDirectory, catalogWidth, catalogHeight)
                         fitMenuFrame()
                     }
                     Connections {
