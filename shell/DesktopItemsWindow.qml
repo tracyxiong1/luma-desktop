@@ -15,21 +15,25 @@ Window {
     color: "transparent"
     visible: bridge.ready && (items.count > 0 || desktopItems.message.length > 0)
     // These describe filename suffixes only. Never open a file to decorate it.
-    readonly property var suffixColors: ({
-        TXT: "#475a76", LOG: "#475a76", MD: "#475a76",
-        PDF: "#be3540", DOC: "#235eb8", DOCX: "#235eb8", ODT: "#235eb8",
-        CSV: "#127554", XLS: "#127554", XLSX: "#127554", ODS: "#127554",
-        PPT: "#b74a19", PPTX: "#b74a19", ODP: "#b74a19",
-        PNG: "#7044b8", JPG: "#7044b8", JPEG: "#7044b8", SVG: "#7044b8",
-        WEBP: "#7044b8", GIF: "#7044b8", HEIC: "#7044b8",
-        MP3: "#aa3062", WAV: "#aa3062", MP4: "#aa3062", MOV: "#aa3062",
-        ZIP: "#785229", TAR: "#785229", GZ: "#785229", XZ: "#785229"
+    readonly property var fileKinds: ({
+        TXT: "text", LOG: "text", MD: "text", PDF: "pdf",
+        DOC: "document", DOCX: "document", ODT: "document",
+        CSV: "sheet", XLS: "sheet", XLSX: "sheet", ODS: "sheet",
+        PPT: "slides", PPTX: "slides", ODP: "slides",
+        PNG: "image", JPG: "image", JPEG: "image", SVG: "image",
+        WEBP: "image", GIF: "image", HEIC: "image",
+        MP3: "audio", WAV: "audio", MP4: "video", MOV: "video",
+        ZIP: "archive", TAR: "archive", GZ: "archive", XZ: "archive"
+    })
+    readonly property var kindColors: ({
+        text: "#475a76", pdf: "#be3540", document: "#235eb8", sheet: "#127554",
+        slides: "#b74a19", image: "#7044b8", audio: "#aa3062", video: "#aa3062", archive: "#785229"
     })
     function suffix(name) {
         const dot = name.lastIndexOf(".")
         if (dot <= 0 || name.length - dot > 5) return ""
         const tail = name.slice(dot + 1)
-        return /^[A-Za-z0-9]+$/.test(tail) && suffixColors[tail.toUpperCase()] ? tail.toUpperCase() : ""
+        return /^[A-Za-z0-9]+$/.test(tail) && fileKinds[tail.toUpperCase()] ? tail.toUpperCase() : ""
     }
     // Keep the selection emphasized while its own context menu has focus.
     readonly property bool subduedSelection: !active && !itemMenu.visible && !theme.highContrast
@@ -528,8 +532,76 @@ Window {
                         height: 50
                         source: item.modelData.folder ? "../ui/icons/folder.png" : "../ui/icons/document.png"
                     }
+                    Loader {
+                        active: ["image", "sheet", "slides", "audio", "video", "archive"].includes(fileType.kind)
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 21
+                        width: 26
+                        height: 14
+                        sourceComponent: Item {
+                            Canvas {
+                                anchors.centerIn: parent
+                                width: 52
+                                height: 28
+                                scale: 0.5
+                                readonly property string kind: fileType.kind
+                                readonly property bool contrast: theme.highContrast
+                                onKindChanged: requestPaint()
+                                onContrastChanged: requestPaint()
+                                onPaint: {
+                                    const p = getContext("2d")
+                                    p.reset()
+                                    p.scale(2, 2)
+                                    p.beginPath()
+                                    p.roundedRect(0, 0, 26, 14, 2, 2)
+                                    p.clip()
+                                    const base = root.kindColors[kind]
+                                    const fill = p.createLinearGradient(0, 0, 0, 14)
+                                    fill.addColorStop(0, kind === "image" ? "#4a96ec" : Qt.lighter(base, 1.5))
+                                    fill.addColorStop(1, kind === "image" ? "#e5cbff" : base)
+                                    p.fillStyle = contrast ? "black" : fill
+                                    p.fillRect(0, 0, 26, 14)
+                                    p.fillStyle = "white"
+                                    switch (kind) {
+                                    case "image":
+                                        p.beginPath()
+                                        p.arc(19, 4, 2.25, 0, 2 * Math.PI)
+                                        p.fill()
+                                        p.fillStyle = contrast ? "white" : "#583999"
+                                        p.beginPath()
+                                        p.moveTo(0, 12); p.lineTo(8, 4); p.lineTo(15, 11)
+                                        p.lineTo(19, 8); p.lineTo(26, 13); p.lineTo(26, 14)
+                                        p.lineTo(0, 14); p.closePath(); p.fill()
+                                        break
+                                    case "sheet":
+                                        for (const x of [8, 17]) p.fillRect(x, 0, 1, 14)
+                                        for (const y of [4, 9]) p.fillRect(0, y, 26, 1)
+                                        break
+                                    case "slides":
+                                        for (let i = 0; i < 3; ++i)
+                                            p.fillRect(5 + 6*i, 8 - 3*i, 4, 4 + 3*i)
+                                        break
+                                    case "audio":
+                                        for (const [i, h] of [4, 8, 12, 6, 10, 4].entries())
+                                            p.fillRect(4 + 3*i, 7 - h/2, 2, h)
+                                        break
+                                    case "video":
+                                        p.beginPath()
+                                        p.moveTo(10, 2); p.lineTo(18, 7); p.lineTo(10, 12)
+                                        p.closePath(); p.fill()
+                                        break
+                                    case "archive":
+                                        for (let i = 0; i < 7; ++i)
+                                            p.fillRect(i % 2 ? 10 : 13, i*2, 3, 2)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Rectangle {
                         id: fileType
+                        readonly property string kind: root.fileKinds[suffix] ?? ""
                         readonly property string suffix: item.modelData.folder ? "" : root.suffix(item.text)
                         visible: suffix.length > 0
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -537,7 +609,7 @@ Window {
                         width: 32
                         height: 14
                         radius: 3
-                        color: theme.highContrast ? "black" : root.suffixColors[suffix] ?? "transparent"
+                        color: theme.highContrast ? "black" : root.kindColors[kind] ?? "transparent"
                         border.width: theme.highContrast ? 1 : 0
                         border.color: "white"
                         Text {

@@ -19,6 +19,7 @@ from validation_remote import RemoteInput
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TYPE_SAMPLES = {0: 'PNG', 1: 'csv', 2: 'pptx', 3: 'mp3', 4: 'mov', 6: 'zip'}
 spec = importlib.util.spec_from_file_location('wallpaper_validation', ROOT/'scripts/verify-wallpaper.py')
 wallpaper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wallpaper)
@@ -374,6 +375,25 @@ def exercise_captions(desk, folder, document, appearance, record):
                     counts = dict((color, n) for n, color in pixels.getcolors(336))
                     if counts.get((0, 0, 0) if contrast else ink, 0) < 120 or sum(pixels.convert('L').histogram()[210:]) < 10:
                         return False
+                # Compare only the pictograms above the suffix labels. Empty
+                # files exercise the type artwork independently of any decoder.
+                masks = []
+                for index, ext in TYPE_SAMPLES.items():
+                    item = row(desk, f'Example {index:02d}.{ext}')
+                    if not item:
+                        return False
+                    x, y = round(item['x'] + item['width']/2), round(item['y'] + 25)
+                    tile = shot.crop((x-13, y, x+13, y+14)).convert('RGB')
+                    pixels = list(tile.get_flattened_data())
+                    white = {i for i, rgb in enumerate(pixels) if min(rgb) > 235}
+                    if len(white) < 8 or any(len(white ^ other) < 24 for other in masks):
+                        return False
+                    masks.append(white)
+                    if contrast:
+                        if sum(max(rgb) < 25 for rgb in pixels) < 150:
+                            return False
+                    elif sum(max(rgb) - min(rgb) > 50 for rgb in pixels) < 140:
+                        return False
                 return True
             wait(suffixes_visible, 'TXT and PNG show distinct badges with light lettering')
             write_private_json(appearance, dict(version=1, scheme='dark', high_contrast=True))
@@ -381,6 +401,7 @@ def exercise_captions(desk, folder, document, appearance, record):
             write_private_json(appearance, dict(version=1, scheme='light', high_contrast=False))
             wait(suffixes_visible, 'leaving high contrast restores the suffix colors')
             record('desktop file suffixes distinguish text and image entries and follow high contrast')
+            record('six desktop pictograms stay distinct in color and monochrome')
             exercise_icon_feedback(desk, folder, document, appearance, record)
             exercise_side_dock(desk, document, appearance, record)
         capture(desk.session['display'], desk.session['xauthority'], desk.run/f'captions-{height}.png',
@@ -444,9 +465,9 @@ def main():
         if args.captions_only:
             result['captions_only'] = True
             pref.write_text('1\n')
-            (directory/'Example 00.PNG').touch()
-            for index in range(1, 25):
-                (directory/f'Example {index:02d}.txt').touch()
+            for index in range(25):
+                ext = TYPE_SAMPLES.get(index, 'txt')
+                (directory/f'Example {index:02d}.{ext}').touch()
         with launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             documents.install_reader(base, profile, 'wayland', product=product)
