@@ -4951,6 +4951,33 @@ ApplicationWindow {
                                     readonly property int statusGap: shellWindow.dockMetric(2)
                                     readonly property real alongside: applicationEntry.compactRow && dockStatus.visible
                                         ? dockStatus.width + statusGap : 0
+                                    // Keep the shadow on the glass as the icon rises.
+                                    // Rasterize once per launch, then animate only its transform and opacity.
+                                    Loader {
+                                        active: launchMotion.moving && !theme.highContrast
+                                        readonly property real progress: Math.min(1, dockIcon.visibleLift / Math.max(1, launchMotion.peak))
+                                        x: dockIcon.x + dockIcon.width / 2 + dockIcon.spread - width / 2
+                                        y: dockIcon.y + dockIcon.height - height / 2 - 1
+                                        width: dockIcon.width
+                                        height: Math.max(4, width / 5)
+                                        scale: 1 - 0.25 * progress
+                                        opacity: Math.min(1, dockIcon.visibleLift / 2) * (1 - 0.35 * progress)
+                                        sourceComponent: Canvas {
+                                            Accessible.ignored: true
+                                            onPaint: {
+                                                if (width <= 0 || height <= 0) return
+                                                const p = getContext("2d")
+                                                p.reset()
+                                                p.scale(width / 2, height / 2)
+                                                const shade = p.createRadialGradient(1, 1, 0, 1, 1, 1)
+                                                shade.addColorStop(0, "#88041124")
+                                                shade.addColorStop(0.55, "#42041124")
+                                                shade.addColorStop(1, "#00041124")
+                                                p.fillStyle = shade
+                                                p.fillRect(0, 0, 2, 2)
+                                            }
+                                        }
+                                    }
                                     ApplicationIcon {
                                         id: dockIcon
                                         info: applicationInfo

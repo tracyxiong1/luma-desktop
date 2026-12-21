@@ -401,6 +401,21 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         clearance = min(cy-bottom for _, _, _, _, bottom in frames)
         assert clearance >= 3*scale, clearance
         assert frames[-1][0] == rest and abs(rest-top-expected*scale) <= (0 if reduced else 1), (rest, top, frames[-1][0])
+        # Compare the contact patch with its wings on the same glass row.
+        # The indicator sits below it and must remain three separate dots.
+        base = frames[-1][-1]
+        def depth(image, row):
+            sides = [image.getpixel((half + round(dx*scale), row))[0] for dx in (-18, 18)]
+            return sum(sides)/2 - image.getpixel((half, row))[0]
+        # After landing, sample just below the icon so it cannot mask residue.
+        landed = depth(frames[-1][1], base+1)
+        assert abs(landed) <= 2, landed
+        peak_depth = depth(peak, base+1 if reduced else base-round(scale))
+        if reduced:
+            assert all(abs(depth(frame[1], base+1)) <= 2 for frame in frames)
+        else:
+            assert peak_depth >= 5, peak_depth
+        record('launch shadow stays on the Dock and clears on landing', depth=peak_depth, landed=landed)
         assert next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)['geometry'] == box
         record('launch lift respects motion preferences and lands at the original position', lift=rest-top, reduced=reduced, scale=scale, shape_error=shape_error, clearance=clearance)
     visual('starting')
