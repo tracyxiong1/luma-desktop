@@ -92,8 +92,14 @@ def expect_tabs(run, paths, active, *, slot=1):
 
 def navigate(desk, path, *, slot=1):
     desk.send('key', 'ctrl+l')
-    desk.send('type', '--clearmodifiers', '--', str(path))
-    wait(lambda: files_state(desk.run, slot).get('ui', {}).get('addressText') == str(path), 'typed folder address')
+    # RemoteInput sends one WebSocket frame per character. Wait for the
+    # actual editor between bursts so a busy compositor cannot backlog a path.
+    text = str(path)
+    step = 24 if desk.remote else len(text)
+    for start in range(0, len(text), step):
+        desk.send('type', '--clearmodifiers', '--', text[start:start+step])
+        wait(lambda: files_state(desk.run, slot).get('ui', {}).get('addressText') == text[:start+step],
+             'typed folder address')
     desk.send('key', 'Return')
 
 

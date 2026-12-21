@@ -184,7 +184,7 @@ ApplicationWindow {
         }
         HeaderGroup {
             visible: taskToolbar.inlineActions && !theme.highContrast
-            x: tabToolbar.x + inlineTaskSlot.x + undoTask.x - 3
+            x: tabToolbar.x + inlineTaskSlot.x + (undoTask.visible ? undoTask.x : queueButton.x) - 3
             width: tabToolbar.x + inlineTaskSlot.x + (chrome.separateFilter
                 ? taskHistory.x + taskHistory.width : inlineTaskSlot.width) + 3 - x
         }
@@ -6242,7 +6242,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 implicitWidth: taskToolbar.inlineActions ? 10 : 0
             }
-            ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth; action: undoAction }
+            ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth && undoAction.enabled; action: undoAction }
             ToolbarSymbol {
                 id: queueButton
                 glyph: "queue"
@@ -8495,7 +8495,7 @@ ApplicationWindow {
             selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask),
             copyFiles: {enabled: copyFilesAction.enabled}, cutFiles: {enabled: cutFilesAction.enabled},
             pasteFiles: {enabled: pasteFilesAction.enabled},
-            undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
+            undoTask: box(undoTask), undoTaskVisible: undoTask.visible, taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
             taskProgressVisible: taskProgress.visible, taskCancelVisible: cancelTask.visible,
             openFeedbackText: openFeedback.visible ? openFeedback.text : "",

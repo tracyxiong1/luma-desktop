@@ -243,6 +243,11 @@ def exercise(base, home, desk, fixture, record):
 
     wait(lambda: move_counts(1, {'completed': 2}) and state(1)['ui']['undoTask']['enabled'],
          'the already open source window learns the completed move without reloading History')
+    def undo_visible(slot, expected):
+        ui = state(slot)['ui']
+        return ui.get('undoTaskVisible', expected) == expected
+
+    wait(lambda: all(undo_visible(slot, True) for slot in (1, 2)), 'both windows expose Undo')
     files.activate(desk, first)
     click_action(1, first, 'undoTask')
     wait(lambda: len(list(source.iterdir())) == 1 and state(1)['task'].get('state') == 'undone'
@@ -253,6 +258,9 @@ def exercise(base, home, desk, fixture, record):
     wait(lambda: len(list(source.iterdir())) == 2 and not state(2)['task_busy']
          and move_counts(1, {'undone': 2}) and not state(1)['ui']['undoTask']['enabled'],
          'the other window learns that both originals have been restored')
+    if 'undoTaskVisible' in state(1)['ui']:
+        wait(lambda: all(undo_visible(slot, False) for slot in (1, 2)), 'both windows retire Undo')
+        record('Undo appears in both toolbars after moving files and disappears after the last reversal')
     assert not any((target/path.name).exists() for path in initial)
     for path, (data, inode) in originals.items():
         assert (path.read_bytes(), path.stat().st_ino) == (data, inode)
@@ -357,7 +365,7 @@ def exercise(base, home, desk, fixture, record):
     with sqlite3.connect(queue) as connection:
         connection.execute('BEGIN IMMEDIATE')
         desk.send('key', 'ctrl+v')
-        wait(lambda: state(2)['ui']['listingFocused'] and not state(2)['ui']['pasteFiles']['enabled'],
+        wait(lambda: state(2)['ui'].get('listingFocused') and not state(2)['ui']['pasteFiles']['enabled'],
              'pending cut blocks a second submission')
         desk.send('key', 'ctrl+v')
         wait(lambda: 'already being queued' in state(2).get('task_message', ''),

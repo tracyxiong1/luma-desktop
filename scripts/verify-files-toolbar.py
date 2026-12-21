@@ -52,7 +52,13 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
 
     wide = wait(lambda: (ui := view()).get('fileActionsButton') and len(ui['visibleRows']) == 3 and ui, 'the new Actions button is visible')
     assert not wide['compactWidth']
-    toolbar = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+    def displayed(ui, key):
+        return key != 'undoTask' or ui.get('undoTaskVisible', True)
+
+    if 'undoTaskVisible' in wide:
+        assert not wide['undoTaskVisible'] and not wide['undoTask']['enabled']
+        record('the initial toolbar omits Undo until an operation can be reversed')
+    toolbar = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory') if displayed(wide, name)]
     centers = [box['y'] + box['height']/2 for box in toolbar]
     assert max(centers) - min(centers) < 3
     assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(toolbar, toolbar[1:]))
@@ -62,7 +68,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         assert wide['tabs']['width'] >= 150 and wide['tabs']['x'] + wide['tabs']['width'] <= drag['x']
         assert drag['width'] >= 96 and drag['x'] + drag['width'] <= toolbar[0]['x']
         assert all(box['y'] + box['height'] <= wide['chrome']['close']['y'] + 32 for box in toolbar)
-    record('New Folder, Actions, Undo, Queue and History share one row above the directory')
+    record('New Folder, Actions, Queue and History share one row above the directory')
 
     if wide.get('unifiedToolbar') and 'addressLabel' in wide:
         assert wide['back']['x'] + wide['back']['width'] <= wide['forward']['x']
@@ -614,7 +620,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             controls = [restored[name] for name in (
                 'up', 'locationButton', 'refresh', 'sort', 'descending', 'hidden',
                 'iconSizeControl', 'changeView', 'reopenTab', 'newTab', 'newFolderTask', 'fileActionsButton',
-                'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if name not in ('refresh', 'newTab', 'hidden') or restored[name]]
+                'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if displayed(restored, name) and (name not in ('refresh', 'newTab', 'hidden') or restored[name])]
             assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
             assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
             assert restored['chrome']['drag']['width'] >= 96
@@ -644,6 +650,8 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         try:
             wait(lambda: view()['resizeFrame']['lastRequest'] == {'edges': handle['edges'], 'sent': True},
                  'the fractional window starts an interactive resize')
+            wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == window['id'],
+                 'the compositor accepts the toolbar resize before pointer motion')
             desk.send('mousemove', x-round((frame['width']-520)*1.5), y)
             wait(lambda: view()['compactWidth'], 'dragging the resize handle narrows the original window')
         finally:
@@ -661,7 +669,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     commands = [ui[key] for key in ('sidebarButton', 'back', 'forward', 'tabs', 'up',
                                 'locationButton', 'sort', 'descending', 'hidden',
                                 'iconSizeControl', 'changeView', 'reopenTab', 'newFolderTask',
-                                'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if ui.get(key)]
+                                'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory', 'nameFilterButton') if ui.get(key) and displayed(ui, key)]
                     if (ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x']
                             and all(a['x']+a['width'] <= b['x'] for a, b in zip(commands, commands[1:]))
                             and commands[-1]['x'] + commands[-1]['width'] <= width-6):
@@ -748,7 +756,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
 
         wide = wait(fullscreen_toolbar, 'the restored toolbar matches the fullscreen surface')
         # All boxes use window coordinates. The listing starts after the sidebar.
-        buttons = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+        buttons = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory') if displayed(wide, name)]
         assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(buttons, buttons[1:])), buttons
         assert all(0 <= box['x'] and box['width'] > 0 and box['x'] + box['width'] <= wide['resizeFrame']['width']
                    and 0 <= box['y'] and box['height'] > 0 and box['y'] + box['height'] <= wide['listing']['y']
