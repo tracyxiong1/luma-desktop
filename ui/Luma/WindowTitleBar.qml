@@ -52,6 +52,7 @@ Rectangle {
     implicitHeight: 44 + captionBand
     readonly property color tint: appearance.tokens.colors.header
     property bool blendIntoContent: false
+    property real contentTintAtTop: 0
     readonly property bool blended: blendIntoContent && !appearance.highContrast
     property bool materialActive: false
     property size sidebarSize: Qt.size(0, 0)
@@ -96,7 +97,11 @@ Rectangle {
         topRightRadius: chrome.radius
         readonly property color fillColor: chrome.appearance.tokens.colors.window
         gradient: Gradient {
-            GradientStop { position: 0.2; color: Qt.rgba(contentFade.fillColor.r, contentFade.fillColor.g, contentFade.fillColor.b, 0) }
+            GradientStop {
+                position: chrome.contentTintAtTop > 0 ? 0 : 0.2
+                color: Qt.rgba(contentFade.fillColor.r, contentFade.fillColor.g,
+                               contentFade.fillColor.b, chrome.contentTintAtTop)
+            }
             GradientStop { position: 1; color: contentFade.fillColor }
         }
     }

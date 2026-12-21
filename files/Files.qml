@@ -156,6 +156,8 @@ ApplicationWindow {
     header: Luma.WindowTitleBar {
         id: chrome
         blendIntoContent: headerTabs
+        // Keep the drag area close to the list background while the sidebar carries the wallpaper tint.
+        contentTintAtTop: splitMaterial ? 0.72 : 0
         // Paint beneath the reparented controls without adding input targets.
         readonly property bool splitNavigation: unified && root.width >= 940
         HeaderGroup {
