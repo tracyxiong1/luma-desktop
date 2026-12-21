@@ -219,7 +219,7 @@ def main():
                     image = controls_painted()
                     if image is None:
                         return None
-                    # Sidebar canvases can arrive one frame after the title bar.
+                    # The locations model may populate after the title bar appears.
                     window = desk.window('org.luma.Files')
                     x, y = window['x'] + 14, window['y'] + 99
                     home = image.crop((x, y, x + 18, y + 18)).convert('RGB')
