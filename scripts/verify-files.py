@@ -3857,6 +3857,25 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                             red, _, blue = frame.getpixel(star_center)[:3]
                             return blue - red > 70
                     wait(filled_star, 'the saved folder paints a filled accent star')
+                    grip = next(row['handle'] for row in second_view()['ui']['favoriteRows']
+                                if row['path'] == str(alpha))
+                    gx, gy = box_point(grip, second_window())
+                    def grip_ink(filename, folder):
+                        path = run/filename
+                        capture(session['display'], session['xauthority'], path, session['host_window'])
+                        with Image.open(path) as frame:
+                            part = frame.crop((gx-10, gy-10, gx+11, gy+10)).convert('RGB')
+                            pixels = part.getcolors(part.width * part.height)
+                            blue = sum(n for n, (r, g, b) in pixels if b-r > 90)
+                            ink = sum(n for n, (r, g, b) in pixels if max(r, g, b) < 165)
+                            return blue >= 20 if folder else blue == 0 and ink >= 6
+                    ev('mousemove', *star_center)
+                    wait(lambda: grip_ink('favorites-folders.png', True), 'favorite shows its folder symbol')
+                    ev('mousemove', gx, gy)
+                    wait(lambda: grip_ink('favorites-grip.png', False), 'hover reveals a neutral reorder handle')
+                    ev('mousemove', *star_center)
+                    wait(lambda: grip_ink('favorites-restored.png', True), 'folder symbol returns after leaving')
+                    record('favorite folder symbols yield to the drag handle only on hover')
                 record('pointer and keyboard reorder the favorites in both open windows without replacing the folder reader')
                 ev('key', 'ctrl+w')
                 wait(lambda: second_window() is None, 'only the second Files window closed')

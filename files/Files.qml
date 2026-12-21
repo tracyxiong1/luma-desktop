@@ -17,6 +17,24 @@ ApplicationWindow {
     readonly property color passiveSelection: !subdued ? theme.tokens.colors.selection
         : theme.scheme === "dark" ? "#48484d" : "#dcdce0"
 
+    component FavoriteButton: ToolButton {
+        id: favoriteControl
+        hoverEnabled: true
+        implicitWidth: 28
+        implicitHeight: 28
+        background: Rectangle {
+            radius: height / 2
+            color: favoriteControl.down ? theme.tokens.colors.selection
+                : favoriteControl.hovered ? theme.tokens.colors.panel : "transparent"
+            border.width: favoriteControl.visualFocus ? 2 : 0
+            border.color: theme.tokens.colors.focus
+        }
+        Luma.WindowHint {
+            appearance: theme
+            visible: favoriteControl.hovered && !favoriteControl.down
+            text: visible || favoriteControl.hovered ? favoriteControl.Accessible.name : ""
+        }
+    }
     component PlaceSymbol: Canvas {
         required property string location
         required property color ink
@@ -53,6 +71,13 @@ ApplicationWindow {
             case "Remove":
                 p.arc(8.5, 8.5, 6.25, 0, 2 * Math.PI)
                 p.moveTo(5.5, 8.5); p.lineTo(11.5, 8.5)
+                break
+            case "Folder":
+                p.moveTo(1.5, 5.5); p.lineTo(15.5, 5.5)
+                p.lineTo(15.5, 13); p.quadraticCurveTo(15.5, 14.5, 14, 14.5)
+                p.lineTo(3, 14.5); p.quadraticCurveTo(1.5, 14.5, 1.5, 13)
+                p.lineTo(1.5, 4); p.quadraticCurveTo(1.5, 2.5, 3, 2.5)
+                p.lineTo(6.5, 2.5); p.lineTo(9.5, 5.5)
                 break
             case "Grip":
                 p.fillStyle = ink
@@ -6263,7 +6288,7 @@ ApplicationWindow {
                             color: theme.tokens.colors.muted
                             padding: 8
                         }
-                        ToolButton {
+                        FavoriteButton {
                             id: favoriteToggle
                             property bool folderChangedDuringPress: false
                             objectName: "current-folder-favorite"
@@ -6277,9 +6302,8 @@ ApplicationWindow {
                                 }
                             }
                             enabled: browser.canToggleFavorite
-                            Accessible.name: browser.currentFavorite ? "Remove current folder from favorites" : "Add current folder to favorites"
-                            ToolTip.visible: hovered
-                            ToolTip.text: Accessible.name
+                            Accessible.name: browser.currentFavorite ? qsTr("Remove current folder from favorites")
+                                : qsTr("Add current folder to favorites")
                             Keys.onTabPressed: event => {
                                 if (favoriteList.count)
                                     event.accepted = favoriteList.focusRow(0, false, Qt.TabFocusReason)
@@ -6390,6 +6414,8 @@ ApplicationWindow {
                             onActivated: favoriteList.cancelReorder()
                         }
                         MouseArea {
+                            id: reorderArea
+                            hoverEnabled: true
                             parent: favoriteList
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -6481,6 +6507,12 @@ ApplicationWindow {
                             readonly property string dropMode: openFavorite.dropMode
                             width: ListView.view.width
                             height: favoriteButtons.implicitHeight
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
+                                color: openFavorite.highlighted ? root.sidebarSelection
+                                    : openFavorite.hovered ? theme.tokens.colors.panel : "transparent"
+                            }
                             RowLayout {
                                 id: favoriteButtons
                                 anchors.fill: parent
@@ -6492,9 +6524,15 @@ ApplicationWindow {
                                     Layout.preferredWidth: favoriteList.handleWidth
                                     Layout.fillHeight: true
                                     PlaceSymbol {
-                                        anchors.centerIn: parent
-                                        location: "Grip"
-                                        ink: theme.tokens.colors.muted
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 6
+                                        readonly property bool dragging: favoriteList.dragKey === favoriteRow.favoriteEntry.key
+                                        readonly property bool targeted: reorderArea.containsMouse
+                                            && favoriteList.indexAt(favoriteList.contentX + reorderArea.mouseX,
+                                                favoriteList.contentY + reorderArea.mouseY) === favoriteRow.index
+                                        location: dragging || targeted ? "Grip" : "Folder"
+                                        ink: root.subdued || location === "Grip" ? theme.tokens.colors.muted : theme.tokens.colors.accent
                                     }
                                     Accessible.ignored: true
                                 }
@@ -6509,6 +6547,13 @@ ApplicationWindow {
                                     Accessible.description: favoriteRow.favoriteEntry.path
                                     highlighted: browser.path === favoriteRow.favoriteEntry.path
                                     contentItem: Label {
+                                        leftPadding: favoriteList.count === 1 && width >= 76 ? favoriteList.handleWidth : 0
+                                        PlaceSymbol {
+                                            visible: parent.leftPadding > 0
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            location: "Folder"
+                                            ink: root.subdued ? theme.tokens.colors.muted : theme.tokens.colors.accent
+                                        }
                                         text: openFavorite.text
                                         textFormat: Text.PlainText
                                         color: theme.tokens.colors.text
@@ -6517,8 +6562,7 @@ ApplicationWindow {
                                     }
                                     background: Rectangle {
                                         radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
-                                        color: openFavorite.highlighted ? root.sidebarSelection
-                                            : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                                        color: "transparent"
                                         border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
                                         border.color: theme.tokens.colors.focus
                                     }
@@ -6563,7 +6607,7 @@ ApplicationWindow {
                                         destinationIndex: favoriteRow.index
                                     }
                                 }
-                                ToolButton {
+                                FavoriteButton {
                                     id: removeFavorite
                                     contentItem: Item {
                                         implicitWidth: 17
@@ -6574,10 +6618,8 @@ ApplicationWindow {
                                             ink: removeFavorite.hovered ? theme.tokens.colors.error : theme.tokens.colors.muted
                                         }
                                     }
-                                    Accessible.name: "Remove favorite " + favoriteRow.favoriteEntry.label
+                                    Accessible.name: qsTr("Remove favorite %1").arg(favoriteRow.favoriteEntry.label)
                                     Accessible.description: favoriteRow.favoriteEntry.path
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: Accessible.name
                                     onActiveFocusChanged: if (activeFocus) {
                                         favoriteList.currentIndex = favoriteRow.index
                                         favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
@@ -6600,6 +6642,8 @@ ApplicationWindow {
                     }
                     Label {
                         visible: favoriteList.count > 0 && !root.compactHeight
+                        font.pixelSize: theme.tokens.font.caption
+                        font.weight: Font.DemiBold
                         text: qsTr("Locations")
                         color: theme.tokens.colors.muted
                         padding: 8
@@ -6731,7 +6775,8 @@ ApplicationWindow {
                                 PlaceSymbol {
                                     visible: parent.leftPadding > 0
                                     anchors.verticalCenter: parent.verticalCenter
-                                    location: placeRow.modelData.label
+                                    location: placeRow.modelData.mount ? "Filesystem"
+                                        : placeRow.modelData.standard ? placeRow.modelData.label : "Folder"
                                     ink: !placeRow.enabled ? theme.tokens.colors.disabled
                                         : root.subdued ? theme.tokens.colors.muted : theme.tokens.colors.accent
                                 }
