@@ -140,8 +140,13 @@ def main():
             desk.appearance_click(SETTINGS, key)
 
         def close(app):
-            desk.click(window(app), dict(x=11, y=8, width=21, height=28))
+            closing = window(app)
+            desk.click(closing, dict(x=11, y=8, width=21, height=28))
             wait(lambda: not desk.window(app), 'normal title-bar close '+app)
+            # The last buffer disappears before the Shell retires the running Dock item.
+            wait(lambda: not any(closing['id'] in row['window_ids']
+                                 for row in helpers.read(run/'shell-state.json')['dock_applications']),
+                 'Dock retires the closed window for '+app)
 
         desk.open_app('System Settings', SETTINGS)
         wallpaper(SETTINGS)
@@ -191,10 +196,13 @@ def main():
         side = [LEFT[2] - before.getpixel((x-d, y+height//2))[2] for d in offsets]
         assert all(a > b for a, b in zip(side, side[1:])), side
         assert 8 <= side[3] <= 16 and side[-1] == 0, side
-        bottom = LEFT[2] - before.getpixel((x+50, y+height+11))[2]
+        # A shifted diffuse lobe alone leaves a flat band below the contact line.
+        below = [LEFT[2] - before.getpixel((x+50, y+height+d-1))[2] for d in (4, 7, 10, 12)]
+        assert below[0] > below[1] > below[2] >= below[3], below
+        bottom = below[-1]
         assert bottom > side[2] + 10, (bottom, side)
         record('floating Settings casts a gradual shadow weighted below the window',
-               distances=offsets, side=side, below_at_12=bottom)
+               distances=offsets, side=side, below_at_12=bottom, below_at_4_7_10_12=below)
         # Leave the probe point clear of both the new window and its shadow.
         other = desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
         if other['x'] < x + 60:
@@ -365,7 +373,8 @@ def main():
         record('the actual Notes title bar keeps its local material through a real move', pixels=notes_pixels)
 
         note = window(NOTES)
-        placement['drag'](desk, dict(x=note['width']-12, y=note['height']-12, width=12, height=12),
+        # Grab 9px in from both sides, inside the painted 20px arc and 12px handle.
+        placement['drag'](desk, dict(x=note['width']-12, y=note['height']-12, width=6, height=6),
                           64, 27, window=note)
         wait(lambda: (resized := desk.window(NOTES)) and resized['width'] == note['width']+64
              and resized['height'] == note['height']+27, 'actual corner resize with a Qt commit')

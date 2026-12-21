@@ -19,6 +19,7 @@ struct Shadow {
     element: PixelShaderElement,
     parameters: [f32; 4],
     profile: [f32; 4],
+    contact: [f32; 2],
 }
 
 pub(super) enum Style {
@@ -59,6 +60,7 @@ pub(super) fn append(
                 &[
                     UniformName::new("params", UniformType::_4f),
                     UniformName::new("profile", UniformType::_4f),
+                    UniformName::new("contact_weights", UniformType::_2f),
                 ],
             )
             .map_err(|error| eprintln!("Window shadows unavailable: {error}"))
@@ -88,11 +90,18 @@ pub(super) fn append(
             ([radius as f32, 0.035, x, 0.0], 0.18, 3.0)
         }
     };
+    // Split the near-edge shadow between a fine outline and a softer penumbra.
+    let contact = match style {
+        Style::Window(true, _) => [0.085, 0.045],
+        Style::Window(false, _) => [0.07, 0.025],
+        Style::Popup(_) | Style::Dock(..) => [0.13, 0.0],
+    };
     let parameters = [padding as f32, scale as f32, strength, offset];
     let uniforms = || {
         vec![
             Uniform::new("params", parameters),
             Uniform::new("profile", profile),
+            Uniform::new("contact_weights", contact),
         ]
     };
     // Keep the element identity stable for the damage tracker. The window
@@ -113,9 +122,11 @@ pub(super) fn append(
         ),
         parameters,
         profile,
+        contact,
     });
     cached.element.resize(area, None);
-    if cached.parameters != parameters || cached.profile != profile {
+    if cached.parameters != parameters || cached.profile != profile || cached.contact != contact {
+        cached.contact = contact;
         cached.profile = profile;
         cached.parameters = parameters;
         cached.element.update_uniforms(uniforms());

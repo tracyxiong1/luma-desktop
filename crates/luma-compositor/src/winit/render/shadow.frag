@@ -3,6 +3,7 @@ varying vec2 v_coords;
 uniform vec2 size;
 uniform float alpha;
 uniform vec4 params;
+uniform vec2 contact_weights;
 uniform vec4 profile; // radius, Gaussian falloff and outward Dock normal
 
 float edgeDistance(vec2 position, vec2 halfSize) {
@@ -19,7 +20,9 @@ void main() {
     vec2 direction = dock ? profile.zw : vec2(0.0, 1.0);
     float offset = max(0.0, edgeDistance(position - direction * params.w, halfSize));
     float ambient = params.z * exp(-profile.y * offset * offset);
-    float contact = 0.13 * exp(-0.21 * edge * edge);
+    float contact = contact_weights.x * exp(-0.21 * edge * edge);
+    if (contact_weights.y > 0.0)
+        contact += contact_weights.y * exp(-0.015 * edge * edge);
     // Do not shade the wallpaper seen through translucent window contents.
     float coverage = smoothstep(-0.5, 0.5, edge * params.y);
     // Only the side facing the screen edge casts a Dock shadow.
