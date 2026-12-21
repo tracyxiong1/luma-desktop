@@ -116,7 +116,23 @@ def main():
                     wait(lambda: SESSION['read'](run/'shell-state.json')['switcher_ui']['motion']['reduced'] == enabled,
                          'apply the motion preference')
 
-                wait(dividers, 'both dividers painted beside the initial pins').save(base/'desktop.png')
+                desktop_image = wait(dividers, 'both dividers painted beside the initial pins')
+                desktop_image.save(base/'desktop.png')
+
+                # A vertical slice through the lower Control Center thumb
+                # should show two distinct gaps between the thumb and rim.
+                panel = SESSION['read'](run/'shell-state.json')['top_panel']
+                control_box = panel['control_button']
+                center = control_box['x'] + control_box['width']/2
+                column = int((center + 4.5) * scale)
+                pixels = desktop_image.crop((column, 0, column+1, round(28*scale))).convert('L')
+                def band(top, bottom):
+                    return [pixels.getpixel((0, y)) for y in range(round(top*scale), round(bottom*scale))]
+
+                rim = min(max(band(15, 16)), max(band(21, 22)))
+                thumb = max(band(17, 20))
+                gap = max(min(band(16, 17)), min(band(20, 21)))
+                assert min(rim, thumb) - gap >= 95, (scale, rim, thumb, gap)
                 for key, name, offsets in ((pins_by_id[pins[-1]], 'settings', (2, False)),
                                            ('launcher', 'launcher', (-2, False)),
                                            ('trash', 'trash', (0, True)),

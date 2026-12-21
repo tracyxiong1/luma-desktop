@@ -599,8 +599,6 @@ Window {
                     switch (glyph) {
                     case "search":
                         return "M12.6 7.5 A5.1 5.1 0 1 1 2.4 7.5 A5.1 5.1 0 1 1 12.6 7.5 Z M11.4 11.4 L15.5 15.5"
-                    case "controls":
-                        return "M4.45 10.5 H13.55 A2.75 2.75 0 0 1 13.55 16 H4.45 A2.75 2.75 0 0 1 4.45 10.5 Z"
                     case "notifications":
                         return symbol.quiet
                             ? "M8 1.5 C-1 3 0 16.5 9 16.5 C12.5 16.5 15.5 14 16.5 10.5 C10.5 13 5.5 7.5 8 1.5 Z"
@@ -619,10 +617,14 @@ Window {
             fillColor: symbol.ink
             fillRule: Shapes.ShapePath.OddEvenFill
             PathSvg {
+                // Draw both switches on the same 16 × 7 grid. The lower
+                // thumb needs a clear gap all around it even at 1×.
                 path: symbol.controls
-                    ? "M4.25 1.5 H13.75 A3.25 3.25 0 0 1 13.75 8 H4.25 A3.25 3.25 0 0 1 4.25 1.5 Z"
-                      + " M6.6 4.75 A2.1 2.1 0 1 1 2.4 4.75 A2.1 2.1 0 1 1 6.6 4.75 Z"
-                      + " M14.95 13.25 A1.65 1.65 0 1 1 11.65 13.25 A1.65 1.65 0 1 1 14.95 13.25 Z"
+                    ? "M4.5 1 H13.5 A3.5 3.5 0 0 1 13.5 8 H4.5 A3.5 3.5 0 0 1 4.5 1 Z"
+                      + " M6.6 4.5 A2.1 2.1 0 1 1 2.4 4.5 A2.1 2.1 0 1 1 6.6 4.5 Z"
+                      + " M4.5 10 H13.5 A3.5 3.5 0 0 1 13.5 17 H4.5 A3.5 3.5 0 0 1 4.5 10 Z"
+                      + " M4.5 11.25 H13.5 A2.25 2.25 0 0 1 13.5 15.75 H4.5 A2.25 2.25 0 0 1 4.5 11.25 Z"
+                      + " M15 13.5 A1.5 1.5 0 1 1 12 13.5 A1.5 1.5 0 1 1 15 13.5 Z"
                     : symbol.glyph === "luma"
                         ? "M9 1 C10.35 6.1 11.9 7.65 17 9 C11.9 10.35 10.35 11.9 9 17"
                           + " C7.65 11.9 6.1 10.35 1 9 C6.1 7.65 7.65 6.1 9 1 Z"
