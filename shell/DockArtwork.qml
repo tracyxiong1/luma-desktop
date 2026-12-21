@@ -498,20 +498,32 @@ Item {
                 steel.addColorStop(0.76,"#8995a6")
                 wheel(1.25,"#151b27","#151b27")
                 wheel(0,steel,gradient("#ffffff","#cbd4e1",10,54))
-                dot(32,32,15,gradient("#111621","#424956",17,47))
+                // A narrow turned edge catches light opposite the recessed well.
+                dot(32,32,15.8,gradient("#616b7c","#ffffff",16,48))
+                dot(32,32,14.8,gradient("#090d17","#414955",17,47))
                 p.save()
                 p.translate(32,32)
                 p.rotate(Math.PI/3)
-                for(let i=0; i<3; ++i) {
-                    line(1,5,1,14,"#131723",6)
-                    line(0,5,0,16,"#c4cdd9",4.5)
-                    line(-1,6,-1,15,"#f7fbff",1.2)
+                for (let i = 0; i < 3; ++i) {
+                    line(0.7,5,0.7,14,"#99040913",6.4)
+                    const spoke = p.createLinearGradient(-2.6,0,2.6,0)
+                    spoke.addColorStop(0,"#788393")
+                    spoke.addColorStop(0.23,"#ffffff")
+                    spoke.addColorStop(0.65,"#d6dfec")
+                    spoke.addColorStop(1,"#8794a6")
+                    line(0,5,0,16,spoke,5.2)
                     p.rotate(Math.PI*2/3)
                 }
                 p.restore()
-                dot(32,33,10,"#78070d19")
-                dot(32,32,9.5,gradient("#ffffff","#9ba7b5",22,42))
-                dot(32,32,6,gradient("#0a0f19","#5e6876",26,38))
+                dot(32,33,10,"#96070d19")
+                dot(32,32,9.8,gradient("#ffffff","#697586",22,42))
+                dot(32,32,8.6,steel)
+                dot(32,32,6.8,gradient("#495261","#ffffff",25,39))
+                dot(32,32,5.7,gradient("#0a0f19","#485361",26,38))
+                if (artwork.width >= 40) {
+                    dot(32,32,3.9,gradient("#909bab","#303a49",28,36))
+                    dot(32,32,3,gradient("#3b4453","#111724",29,35))
+                }
                 break
             case "trash":
             case "full":

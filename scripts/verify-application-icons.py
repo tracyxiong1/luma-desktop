@@ -126,7 +126,7 @@ def exercise(desk, external, record):
     expected = {'Files': 'Files', 'Notes': 'Luma Notes', 'Terminal': 'Luma Terminal',
                 'Settings': 'System Settings'}
 
-    def builtin_icons():
+    def builtin_icons(grid=False):
         state = shell()
         rows = state['filtered_catalog']
         first = state['switcher_ui']['catalog_actions'].get('result_popup_geometry')
@@ -135,7 +135,10 @@ def exercise(desk, external, record):
             return False
         # Sample only the icon column of each row. The same artwork can be
         # present in the Dock behind the popup.
-        picture = snapshot('launcher-builtins')
+        columns = state['switcher_ui']['catalog_actions']['grid_columns']
+        if bool(columns) != grid:
+            return False
+        picture = snapshot('launcher-grid' if grid else 'launcher-builtins')
         left = round(popup['x'] + first['x'] + 6)
         top = round(popup['y'] + first['y'] + (first['height'] - 36)/2)
         stride = round(first['height']) + gap
@@ -146,8 +149,14 @@ def exercise(desk, external, record):
                 continue
             if row['name'] != expected[name]:
                 return False
-            y = top + index * stride
-            icon = picture.crop((left, y, left+36, y+36)).convert('RGB')
+            if grid:
+                x = round(popup['x'] + first['x'] + (index % columns)*(first['width'] + gap)
+                          + (first['width'] - 48)/2)
+                y = round(popup['y'] + first['y'] + 6 + (index // columns)*stride)
+                icon = picture.crop((x, y, x+48, y+48)).resize((36, 36)).convert('RGB')
+            else:
+                y = top + index * stride
+                icon = picture.crop((left, y, left+36, y+36)).convert('RGB')
             if name == 'Terminal':
                 # The recessed metal bezel and upper reflection are not screen
                 # pixels. Check the two strokes and cursor inside the display.
@@ -165,6 +174,8 @@ def exercise(desk, external, record):
                 and 100 < counts['Settings'][2] < 400)
 
     gap = json.loads((ROOT/'ui/tokens.json').read_text())['space']['xs']
+    wait(lambda: builtin_icons(grid=True), 'built-in artwork in the default launcher grid')
+    send('key', 'ctrl+g')
     wait(builtin_icons, 'blue Files, gold Notes, dark Terminal and silver Settings in their Launcher rows')
     record('the four built-in Launcher icons use the Dock artwork')
 
