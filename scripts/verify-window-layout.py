@@ -328,6 +328,36 @@ def main():
                     wait(lambda: chrome()['chrome']['fullscreen']['symbol']['shape'] == 'expand',
                          'Alt release restores the fullscreen icon')
                 record('Alt-click on green fills and restores Notes without opening the hover menu')
+                # Changing the action while the mouse is held must not
+                # dispatch a different command when the button is released.
+                for initial, final in [('zoom', 'expand'), ('expand', 'zoom')]:
+                    ev('mousemove', *position(chrome()['chrome']['fullscreen']))
+                    if initial == 'zoom':
+                        ev('keydown', alt)
+                    try:
+                        def held(shape):
+                            button = chrome()['chrome']['fullscreen']
+                            return button['symbol']['shape'] == shape and button['down']
+                        ev('mousedown', 1)
+                        try:
+                            wait(lambda: held(initial), 'green captures the initial action')
+                            ev('keyup' if initial == 'zoom' else 'keydown', alt)
+                            wait(lambda: held(final), 'the held green control changes action')
+                            capture(session['display'], session['xauthority'], run/f'held-{final}.png',
+                                    session['host_window'])
+                        finally:
+                            ev('mouseup', 1)
+                        wait(lambda: not chrome()['chrome']['fullscreen']['down'], 'green release reaches Notes')
+                    finally:
+                        if final == 'zoom':
+                            ev('keyup', alt)
+                    wait(lambda: [row['name'] for row in actions()] == floating_actions,
+                         'the stationary pointer recovers the floating layout menu')
+                    mode(False, False, original_rect)
+                    ev('key', 'Escape')
+                    wait(lambda: not actions(), 'dismiss layout after canceled press')
+                    ev('mousemove', *position(chrome()['chrome']['drag']))
+                record('switching Alt during a green press cancels activation and restores the hover menu')
             directions = ('left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right')
             x0, y0, width, height = rect(output()['work_area'])
             for index, direction in enumerate(directions):

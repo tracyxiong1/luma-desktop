@@ -180,7 +180,9 @@ Rectangle {
     }
     property bool altHeld: false
     onAltHeldChanged: {
-        if (!altHeld && greenHovered && !fullscreenControl.down && layoutAllowed)
+        // layoutAllowed may still reflect the old modifier here. The timer
+        // checks it after the bindings and focus have settled.
+        if (!altHeld && greenHovered && !fullscreenControl.down)
             layoutDelay.restart()
     }
     readonly property bool zoomModifier: altHeld && targetWindow.visibility !== Window.FullScreen
@@ -244,7 +246,7 @@ Rectangle {
         const point = item.mapToItem(targetWindow.contentItem, 0, 0)
         return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
             width: item.width, height: item.height, enabled: item.enabled, focused: item.activeFocus,
-            hovered: item.hovered, visualFocus: item.visualFocus, name: item.text, fill: String(item.fill),
+            hovered: item.hovered, down: item.down, visualFocus: item.visualFocus, name: item.text, fill: String(item.fill),
             symbol: {shape: item.symbol, target: item.symbolMotion.targetValue, progress: item.symbolMotion.value,
                 start: item.symbolMotion.startValue, running: item.symbolMotion.running}}
     }
@@ -365,8 +367,24 @@ Rectangle {
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
             windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
-            onPressed: layoutDelay.stop()
-            onClicked: chrome.zoomModifier ? chrome.zoom() : chrome.fullscreen()
+            // A modifier change must not turn a held zoom into fullscreen
+            // (or vice versa). Keep the live glyph, cancel the old press.
+            property bool actionChangedWhileHeld: false
+            onSymbolChanged: if (pressed) actionChangedWhileHeld = true
+            onPressed: {
+                layoutDelay.stop()
+                actionChangedWhileHeld = false
+            }
+            onCanceled: actionChangedWhileHeld = false
+            onClicked: {
+                if (actionChangedWhileHeld) {
+                    actionChangedWhileHeld = false
+                    if (chrome.greenHovered && chrome.layoutAllowed) layoutDelay.restart()
+                    return
+                }
+                if (chrome.zoomModifier) chrome.zoom()
+                else chrome.fullscreen()
+            }
         }
     }
     // The fixed edge sensor receives the first hover before the fullscreen
