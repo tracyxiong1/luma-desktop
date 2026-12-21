@@ -148,7 +148,27 @@ def main():
 
                 assert editor_focused()
                 opening = open_keyboard_menu()
-                capture(session['display'], session['xauthority'], run/'title-keyboard-menu.png', session['host_window'])
+                def painted_selection(label):
+                    state = title_state()
+                    if state['menuSelection'] != label or not state['menuSelectionFocused']:
+                        return None
+                    box = state['menuSelectionRect']
+                    x, y = position(box)
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    for sign in (-1, 1):
+                        edge = x + sign * (round(box['width']/2) - (sign > 0))
+                        for dy in (-12, 11):
+                            corner, face = [frame.getpixel((edge - sign*dx, y + dy)) for dx in (2, 9)]
+                            if corner[2] - corner[0] > 45 or face[2] - face[0] < 140:
+                                return None
+                    return frame
+
+                if args.installed_bundle:
+                    capture(session['display'], session['xauthority'], run/'title-keyboard-menu.png', session['host_window'])
+                else:
+                    for key, label, name in [('End', 'Close', 'title-menu-end'), ('Home', 'Fill work area', 'title-keyboard-menu')]:
+                        ev('key', key)
+                        wait(lambda: painted_selection(label), key + ' paints the rounded selection on ' + label).save(run/(name+'.png'))
                 ev('key', 'Escape')
                 wait(lambda: not title_state()['menuOpened'] and editor_focused(),
                      'Escape returns to the original editor')
@@ -272,24 +292,27 @@ def main():
 
             floating_actions = ['Fill work area', 'Enter fullscreen']
             open_layout(floating_actions)
-            capture(session['display'], session['xauthority'], run/'green-layout.png', session['host_window'])
-            if not args.installed_bundle:
+            if args.installed_bundle:
+                capture(session['display'], session['xauthority'], run/'green-layout.png', session['host_window'])
+            else:
                 tile = chrome()['chrome']['tileActions'][0]
                 tx, ty = position(tile)
                 left = tx - round(tile['width']/2)
                 top = ty - round(tile['height']/2)
                 fx, fy = position(actions()[-1])
                 _, fill_y = position(actions()[0])
-                with Image.open(run/'green-layout.png') as frame:
+                def painted_layout():
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
                     gray = frame.convert('L')
                     heading = gray.crop((left+6, top-21, left+100, top-1))
                     shortcut = gray.crop((fx+60, fy-9, fx+89, fy+9))
-                    assert sum(heading.histogram()[:170]) > 90
-                    assert sum(shortcut.histogram()[:170]) > 15
                     fill_key = gray.crop((fx+48, fill_y-9, fx+89, fill_y+9))
-                    assert sum(fill_key.histogram()[:170]) > 15
                     # Compare the shadow to the same flat area of the editor.
-                    assert gray.getpixel((left-15, ty)) - gray.getpixel((left-8, ty)) > 10
+                    if (sum(heading.histogram()[:170]) > 90 and sum(shortcut.histogram()[:170]) > 15
+                            and sum(fill_key.histogram()[:170]) > 15
+                            and gray.getpixel((left-15, ty)) - gray.getpixel((left-8, ty)) > 10):
+                        return frame
+                wait(painted_layout, 'layout heading, shortcuts and shadow in one frame').save(run/'green-layout.png')
                 record('Move & Resize heading, Fill and F11 shortcuts and menu shadow are painted')
             ev('key', 'Escape')
             wait(lambda: not actions(), 'Escape dismisses the hover menu')

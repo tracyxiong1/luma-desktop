@@ -453,6 +453,9 @@ Rectangle {
         enabled: layoutPopup.visible
         onActivated: layoutPopup.close()
     }
+    function actionRadius(inset) {
+        return chrome.appearance.highContrast ? 7 : chrome.appearance.tokens.radius.panel - inset
+    }
     component LayoutAction: Button {
         id: entry
         required property bool expand
@@ -465,7 +468,7 @@ Rectangle {
         readonly property color ink: hovered || down ? chrome.appearance.tokens.colors.onAccent
             : chrome.appearance.tokens.colors.text
         background: Rectangle {
-            radius: chrome.appearance.highContrast ? 7 : chrome.appearance.tokens.radius.panel - layoutPopup.padding
+            radius: chrome.actionRadius(layoutPopup.padding)
             color: entry.hovered || entry.down ? chrome.appearance.tokens.colors.accent : "transparent"
         }
         Accessible.description: contentItem.bindingText
@@ -804,7 +807,7 @@ Rectangle {
         padding: 0
         implicitHeight: chrome.targetWindow.height < 180 ? 24 : 28
         background: Rectangle {
-            radius: 7
+            radius: chrome.actionRadius(action.menu?.padding ?? 5)
             color: action.selected ? chrome.appearance.tokens.colors.accent : "transparent"
         }
         Accessible.description: contentItem.bindingText
