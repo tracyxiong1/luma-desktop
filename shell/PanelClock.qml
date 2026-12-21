@@ -21,8 +21,9 @@ Timer {
     // the localized time would push a menu target out of the status strip.
     property int compactBudget: 0
     readonly property bool numericOnly: !showDate && timeWidth > (compact ? compactBudget : dateTimeBudget)
-    readonly property string text: datePrefix + (numericOnly ? Qt.formatTime(instant, "HH:mm")
-        : instant.toLocaleTimeString(region, Locale.ShortFormat))
+    readonly property string timeText: numericOnly ? Qt.formatTime(instant, "HH:mm")
+        : instant.toLocaleTimeString(region, Locale.ShortFormat)
+    readonly property string text: datePrefix + timeText
 
     // Keep adjacent status targets stationary through 9:59 → 10:00 and noon.
     // Measure both localized day periods with the same font as the visible clock.

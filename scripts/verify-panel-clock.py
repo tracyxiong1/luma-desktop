@@ -90,10 +90,15 @@ def main():
         clock.setProperty('compact', False)
         assert ' '.join(clock.property('text').split()) == expected
         width = clock.property('reservedWidth')
+        prefix = clock.property('datePrefix')
         for hour in range(24):
             for minute in (0, 59):
                 clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(hour, minute)))
                 text = clock.property('text')
+                assert prefix == clock.property('datePrefix')
+                time_text = clock.property('timeText')
+                assert text == prefix + time_text
+                assert metrics.horizontalAdvance(prefix) + metrics.horizontalAdvance(time_text) <= width
                 assert clock.property('reservedWidth') == width and metrics.horizontalAdvance(text) <= width, (name, text, width)
         # A long localized date can exceed the panel allowance even above 720px.
         clock.setProperty('dateTimeBudget', width - 1)

@@ -1316,10 +1316,19 @@ Window {
             contentItem: PanelLabel {
                 id: clockFace
                 horizontalAlignment: Text.AlignRight
-                text: timeLabel.text
+                text: clock.timeText
                 font.weight: Font.Medium
                 font.features: { "tnum": 1 }
                 Accessible.ignored: true
+                // Anchor the date independently when the localized hour gains a digit.
+                PanelLabel {
+                    anchors.fill: parent
+                    horizontalAlignment: Text.AlignLeft
+                    font: clockFace.font
+                    text: clock.datePrefix
+                    visible: clock.showDate
+                    Accessible.ignored: true
+                }
             }
             background: HeaderHighlight {
                 trailingInset: Math.max(0, timeLabel.rightPadding - 6)
