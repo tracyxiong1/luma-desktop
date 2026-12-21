@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, result):
+def exercise(desk, result, compact):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -27,8 +27,13 @@ def exercise(desk, result):
         box = desk.control.request('metrics').get('shell_popup_geometry')
         return box if box and box['width'] > 0 and box['height'] > 0 else None
 
-    if desk.remote:
-        desk.remote.configure_output(1440, 960, 1.5)
+    if compact or desk.remote:
+        width, height = (640, 480) if compact else (1440, 960)
+        if desk.remote:
+            desk.remote.configure_output(width, height, 1.5)
+        else:
+            change = desk.control.request('configure_output', width=width, height=height, scale=1.5)
+            assert change['status'] == 'accepted', change
         wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'fractional output')
     scale = desk.state()['outputs'][0]['scale']
     output = desk.state()['outputs'][0]
@@ -55,7 +60,10 @@ def exercise(desk, result):
         if not box:
             return None
         x, y, w, h = (box[k] for k in ('x', 'y', 'width', 'height'))
-        points = [(x+w+4, y+h/2), (x+w/2, y+h+4), (x+w+40, y+h/2), (x+w/2, y-5)]
+        # At the minimum width the right edge can be against the screen.
+        edge, direction = (x, -1) if compact else (x+w, 1)
+        points = [(edge+4*direction, y+h/2), (x+w/2, y+h+4),
+                  (edge+40*direction, y+h/2), (x+w/2, y-5)]
         pixels = [(round(px*scale), round(py*scale)) for px, py in points]
         image = frame()
         original = values(before, pixels)
@@ -65,8 +73,20 @@ def exercise(desk, result):
                 and sampled[2:] == original[2:] and box == popup()):
             return image, pixels, original
 
-    image, pixels, original = wait(shaded, 'soft shadow on right and bottom only')
+    image, pixels, original = wait(shaded, 'soft shadow on side and bottom only')
     image.save(desk.run/'spaces.png')
+    if compact:
+        assert size == (960, 720), size
+        box = result['geometry']
+        assert 0 <= box['x'] <= width - box['width'] and 0 <= box['y'] <= height - box['height'], box
+        headers = [panel()[key] for key in ('system_button', 'desktop_title', 'file_button', 'view_button',
+                                            'go_button', 'desktop_button', 'window_button', 'search_button')]
+        assert all(h.get('visible', True) and h['width'] > 0 for h in headers), headers
+        assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(headers, headers[1:])), headers
+        rows = panel()['menu']['actions']
+        assert rows and all(r['visible'] and not r.get('label_truncated') for r in rows), rows
+        result['shortcuts'] = [r['shortcut_text'] for r in rows if r.get('shortcut_text')]
+        assert result['shortcuts'] == ['⌘ D', '⌘ F9', '⌘ F10'], result['shortcuts']
     desk.send('mousemove', *pixels[0], 'click', 1)
     wait(lambda: not popup(), 'click through shadow dismisses menu')
     wait(lambda: values(frame(), pixels) == original, 'no shadow left on the desktop')
@@ -75,6 +95,7 @@ def exercise(desk, result):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--compact', action='store_true', help='test the 640×480 logical desktop')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='menu-shadow-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -87,7 +108,7 @@ def main():
             result['core'] = session['compositor_build']
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(SESSION['Desktop'](run, session, control, remote), result)
+                exercise(SESSION['Desktop'](run, session, control, remote), result, args.compact)
             finally:
                 if remote:
                     remote.close(control)
