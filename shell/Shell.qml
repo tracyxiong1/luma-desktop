@@ -2506,7 +2506,9 @@ ApplicationWindow {
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
                     // Use the captured target so a withdrawal cannot resize a held menu.
                     readonly property bool compactWindowPage: workspacePage && alternatePage && (!originalWindow || originalFullscreen)
-                    width: workspacePage ? Math.min(compactWindowPage ? (theme.highContrast ? 276 : 240) : 360,
+                    readonly property int windowPageWidth: compactWindowPage ? (theme.highContrast ? 276 : 240)
+                        : theme.highContrast ? 320 : 280
+                    width: workspacePage ? Math.min(alternatePage ? windowPageWidth : 360,
                         Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
                         : systemMenu ? columnWidth * (cascading ? 2 : 1)
                         : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth

@@ -174,7 +174,12 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     wait(lambda: not top_menu().get('visible') and shell()['window_actions']['pending'] == 0,
          'Escape dismisses the menu and cancels its held Close Window gesture')
     desk.send('keyup', 'Return')
-    if panel().get('native_focused'):
+    # Popup dismissal and native focus restoration arrive on separate frames.
+    # Only send the second Escape if the bar actually took keyboard focus.
+    destination = wait(lambda: 'notes' if find_window(first['id'])['active'] else
+                       'panel' if panel().get('native_focused') else None,
+                       'focus returns to Notes or the menu bar after dismissal')
+    if destination == 'panel':
         desk.send('key', 'Escape')
     wait(lambda: find_window(first['id'])['active'], 'the original Notes retains actual focus')
     assert shell()['window_actions']['last'] == previous and not discard_visible()

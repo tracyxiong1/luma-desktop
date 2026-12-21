@@ -1121,6 +1121,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         return False
                     if top['menu']['window'] != str(window['id']) or not top['menu']['native_focused']:
                         return False
+                    if width >= 600 and not installed and not 278 <= bounds["width"] <= 282:
+                        return False
                     left = min(top['window_button']['x'], top['width'] - bounds['width'])
                     if abs(bounds['x'] - left) > 1:
                         return False
