@@ -471,9 +471,10 @@ Window {
         }
     }
     // Keep the same baseline and contrast before and after an app exports its menus.
+    readonly property color glyphShadow: "#60000b1c"
     component PanelLabel: Label {
         style: panel.glass && enabled ? Text.Raised : Text.Normal
-        styleColor: "#60000b1c"
+        styleColor: panel.glyphShadow
         textFormat: Text.PlainText
         verticalAlignment: Text.AlignVCenter
         color: panel.foreground
@@ -524,7 +525,21 @@ Window {
         }
     }
     // Keep the status strip in the same scene-graph update as the clock.
-    component HeaderSymbol: Shapes.Shape {
+    component HeaderSymbol: Item {
+        id: mark
+        required property string glyph
+        width: 18
+        height: 18
+        HeaderInk {
+            visible: panel.glass
+            y: 1
+            glyph: mark.glyph
+            ink: panel.glyphShadow
+        }
+        HeaderInk { glyph: mark.glyph; ink: panel.foreground }
+    }
+    component HeaderInk: Shapes.Shape {
+        required property color ink
         required property string glyph
         width: 18
         height: 18
@@ -534,11 +549,11 @@ Window {
         readonly property bool quiet: bell && notifications.doNotDisturb
         readonly property bool controls: glyph === "controls"
         Shapes.ShapePath {
-            strokeColor: symbol.quiet ? "transparent" : panel.foreground
+            strokeColor: symbol.quiet ? "transparent" : symbol.ink
             strokeWidth: symbol.bell ? 1.7 : glyph === "search" ? 1.65 : 1.4
             capStyle: Shapes.ShapePath.RoundCap
             joinStyle: Shapes.ShapePath.RoundJoin
-            fillColor: symbol.bell && (symbol.quiet || notifications.hasNotices) ? panel.foreground : "transparent"
+            fillColor: symbol.bell && (symbol.quiet || notifications.hasNotices) ? symbol.ink : "transparent"
             PathSvg {
                 path: {
                     switch (glyph) {
@@ -561,14 +576,17 @@ Window {
         }
         Shapes.ShapePath {
             strokeWidth: -1
-            fillColor: panel.foreground
+            fillColor: symbol.ink
             fillRule: Shapes.ShapePath.OddEvenFill
             PathSvg {
                 path: symbol.controls
                     ? "M4.25 1.5 H13.75 A3.25 3.25 0 0 1 13.75 8 H4.25 A3.25 3.25 0 0 1 4.25 1.5 Z"
                       + " M6.6 4.75 A2.1 2.1 0 1 1 2.4 4.75 A2.1 2.1 0 1 1 6.6 4.75 Z"
                       + " M14.95 13.25 A1.65 1.65 0 1 1 11.65 13.25 A1.65 1.65 0 1 1 14.95 13.25 Z"
-                    : ""
+                    : symbol.glyph === "luma"
+                        ? "M9 1 C10.35 6.1 11.9 7.65 17 9 C11.9 10.35 10.35 11.9 9 17"
+                          + " C7.65 11.9 6.1 10.35 1 9 C6.1 7.65 7.65 6.1 9 1 Z"
+                        : ""
             }
         }
     }
@@ -628,20 +646,7 @@ Window {
             menuIndex: panel.systemIndex
             visible: !panel.iconHeaders || fileButton.visible
             contentItem: Item {
-                Shapes.Shape {
-                    anchors.centerIn: parent
-                    width: 18
-                    height: 18
-                    Accessible.ignored: true
-                    Shapes.ShapePath {
-                        strokeWidth: -1
-                        fillColor: panel.foreground
-                        PathSvg {
-                            path: "M9 1 C10.35 6.1 11.9 7.65 17 9 C11.9 10.35 10.35 11.9 9 17"
-                                + " C7.65 11.9 6.1 10.35 1 9 C6.1 7.65 7.65 6.1 9 1 Z"
-                        }
-                    }
-                }
+                HeaderSymbol { anchors.centerIn: parent; glyph: "luma" }
             }
             padding: 0
             Layout.preferredWidth: 24 + 2 * extension

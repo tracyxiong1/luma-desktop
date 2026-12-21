@@ -178,6 +178,14 @@ def main():
             counts = [shaded(54, 150), shaded(165, 290), shaded(frame.width-88, frame.width-20)]
             assert min(counts) >= 12, counts
             record('glass menu text casts a lower edge over pale wallpaper', shaded=counts)
+            panel = helpers.read(run/'shell-state.json')['top_panel']
+            edges = {}
+            for name in ('system', 'search', 'notification', 'control'):
+                button = panel[name+'_button']
+                center = round(button['x'] + button['width']/2)
+                edges[name] = shaded(center-9, center+9)
+            assert min(edges.values()) >= 3, edges
+            record('glass symbols retain a shaded lower edge on white', shaded=edges)
         # The first menu is centered at x=28. Sample above its glyph, inside
         # the rounded highlight, while the white wallpaper remains in place.
         def highlight(name, previous):
