@@ -141,6 +141,18 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             if button.get('visible') and abs(button['width']-width) <= 1 and button['height'] == height:
                 return button
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
+        if result['contrast']:
+            windows = 'Win.' if side != 'bottom' and panel['height'] < 376 else 'Windows'
+            captions = ('应用', '窗口', '桌面1', '菜单') if result['chinese'] else ('Apps', windows, 'D1', 'Menus')
+            def captions_fit():
+                controls = {row['key']: row for row in shell()['switcher_ui']['dock_controls']}
+                return all(controls[key].get('caption') == text and controls[key]['caption_fits']
+                           for key, text in zip(('apps', 'windows', 'desktops', 'top-menus'), captions))
+            wait(captions_fit, 'all four contrast captions fit on '+side)
+            if side == 'bottom' or panel['height'] == 220:
+                filename = 'bottom-captions.png' if side == 'bottom' else f'{side}-paired.png'
+                capture(desk.session['display'], desk.session['xauthority'], desk.run/filename,
+                        desk.session['host_window'])
         if not result.get('bundle') and (side != 'bottom' and panel['height'] >= 376 or size == 'small') and phase == 'create':
             if side != 'bottom':
                 state = desk.state()
@@ -382,8 +394,8 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             focus(first)
             assert not any(menu['visible'] for menu in ui()['window_menus'])
 
-        move_pin('pin_move_right', 'Move Down', 'space', [PINS[1], PINS[0], *PINS[2:]])
-        move_pin('pin_move_left', 'Move Up', 'KP_Enter', PINS)
+        move_pin('pin_move_right', '下移' if result['chinese'] else 'Move Down', 'space', [PINS[1], PINS[0], *PINS[2:]])
+        move_pin('pin_move_left', '上移' if result['chinese'] else 'Move Up', 'KP_Enter', PINS)
         desk.send('key', 'space')
         wait(lambda: (window := desk.window(NOTES)) and window['id'] == note and window['active'],
              'the same Notes window is activated from the moved pin')
@@ -768,6 +780,7 @@ def exercise_compact_bottom(desk, record, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--chinese', action='store_true', help='verify Simplified Chinese contrast captions')
     parser.add_argument('--contrast', action='store_true', help='check the labelled high-contrast sidebar')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--position', action='store_true')
@@ -777,12 +790,14 @@ def main():
     args = parser.parse_args()
     if args.glass and (not args.position or args.installed_bundle or args.contrast):
         parser.error('--glass requires a worktree --position run without --contrast')
+    if args.chinese and not args.contrast:
+        parser.error('--chinese requires --contrast')
     if args.contrast and (not args.position or args.installed_bundle):
         parser.error('--contrast requires a worktree --position run')
     prefix = 'dock-compact-bottom-' if args.compact_bottom else 'dock-position-' if args.position else 'dock-size-'
     root = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     print(root, flush=True)
-    result = dict(passed=False, glass=args.glass, contrast=args.contrast, remote_input=args.remote_input, checks=[], compositor={})
+    result = dict(passed=False, glass=args.glass, contrast=args.contrast, chinese=args.chinese, remote_input=args.remote_input, checks=[], compositor={})
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -820,6 +835,7 @@ def main():
                 run = root/phase
                 with SESSION['launch'](run, home, profile, remote=args.remote_input, demo=False,
                                        launcher=launcher, session_root=product,
+                                       extra_env={'LC_ALL': 'zh_CN.UTF-8'} if args.chinese else {},
                                        extra_args=flags) as (_, session):
                     result['compositor'][phase] = session['compositor_build']
                     if args.installed_bundle:

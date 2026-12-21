@@ -966,6 +966,8 @@ ApplicationWindow {
                 focused: desktop.rootFocused && control.activeFocus,
                 in_view: !control.dockEntry || (dockAxis(geometry) >= dockAxis(area) - tolerance
                     && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area) + tolerance),
+                caption: control.utilityCaption ?? "",
+                caption_fits: control.captionFits ?? true,
                 tool_scale: control.toolScale ?? 1, geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
@@ -1677,6 +1679,9 @@ ApplicationWindow {
         readonly property real toolScale: utilityArtwork.scale
         readonly property real artworkSpread: utilityArtwork.spread
         readonly property alias spaceNumber: spaceLabel
+        readonly property string utilityCaption: contentItem.text
+        readonly property bool captionFits: contentItem.implicitWidth <= contentItem.width
+            && contentItem.implicitHeight <= contentItem.height
         // Keep the contrast caption when there is room for both cues.
         readonly property int captionIcon: shellWindow.wideLabels && height >= 48
             ? Math.min(32, Math.floor(height - captionMetrics.height - 6)) : 0
@@ -4608,11 +4613,11 @@ ApplicationWindow {
                     cancelDockPress: function() { appsGesture.cancel() }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
-                    text: "Apps"
+                    text: qsTranslate("Dock", "Apps")
                     font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
                     Accessible.name: qsTranslate("Dock", "Switch applications")
-                    Accessible.description: "Preview recently used applications"
+                    Accessible.description: qsTranslate("Dock", "Preview recently used applications")
                     PreviewGesture { id: appsGesture; operation: "start"; mode: "applications" }
                     Accessible.onPressAction: appsGesture.accessible()
                     onPressed: appsGesture.begin()
@@ -4628,12 +4633,12 @@ ApplicationWindow {
                     cancelDockPress: function() { windowsGesture.cancel() }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
-                    text: "Windows"
+                    text: shellWindow.pairedUtilities ? qsTranslate("Dock", "Win.") : qsTranslate("Dock", "Windows")
                     font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
                     Accessible.name: qsTranslate("Dock", "Switch windows in current application")
                     hintTitle: qsTranslate("Dock", "App Windows")
-                    Accessible.description: "Preview windows belonging to the active application"
+                    Accessible.description: qsTranslate("Dock", "Preview windows belonging to the active application")
                     PreviewGesture { id: windowsGesture; operation: "start"; mode: "windows" }
                     Accessible.onPressAction: windowsGesture.accessible()
                     onPressed: windowsGesture.begin()
@@ -4665,10 +4670,10 @@ ApplicationWindow {
                     dockKey: "desktops"
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
-                    text: qsTr("D%1").arg(Math.max(1, activeIndex + 1))
+                    text: qsTranslate("Dock", "D%1").arg(Math.max(1, activeIndex + 1))
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     Accessible.name: qsTranslate("Dock", "Desktops")
-                    Accessible.description: activeName ? qsTr("%1 is active").arg(activeName) : ""
+                    Accessible.description: activeName ? qsTranslate("Dock", "%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
                         shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight, true)
                     TextMetrics {
@@ -4682,7 +4687,7 @@ ApplicationWindow {
                     dockKey: "top-menus"
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
-                    text: "Menus"
+                    text: qsTranslate("Dock", "Menus")
                     font.pixelSize: shellWindow.dockUtilityCaption
                     Accessible.name: qsTranslate("Dock", "Menu bar desktops")
                     hintTitle: qsTranslate("Dock", "Spaces Menu")

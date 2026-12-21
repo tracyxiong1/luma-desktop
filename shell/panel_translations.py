@@ -48,6 +48,10 @@ class PanelTranslator(QTranslator):
             'Customize your desktop': '自定桌面',
         },
         'Dock': {
+            'Apps': '应用', 'Windows': '窗口', 'Win.': '窗口', 'D%1': '桌面%1', 'Menus': '菜单',
+            'Preview recently used applications': '预览最近使用的应用',
+            'Preview windows belonging to the active application': '预览当前应用的窗口',
+            '%1 is active': '当前为%1',
             'Actions for %1': '“%1”的操作', 'Windows for %1': '“%1”的窗口', 'Window actions': '窗口操作',
             'Back': '返回', 'Actions': '操作', 'Back to windows': '返回窗口列表', 'Application actions': '应用操作',
             'No actions available': '没有可用操作', 'Menu for %1': '%1 菜单', 'Choose window for %1': '选择 %1 窗口',
