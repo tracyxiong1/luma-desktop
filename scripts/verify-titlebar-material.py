@@ -435,10 +435,10 @@ def main():
                 frame = shot(name)
                 pixels = [frame.getpixel((x + mid + dx, row)) for dx in (-60, -3, 3, 60)]
                 # The strip directly below the title belongs to the sidebar too.
-                top = [frame.getpixel((x + mid + dx, y + round(48 * scale))) for dx in (-60, -3, 3, 60)]
+                top = [frame.getpixel((x + mid + dx, y + round(56 * scale))) for dx in (-60, -3, 3, 60)]
                 if gradient(pixels, reverse) and gradient(top, reverse):
-                    # Compare empty strips across the title/sidebar boundary.
-                    cap = [frame.getpixel((x + mid + dx, y + round(39 * scale))) for dx in (-60, -3, 3, 60)]
+                    # Compare empty strips across the 52px unified title boundary.
+                    cap = [frame.getpixel((x + mid + dx, y + round(47 * scale))) for dx in (-60, -3, 3, 60)]
                     if all(abs(a-b) <= 2 for upper, lower in zip(cap, top) for a, b in zip(upper, lower)):
                         return pixels, frame.getpixel(body), frame.getpixel(corner), top, cap
             return wait(painted, name)
