@@ -261,6 +261,8 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             assert tile['enabled'], direction
             hover_control(tile)
             wait(lambda: ui()['chrome']['layoutHeading'] == heading, heading)
+            expected_key = '⌃⌘ ' + '←→↑↓'[index] if index < 4 else ''
+            assert ui()['chrome']['layoutShortcut'] == expected_key, direction
             def painted_tile():
                 frame = capture(session['display'], session['xauthority'], None, session['host_window'])
                 x, y = (round(original[k] - original['geometry_offset'][k] + tile[k]) for k in ('x', 'y'))

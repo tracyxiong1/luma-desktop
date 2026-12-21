@@ -251,6 +251,7 @@ Rectangle {
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive, menuBarOwner: menuBarOwner, decoratedActive: decoratedActive,
+            layoutShortcut: layoutPopup.opened && moveHeading.visible ? directionKey.text : "",
             layoutHeading: layoutPopup.opened && moveHeading.visible ? moveHeading.text : "",
             tileActions: layoutPopup.opened && tileGrid.visible ? Array.from({length: tileButtons.count}, (_, index) => {
                 const button = tileButtons.itemAt(index)
@@ -425,6 +426,7 @@ Rectangle {
             radius: 7
             color: entry.hovered || entry.down ? chrome.appearance.tokens.colors.accent : "transparent"
         }
+        Accessible.description: contentItem.bindingText
         contentItem: WindowActionContent {
             kind: entry === fullRow ? "fullscreen" : "fill"
             expand: entry.expand
@@ -440,6 +442,8 @@ Rectangle {
         required property bool expand
         required property bool selected
         id: row
+        readonly property string bindingText: kind === "fullscreen" ? "F11"
+            : kind === "fill" ? (expand ? "Ctrl+Super+F" : "Ctrl+Super+R") : ""
         Accessible.ignored: true
         Rectangle {
             visible: row.kind === "close" || row.kind === "minimize"
@@ -505,16 +509,17 @@ Rectangle {
         }
         Label {
             id: accelerator
-            visible: row.kind === "fullscreen" && row.width >= 178
+            visible: !!row.bindingText && row.width >= Math.max(178, actionCaption.implicitWidth + implicitWidth + 53)
             anchors.right: parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            text: "F11"
+            text: row.kind === "fill" ? (row.expand ? "⌃⌘ F" : "⌃⌘ R") : row.bindingText
             color: row.selected ? row.ink : chrome.appearance.tokens.colors.muted
             font.pixelSize: chrome.appearance.tokens.font.small
             Accessible.ignored: true
         }
         Label {
+            id: actionCaption
             anchors.left: parent.left
             anchors.leftMargin: 35
             anchors.right: parent.right
@@ -553,12 +558,25 @@ Rectangle {
                 height: 22
                 leftPadding: 9
                 verticalAlignment: Text.AlignVCenter
-                text: {
+                readonly property var hoveredTile: {
                     for (let i = 0; i < tileButtons.count; ++i) {
                         const tile = tileButtons.itemAt(i)
-                        if (tile?.visible && tile.enabled && tile.hovered) return tile.modelData
+                        if (tile?.visible && tile.enabled && tile.hovered) return tile
                     }
-                    return qsTr("Move & Resize")
+                    return null
+                }
+                text: hoveredTile?.modelData ?? qsTr("Move & Resize")
+                rightPadding: directionKey.visible ? directionKey.implicitWidth + 16 : 0
+                Label {
+                    id: directionKey
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !!text
+                    text: moveHeading.hoveredTile?.binding ? "⌃⌘ " + ["←", "→", "↑", "↓"][moveHeading.hoveredTile.index] : ""
+                    color: moveHeading.color
+                    font.pixelSize: moveHeading.font.pixelSize
+                    Accessible.ignored: true
                 }
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -593,7 +611,10 @@ Rectangle {
                         hoverEnabled: true
                         focusPolicy: Qt.NoFocus
                         Accessible.name: modelData
-                        ToolTip.text: modelData
+                        readonly property string binding: enabled && index < 4
+                            ? "Ctrl+Super+" + ["Left", "Right", "Up", "Down"][index] : ""
+                        Accessible.description: binding
+                        ToolTip.text: binding ? modelData + "   " + binding : modelData
                         ToolTip.visible: hovered && (!moveHeading.visible || moveHeading.truncated)
                         ToolTip.delay: 600
                         onClicked: layoutPopup.apply(choice)
@@ -734,6 +755,7 @@ Rectangle {
             radius: 7
             color: action.selected ? chrome.appearance.tokens.colors.accent : "transparent"
         }
+        Accessible.description: contentItem.bindingText
         contentItem: WindowActionContent {
             kind: action.kind
             label: action.text

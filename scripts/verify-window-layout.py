@@ -189,11 +189,15 @@ def main():
                 record('opening and Home skip the disabled first row, and End reaches Close in fullscreen')
             active_colors = {'close': light['chromeClose'], 'minimize': light['chromeMinimize'],
                              'fullscreen': light['chromeFullscreen']}
-            def rendered_buttons():
+            def rendered_buttons(menu_owner=False):
                 title = chrome().get('chrome', {})
-                if not title.get('active'):
+                if menu_owner:
+                    if title.get('active') or not title.get('menuBarOwner'):
+                        return None
+                elif not title.get('active'):
                     return None
-                image = capture(session['display'], session['xauthority'], run/'notes-chrome.png', session['host_window'])
+                image = capture(session['display'], session['xauthority'],
+                                run/('menu-owner.png' if menu_owner else 'notes-chrome.png'), session['host_window'])
                 return all(image.getpixel(position(title[name])) == tuple(bytes.fromhex(color[1:]))
                            for name, color in active_colors.items())
             wait(rendered_buttons, 'actual active window button colors')
@@ -222,6 +226,12 @@ def main():
                 record('active discs have a lighter upper and darker lower edge')
                 record('12px discs share a 20px pitch inside unchanged 21x28 targets', centers=centers)
             ev('mousemove', *position(chrome()['chrome']['drag']), 'key', 'Super_L+F2')
+            if not args.installed_bundle:
+                wait(lambda: rendered_buttons(menu_owner=True), 'menu ownership retains all three colors without keyboard focus')
+                ev('key', 'Escape')
+                wait(lambda: chrome()['chrome']['active'], 'leave menu bar before entering the Dock')
+                record('Menu bar focus preserves the original window decoration')
+                ev('key', 'Super_L+F6')
             def inactive_group(hover):
                 title = chrome()['chrome']
                 if title['active'] or title['minimize']['hovered'] != hover:
@@ -269,15 +279,18 @@ def main():
                 left = tx - round(tile['width']/2)
                 top = ty - round(tile['height']/2)
                 fx, fy = position(actions()[-1])
+                _, fill_y = position(actions()[0])
                 with Image.open(run/'green-layout.png') as frame:
                     gray = frame.convert('L')
                     heading = gray.crop((left+6, top-21, left+100, top-1))
                     shortcut = gray.crop((fx+60, fy-9, fx+89, fy+9))
                     assert sum(heading.histogram()[:170]) > 90
                     assert sum(shortcut.histogram()[:170]) > 15
+                    fill_key = gray.crop((fx+48, fill_y-9, fx+89, fill_y+9))
+                    assert sum(fill_key.histogram()[:170]) > 15
                     # Compare the shadow to the same flat area of the editor.
                     assert gray.getpixel((left-15, ty)) - gray.getpixel((left-8, ty)) > 10
-                record('Move & Resize heading, F11 shortcut and menu shadow are painted')
+                record('Move & Resize heading, Fill and F11 shortcuts and menu shadow are painted')
             ev('key', 'Escape')
             wait(lambda: not actions(), 'Escape dismisses the hover menu')
             ev('mousemove', *position(chrome()['chrome']['drag']))
