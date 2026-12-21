@@ -285,9 +285,10 @@ def main():
             fill = frame.getpixel(point)
             edges[label] = bevel(frame)
             if active:
-                if loss == side[2] and fill == active_fill and settings_ready():
+                if loss == side[2] and fill == active_fill and edges[label] == focused_edge and settings_ready():
                     return loss, fill
             elif (10 <= loss <= 20 and max(fill)-min(fill) < 40
+                  and edges[label][1] == edges[label][2]
                   and all(max(rgb)-min(rgb) < 16 for rgb in discs(frame))):
                 return loss, fill
 

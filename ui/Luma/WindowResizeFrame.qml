@@ -5,7 +5,7 @@ Item {
     id: frame
     required property var targetWindow
     required property var appearance
-    required property bool decoratedActive
+    required property real emphasis
     property bool modalBlocked: false
     property bool canResize: true
     // Instantiate in the header stacking group, above its drag handler.
@@ -39,14 +39,15 @@ Item {
         border.width: 1
         border.color: frame.appearance.highContrast ? frame.appearance.tokens.colors.border
             : frame.appearance.scheme === "dark"
-                ? (frame.decoratedActive ? "#66ffffff" : "#32ffffff")
-                : (frame.decoratedActive ? "#4c071120" : "#28071120")
+                ? Qt.rgba(1, 1, 1, (50 + 52 * frame.emphasis) / 255)
+                : Qt.rgba(7/255, 17/255, 32/255, (40 + 36 * frame.emphasis) / 255)
         // The inner reflection follows the same arc without changing hit targets.
         Rectangle {
             anchors.fill: parent
             anchors.margins: parent.border.width
             radius: parent.radius - parent.border.width
-            visible: frame.decoratedActive && !frame.appearance.highContrast
+            visible: !frame.appearance.highContrast
+            opacity: frame.emphasis
             color: "transparent"
             border.width: 1
             border.color: frame.appearance.scheme === "dark" ? "#14ffffff" : "#70ffffff"

@@ -15,8 +15,7 @@ Button {
     property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false
-    MotionValue {
-        id: activation
+    property MotionValue activation: MotionValue {
         targetValue: button.windowActive ? 1 : 0
         duration: button.appearance.tokens.motion.control
         animated: button.visible && button.enabled && !button.appearance.reduceMotion

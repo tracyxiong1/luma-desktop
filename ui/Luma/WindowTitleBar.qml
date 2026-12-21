@@ -20,8 +20,21 @@ Rectangle {
         }
     }
     readonly property color inactiveSidebarSelection: appearance.scheme === "dark" ? "#32ffffff" : "#22000000"
-    readonly property color captionInk: decoratedActive || appearance.highContrast
-                                        ? appearance.tokens.colors.text : appearance.tokens.colors.muted
+    MotionValue {
+        id: focusTransition
+        targetValue: chrome.decoratedActive ? 1 : 0
+        duration: chrome.appearance.tokens.motion.control
+        animated: chrome.visible && !chrome.appearance.highContrast && !chrome.appearance.reduceMotion
+    }
+    readonly property real emphasis: focusTransition.value
+    function focusColor(resting: color, active: color): color {
+        return Qt.rgba(resting.r + (active.r - resting.r) * emphasis,
+                       resting.g + (active.g - resting.g) * emphasis,
+                       resting.b + (active.b - resting.b) * emphasis,
+                       resting.a + (active.a - resting.a) * emphasis)
+    }
+    readonly property color captionInk: appearance.highContrast ? appearance.tokens.colors.text
+        : focusColor(appearance.tokens.colors.muted, appearance.tokens.colors.text)
     // An offscreen header misses the event that brings it under the pointer.
     // Its stationary reveal area can supply that first position in header space.
     property HoverHandler revealPointer: null
@@ -63,13 +76,14 @@ Rectangle {
     readonly property real materialBottom: y + height
     readonly property color headerFill: Qt.rgba(tint.r, tint.g, tint.b,
         materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
-    readonly property color sidebarTint: materialActive && decoratedActive
-        ? appearance.tokens.colors.surface : appearance.tokens.colors.sidebar
+    readonly property color sidebarTint: materialActive
+        ? focusColor(appearance.tokens.colors.sidebar, appearance.tokens.colors.surface) : appearance.tokens.colors.sidebar
     readonly property bool lightSidebarGlass: materialActive && decoratedActive
         && appearance.scheme === "light" && !appearance.highContrast
     readonly property color sidebarFill: Qt.rgba(sidebarTint.r, sidebarTint.g, sidebarTint.b,
-        lightSidebarGlass ? appearance.tokens.material.activeLightSidebarTintAlpha
-            : materialActive ? appearance.tokens.material.sidebarTintAlpha : 1)
+        !materialActive ? 1 : appearance.tokens.material.sidebarTintAlpha
+            + (appearance.scheme === "light" && !appearance.highContrast
+                ? (appearance.tokens.material.activeLightSidebarTintAlpha - appearance.tokens.material.sidebarTintAlpha) * emphasis : 0))
     // Layout follows the visible sidebar even when blur is unavailable.
     // Changing opacity must not move the visual boundary above the controls.
     readonly property bool splitMaterial: sidebarSize.width > 0
@@ -136,8 +150,8 @@ Rectangle {
                 color: "transparent"
                 border.width: 1
                 border.color: chrome.appearance.scheme === "dark"
-                    ? (chrome.decoratedActive ? "#32ffffff" : "#16ffffff")
-                    : (chrome.decoratedActive ? "#92ffffff" : "#48ffffff")
+                    ? chrome.focusColor("#16ffffff", "#32ffffff")
+                    : chrome.focusColor("#48ffffff", "#92ffffff")
             }
             // Round only the inner edge where the frame joins the list.
             Repeater {
@@ -208,7 +222,7 @@ Rectangle {
     }
     WindowResizeFrame {
         id: resizeHandles
-        decoratedActive: chrome.decoratedActive
+        emphasis: chrome.emphasis
         parent: chrome.parent
         targetWindow: chrome.targetWindow
         appearance: chrome.appearance
@@ -344,7 +358,7 @@ Rectangle {
             documentModified: chrome.documentModified
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
             text: qsTr("Close %1").arg(chrome.caption); symbol: "close"
-            windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
+            activation: focusTransition; groupHovered: chrome.controlsHovered
             enabled: chrome.canClose && !chrome.modalBlocked
             onClicked: chrome.targetWindow.close()
         }
@@ -352,7 +366,7 @@ Rectangle {
             id: minimizeControl
             x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
             text: qsTr("Minimize %1").arg(chrome.caption); symbol: "minimize"
-            windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
+            activation: focusTransition; groupHovered: chrome.controlsHovered
             enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
             onClicked: chrome.targetWindow.showMinimized()
         }
@@ -365,7 +379,7 @@ Rectangle {
                 : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen"))
             text: hintText + " — " + chrome.caption
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
-            windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
+            activation: focusTransition; groupHovered: chrome.controlsHovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
             // A modifier change must not turn a held zoom into fullscreen
             // (or vice versa). Keep the live glyph, cancel the old press.

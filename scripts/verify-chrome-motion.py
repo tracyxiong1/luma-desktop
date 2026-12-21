@@ -135,8 +135,71 @@ def check(scheme, shape, key):
     print(scheme, shape, shade.name(), 'reversal and instant modes passed')
 
 
+
+def check_header():
+    from PySide6.QtQml import QQmlComponent
+    view = QQuickView()
+    source = QUrl.fromLocalFile(str(ROOT/'ui/Luma/FocusProbe.qml'))
+    probe = QQmlComponent(view.engine())
+    probe.setData(b"""
+import QtQuick
+Item {
+    width: 640; height: 400
+    required property var paletteData
+    property alias owner: title.menuBarOwner
+    readonly property real progress: title.emphasis
+    readonly property color ink: title.captionInk
+    readonly property bool inSync: title.closeButton.activation === title.minimizeButton.activation
+        && title.closeButton.activation === title.fullscreenButton.activation
+        && title.closeButton.activation.value === title.resizeFrame.emphasis
+    Window { id: inactive }
+    WindowTitleBar {
+        id: title
+        width: parent.width
+        targetWindow: inactive
+        appearance: QtObject {
+            property var tokens: paletteData
+            property string scheme: "light"
+            property bool highContrast: false
+            property bool reduceMotion: false
+            property bool applicationBlur: false
+            signal menuDecorationChanged(var window, var presented)
+            signal titleAltChanged(var window, bool held)
+            signal windowMaterialChanged()
+            function observeTitleKeys(window) {}
+            function updateWindowMaterial() { return false }
+        }
+    }
+}
+""", source)
+    colors = tokens['colors']['light']
+    item = probe.createWithInitialProperties(dict(paletteData=dict(tokens, colors=colors)))
+    assert item, probe.errorString()
+    view.setContent(source, probe, item)
+    view.show()
+    QTest.qWait(30)
+    assert item.property('ink') == QColor(colors['muted'])
+    item.setProperty('owner', True)
+    for _ in range(50):
+        QTest.qWait(5)
+        progress = item.property('progress')
+        if 0 < progress < 1:
+            break
+    assert 0 < progress < 1 and item.property('inSync')
+    ink = item.property('ink')
+    for a, b, actual in zip(QColor(colors['muted']).getRgb(), QColor(colors['text']).getRgb(), ink.getRgb()):
+        assert abs(a + (b-a)*progress - actual) <= 1
+    item.setProperty('owner', False)
+    assert item.property('ink') == ink
+    QTest.qWait(tokens['motion']['control'] + 80)
+    assert item.property('ink') == QColor(colors['muted'])
+    view.close()
+    print('window frame, caption and all three controls share focus progress')
+
+
 if __name__ == '__main__':
     app = QGuiApplication([])
+    check_header()
     for scheme in ('light', 'dark'):
         for shape, key in [('close', 'chromeClose'), ('minimize', 'chromeMinimize'), ('expand', 'chromeFullscreen')]:
             check(scheme, shape, key)
