@@ -235,17 +235,23 @@ def exercise_icon_feedback(desk, folder, document, appearance, record):
 
 def exercise_side_dock(desk, document, appearance, record):
     for side in ('right', 'left', 'bottom'):
-        write_private_json(appearance, dict(version=1, scheme='light', dock_position=side))
+        write_private_json(appearance, dict(version=1, scheme='light', dock_position=side,
+                                            translucent_menu_bar=True, translucent_dock=True,
+                                            translucent_popups=True, dock_magnification=True,
+                                            application_blur=True))
 
         def settled():
             if desk.state()['dock_position'] != side:
                 return None
             dock = panel(desk, 'dock')
             entries = shell(desk)['desktop_items_ui']['rows']
-            if not dock or not any(e['focused'] and e['selected'] and e['name'] == document.name for e in entries):
+            if not dock or dock['layout_pending'] or not any(e['focused'] and e['selected'] and e['name'] == document.name for e in entries):
                 return None
             if side == 'bottom':
                 return dock if len(entries) == 18 and max(e['x']+e['width'] for e in entries) == 1268 else None
+            edge = dock['x'] if side == 'right' else 1280
+            if dock['width'] >= dock['height'] or max(e['x'] + e['width'] for e in entries) != edge - 12:
+                return None
             if not all(e['x'] >= dock['x'] + dock['width'] or e['x'] + e['width'] <= dock['x']
                        for e in entries):
                 return None
@@ -255,10 +261,28 @@ def exercise_side_dock(desk, document, appearance, record):
         if side == 'bottom':
             continue
         desk.send('key', 'shift+F10')
-        menu = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'icon menu beside '+side+' Dock')
-        assert menu['x'] >= dock['x'] + dock['width'] or menu['x']+menu['width'] <= dock['x'], (menu, dock)
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/('dock-'+side+'.png'),
-                desk.session['host_window'])
+
+        def menu_painted():
+            menu = desk.control.request('metrics')['shell_popup_geometry']
+            if not menu or not menu['width'] or not menu['height']:
+                return None
+            assert menu['x'] >= dock['x'] + dock['width'] or menu['x']+menu['width'] <= dock['x'], (menu, dock)
+            assert menu['x'] + menu['width'] + 4 == row(desk, document.name)['x'], menu
+            image = capture(desk.session['display'], desk.session['xauthority'], desk.run/('dock-'+side+'.png'),
+                            desk.session['host_window'])
+            # The compositor reports popup geometry before the first painted frame.
+            red, green, blue = image.getpixel((menu['x'] + 130, menu['y'] + 22))
+            return image if blue - red > 120 and blue > green else None
+
+        image = wait(menu_painted, 'the highlighted Open row is visible on '+side)
+        # A white file icon lies behind the gap between the first two shortcuts.
+        # Its sharp left edge must not show through the menu material.
+        x = int(row(desk, document.name)['x']) - 74
+        y = desk.control.request('metrics')['shell_popup_geometry']['y'] + 67
+        band = image.crop((x, y, x + 14, y + 4)).convert('L')
+        step = max(abs(band.getpixel((u, v)) - band.getpixel((u-1, v)))
+                   for v in range(band.height) for u in range(1, band.width))
+        assert step < 8 and band.getextrema()[1] < 245, (side, step, band.getextrema())
         desk.send('key', 'Escape')
         wait(lambda: not desk.control.request('metrics')['shell_popup_geometry']
              and row(desk, document.name)['focused'], 'closing the menu restores the same item')

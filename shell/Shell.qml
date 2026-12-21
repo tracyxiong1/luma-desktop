@@ -2266,6 +2266,24 @@ ApplicationWindow {
                        !glass ? 1 : shellWindow.switcherState.active ? 0.94
                        : theme.scheme === "dark" ? theme.tokens.material.darkDockTintAlpha : theme.tokens.material.dockTintAlpha)
         border.color: glass ? "#32ffffff" : theme.tokens.colors.border
+        // Keep the opaque center at the palette color. A narrow bevel
+        // catches light along the top and shades the edge facing the desk.
+        Rectangle {
+            id: opaqueBevel
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: parent.radius - 1
+            visible: !dockSurface.glass && !theme.highContrast && !shellWindow.switcherState.active
+            readonly property real edge: Math.min(0.5, 5 / Math.max(1,
+                shellWindow.verticalDock ? width : height))
+            gradient: Gradient {
+                orientation: shellWindow.verticalDock ? Gradient.Horizontal : Gradient.Vertical
+                GradientStop { position: 0; color: theme.scheme === "dark" ? "#42ffffff" : "#d0ffffff" }
+                GradientStop { position: opaqueBevel.edge; color: "#00ffffff" }
+                GradientStop { position: 1 - opaqueBevel.edge; color: "#00081930" }
+                GradientStop { position: 1; color: "#42081930" }
+            }
+        }
         Rectangle {
             visible: parent.glass
             opacity: theme.scheme === "dark" ? 0.45 : 1

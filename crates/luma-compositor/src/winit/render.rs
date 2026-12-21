@@ -507,6 +507,7 @@ fn output_elements(
     }
     let fullscreen =
         state.foreground_fullscreen_omitting(output, |window| window_scene.omits(window));
+    let mut materials = Vec::new();
     let desktop_popup = state.desktop_items_popup_on(output, fullscreen.as_ref());
     if let Some((window, active)) = desktop_popup {
         let root = window.toplevel().unwrap().wl_surface();
@@ -518,6 +519,7 @@ fn output_elements(
             let location = state.space.element_location(window).unwrap() + offset
                 - popup.geometry().loc
                 - logical.loc;
+            let popup_start = elements.len();
             let surfaces = render_elements_from_surface_tree(
                 renderer,
                 active,
@@ -527,6 +529,36 @@ fn output_elements(
                 Kind::Unspecified,
             );
             append_surfaces(surfaces, scale, clip, elements);
+            // The lifted menu bypasses the normal popup pass. Sample the
+            // desktop and applications underneath it, excluding its shadow.
+            if let Some(radius) = state
+                .popup_material_radius
+                .filter(|_| popup_start < elements.len())
+            {
+                let bounds = Rectangle::new(
+                    state.space.element_location(window).unwrap() + offset,
+                    popup.geometry().size,
+                );
+                let pixels = output_pixels(bounds, logical.loc, clip.loc, scale);
+                shadow::append(
+                    renderer,
+                    window,
+                    pixels,
+                    clip,
+                    scale,
+                    shadow::Style::Popup(radius),
+                    elements,
+                );
+                materials.push((
+                    popup_start..elements.len(),
+                    BackdropShape {
+                        kind: BackdropKind::Popup,
+                        bounds: pixels,
+                        corner_radius: radius,
+                        clips: Vec::new(),
+                    },
+                ));
+            }
         }
     }
     let thumbnail = state
@@ -650,7 +682,6 @@ fn output_elements(
         }
     }
     let menu_owner = state.menu_decoration_owner();
-    let mut materials = Vec::new();
     for window in window_scene.windows.iter().rev().filter(|w| {
         !window_scene.omits(w)
             && (state.window_is_presented_on(w, output, fullscreen.as_ref())

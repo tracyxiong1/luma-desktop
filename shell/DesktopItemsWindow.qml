@@ -305,7 +305,10 @@ Window {
         id: items
         anchors.right: parent.right
         readonly property bool sideDock: bridge.dockPosition !== "bottom"
-        readonly property int sideInset: sideDock ? bridge.dockGeometry.width + 16 : 0
+        // The position can change before the Dock has its new orientation.
+        // Its thickness stays on the short axis throughout the transition.
+        readonly property int sideInset: sideDock
+            ? Math.min(bridge.dockGeometry.width, bridge.dockGeometry.height) + 16 : 0
         readonly property int usableHeight: root.height - y - (sideDock ? 2 : 100)
         anchors.rightMargin: 12 + (bridge.dockPosition === "right" ? sideInset : 0)
         y: 42
