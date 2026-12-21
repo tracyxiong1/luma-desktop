@@ -223,7 +223,14 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
                     return sum(n for n, rgb in icon.getcolors(23*24) if rgb[:3] == ink)
                 return count(137) >= 80 and count(169) >= 36
 
+            def binding_ink(image, owner, row):
+                left, center = owner['x']+135, owner['y']+row
+                patch = image.crop((left, center-8, left+38, center+8)).convert('L')
+                return sum(patch.histogram()[:190])
+
             assert command_icons(frame, colors)
+            assert binding_ink(frame, window, 149) > 20, 'Fill shortcut missing'
+            assert binding_ink(frame, window, 59) < 10, 'resting heading has a direction'
             contrast = tokens['highContrastColors']['dark']
             appearance('dark', high_contrast=True)
             def contrast_layout():
@@ -246,7 +253,8 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             send('mousemove', x+33, y+86)
             def changed_heading():
                 frame = screen()
-                return frame if frame.crop(heading).tobytes() != initial else None
+                return frame if (frame.crop(heading).tobytes() != initial
+                                 and binding_ink(frame, window, 59) > 20) else None
             wait(changed_heading, 'tile hover changes the heading').save(run/'terminal-layout-left.png')
         send('key', 'Escape')
         wait_closed('Escape dismisses the layout menu over the shell')
@@ -270,6 +278,9 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
             assert rectangle(tiled) == (x0+x, y0+y, width//2 if 'left' in direction else width-x,
                                         height//2 if 'top' in direction else height-y), rectangle(tiled)
             open_layout(tiled, 'terminal-tiled')
+            if product == ROOT and index == 0:
+                assert binding_ink(screen(), tiled, 149) > 20, 'Restore shortcut missing'
+                record('Fill and Restore have bindings and hovering left reveals the direction shortcut')
             send('mousemove', tiled['x']+88, tiled['y']+149, 'sleep', .32, 'click', 1)
             wait(lambda: (w := active()) and not w['tile'] and not w['layout_pending']
                  and rectangle(w) == rectangle(window), 'restore terminal after '+direction)

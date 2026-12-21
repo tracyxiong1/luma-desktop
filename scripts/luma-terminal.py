@@ -84,6 +84,8 @@ def titlebar_css(colors, alpha, high_contrast):
         .terminal-layout .frame-icon {{ border: 1px solid currentColor; border-radius: 3px; }}
         .terminal-layout .icon-ink {{ background: currentColor; border-radius: 1px; }}
         .terminal-layout .heading {{ color: {colors['muted']}; font-size: 12px; font-weight: 600; }}
+        .terminal-layout .binding {{ color: {colors['muted']}; font-size: 12px; }}
+        .terminal-layout button:hover:not(:disabled) .binding {{ color: {colors['onAccent']}; }}
         .terminal-layout .diagram {{ border: 1px solid {colors['text']}; border-radius: 5px; padding: 2px; }}
         .terminal-layout .pane {{ background: {colors['text']}; border-radius: 2px; opacity: {0 if high_contrast else 0.12}; }}
         .terminal-layout .pane.target {{ background: {colors['accent']}; opacity: 1; }}
@@ -222,7 +224,12 @@ def install_layout_menu(window, overlay, green):
     title = Gtk.Label(label=heading, xalign=0, margin_start=6, ellipsize=Pango.EllipsizeMode.END)
     title.get_style_context().add_class('heading')
     title.set_size_request(-1, 18)
-    grid.attach(title, 0, 0, 4, 1)
+    header = Gtk.Box(spacing=4, margin_end=6)
+    header.pack_start(title, True, True, 0)
+    direction = Gtk.Label()
+    direction.get_style_context().add_class('binding')
+    header.pack_end(direction, False, False, 0)
+    grid.attach(header, 0, 0, 4, 1)
     timer = None
 
     def cancel_timer():
@@ -257,7 +264,19 @@ def install_layout_menu(window, overlay, green):
             icon.region = part(3, 4, 11, 7)
         return icon
 
-    def command(label, name, callback, x, y, span=1):
+    def heading_for(label, symbol=''):
+        title.set_text(label)
+        direction.set_text(symbol)
+
+    def binding(button, name, key):
+        shortcut = 'Ctrl+Super+' + key if key else ''
+        button.get_accessible().set_description(shortcut)
+        button.set_tooltip_text(name + '   ' + shortcut if key else name)
+        if key and hasattr(button, 'accelerator'):
+            button.accelerator.set_text('⌃⌘ ' + key)
+
+    def command(label, name, callback, x, y, span=1, key=''):
+        name = window_label(name)
         button = Gtk.Button(can_focus=False, focus_on_click=False)
         if isinstance(label, str):
             row = Gtk.Box(spacing=8, margin_start=8, margin_end=4)
@@ -265,14 +284,18 @@ def install_layout_menu(window, overlay, green):
             button.caption = Gtk.Label(label=window_label(label), xalign=0)
             row.pack_start(button.icon, False, False, 0)
             row.pack_start(button.caption, True, True, 0)
+            if key:
+                button.accelerator = Gtk.Label(margin_end=4)
+                button.accelerator.get_style_context().add_class('binding')
+                row.pack_end(button.accelerator, False, False, 0)
             button.add(row)
         else:
             button.add(label)
-            button.connect('enter-notify-event', lambda *_: title.set_text(window_label(name)))
-            button.connect('leave-notify-event', lambda *_: title.set_text(heading))
-        name = window_label(name)
+            symbol = '⌃⌘ ' + '←→↑↓'[x] if key else ''
+            button.connect('enter-notify-event', lambda *_: heading_for(name, symbol))
+            button.connect('leave-notify-event', lambda *_: heading_for(heading))
         button.get_accessible().set_name(name)
-        button.set_tooltip_text(name)
+        binding(button, name, key)
         button.set_size_request(40, 30)
 
         def activate(_button):
@@ -301,15 +324,17 @@ def install_layout_menu(window, overlay, green):
                 if column == int('right' in position) and row == int('bottom' in position):
                     pane.get_style_context().add_class('target')
                 diagram.attach(pane, column, row, 1, 1)
-        tiles[choice] = command(diagram, 'Tile '+position, lambda bit=choice: request(bit), index % 4, 1+index//4)
+        key = ('Left', 'Right', 'Up', 'Down')[index] if index < 4 else ''
+        tiles[choice] = command(diagram, 'Tile '+position, lambda bit=choice: request(bit),
+                                index % 4, 1+index//4, key=key)
     def set_restore_icon(button, restoring):
         icon = button.icon
         icon.region.set_size_request(7 if restoring else 11, 5 if restoring else 7)
         icon.move(icon.region, 5 if restoring else 3, 5 if restoring else 4)
 
-    restore = command('Restore', 'Restore from Tile', lambda: request(16), 0, 3, 4)
+    restore = command('Restore', 'Restore from Tile', lambda: request(16), 0, 3, 4, key='R')
     set_restore_icon(restore, True)
-    fill = command('Fill', 'Fill', lambda: window.unmaximize() if window.is_maximized() else window.maximize(), 0, 4, 4)
+    fill = command('Fill', 'Fill', lambda: window.unmaximize() if window.is_maximized() else window.maximize(), 0, 4, 4, key='F')
     command('Full Screen', 'Enter Full Screen', window.fullscreen, 0, 5, 4)
     grid.show_all()
 
@@ -324,13 +349,13 @@ def install_layout_menu(window, overlay, green):
         for bit, button in tiles.items():
             button.set_visible(has_tiles)
             button.set_sensitive(bool(choices & bit))
-        title.set_visible(has_tiles and overlay.get_allocated_height() >= 190)
+        header.set_visible(has_tiles and overlay.get_allocated_height() >= 190)
         restore.set_visible(bool(choices & 16))
-        title.set_text(heading)
+        heading_for(heading)
         action = window_label('Restore from Fill' if window.is_maximized() else 'Fill')
         fill.caption.set_text(action)
         set_restore_icon(fill, window.is_maximized())
-        fill.set_tooltip_text(action)
+        binding(fill, action, 'R' if window.is_maximized() else 'F')
         fill.get_accessible().set_name(action)
         panel.show()
         return False
