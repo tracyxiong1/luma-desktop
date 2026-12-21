@@ -189,7 +189,18 @@ def main():
                                 return None
                     return image
 
-                wait(controls_painted, 'evenly inset window controls').save(base/'files.png')
+                def files_painted():
+                    image = controls_painted()
+                    if image is None:
+                        return None
+                    # Sidebar canvases can arrive one frame after the title bar.
+                    window = desk.window('org.luma.Files')
+                    x, y = window['x'] + 14, window['y'] + 99
+                    home = image.crop((x, y, x + 18, y + 18)).convert('RGB')
+                    if sum(b - r > 80 for r, g, b in home.get_flattened_data()) >= 50:
+                        return image
+
+                wait(files_painted, 'window controls and Home sidebar icon').save(base/'files.png')
                 window = desk.window('org.luma.Files')
                 desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
                 tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')
