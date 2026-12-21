@@ -183,6 +183,7 @@ Window {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: panel.hintHeader === timeLabel ? clock.fullDate
+                    : panel.hintHeader === networkButton ? networkButton.hintText
                     : panel.hintHeader === batteryButton ? batteryButton.hintText
                     : panel.hintHeader?.Accessible.name ?? ""
                 onTextChanged: if (hint.visible) Qt.callLater(panel.record)
@@ -342,7 +343,7 @@ Window {
             window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, clock_date: clock.fullDate, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: title === currentApp ? Math.max(0, title.width - 2 * currentApp.leftPadding) : title.width},
-            network: {visible: networkButton.visible, kind: networkButton.kind,
+            network: {visible: networkButton.visible, kind: networkButton.kind, strength: networkButton.strength,
                 x: networkButton.x + networkButton.parent.x, width: networkButton.width},
             battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
                 x: batteryButton.x + batteryButton.parent.x, width: batteryButton.width},
@@ -1042,6 +1043,8 @@ Window {
             readonly property bool unavailable: panel.controlCenter?.visible === true
                 && panel.controlCenter.connection.status === "unavailable"
             readonly property string kind: unavailable ? "" : panel.bridge.panelNetwork.view.kind ?? ""
+            readonly property int strength: panel.bridge.panelNetwork.view.strength ?? -1
+            onStrengthChanged: Qt.callLater(panel.record)
             visible: panel.width >= 800 && kind !== ""
             Layout.preferredWidth: 32
             Layout.rightMargin: -parent.spacing
@@ -1050,7 +1053,11 @@ Window {
             hoverEnabled: true
             padding: 0
             Accessible.name: kind === "wifi" ? qsTr("Wi-Fi connected") : qsTr("Ethernet connected")
-            Accessible.description: kind === "wifi" ? qsTr("Wi-Fi Networks") : qsTr("Open Control Center")
+            readonly property string hintText: kind === "wifi" && strength >= 0
+                ? qsTr("Wi-Fi connected · Signal %1%").arg(strength) : Accessible.name
+            Accessible.description: kind === "wifi"
+                ? (strength >= 0 ? qsTr("Wi-Fi Networks · Signal %1%").arg(strength) : qsTr("Wi-Fi Networks"))
+                : qsTr("Open Control Center")
             PopupTrigger { id: networkPress; bridge: panel.bridge }
             onPressed: networkPress.begin()
             onCanceled: networkPress.cancel()
@@ -1069,11 +1076,13 @@ Window {
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: 1
                 glyph: networkButton.kind
+                signalPercent: networkButton.strength < 0 ? 100 : networkButton.strength
                 ink: panel.glyphShadow
             }
             PanelSymbol {
                 anchors.centerIn: parent
                 glyph: networkButton.kind
+                signalPercent: networkButton.strength < 0 ? 100 : networkButton.strength
                 ink: panel.foreground
             }
         }

@@ -90,7 +90,26 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
             return helpers.read(run/'shell-state.json').get('top_panel', {})
         wait(lambda: status().get('network', {}).get('visible'), 'Wi-Fi status icon')
         if chinese_menu:
-            activate_status(desk, status, 'network', '无线局域网已连接')
+            def signal_frame(level):
+                wait(lambda: status()['network'].get('strength') == level, f'primary signal {level}%', timeout=5)
+                button = status()['network']
+                scale = desk.state()['outputs'][0]['scale']
+                x = round((button['x'] + button['width']/2)*scale)
+                def shot():
+                    image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                    values = [image.getpixel((x, round(y*scale)))[1] for y in (8, 11, 15)]
+                    if [v > 170 for v in values] == [level >= 67, level >= 34, True]:
+                        image.save(run/f'panel-wifi-{level}.png')
+                        return values
+                return wait(shot, f'menu bar arcs at {level}%')
+            signal_frame(42)
+            for level in (19, 82, 42):
+                model = radio.current()
+                model['points'][AP+'1']['strength'] = level
+                radio.publish(**model)
+                signal_frame(level)
+            record('menu bar follows the connected access point across all three signal levels')
+            activate_status(desk, status, 'network', '无线局域网已连接 · 信号 42%')
             a11y.node('Wi-Fi 网络', 'heading')
             a11y.node('返回控制中心', 'push button', focused=True)
             a11y.node('设计工作室 · 加密 · 42% · 已连接', 'label')
@@ -104,7 +123,7 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
             assert not any(event['operation'] == 'scan' for event in radio.read_events())
             record('Chinese menu preserves full accessible network names and returns without scanning')
             return
-        activate_status(desk, status, 'network', 'Wi-Fi connected')
+        activate_status(desk, status, 'network', 'Wi-Fi connected · Signal 42%')
         a11y.node('Wi-Fi Networks', 'heading')
         a11y.node('Back to Control Center', 'push button', focused=True)
         a11y.node('Studio <Lab> · Protected · 42% · Connected', 'label')

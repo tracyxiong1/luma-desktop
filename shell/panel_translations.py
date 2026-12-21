@@ -152,6 +152,8 @@ class PanelTranslator(QTranslator):
             'Starting %1 apps…': '正在启动 %1 个应用…', 'Starting %1…': '正在启动 %1…',
             'Starting an app…': '正在启动应用…', 'Battery %1%': '电池 %1%',
             'Charging': '正在充电', 'Low power': '电量低', 'Open Control Center': '打开控制中心', 'Wi-Fi Networks': 'Wi-Fi 网络',
+            'Wi-Fi connected · Signal %1%': '无线局域网已连接 · 信号 %1%',
+            'Wi-Fi Networks · Signal %1%': 'Wi-Fi 网络 · 信号 %1%',
             'Wi-Fi connected': '无线局域网已连接', 'Ethernet connected': '以太网已连接',
             'Search': '搜索', 'Controls': '控制', 'Control Center': '控制中心',
             'Alerts': '提醒', 'Notifications': '通知', 'Do Not Disturb is on': '勿扰模式已开启',

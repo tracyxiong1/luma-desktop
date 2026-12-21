@@ -59,7 +59,8 @@ async def serve(address, config, events):
         if path == ACTIVE and interface == f'{SERVICE}.Connection.Active':
             kind = model.get('primary_type', '802-3-ethernet')
             name = 'Studio <Lab>' if kind == '802-11-wireless' else 'Luma Wired'
-            return {'State': ('u', 2), 'Id': ('s', name), 'Type': ('s', kind)}
+            return {'State': ('u', 2), 'Id': ('s', name), 'Type': ('s', kind),
+                    'Devices': ('ao', [p for p, d in devices.items() if d['type'] == 2 and d['state'] == 100])}
         if path in activations and interface == f'{SERVICE}.Connection.Active':
             active = activations[path]
             return {'State': ('u', active['state']), 'Connection': ('o', active['profile']),
@@ -226,7 +227,21 @@ async def serve(address, config, events):
     bus.add_message_handler(receive)
     assert await bus.request_name(SERVICE) == RequestNameReply.PRIMARY_OWNER
     record(operation='ready', owner=bus.unique_name)
-    await bus.wait_for_disconnect()
+    async def signal_changes():
+        strengths = {}
+        while True:
+            for path, point in state().get('points', {}).items():
+                value = point['strength']
+                if strengths.setdefault(path, value) != value:
+                    strengths[path] = value
+                    await bus.send(Message.new_signal(path, PROPERTIES, 'PropertiesChanged',
+                        'sa{sv}as', [ACCESS_POINT, {'Strength': Variant('y', value)}, []]))
+            await asyncio.sleep(0.1)
+
+    if state().get('primary_type') == '802-11-wireless':
+        await asyncio.gather(bus.wait_for_disconnect(), signal_changes())
+    else:
+        await bus.wait_for_disconnect()
 
 
 if __name__ == '__main__':
