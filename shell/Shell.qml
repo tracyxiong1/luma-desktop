@@ -2344,7 +2344,7 @@ ApplicationWindow {
                 // A shaded band below the icons separates their contact
                 // shadows from light reflected back through the lower lip.
                 GradientStop { position: 0.90; color: "#20081528" }
-                GradientStop { position: 0.965; color: "#40081528" }
+                GradientStop { position: 0.945; color: "#40081528" }
                 GradientStop { position: 1; color: "#45d8efff" }
             }
         }
