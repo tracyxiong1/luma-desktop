@@ -666,7 +666,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
     assert desk.window(FILES)['id'] == window['id']
 
 
-def check_view_menu(desk, mode):
+def check_view_menu(desk, mode, glass):
     def menu():
         return SESSION.read(desk.run/'shell-state.json')['top_panel']['application_menu']
 
@@ -690,7 +690,23 @@ def check_view_menu(desk, mode):
             return sum(bins[:108] if mode.startswith('dark') else bins[170:]) / scale**2
         if ink(11, 28) >= 12 and ink(31, 49) >= 18 and ink(57, 100) >= 30 and ink(28, 31) < 2 and ink(49, 56) < 2:
             return image
-    wait(painted, 'checked list, list symbol and label occupy separate columns').save(desk.run/'view-list.png')
+    frame = wait(painted, 'checked list, list symbol and label occupy separate columns')
+    frame.save(desk.run/'view-list.png')
+    if glass:
+        box = desk.control.request('metrics')['shell_popup_geometry']
+        gray = frame.convert('L')
+        # Sample inside the border, clear of icons, text and shortcuts.
+        def level(dy):
+            y = box['y'] + dy + (box['height'] if dy < 0 else 0)
+            return gray.getpixel((round((box['x'] + 135) * scale), round(y * scale)))
+        top, body, shade, lip = map(level, (2, 12, -6, -3))
+        print('View menu reflection', top, body, shade, lip, flush=True)
+        assert top - body >= 6 and lip - shade >= 5, (top, body, shade, lip)
+        # The first unselected title should remain distinct on the glass.
+        title = gray.crop(tuple(round((box[axis] + delta) * scale) for axis, delta in
+                                [('x', 57), ('y', 13), ('x', 114), ('y', 31)]))
+        low, high = title.getextrema()
+        assert high - low >= 130, (low, high)
     desk.send('key', 'Escape')
     wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files focus returns')
 
@@ -766,6 +782,7 @@ def check_tabs(desk, home, ui, expect, mode='light'):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--glass', action='store_true', help='check translucent View menu edges with --tab-appearance')
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument('--chinese', action='store_true')
     mode_group.add_argument('--restart-shell', action='store_true')
@@ -783,6 +800,8 @@ def main():
         (home/'Documents'/name).mkdir()
     profile = base/'profile'
     mode = args.tab_appearance
+    if args.glass and mode not in ("light", "dark"):
+        parser.error("--glass requires --tab-appearance light or dark")
     appearance = args.window_appearance or mode
     if appearance:
         SessionProfile(profile).close()
@@ -790,7 +809,7 @@ def main():
         preference.parent.mkdir(mode=0o700)
         write_private_json(preference.parent/"qt-appmenu.json", dict(version=1, enabled=True))
         write_private_json(preference, dict(version=1, scheme=appearance.split('-')[0],
-                                            high_contrast=appearance.endswith('contrast')))
+                                            translucent_popups=args.glass, high_contrast=appearance.endswith('contrast')))
     with SESSION.launch(run, home, profile, demo=False, remote=args.remote_input,
                         extra_env={"LC_ALL": "zh_CN.UTF-8"} if args.chinese else {},
                         extra_args=('--profile', 'release') + (('--with-xwayland',) if args.startup else ())) as (_, session), ControlClient(session['runtime']) as control:
@@ -807,7 +826,7 @@ def main():
                 def expect(*paths, active=0):
                     APP['expect_tabs'](run, paths, active)
                 expect(home)
-                check_view_menu(desk, mode)
+                check_view_menu(desk, mode, args.glass)
                 desk.send('key', 'ctrl+t')
                 expect(home, home, active=1)
                 APP['navigate'](desk, home/'Documents')
@@ -836,7 +855,7 @@ def main():
         finally:
             if remote:
                 remote.close(control)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, chinese=args.chinese, remote=args.remote_input, appearance=appearance, startup=args.startup, restart_shell=args.restart_shell))+'\n')
+    (base/'result.json').write_text(json.dumps(dict(passed=True, chinese=args.chinese, remote=args.remote_input, appearance=appearance, glass=args.glass, startup=args.startup, restart_shell=args.restart_shell))+'\n')
 
 
 if __name__ == '__main__':
