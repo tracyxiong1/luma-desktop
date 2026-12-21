@@ -385,6 +385,22 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                     preview=preview(second), ui=ui(), title=second['title'])))
                 raise
         frame = pixels_in_strip(second, 1, 'the second minimized window supplies its own colored pixels')
+        if large_previews and not desk.remote and backend != 'x11':
+            # The wide fixture leaves three rows above and below its fitted
+            # buffer. The old rectangular frame outlined the entire viewport.
+            x, y, width, height = frame['preview']['viewport']
+            with Image.open(run/'strip-1.png') as image:
+                column = x + width//4
+                # Compare against glass on the same scanline. The rim can
+                # be lighter than the wallpaper or darker than a solid Dock.
+                def shadow(offset):
+                    return image.getpixel((x-5, y+offset))[0] - image.getpixel((column, y+offset))[0]
+                upper = [shadow(i) for i in (-1, 0, 1)]
+                lower = [shadow(height+i) for i in (-2, 0, 1, 2)]
+                assert abs(upper[0]) <= 3 and upper[1] > 5 and upper[2] > upper[1], upper
+                assert all(a > b for a, b in zip(lower, lower[1:])) and abs(lower[-1]) <= 3, lower
+                assert image.getpixel((column, y+2)) == image.getpixel((column, y+height-3))
+                record('the fitted preview casts a longer shadow below the window', upper=upper, lower=lower)
         record('the second minimized card paints the same original client', **frame)
         focus(first)
         frame = pixels_in_strip(first, 0, 'the first minimized window supplies different pixels')

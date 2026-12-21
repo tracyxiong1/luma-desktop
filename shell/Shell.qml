@@ -1325,6 +1325,31 @@ ApplicationWindow {
             }
         }
     }
+    // Match the compositor's aspect fit without changing its viewport.
+    component PreviewEdge: Rectangle {
+        required property var sourceWindow
+        readonly property real sourceWidth: Math.max(1, sourceWindow?.width || 1)
+        readonly property real sourceHeight: Math.max(1, sourceWindow?.height || 1)
+        readonly property real fit: Math.min(parent.width / sourceWidth, parent.height / sourceHeight)
+        anchors.centerIn: parent
+        width: Math.round(sourceWidth * fit) + 2
+        height: Math.round(sourceHeight * fit) + 2
+        radius: 3
+        color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+        Accessible.ignored: true
+        Repeater {
+            model: theme.highContrast ? 0 : 3
+            Rectangle {
+                required property int index
+                anchors.fill: parent
+                anchors.margins: -index - 1
+                transform: Translate { y: 1 }
+                radius: 4 + index
+                color: "#12071326"
+            }
+        }
+    }
+
     component MinimizedDockEntry: Item {
         id: minimizedEntry
         required property var windowInfo
@@ -1456,15 +1481,25 @@ ApplicationWindow {
                             height: parent.height
                             radius: theme.tokens.radius.small
                             color: "transparent"
-                            border.color: theme.tokens.colors.muted
+                            // The compositor can present the first buffer before
+                            // the livePreview notification reaches the Shell.
+                            readonly property bool fitted: windowInfo.width > 0 && windowInfo.height > 0
+                            border.color: fitted ? "transparent" : theme.tokens.colors.muted
                             Accessible.ignored: true
                             Item {
                                 id: thumbnailViewport
                                 anchors.fill: parent
                                 anchors.margins: 2
+                                PreviewEdge {
+                                    id: fittedEdge
+                                    visible: thumbnailFrame.fitted
+                                    sourceWindow: minimizedEntry.windowInfo
+                                }
                                 Rectangle {
                                     visible: thumbnailRow.cornerBadge && !thumbnailRow.livePreview
-                                    anchors.fill: parent
+                                    anchors.centerIn: parent
+                                    width: thumbnailFrame.fitted ? fittedEdge.width - 2 : parent.width
+                                    height: thumbnailFrame.fitted ? fittedEdge.height - 2 : parent.height
                                     radius: 3
                                     color: theme.tokens.colors.surface
                                     Rectangle {
@@ -1480,7 +1515,9 @@ ApplicationWindow {
                             info: windowInfo
                             anchors.verticalCenter: parent.verticalCenter
                             // Touch the frame without covering compositor-owned window pixels.
-                            anchors.verticalCenterOffset: thumbnailRow.cornerBadge ? (thumbnailFrame.height - height) / 2 : 0
+                            readonly property real badgeBase: thumbnailFrame.fitted
+                                ? Math.min(thumbnailFrame.height, fittedEdge.height + 4) : thumbnailFrame.height
+                            anchors.verticalCenterOffset: thumbnailRow.cornerBadge ? Math.max(0, (badgeBase - height) / 2) : 0
                             x: thumbnailRow.cornerBadge ? thumbnailFrame.width - 1
                                 : thumbnailRow.livePreview ? thumbnailFrame.width + thumbnailRow.iconGap
                                 : (thumbnailFrame.width - width) / 2
@@ -6205,28 +6242,9 @@ ApplicationWindow {
                                             id: thumbnailViewport
                                             anchors.fill: parent
                                             anchors.margins: 5
-                                            readonly property var sourceWindow: windowsMenu.windowInfo.window
-                                            readonly property real sourceWidth: Math.max(1, sourceWindow?.width || 1)
-                                            readonly property real sourceHeight: Math.max(1, sourceWindow?.height || 1)
-                                            readonly property real fit: Math.min(width / sourceWidth, height / sourceHeight)
-                                            Rectangle {
+                                            PreviewEdge {
                                                 visible: windowThumbnail.ready
-                                                anchors.centerIn: parent
-                                                width: Math.round(thumbnailViewport.sourceWidth * thumbnailViewport.fit) + 2
-                                                height: Math.round(thumbnailViewport.sourceHeight * thumbnailViewport.fit) + 2
-                                                radius: 3
-                                                color: theme.tokens.colors.border
-                                                Repeater {
-                                                    model: theme.highContrast ? 0 : 3
-                                                    Rectangle {
-                                                        required property int index
-                                                        anchors.fill: parent
-                                                        anchors.margins: -index - 1
-                                                        transform: Translate { y: 1 }
-                                                        radius: 4 + index
-                                                        color: "#12071326"
-                                                    }
-                                                }
+                                                sourceWindow: windowsMenu.windowInfo.window
                                             }
                                         }
                                         onXChanged: Qt.callLater(windowsMenu.refreshThumbnail)

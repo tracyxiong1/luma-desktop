@@ -2903,6 +2903,7 @@ class Desktop(QObject):
         if self._separate_minimized:
             for app in self._applications.rows:
                 rows.extend(dict(id=w['id'], title=w.get('title') or app['name'], application=app['name'],
+                                 width=w.get('width', 0), height=w.get('height', 0),
                                  dock_id=identity_string(app['id']), artwork=app['artwork'],
                                  has_icon=app['has_icon'], icon_url=app['icon_url'],
                                  workspace=w.get('workspace_label', ''))
