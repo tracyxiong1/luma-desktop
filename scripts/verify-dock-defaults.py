@@ -875,9 +875,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         colors = area.convert('RGB').getcolors(area.width * area.height)
                         return sum(n for n, (r, g, b) in colors if b-r > 100) > 500
                 wait(lambda: shell()['top_panel']['application_menu']['entries'], 'Files exports commands')
-                if not shell()['top_panel']['application_menu']['visible']:
+                delayed = not shell()['top_panel']['application_menu']['visible']
+                if delayed:
                     wait(lambda: painted_files_menu(loading=True), 'late export preserves open Window popup')
                     assert shell()['top_panel']['window_button']['x'] == start
+                    loading_x = shell()['top_panel']['application_geometry']['x']
                     record(f'Window stays at {start} while Files exports its menu')
                     desk.send('key', 'Escape')
                     wait(lambda: not (top := shell()['top_panel'])['menu']['visible']
@@ -886,6 +888,20 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                          'dismissal reveals exported headers')
                     start, opening = open_window_menu()
                 wait(painted_files_menu, 'the Files window menu paints its selected row')
+                if delayed:
+                    top = shell()['top_panel']
+                    title = top['application_geometry']
+                    assert title['x'] == loading_x, (loading_x, title)
+                    # Include both gutters so a shifted label cannot be clipped out.
+                    system = top['system_button']
+                    box = tuple(round(v*scale) for v in (system['x'] + system['width'], 0,
+                                top['application_menu']['headers'][0]['x'], top['height']))
+                    def title_ink(stage):
+                        with Image.open(base/f'files-window-{stage}.png') as frame:
+                            return frame.crop(box).convert('L').point(lambda v: 255 if v > 160 else 0)
+                    before, after = title_ink('loading'), title_ink('menu')
+                    assert before.getbbox() and before.tobytes() == after.tobytes(), (before.getbbox(), after.getbbox())
+                    record(f"Files label stays at {loading_x} with identical text pixels across export")
                 if chinese:
                     names = {row['name'] for row in shell()['top_panel']['menu']['actions']}
                     assert {'填充', '进入全屏幕'} <= names and not names & {'退出填充', '退出全屏幕', '退出平铺'}, names

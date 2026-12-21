@@ -302,12 +302,12 @@ Window {
     }
     function record() {
         const title = appMenuButton.namedHeader ? appMenuButton.contentItem : desktopTitle.visible ? desktopTitle.contentItem : currentApp
-        const app = title.mapToItem(panel.contentItem, 0, 0)
+        const app = title.mapToItem(panel.contentItem, title === currentApp ? currentApp.leftPadding : 0, 0)
         const clockPoint = timeLabel.mapToItem(panel.contentItem, 0, 0)
         bridge.recordTopPanel({width: width, height: height, name: currentApp.text,
             window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, clock_date: clock.fullDate, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
-            application_geometry: {x: app.x, width: title.width},
+            application_geometry: {x: app.x, width: title === currentApp ? Math.max(0, title.width - 2 * currentApp.leftPadding) : title.width},
             network: {visible: networkButton.visible, kind: networkButton.kind,
                 x: networkButton.x + networkButton.parent.x, width: networkButton.width},
             battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
@@ -598,6 +598,10 @@ Window {
         }
         Label {
             id: currentApp
+            // Match the exported application button before GTK publishes its roots.
+            leftPadding: panel.inlineMenus && panel.bridge.menuInfo.window && !panel.bridge.tileMessage
+                ? appMenuButton.leftPadding - appMenuButton.extension : 0
+            rightPadding: leftPadding
             visible: !appMenuButton.namedHeader && !desktopTitle.visible
             Layout.fillWidth: panel.compactHeaders && !fileButton.visible
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
