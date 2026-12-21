@@ -397,7 +397,9 @@ Rectangle {
                 : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen"))
             text: hintText + " — " + chrome.caption
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
-            activation: focusTransition; groupHovered: chrome.controlsHovered
+            activation: focusTransition
+            // Keep the menu owner identifiable after the pointer enters the layout grid.
+            groupHovered: chrome.controlsHovered || layoutPopup.visible
             enabled: chrome.canFullscreen && !chrome.modalBlocked
             // A modifier change must not turn a held zoom into fullscreen
             // (or vice versa). Keep the live glyph, cancel the old press.

@@ -314,8 +314,26 @@ def main():
                         return frame
                 wait(painted_layout, 'layout heading, shortcuts and shadow in one frame').save(run/'green-layout.png')
                 record('Move & Resize heading, Fill and F11 shortcuts and menu shadow are painted')
+                ev('mousemove', tx, ty)
+                def layout_owner():
+                    title = chrome()['chrome']
+                    if not title['layoutActions'] or any(title[name]['hovered'] for name in active_colors):
+                        return None
+                    frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    if any(frame.getpixel(position(title[name])) != tuple(bytes.fromhex(active_colors[name][1:]))
+                           for name in ('close', 'minimize')):
+                        return None
+                    # The two expand triangles are darker than the green disc.
+                    x, y = centers[2], position(title['fullscreen'])[1]
+                    ink = frame.crop((x-3, y-3, x+3, y+3)).getchannel('G')
+                    return frame if sum(ink.histogram()[:150]) >= 8 else None
+                wait(layout_owner, 'only green keeps its glyph over the layout menu', 4).save(run/'layout-owner.png')
             ev('key', 'Escape')
             wait(lambda: not actions(), 'Escape dismisses the hover menu')
+            if not args.installed_bundle:
+                wait(lambda: chrome()['chrome']['fullscreen']['symbol']['progress'] == 0 and rendered_buttons(),
+                     'Escape clears the layout owner glyph')
+                record('green alone retains its symbol while choosing a layout and releases it on Escape')
             ev('mousemove', *position(chrome()['chrome']['drag']))
             wait(lambda: not chrome()['chrome']['fullscreen']['hovered'], 'pointer leaves the green control')
             open_layout(floating_actions)
