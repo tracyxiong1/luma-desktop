@@ -5077,7 +5077,8 @@ ApplicationWindow {
                 }
             }
             color: columnButton.sorted ? theme.tokens.colors.text : theme.tokens.colors.muted
-            font.bold: columnButton.sorted
+            font.pixelSize: theme.highContrast ? theme.tokens.font.body : theme.tokens.font.caption
+            font.weight: columnButton.sorted ? Font.DemiBold : Font.Normal
             horizontalAlignment: columnButton.alignRight ? Text.AlignRight : Text.AlignLeft
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
@@ -7090,7 +7091,14 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     implicitHeight: 28
                     visible: listing.detailedColumns
-                    color: theme.tokens.colors.panel
+                    color: theme.highContrast ? theme.tokens.colors.panel : listing.listBase
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: theme.tokens.colors.border
+                        opacity: theme.highContrast ? 1 : 0.55
+                    }
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: listing.columnPadding
