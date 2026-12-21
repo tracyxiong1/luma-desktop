@@ -52,6 +52,7 @@ Rectangle {
     implicitHeight: 44 + captionBand
     readonly property color tint: appearance.tokens.colors.header
     property bool blendIntoContent: false
+    property color contentFill: appearance.tokens.colors.window
     property real contentTintAtTop: 0
     readonly property bool blended: blendIntoContent && !appearance.highContrast
     property bool materialActive: false
@@ -95,7 +96,7 @@ Rectangle {
         height: parent.height
         topLeftRadius: chrome.splitMaterial ? 0 : chrome.radius
         topRightRadius: chrome.radius
-        readonly property color fillColor: chrome.appearance.tokens.colors.window
+        readonly property color fillColor: chrome.contentFill
         gradient: Gradient {
             GradientStop {
                 position: chrome.contentTintAtTop > 0 ? 0 : 0.2

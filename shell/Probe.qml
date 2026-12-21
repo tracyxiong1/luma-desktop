@@ -408,6 +408,11 @@ ApplicationWindow {
         appearance: theme
         documentModified: root.documentMode && noteDocument.dirty
         readonly property bool integrated: root.documentMode
+        blendIntoContent: integrated
+        readonly property bool meetsPaper: integrated && !root.findOpen && !messageRow.visible
+            && (root.compact || (!root.draftPending && !reopenWindows.enabled))
+        contentFill: meetsPaper ? theme.tokens.colors.surface : theme.tokens.colors.window
+        contentTintAtTop: 0.72
         stackedCaption: integrated && root.compact && dragEnd - dragStart - 4 < 70
         displayCaption: stackedCaption ? noteDocument.name : integrated ? "" : caption
         dragEnd: integrated ? tools.x - 6 : width - resizeFrame.corner
@@ -533,7 +538,7 @@ ApplicationWindow {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: root.immersive ? 0 : chrome.integrated ? 1 : root.bodyInset
-        anchors.topMargin: root.immersive ? -chrome.height : anchors.margins
+        anchors.topMargin: root.immersive ? -chrome.height : chrome.meetsPaper && chrome.blended ? 0 : anchors.margins
         spacing: root.compact ? theme.tokens.space.sm : theme.tokens.space.xl
         // Keep auxiliary rows clear of the frame while the editor fills the body.
         RowLayout {
@@ -563,6 +568,7 @@ ApplicationWindow {
             Button { action: discardDraft }
         }
         Label {
+            id: messageRow
             Layout.fillWidth: true
             Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
             Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0

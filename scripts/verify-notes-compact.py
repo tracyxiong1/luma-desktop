@@ -102,6 +102,13 @@ def exercise(desk, result, record, directory, accent):
     first = desk.open_app('Luma Notes',NOTES['APP'],desktop_id=NOTES['DESKTOP'])
     first = wait(lambda: fits(first['id'],wide,'wide',(600,400)), 'the original Notes buffer is presented')
     wait(lambda: NOTES['diagnostic'](desk.run,first)[1].get('focused'), 'the original Notes editor is focused')
+    shot('notes-wide.png')
+    if not result['high_contrast']:
+        with Image.open(directory/'notes-wide.png') as frame:
+            x, y = first['x'] + 180, first['y'] + 44
+            seam = [frame.getpixel((x, y + dy)) for dy in (-1, 0, 1, 8)]
+            assert all(max(channel) - min(channel) <= 2 for channel in zip(*seam)), seam
+        record('the document title bar meets the paper without a separator')
     edit('Original text')
     NOTES['note_state'](desk.run,first,'Original text',dirty=True)
     saved = directory/'home/A.txt'
