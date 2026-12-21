@@ -439,7 +439,8 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
-def verify_status_tiles(desk, a11y, record, contrast, worktree):
+def verify_status_tiles(desk, a11y, record, appearance, worktree):
+    contrast = (appearance or "").endswith("contrast")
     names = ('Displays', 'Power', 'Network', 'Bluetooth')
 
     def aligned():
@@ -469,8 +470,17 @@ def verify_status_tiles(desk, a11y, record, contrast, worktree):
     for x, y, width, height in boxes:
         assert popup['x'] <= x < x+width <= popup['x']+popup['width'], (boxes, popup)
         assert popup['y'] <= y < y+height <= popup['y']+popup['height'], (boxes, popup)
-    capture(desk.session['display'], desk.session['xauthority'], desk.run/'status-panel.png',
-            desk.session['host_window'])
+    frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/'status-panel.png',
+                    desk.session['host_window'])
+    if worktree and appearance == 'light' and not desk.remote:
+        # Walk from the popup into the top-left arc of Displays, above the icon.
+        # A clipped gradient used to leave dark notches inside the white rim.
+        x, y = boxes[0][:2]
+        rows = [[frame.getpixel((x+dx, y+dy))[0] for dx in range(-44, -26)]
+                for dy in range(-9, -3)]
+        for row in rows:
+            assert row[-1] - row[0] >= 15 and max(a-b for a, b in zip(row, row[1:])) <= 3, row
+        record('the Displays tile brightens smoothly across the upper arc', arc=rows)
     record('status headings fit inside the native popup', headings=boxes, popup=popup)
     if worktree and desk.remote:
         assert not a11y.find('Saved Wi-Fi Networks…', 'push button')
@@ -1051,7 +1061,7 @@ def main():
                                     else:
                                         exercise(desk, a11y, audio, record, configured, check_audio_layout=not bundle)
                                 if args.status_panel:
-                                    verify_status_tiles(desk, a11y, record, (args.status_appearance or "").endswith("contrast"), not bundle)
+                                    verify_status_tiles(desk, a11y, record, args.status_appearance, not bundle)
                                     if args.status_appearance and not bundle:
                                         verify_appearance_picker(desk, a11y, record, preference, args.status_appearance)
                                 if args.expect_deferred_services:

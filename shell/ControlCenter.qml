@@ -1999,14 +1999,38 @@ Popup {
         radius: theme.highContrast ? theme.tokens.radius.large
             : height <= 52 ? height / 2 : theme.tokens.radius.window
         readonly property bool dark: theme.scheme === "dark"
-        color: surface
-        antialiasing: true
-        gradient: theme.highContrast ? null : tileGlass
-        border.color: theme.highContrast ? theme.tokens.colors.border : dark ? "#30ffffff" : "#88ffffff"
-        property Gradient tileGlass: Gradient {
-            GradientStop { position: 0; color: tile.dark ? "#a4545864" : Qt.alpha(tile.surface, 0.87) }
-            GradientStop { position: 0.32; color: tile.dark ? "#a43a3d47" : Qt.alpha(tile.surface, 0.72) }
-            GradientStop { position: 1; color: Qt.alpha(tile.surface, 0.53) }
+        color: theme.highContrast ? surface : "transparent"
+        border.width: theme.highContrast ? 1 : 0
+        border.color: theme.tokens.colors.border
+        // The software renderer clips Rectangle gradients in whole pixels.
+        // Paint the fill and the highlight along the same antialiased path.
+        Canvas {
+            anchors.fill: parent
+            visible: !theme.highContrast
+            antialiasing: true
+            readonly property bool dark: tile.dark
+            readonly property real corner: tile.radius
+            onDarkChanged: requestPaint()
+            onCornerChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onPaint: {
+                const p = getContext("2d")
+                p.reset()
+                const r = Math.min(corner, width / 2, height / 2) - 0.5
+                if (r <= 0) return
+                const glass = p.createLinearGradient(0, 0, 0, height)
+                glass.addColorStop(0, dark ? "#a4545864" : Qt.alpha(tile.surface, 0.87))
+                glass.addColorStop(0.32, dark ? "#a43a3d47" : Qt.alpha(tile.surface, 0.72))
+                glass.addColorStop(1, Qt.alpha(tile.surface, 0.53))
+                p.beginPath()
+                p.roundedRect(0.5, 0.5, width - 1, height - 1, r, r)
+                p.fillStyle = glass
+                p.fill()
+                p.strokeStyle = dark ? "#30ffffff" : "#88ffffff"
+                p.stroke()
+            }
         }
     }
 
