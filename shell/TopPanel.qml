@@ -619,9 +619,10 @@ Window {
             visible: fileButton.visible && !panel.bridge.tileMessage
             text: currentApp.text
             Accessible.name: qsTr("Desktop menu")
-            Layout.preferredWidth: panel.titleWidth + 2 * extension
-            leftPadding: extension
-            rightPadding: extension
+            // Use the same text origin and highlight gutters as the active application.
+            Layout.preferredWidth: panel.titleWidth + leftPadding + rightPadding
+            leftPadding: panel.inlineMenus ? appMenuButton.leftPadding : extension
+            rightPadding: leftPadding
             contentItem: Label {
                 text: currentApp.text
                 textFormat: Text.PlainText

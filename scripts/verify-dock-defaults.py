@@ -320,6 +320,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             top = shell()['top_panel']
             title = top['desktop_title']
+            desktop_origin = top['application_geometry']['x']
             if chinese:
                 assert top['name'] == '桌面', top['name']
             assert title['visible'] and title['width'] > 0 and not top['truncated'], title
@@ -888,6 +889,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                          'dismissal reveals exported headers')
                     start, opening = open_window_menu()
                 wait(painted_files_menu, 'the Files window menu paints its selected row')
+                files_origin = shell()['top_panel']['application_geometry']['x']
+                assert files_origin == desktop_origin, (desktop_origin, files_origin)
+                record(f'Desktop and Files share the same title origin at {files_origin}')
                 if delayed:
                     top = shell()['top_panel']
                     title = top['application_geometry']
