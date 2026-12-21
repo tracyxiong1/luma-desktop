@@ -61,7 +61,6 @@ struct FilterShape {
     radius: f32,
     corner_radius: f32,
     menu_bar: bool,
-    popup: bool,
     dock_scale: f32,
 }
 
@@ -206,7 +205,6 @@ impl Backdrop {
                             UniformName::new("shape", UniformType::_4f),
                             UniformName::new("corner_radius", UniformType::_1f),
                             UniformName::new("menu_bar", UniformType::_1f),
-                            UniformName::new("popup", UniformType::_1f),
                             UniformName::new("dock_scale", UniformType::_1f),
                         ],
                     )
@@ -282,7 +280,6 @@ impl Backdrop {
             radius: (BLUR_RADIUS * scale).ceil() as f32,
             corner_radius: (shape.corner_radius as f64 * scale) as f32,
             menu_bar: matches!(shape.kind, BackdropKind::MenuBar),
-            popup: matches!(shape.kind, BackdropKind::Popup | BackdropKind::Submenu),
             dock_scale: if matches!(shape.kind, BackdropKind::Dock) {
                 scale as f32
             } else {
@@ -392,7 +389,6 @@ impl FilterShape {
                 Uniform::new("shape", shape_uniform),
                 Uniform::new("corner_radius", self.corner_radius),
                 Uniform::new("menu_bar", if self.menu_bar { 1.0f32 } else { 0.0 }),
-                Uniform::new("popup", if self.popup { 1.0f32 } else { 0.0 }),
             ],
         )
     }

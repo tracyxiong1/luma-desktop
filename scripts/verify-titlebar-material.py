@@ -51,6 +51,7 @@ def main():
               'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
               'protocols/luma-window-placement-v1.xml', 'crates/luma-compositor/src/placement_protocol.rs',
               'crates/luma-compositor/src/dock_keyboard.rs', 'crates/luma-compositor/src/focus.rs',
+              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
               'crates/luma-compositor/src/winit/render/shadow.frag']
     protocol = ROOT/inputs[0]
     package = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-protocols-0.32.13'))
@@ -445,6 +446,12 @@ def main():
 
         wallpaper(FILES, split=mid)
         first = sidebar(False)
+        # The old five-column kernel left six-pixel plateaus and repeated
+        # narrow strokes from underlying windows at the same interval.
+        with Image.open(run/'files-sidebar.png') as frame:
+            ramp = [frame.getpixel((x + mid + dx, row))[0] for dx in range(-14, 15)]
+        assert len(set(ramp)) >= 15 and max(abs(a-b) for a, b in zip(ramp, ramp[1:])) <= 8, ramp
+        record('sidebar glass spreads a hard edge across distinct pixel columns', ramp=ramp)
         wallpaper(FILES, RIGHT, LEFT, split=mid)
         second = sidebar(True)
         assert first[1] == second[1] and clear_corner(first[2], LEFT) and clear_corner(second[2], RIGHT), (first, second)
@@ -547,6 +554,10 @@ def main():
 
         first_pid = window(NOTES)['pid']
         close(NOTES)
+        # This unpinned profile loses its last Dock cell when Notes exits.
+        # An empty window_ids list can precede removal of the cell itself.
+        wait(lambda: not helpers.read(run/'shell-state.json')['dock_applications'],
+             'the last running application leaves the Dock')
         desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
         wallpaper(NOTES)
         samples('notes-new-surface', NOTES, gradient)

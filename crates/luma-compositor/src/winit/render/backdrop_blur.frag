@@ -23,7 +23,6 @@ uniform vec2 texture_size;
 uniform vec4 shape;
 uniform float corner_radius;
 uniform float menu_bar;
-uniform float popup;
 uniform float dock_scale;
 varying vec2 v_coords;
 
@@ -69,7 +68,9 @@ void main() {
         for (int x = -2; x <= 2; ++x) {
             vec2 tap = vec2(float(x), float(y));
             float w = weight(x) * weight(y);
-            if (popup > 0.5 || menu_bar > 0.5) {
+            // Keep the Dock rim on its original grid. For window glass,
+            // avoid repeating text strokes at the six-pixel sampling pitch.
+            if (dock_scale == 0.0) {
                 // Rotate the lattice so each axis has 25 distinct offsets.
                 // The extremes remain +/-2 steps inside the existing sample pad.
                 tap = mat2(5.0, -1.0, 1.0, 5.0) * tap / 6.0;
