@@ -198,12 +198,17 @@ Popup {
     function followHeader(root) {
         if (!directRoot || !opened || awaitingFocus || !bridge.windowMenuFocused(menu)
                 || originalWindow !== root.window || root.index === directRoot.index) return
-        // Disarm the previous branch before replacing its delegates. A late
-        // preparation reply can refresh the model but cannot enter that branch.
+        // Disarm the previous branch before replacing its delegates.
         branchDelay.stop()
         parentDelay.stop()
         list.currentItem?.cancel()
         clearLabelPrefix()
+        if (previewRoot && preparing) {
+            // The exporter handles AboutToShow serially. Keep only the latest
+            // destination while one request is already in flight.
+            directRoot = root
+            return
+        }
         pending = null
         directRoot = root
         path = []
@@ -318,7 +323,12 @@ Popup {
         const opening = bridge.windowMenuOpening(menu)
         if (!opening.length) return
         const token = source.prepare(originalWindow, menuId)
-        if (token.length) pending = {token: token, opening: opening, index: index, menuId: menuId}
+        if (token.length) {
+            pending = {token: token, opening: opening, index: index, menuId: menuId}
+            // The disabled preview must not accept commands. Its parent can
+            // still navigate the bar while the exporter prepares the rows.
+            if (previewRoot) contentItem.forceActiveFocus()
+        }
     }
     function visit(index, menuId) {
         path = [...path, {index: index, menuId: menuId}]
@@ -433,8 +443,9 @@ Popup {
                         && requested.opening === menu.bridge.windowMenuOpening(menu)
                         && menu.bridge.windowMenuFocused(menu)) {
                     menu.originalTopology = menu.source.topology
-                    if (requested.index >= 0) menu.visit(requested.index, requested.menuId)
-                    else menu.enterRoot()
+                    if (requested.index < 0 || (menu.previewRoot && menu.directRoot.menuId !== requested.menuId))
+                        menu.enterRoot()
+                    else menu.visit(requested.index, requested.menuId)
                     return
                 }
             }
@@ -586,6 +597,12 @@ Popup {
         }
     }
     contentItem: ColumnLayout {
+        Keys.onPressed: event => {
+            if (!menu.previewRoot || !menu.preparing || (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right))
+                return
+            event.accepted = true
+            if (!event.isAutoRepeat) menu.stepHeader(event.key === Qt.Key_Left ? -1 : 1)
+        }
         spacing: theme.tokens.space.xs
         Item {
             id: parentHeader

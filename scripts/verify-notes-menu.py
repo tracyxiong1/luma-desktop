@@ -2,6 +2,8 @@
 """Exercise Notes' native exported actions across two logins."""
 import argparse
 import json
+import os
+import signal
 from pathlib import Path
 import runpy
 import tempfile
@@ -143,6 +145,19 @@ def exercise(desk, first, *, contrast_save=None, chinese=False):
                     and not current['preparing'] and current['selection'] >= 0)
 
         wait(lambda: ready_page(2), 'keyboard opens View')
+        opening = menu()['opening']
+        # Delay only the private Notes exporter, below its 3 s AboutToShow timeout.
+        os.kill(note['pid'], signal.SIGSTOP)
+        try:
+            for key, index in [('Left', 1), ('Left', 0), ('Right', 1), ('Right', 2)]:
+                desk.send('key', key)
+                wait(lambda: (m := menu())['opening'] == opening and m['preparing']
+                     and m['title'] == titles[index], 'preview '+titles[index], timeout=.6)
+            desk.send('key', 'Return')
+        finally:
+            os.kill(note['pid'], signal.SIGCONT)
+        wait(lambda: ready_page(2) and menu()['opening'] == opening, 'only the final menu becomes interactive')
+        assert chrome()['editorPixels'] == 20, 'Return during preview must not zoom the note'
         desk.send('key', 'Left')
         wait(lambda: ready_page(1), 'keyboard moves to Edit')
         desk.send('key', 'Escape')
