@@ -40,21 +40,18 @@ Label {
     readonly property bool splitKey: alignKey && compact && !pointer.hovered
         && (/^[A-Z0-9←→↑↓↵]$/.test(finalKey)
             || (functionKeyColumn && /^F[0-9]{1,2}$/.test(finalKey)))
-    // U+2303 sits at cap height in the default font. Align its ink
-    // with the key, including when Shift follows Control.
+    // Keep Control on the key's center line across fonts and locales.
     readonly property bool leadingControl: splitKey && symbol.startsWith("⌃")
     leftPadding: leadingControl ? controlMark.implicitWidth : 0
-    Label {
+    SubmenuChevron {
         id: controlMark
         visible: hint.leadingControl
         anchors.left: parent.left
         anchors.leftMargin: 1
         anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: Math.round(hint.font.pixelSize * 0.22)
-        text: visible ? "⌃" : ""
-        font: hint.font
-        color: hint.color
-        Accessible.ignored: true
+        rotation: -90
+        scale: 0.8
+        ink: hint.color
     }
     rightPadding: splitKey ? Math.ceil(keyWidth.advanceWidth) + 1 : 0
     TextMetrics {
