@@ -1351,7 +1351,7 @@ Window {
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
             padding: 0
-            leftPadding: panel.compactHeaders ? 2 : 10
+            leftPadding: panel.compactHeaders ? 2 : 8
             rightPadding: parent.anchors.leftMargin
             focusPolicy: Qt.TabFocus
             onActiveFocusChanged: {
