@@ -157,6 +157,19 @@ Rectangle {
                 border.color: chrome.appearance.scheme === "dark"
                     ? chrome.focusColor("#16ffffff", "#32ffffff")
                     : chrome.focusColor("#48ffffff", "#92ffffff")
+                // Fade the rim inward without tinting the sidebar content.
+                Repeater {
+                    model: parent.visible ? 3 : 0
+                    Rectangle {
+                        required property int index
+                        anchors.fill: parent
+                        anchors.margins: index + 1
+                        radius: parent.radius - anchors.margins
+                        color: "transparent"
+                        border.color: parent.border.color
+                        opacity: [0.45, 0.22, 0.09][index]
+                    }
+                }
             }
             // Round only the inner edge where the frame joins the list.
             Repeater {

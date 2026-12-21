@@ -263,6 +263,13 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             return frame if stable else None
         baseline = wait(presented, 'Go menu, Home and Documents symbols and settled Dock')
         baseline.save(desk.run/'files-chinese.png')
+        if not appearance:
+            gray = baseline.convert('L')
+            left, top = (round(window[k] - window['geometry_offset'][k]) for k in ('x', 'y'))
+            for dy in (30, 51, 53, window['height'] - 100):
+                rim = [gray.getpixel((left + dx, top + dy)) for dx in range(4, 9)]
+                assert all(a > b for a, b in zip(rim, rim[1:])), (dy, rim)
+                assert rim[0] - rim[-1] >= 15, (dy, rim)
         queue = current['queueButton']
         hover_control(queue)
         cx, cy = (round(window[k] - window['geometry_offset'][k] + queue[k] + queue[size]/2)
