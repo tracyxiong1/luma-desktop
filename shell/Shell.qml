@@ -3835,7 +3835,10 @@ ApplicationWindow {
                                     ? applicationList.appRowHeight : 62
                                 bottomPadding: tile ? 3 : applicationDirectory.shortFileResults ? theme.tokens.space.hairline
                                     : applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
-                                topPadding: bottomPadding + sectionGap
+                                // Offset the empty second caption line without staggering icons
+                                // or taking space from two-line labels in short cells.
+                                readonly property int tileOffset: tile ? Math.min(3, Math.max(0, Math.floor((height - 94) / 2))) : 0
+                                topPadding: bottomPadding + sectionGap + 2 * tileOffset
                                 readonly property bool trashReview: applicationDirectory.filesMenu
                                     && launchDesktopAction === "ReviewEmptyTrash"
                                 enabled: index >= 0 && (systemAction.length ? desktop.ready : desktop.directory.ready
