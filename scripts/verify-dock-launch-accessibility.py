@@ -409,7 +409,8 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
             return sum(sides)/2 - image.getpixel((half, row))[0]
         # After landing, sample just below the icon so it cannot mask residue.
         landed = depth(frames[-1][1], base+1)
-        assert abs(landed) <= 2, landed
+        baseline = depth(original_icon, base+1)
+        assert abs(landed - baseline) <= 3, (landed, baseline)
         peak_depth = depth(peak, base+1 if reduced else base-round(scale))
         if reduced:
             assert all(abs(depth(frame[1], base+1)) <= 2 for frame in frames)

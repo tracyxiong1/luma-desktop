@@ -262,6 +262,20 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
                 if min(widths) < 55*scale or abs(widths[0]-widths[1]) > 2:
                     return None
                 assert left_pixels[2] < right_pixels[0], (left_pixels, right_pixels)
+                if worktree:
+                    # At the shared peak both shadows follow the shifted
+                    # artwork centers, fading towards the glass on each side.
+                    depths = []
+                    for left, _, right_edge, bottom in (left_pixels, right_pixels):
+                        center = (left+right_edge)//2
+                        row = bottom + round(scale)
+                        wing = round(21*scale)
+                        middle = icons.getpixel((center, row))[0]
+                        depths.append(min(icons.getpixel((center+dx, row))[0]
+                                          for dx in (-wing, wing)) - middle)
+                    if min(depths) < 8 or abs(depths[0]-depths[1]) > 10:
+                        return None
+                    record('both magnified icons cast balanced shadows below their bases', depths=depths)
                 frame.save(desk.run/'between-icons.png')
                 return widths
 

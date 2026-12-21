@@ -194,7 +194,10 @@ ApplicationWindow {
     function stripWeight(distance) {
         if (distance >= 1.5) return 0
         const t = Math.max(0, distance - 0.04) / 1.46
-        return (1 - t*t) * (1 - t*t)
+        // Keep the outer neighbor moving by more than one raster pixel at 1x.
+        // Preserve the shared peak and ease back to zero at the same boundary.
+        const shoulder = Math.max(0, Math.min(1, (distance - 0.7) / 0.5))
+        return (1 - t*t) * (1 - t*t) * (1 + 0.6 * shoulder*shoulder * (3 - 2*shoulder))
     }
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: Luma.MotionValue {
@@ -1544,6 +1547,36 @@ ApplicationWindow {
     }
     // Sample the stationary button, so growing artwork cannot move the hover target.
     readonly property var toolStrip: [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
+    // Reuse a single radial texture through hover, launch and landing.
+    // Use the displayed scale so the shadow follows the easing of the icon.
+    component DockContactShadow: Loader {
+        required property Item artwork
+        property real lift: 0
+        property real peak: 1
+        readonly property real progress: Math.min(1, lift / Math.max(1, peak))
+        readonly property real zoom: Math.max(0, Math.min(1, (artwork.scale - 1) * 4))
+        readonly property real airborne: Math.min(1, lift / 2)
+        active: shellWindow.iconStrip && !theme.highContrast && !theme.reduceMotion && opacity > 0
+        width: artwork.width
+        height: Math.max(4, width / 5)
+        scale: 1 - 0.25 * progress
+        opacity: airborne * (1 - 0.35 * progress) + (1 - airborne) * zoom * 0.48
+        sourceComponent: Canvas {
+            Accessible.ignored: true
+            onPaint: {
+                if (width <= 0 || height <= 0) return
+                const p = getContext("2d")
+                p.reset()
+                p.scale(width / 2, height / 2)
+                const shade = p.createRadialGradient(1, 1, 0, 1, 1, 1)
+                shade.addColorStop(0, "#88041124")
+                shade.addColorStop(0.55, "#42041124")
+                shade.addColorStop(1, "#00041124")
+                p.fillStyle = shade
+                p.fillRect(0, 0, 2, 2)
+            }
+        }
+    }
     component ToolArtwork: DockArtwork {
         id: toolArtwork
         dark: theme.scheme === "dark"
@@ -1572,6 +1605,12 @@ ApplicationWindow {
         readonly property real spread: toolSpread.value
         transform: Translate { x: toolArtwork.spread }
         scale: hoverMotion.value
+        DockContactShadow {
+            artwork: toolArtwork
+            z: -1
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: parent.height - height / 2 - 1
+        }
         opacity: button.down ? 0.72 : 1
         Luma.MotionValue {
             id: hoverMotion
@@ -4951,32 +4990,12 @@ ApplicationWindow {
                                     readonly property int statusGap: shellWindow.dockMetric(2)
                                     readonly property real alongside: applicationEntry.compactRow && dockStatus.visible
                                         ? dockStatus.width + statusGap : 0
-                                    // Keep the shadow on the glass as the icon rises.
-                                    // Rasterize once per launch, then animate only its transform and opacity.
-                                    Loader {
-                                        active: launchMotion.moving && !theme.highContrast
-                                        readonly property real progress: Math.min(1, dockIcon.visibleLift / Math.max(1, launchMotion.peak))
+                                    DockContactShadow {
+                                        artwork: dockIcon
+                                        lift: dockIcon.visibleLift
+                                        peak: launchMotion.peak
                                         x: dockIcon.x + dockIcon.width / 2 + dockIcon.spread - width / 2
                                         y: dockIcon.y + dockIcon.height - height / 2 - 1
-                                        width: dockIcon.width
-                                        height: Math.max(4, width / 5)
-                                        scale: 1 - 0.25 * progress
-                                        opacity: Math.min(1, dockIcon.visibleLift / 2) * (1 - 0.35 * progress)
-                                        sourceComponent: Canvas {
-                                            Accessible.ignored: true
-                                            onPaint: {
-                                                if (width <= 0 || height <= 0) return
-                                                const p = getContext("2d")
-                                                p.reset()
-                                                p.scale(width / 2, height / 2)
-                                                const shade = p.createRadialGradient(1, 1, 0, 1, 1, 1)
-                                                shade.addColorStop(0, "#88041124")
-                                                shade.addColorStop(0.55, "#42041124")
-                                                shade.addColorStop(1, "#00041124")
-                                                p.fillStyle = shade
-                                                p.fillRect(0, 0, 2, 2)
-                                            }
-                                        }
                                     }
                                     ApplicationIcon {
                                         id: dockIcon
