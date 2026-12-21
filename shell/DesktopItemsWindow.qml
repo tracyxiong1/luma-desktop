@@ -708,7 +708,7 @@ Window {
                 id: openAction
                 symbol: "M2 13 V4 Q2 3 3 3 H7 L9 5 H15 V8 M2 14 L5 8 H17 L14 15 H2 Z"
                 bindingText: "↵"
-                text: "Open…"
+                text: qsTr("Open…")
                 enabled: itemMenu.uris.length === 1
                 KeyNavigation.up: cutAction
                 KeyNavigation.down: pathAction
@@ -744,7 +744,7 @@ Window {
             ItemMenuAction {
                 id: revealAction
                 symbol: "M12 7.5 A5 5 0 1 1 2 7.5 A5 5 0 1 1 12 7.5 M11 11 L16 16"
-                text: "Show in Files…"
+                text: qsTr("Show in Files…")
                 enabled: itemMenu.uris.length === 1
                 KeyNavigation.up: copyAction
                 KeyNavigation.down: cutAction

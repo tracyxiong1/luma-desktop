@@ -15,6 +15,10 @@ from file_locations import location_text
 from filename_jump import find_name_prefix
 
 
+def desktop_message(source):
+    return QCoreApplication.translate('DesktopItemsWindow', source) if source else ''
+
+
 class DesktopItems(QObject):
     changed = Signal()
 
@@ -55,7 +59,7 @@ class DesktopItems(QObject):
 
     @Property(str, notify=changed)
     def message(self):
-        return self.error
+        return desktop_message(self.error)
 
     @Property(bool, notify=changed)
     def hasContent(self):
@@ -231,14 +235,18 @@ class DesktopItems(QObject):
                 cut = kind == 'cut'
                 set_desktop_items(offer, items, cut=cut)
                 clipboard.setMimeData(offer)
-                verb = 'Cut' if cut else 'Copied'
-                count = len(items)
-                return f"{verb} {count} {'item' if count == 1 else 'items'}."
-            clipboard.setText(location_text([item['source'] for item in items], kind == 'url'))
+                if len(items) == 1:
+                    return desktop_message('Cut 1 item.' if cut else 'Copied 1 item.')
+                message = 'Cut {count} items.' if cut else 'Copied {count} items.'
+            else:
+                urls = kind == 'url'
+                clipboard.setText(location_text([item['source'] for item in items], urls))
+                if len(items) == 1:
+                    return desktop_message('Copied URL.' if urls else 'Copied path.')
+                message = 'Copied {count} URLs.' if urls else 'Copied {count} paths.'
         except ValueError as error:
-            return str(error)
-        noun = 'URL' if kind == 'url' else 'path'
-        return f'Copied {noun}.' if len(items) == 1 else f'Copied {len(items)} {noun}s.'
+            return desktop_message(str(error))
+        return desktop_message(message).format(count=len(items))
 
     @Slot('QVariantList', str, result='QVariantMap')
     def dragPayload(self, uris, revision):

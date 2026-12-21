@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import time
 
+from capture import capture
 from control_client import ControlClient
 from file_clipboard_formats import DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, KDE_CUT_SELECTION, URI_LIST
 from selection_fixture import SelectionFixture, build_client
@@ -25,7 +26,7 @@ ICONS = runpy.run_path(str(ROOT/'scripts/verify-desktop-items-keyboard.py'))
 FOCUSED, PANE = ICONS['focused'], ICONS['pane']
 
 
-def exercise(base, home, desk, fixture, actor, record, *, cut):
+def exercise(base, home, desk, fixture, actor, record, *, cut, chinese):
     desktop = home/'Desktop'
     destination = home/'Destination'
     raw = desktop/os.fsdecode(b'raw-\xff.txt')
@@ -41,6 +42,8 @@ def exercise(base, home, desk, fixture, actor, record, *, cut):
     stale.write_text('original before replacement', encoding='utf-8')
     private_format = DESKTOP_CUT if cut else DESKTOP_COPY
     notice = 'Cut 1 item.' if cut else 'Copied 1 item.'
+    if chinese:
+        notice = '已剪切 1 个项目。' if cut else '已拷贝 1 个项目。'
     operation = 'move' if cut else 'copy'
 
     def files_state():
@@ -168,7 +171,15 @@ def exercise(base, home, desk, fixture, actor, record, *, cut):
         return rect if rect and rect['width'] > 1 and rect['height'] > 1 else None
 
     menu = wait(menu_geometry, 'the native menu has its actual size')
-    actor.node('Cut Item' if cut else 'Copy Item', 'menu item')
+    if chinese:
+        for label in ('打开…', '拷贝路径', '拷贝文件 URL', '拷贝项目', '在文件管理器中显示…', '剪切项目'):
+            actor.node(label, 'menu item')
+        run_menu = desk.run/'desktop-menu-zh.png'
+        capture(desk.session['display'], desk.session['xauthority'], run_menu,
+                desk.session['host_window'])
+        record('all six desktop commands expose Chinese accessible names', screenshot=run_menu.name)
+    else:
+        actor.node('Cut Item' if cut else 'Copy Item', 'menu item')
     before = generation()
     index = 5 if cut else 3
     alias_inode = alias.lstat().st_ino
@@ -197,7 +208,7 @@ def exercise(base, home, desk, fixture, actor, record, *, cut):
     record('Files rejects a same-name replacement from an older desktop clipboard selection', batch=failed['id'])
 
 
-def exercise_selection(base, home, desk, fixture, actor, record, *, cut):
+def exercise_selection(base, home, desk, fixture, actor, record, *, cut, chinese):
     desktop, destination = home/'Desktop', home/'Destination'
     folder = desktop/'Album'
     folder.mkdir()
@@ -286,10 +297,13 @@ def exercise_selection(base, home, desk, fixture, actor, record, *, cut):
         desk.send('key', 'ctrl+x')
     else:
         desk.send('key', 'shift+F10')
-        actor.node('Copy Items', 'menu item', focused=True)
+        actor.node('拷贝所选项目' if chinese else 'Copy Items', 'menu item', focused=True)
         desk.send('key', 'Return')
     wait(lambda: generation() != previous_generation, 'the full desktop selection is published')
-    actor.node('Cut 3 items.' if cut else 'Copied 3 items.', 'label')
+    notice = 'Cut 3 items.' if cut else 'Copied 3 items.'
+    if chinese:
+        notice = '已剪切 3 个项目。' if cut else '已拷贝 3 个项目。'
+    actor.node(notice, 'label')
     desk.send('key', 'Escape')
     wait(lambda: not PANE(desk)['active'] and desk.window(FILES)['active'], 'desktop selection returns focus to Files')
 
@@ -351,6 +365,7 @@ def exercise_selection(base, home, desk, fixture, actor, record, *, cut):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--chinese', action='store_true')
     parser.add_argument('--cut', action='store_true')
     parser.add_argument('--multi', action='store_true', help='exercise desktop group selection and transfer')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -370,8 +385,8 @@ def main():
         lease.close()
     sources = ('files/Files.qml', 'files/file_clipboard.py', 'files/tasks.py', 'scripts/file_clipboard_formats.py',
                'scripts/verify-desktop-file-copy.py', 'shell/content_open.py', 'shell/desktop_items.py',
-               'shell/DesktopItemsWindow.qml', 'files/file_queue.py', 'files/task_worker.py')
-    result = dict(passed=False, remote_input=args.remote_input, operation=label, multi=args.multi, checks=[],
+               'shell/DesktopItemsWindow.qml', 'shell/panel_translations.py', 'files/file_queue.py', 'files/task_worker.py')
+    result = dict(passed=False, remote_input=args.remote_input, operation=label, multi=args.multi, chinese=args.chinese, checks=[],
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
     result['product_sha256'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest()
                                 for name in ('files/file_clipboard.py', 'scripts/file_clipboard_formats.py')}
@@ -387,6 +402,8 @@ def main():
     try:
         binary = build_client(base/'build')
         flags = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
+        if args.chinese:
+            flags['LC_ALL'] = 'zh_CN.UTF-8'
         profile_name = bundle['profile'] if bundle else 'release'
         with launch(run, home, profile, remote=args.remote_input, demo=False, extra_env=flags,
                     extra_args=('--profile', profile_name)) as (_, session), ControlClient(session['runtime']) as control:
@@ -401,7 +418,7 @@ def main():
                 wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
                 with SelectionFixture(binary, session, run) as fixture:
                     test = exercise_selection if args.multi else exercise
-                    test(base, home, HELPERS.Desktop(run, session, control, client), fixture, actor, record, cut=args.cut)
+                    test(base, home, HELPERS.Desktop(run, session, control, client), fixture, actor, record, cut=args.cut, chinese=args.chinese)
             finally:
                 if actor:
                     actor.close()
