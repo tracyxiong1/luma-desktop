@@ -9,6 +9,7 @@ Window {
     palette: Luma.ControlPalette { appearance: theme }
     required property var bridge
     required property var controller
+    // These internal titles identify the trusted chooser surfaces in the compositor.
     title: controller.desktopItem ? "Luma Desktop Open With"
         : controller.searchResult ? "Luma Search Open With" : "Luma Open With"
     visible: controller.opened
@@ -18,12 +19,52 @@ Window {
     height: Math.min(heightLimit, controller.revealingItem ? 252 : Math.ceil(form.implicitHeight + 2 * form.anchors.margins))
     readonly property int heightLimit: Math.max(1, bridge.outputHeight - 64)
     readonly property bool compactLayout: width < 360
-    readonly property bool shortLayout: !controller.revealingItem && heightLimit < 280
+    readonly property bool shortLayout: heightLimit < 280
     readonly property bool veryShortLayout: shortLayout && heightLimit < 200
     readonly property bool emptyChoice: !controller.revealingItem && !controller.busy && !controller.handlers.length
     readonly property size outputSize: Qt.size(bridge.outputWidth, bridge.outputHeight)
     readonly property real outputScale: bridge.panelDisplays[0]?.scale ?? 1
-    color: theme.tokens.colors.panel
+    color: "transparent"
+    Rectangle {
+        anchors.fill: parent
+        radius: theme.tokens.radius.window
+        color: theme.tokens.colors.panel
+        border.color: theme.tokens.colors.border
+    }
+    component DialogAction: Button {
+        id: action
+        property bool primary: false
+        implicitHeight: root.veryShortLayout ? 26 : 32
+        implicitWidth: Math.max(root.compactLayout ? 60 : 84, contentItem.implicitWidth + 2 * horizontalPadding)
+        horizontalPadding: root.compactLayout ? 8 : 14
+        contentItem: Label {
+            text: action.text
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            color: !action.enabled ? theme.tokens.colors.disabled
+                : action.primary ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+            Accessible.ignored: true
+        }
+        background: Rectangle {
+            radius: height / 2
+            color: action.primary && action.enabled
+                ? (action.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+                : action.down || action.hovered ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: action.primary && action.enabled && !theme.highContrast ? 0 : 1
+            border.color: theme.tokens.colors.border
+            Rectangle {
+                visible: action.visualFocus
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: height / 2
+                color: "transparent"
+                border.width: 2
+                border.color: theme.tokens.colors.focus
+            }
+        }
+    }
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
         if (!visible || !active || !initialRevealFocusPending || !openButton.enabled) return
@@ -84,7 +125,8 @@ Window {
                     enabled: openButton.enabled, focused: openButton.activeFocus},
                 cancel: {x: c.x, y: c.y, width: cancelButton.width, height: cancelButton.height,
                     focused: cancelButton.activeFocus},
-                visible: root.visible, filesText: root.controller.files
+                visible: root.visible, filesText: root.controller.files,
+                pathEndVisible: paths.contentItem.atYEnd
             })
         }
     }
@@ -96,35 +138,59 @@ Window {
         Label {
             Layout.fillWidth: true
             text: root.controller.terminalFolder ? qsTr("Open in Terminal")
-                : root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName
-                ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"
+                : root.controller.revealingItem ? qsTr("Show in Files") : root.controller.dockAppName
+                ? qsTr("Open in %1").arg(root.controller.dockAppName) : root.controller.folder ? qsTr("Open Folder") : qsTr("Open With")
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            font.pixelSize: root.veryShortLayout ? theme.tokens.font.editor : theme.tokens.font.title
+            font.pixelSize: root.veryShortLayout ? theme.tokens.font.subtitle : theme.tokens.font.heading
+            font.weight: Font.DemiBold
             color: theme.tokens.colors.text
         }
         Label {
             Layout.fillWidth: true
             visible: !root.shortLayout && !root.controller.dockAppName
             text: root.controller.terminalFolder ? qsTr("Open a new Terminal window in this folder.")
-                : root.controller.revealingItem ? "Open the containing folder and select this item."
-                : root.controller.folder ? "Open the selection in Files." : "Choose an application for these files."
+                : root.controller.revealingItem ? qsTr("Open the containing folder and select this item.")
+                : root.controller.folder ? qsTr("Open the selection in Files.") : qsTr("Choose an application for these files.")
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.text
         }
         ScrollView {
+            id: paths
+            // On small screens keep the selected filename in view. A batch
+            // starts at its first entry and the full text remains selectable.
+            function positionPath() {
+                if (!visible || !contentItem || itemPath.selectedText.length) return
+                const showEnd = !itemPath.text.includes("\n") && itemPath.contentHeight > availableHeight
+                contentItem.contentY = contentItem.originY + (showEnd ? Math.max(0, contentItem.contentHeight - availableHeight) : 0)
+            }
+            Connections {
+                target: paths.contentItem
+                function onContentHeightChanged() { Qt.callLater(paths.positionPath) }
+            }
+            onAvailableHeightChanged: Qt.callLater(positionPath)
+            onAvailableWidthChanged: Qt.callLater(positionPath)
             Layout.fillWidth: true
+            Layout.fillHeight: root.controller.revealingItem
+            Layout.minimumHeight: 20
             Layout.preferredHeight: root.veryShortLayout ? 24 : root.shortLayout ? 36
                 : root.compactLayout && !root.controller.revealingItem ? 64 : 84
             clip: true
             TextArea {
                 id: itemPath
+                padding: root.veryShortLayout ? 3 : 9
+                background: Rectangle {
+                    radius: theme.tokens.radius.control
+                    color: theme.tokens.colors.surface
+                    border.color: itemPath.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                }
                 text: root.controller.files
+                onTextChanged: Qt.callLater(paths.positionPath)
                 readOnly: true
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAnywhere
                 selectByMouse: true
-                Accessible.name: root.controller.revealingItem ? "Selected item" : root.controller.folder ? "Selected folders" : "Selected files"
+                Accessible.name: root.controller.revealingItem ? qsTr("Selected item") : root.controller.folder ? qsTr("Selected folders") : qsTr("Selected files")
             }
         }
         ListView {
@@ -140,9 +206,8 @@ Window {
             keyNavigationEnabled: false
             activeFocusOnTab: count > 0
             Accessible.role: Accessible.List
-            Accessible.name: "Applications that can open the selection"
-            Accessible.description: "Type an application name to select it. Press Enter to focus "
-                + openButton.text + ", then press Enter again to confirm."
+            Accessible.name: qsTr("Applications that can open the selection")
+            Accessible.description: qsTr("Type an application name to select it. Press Enter to focus %1, then press Enter again to confirm.").arg(openButton.text)
             property int confirmationKey: 0
             readonly property int rowHeight: Math.max(root.veryShortLayout ? 32 : 36, theme.tokens.font.body + 12)
             Luma.NameJump {
@@ -215,7 +280,7 @@ Window {
                 objectName: "content-handler-" + index
                 width: ListView.view.width
                 height: applications.rowHeight
-                text: modelData.name + (modelData.default && !root.controller.folder ? " (Default)" : "")
+                text: modelData.name + (modelData.default && !root.controller.folder ? qsTr(" (Default)") : "")
                 highlighted: root.controller.selected === index
                 focus: ListView.isCurrentItem
                 activeFocusOnTab: false
@@ -235,6 +300,14 @@ Window {
                 Keys.onPressed: event => applications.handlePress(event)
                 Keys.onReleased: event => applications.handleRelease(event)
                 id: handlerRow
+                background: Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    radius: theme.tokens.radius.control
+                    color: handlerRow.down ? theme.tokens.colors.accentPressed
+                        : handlerRow.highlighted ? theme.tokens.colors.accent
+                        : handlerRow.hovered ? theme.tokens.colors.selection : theme.tokens.colors.surface
+                }
                 contentItem: RowLayout {
                     spacing: theme.tokens.space.sm
                     Luma.PlatformIcon {
@@ -246,7 +319,7 @@ Window {
                         Layout.fillWidth: true
                         text: handlerRow.text
                         textFormat: Text.PlainText
-                        color: handlerRow.highlighted && !handlerRow.down ? handlerRow.palette.highlightedText : handlerRow.palette.text
+                        color: handlerRow.highlighted || handlerRow.down ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                         elide: Text.ElideRight
                         Accessible.ignored: true
                     }
@@ -259,11 +332,11 @@ Window {
         }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: root.veryShortLayout ? 24 : root.shortLayout ? 32 : 40
+            Layout.preferredHeight: root.veryShortLayout ? 24 : root.shortLayout || root.controller.revealingItem ? 28 : 40
             contentWidth: availableWidth
             clip: true
             TextArea {
-                text: [root.controller.message, root.controller.revealingItem ? ""
+                text: [qsTr(root.controller.message), root.controller.revealingItem ? ""
                     : root.controller.defaultApplications.message].filter(message => message.length).join("\n")
                 readOnly: true
                 selectByMouse: true
@@ -273,12 +346,12 @@ Window {
                 padding: 0
                 background: null
                 color: theme.tokens.colors.text
-                Accessible.name: "Application chooser status"
+                Accessible.name: qsTr("Application chooser status")
                 AccessibleAnnouncement {
                     anchors.fill: parent
                     bridge: root.bridge
                     sourceVisible: root.visible && root.active && !root.emptyChoice
-                    announcement: root.controller.messageIsFailure ? root.controller.message : ""
+                    announcement: root.controller.messageIsFailure ? qsTr(root.controller.message) : ""
                     // Let legacy readers process the restored Open button focus before the refusal.
                     legacyDelay: 500
                 }
@@ -287,7 +360,7 @@ Window {
         Label {
             Layout.fillWidth: true
             visible: !root.controller.revealingItem
-            text: root.controller.defaultApplications.fileTypes ? "Default for: " + root.controller.defaultApplications.fileTypes : ""
+            text: root.controller.defaultApplications.fileTypes ? qsTr("Default for: %1").arg(root.controller.defaultApplications.fileTypes) : ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
             ToolTip.visible: typeHover.hovered
@@ -297,10 +370,11 @@ Window {
         }
         RowLayout {
             id: actions
+            spacing: root.compactLayout ? 6 : 10
             Layout.alignment: Qt.AlignRight
-            Button {
+            DialogAction {
                 id: defaultButton
-                text: "Set as Default"
+                text: qsTr("Set as Default")
                 visible: !root.controller.revealingItem && !root.controller.dockAppName
                 enabled: visible && root.controller.ready && !root.controller.busy
                     && !root.controller.target.default && root.controller.defaultApplications.canSave
@@ -338,16 +412,17 @@ Window {
                 }
                 Accessible.onPressAction: if (enabled) root.controller.defaultApplications.save()
             }
-            Button {
+            DialogAction {
                 id: cancelButton
-                text: "Cancel"
-                Accessible.description: root.emptyChoice ? root.controller.message : ""
+                text: qsTr("Cancel")
+                Accessible.description: root.emptyChoice ? qsTr(root.controller.message) : ""
                 onClicked: root.controller.cancel()
             }
-            Button {
+            DialogAction {
                 id: openButton
+                primary: true
                 objectName: "content-open-confirm"
-                text: root.controller.revealingItem ? "Show in Files" : "Open"
+                text: root.controller.revealingItem ? qsTr("Show in Files") : qsTr("Open")
                 enabled: root.controller.ready
                 property string launchTarget: root.controller.target.desktop_id || ""
                 property string launchFingerprint: root.controller.target.entry_fingerprint || ""

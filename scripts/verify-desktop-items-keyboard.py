@@ -10,6 +10,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
+from session_profile import SessionProfile
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_orca import OrcaSpeech
@@ -72,6 +73,9 @@ def reveal_entry_state(desk):
 
 
 def exercise_reveal_entry(desk, actor, folder, document, record, result):
+    def label(english, chinese):
+        return chinese if result['chinese'] else english
+
     width, height = 640, 480
     if desk.remote:
         desk.remote.configure_output(width, height, 1)
@@ -90,7 +94,7 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
             desk.send('key', 'Tab')
         wait(lambda: focused(desk, path.name), 'the original desktop item has focus')
         desk.send('key', 'shift+F10')
-        actor.node('Open…', 'menu item', focused=True)
+        actor.node(label('Open…', '打开…'), 'menu item', focused=True)
         if path == document and not result.get('menu_hover'):
             popup = desk.control.request('metrics')['shell_popup_geometry']
             item = desktop_items.row(desk, document.name)
@@ -99,7 +103,7 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
             assert popup['y'] + popup['height'] <= dock['y'], (popup, dock)
             x, y = popup['x'], popup['y']
             desk.send('mousemove', x + 65, y + 54)
-            actor.node('Copy Path', 'menu item', focused=True)
+            actor.node(label('Copy Path', '拷贝路径'), 'menu item', focused=True)
 
             def painted():
                 image = capture(desk.session['display'], desk.session['xauthority'],
@@ -113,13 +117,13 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
 
             wait(painted, 'hover paints the Copy Path symbol and key binding')
             desk.send('key', 'Up')
-            actor.node('Open…', 'menu item', focused=True)
+            actor.node(label('Open…', '打开…'), 'menu item', focused=True)
             result['menu_hover'] = True
             record('desktop menu hover and keyboard navigation share the same highlighted command')
         desk.send('key', 'Up')
-        actor.node('Cut Item', 'menu item', focused=True)
+        actor.node(label('Cut Item', '剪切项目'), 'menu item', focused=True)
         desk.send('key', 'Up')
-        actor.node('Show in Files…', 'menu item', focused=True)
+        actor.node(label('Show in Files…', '在文件管理器中显示…'), 'menu item', focused=True)
         desk.send('key', 'Return')
         desktop_items.chooser(desk, path, desktop_items.FOLDER_HANDLER)
 
@@ -133,18 +137,24 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
     try:
         menu(document)
         first = wait(ready, 'Show in Files receives focus automatically on the original confirmation', 4)
-        actor.node('Show in Files', 'push button', focused=True)
+        actor.node(label('Show in Files', '在文件管理器中显示'), 'push button', focused=True)
         assert first['files'] is None
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'reveal-confirm.png',
+                desk.session['host_window'])
         record('opening the menu confirmation focuses its action without reusing the menu Return')
 
         visible = {(item['name'], item['role']) for item in actor.snapshot()
                    if {'showing', 'visible'}.issubset(item.get('states', ()))}
-        assert ('Set as Default', 'push button') not in visible, visible
-        assert ('Applications that can open the selection', 'list') not in visible, visible
-        assert any(name == 'Selected item' for name, _ in visible), visible
+        assert (label('Set as Default', '设为默认'), 'push button') not in visible, visible
+        assert (label('Applications that can open the selection', '可打开所选项目的应用'), 'list') not in visible, visible
+        assert any(name == label('Selected item', '所选项目') for name, _ in visible), visible
         window = first['chooser']
         assert 0 <= window['x'] <= width - window['width'], window
         assert 0 <= window['y'] <= height - window['height'] and window['height'] <= 260, window
+        for key in ('cancel', 'open'):
+            button = first['content']['ui'][key]
+            assert 4 <= button['x'] and button['x'] + button['width'] <= window['width'] - 4, button
+            assert 4 <= button['y'] and button['y'] + button['height'] <= window['height'] - 4, button
         record('the compact confirmation fits the minimum desktop and shows only the selected item and actions',
                output=[width, height], dialog=[window['width'], window['height']])
 
@@ -153,12 +163,12 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
             wait(lambda: reveal_entry_state(desk)['actions']['presses'] == 1,
                  'the primary action is armed before leaving it')
             desk.send('key', 'shift+Tab')
-            actor.node('Cancel', 'push button', focused=True)
+            actor.node(label('Cancel', '取消'), 'push button', focused=True)
             wait(lambda: reveal_entry_state(desk)['actions']['presses'] == 0,
                  'moving to Cancel clears the held primary action')
         finally:
             desk.send('keyup', 'Return')
-        actor.node('Cancel', 'push button', focused=True)
+        actor.node(label('Cancel', '取消'), 'push button', focused=True)
         assert desk.window('org.luma.Files') is None and desktop_items.presented_chooser(desk)
         record('moving to Cancel while holding Return withdraws the primary action')
 
@@ -167,13 +177,45 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
              'Escape returns to the original desktop item without launching Files')
         assert desk.window('org.luma.Files') is None
         record('Escape cancels the initial confirmation and restores the exact original icon')
+        desk.send('key', 'Return')
+        desktop_items.chooser(desk, document, documents.DESKTOP)
+        actor.node(label('Open', '打开'), 'push button')
+        actor.node(label('Set as Default', '设为默认'), 'push button')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'open-with.png',
+                desk.session['host_window'])
+        if not desk.remote:
+            desk.send('windowsize', '--sync', desk.session['host_window'], 320, 320)
+            def compact_actions():
+                state = reveal_entry_state(desk)
+                dialog = state['chooser']
+                if not dialog or dialog['width'] != 288 or dialog['layout_pending']:
+                    return None
+                ui = state['content']['ui']
+                if not ui.get('pathEndVisible'):
+                    return None
+                buttons = [ui[key] for key in ('defaults', 'cancel', 'open')]
+                if all(4 <= b['x'] and b['x'] + b['width'] <= dialog['width'] - 4 and
+                       4 <= b['y'] and b['y'] + b['height'] <= dialog['height'] - 4 for b in buttons):
+                    return buttons
+            buttons = wait(compact_actions, 'all three actions fit inside the resized chooser')
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'open-with-320.png',
+                    desk.session['host_window'])
+            record('the file chooser fits a 320px output', buttons=buttons)
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+            wait(lambda: (dialog := desktop_items.presented_chooser(desk)) and dialog['width'] == 600,
+                 'the chooser returns to its original width')
+        desk.send('key', 'Escape')
+        wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, document.name),
+             'closing Open With returns to the same document')
+        assert desk.window(documents.APP) is None
+        record('Open With exposes the localized actions and cancels without launching a reader')
         desk.send('key', 'Escape')
         wait(lambda: not pane(desk)['active'], 'keyboard navigation returns to the original app')
 
         for path in (document, folder):
             menu(path)
             before = wait(ready, 'the current confirmation has actual window and button focus', 4)
-            actor.node('Show in Files', 'push button', focused=True)
+            actor.node(label('Show in Files', '在文件管理器中显示'), 'push button', focused=True)
             assert before['files'] is None
             desk.send('keydown', 'Return')
             try:
@@ -198,15 +240,19 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
         wait(lambda: grid(desk)['native_focused'], 'desktop receives pointer test focus')
         item = desktop_items.row(desk, document.name)
         desk.send('mousemove', round(item['x'] + item['width']/2), round(item['y'] + 32), 'click', 3)
-        actor.node('Open…', 'menu item', focused=True)
+        actor.node(label('Open…', '打开…'), 'menu item', focused=True)
         popup = desk.control.request('metrics')['shell_popup_geometry']
         x, y = popup['x'] + 65, popup['y'] + 54
         desk.send('mousemove', x, y)
-        actor.node('Copy Path', 'menu item', focused=True)
+        actor.node(label('Copy Path', '拷贝路径'), 'menu item', focused=True)
         before = desk.control.request('metrics')['clipboard_generation']
         desk.send('click', 1)
         wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'] and
              desk.control.request('metrics')['clipboard_generation'] != before, 'Copy Path publishes a clipboard offer')
+        if result['chinese']:
+            actor.node('已拷贝路径。', 'label')
+            record('the desktop announces the copied path in Chinese')
+            return
         if grid(desk)['native_focused']:
             desk.send('key', 'Escape')
         note = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window')
@@ -384,9 +430,12 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--chinese', action='store_true', help='exercise localized desktop confirmations with --reveal-entry-only')
     parser.add_argument('--reveal-entry-only', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
+    if args.chinese and not args.reveal_entry_only:
+        parser.error('--chinese requires --reveal-entry-only')
     if (args.remote_input or args.dual_output) and args.orca_runtime:
         parser.error('the Orca exercise uses a native single-output session')
     if args.reveal_entry_only and (args.dual_output or args.orca_runtime):
@@ -412,7 +461,7 @@ def main():
               'scripts/application_service.py', 'scripts/application_exec_gate.py', 'files/main.py',
               'files/Files.qml', 'files/scan.py', 'files/tab_session.py')]
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
-    result = dict(passed=False, remote=args.remote_input, dual_output=args.dual_output, checks=[], source_sha256=sources)
+    result = dict(passed=False, chinese=args.chinese, remote=args.remote_input, dual_output=args.dual_output, checks=[], source_sha256=sources)
     if args.reveal_entry_only:
         result['reveal_entry_only'] = True
 
@@ -421,12 +470,16 @@ def main():
         print(name, flush=True)
 
     environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
+    if args.chinese:
+        environment['LC_ALL'] = 'zh_CN.UTF-8'
+        SessionProfile(profile).close()
+        (profile/'config/show-desktop-items').write_text('1\n')
     try:
         run = base/'desktop'
         flags = ['--profile', args.profile]
         if args.dual_output:
             flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
-        with helpers.launch(run, home, profile, remote=args.remote_input, extra_env=environment,
+        with helpers.launch(run, home, profile, demo=not args.chinese, remote=args.remote_input, extra_env=environment,
                             extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             documents.install_reader(base, profile, 'wayland')
@@ -435,7 +488,10 @@ def main():
                 orca = actor = None
                 try:
                     desk = helpers.Desktop(run, session, control, client)
-                    desktop_items.toggled(desk, True)
+                    if args.chinese:
+                        desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+                    else:
+                        desktop_items.toggled(desk, True)
                     wait(lambda: desktop_items.panel(desk, 'desktop_items'), 'real nonempty desktop items')
                     if args.reveal_entry_only:
                         actor = accessibility.Accessibility(session, run)
