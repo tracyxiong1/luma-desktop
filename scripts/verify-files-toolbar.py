@@ -372,6 +372,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     desk.send('mousemove', 100, 100)
                     # The favorites model can update before Home paints at its new position.
                     frame = wait(ready_for_capture, 'Home painted below the new favorite')
+                    frame.save(desk.run/'favorite-before.png')
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
                         for k, size in [('x', 'width'), ('y', 'height')])
 
@@ -412,7 +413,12 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     assert 12 <= delta <= 40, (idle, hovered)
                     record(f'sidebar hover changes the red channel from {idle} to {hovered}')
                 desk.send('mousemove', 100, 100)
-                wait(lambda: hint_frame(False), name + ' hint disappears on leave')
+                try:
+                    wait(lambda: hint_frame(False), name + ' hint disappears on leave')
+                except AssertionError:
+                    capture(desk.session['display'], desk.session['xauthority'], desk.run/(name+'-after.png'),
+                            desk.session['host_window'])
+                    raise
                 if name == 'sidebar' and not contrast:
                     wait(lambda: capture(desk.session['display'], desk.session['xauthority'], None,
                                          desk.session['host_window']).getpixel(point) == frame.getpixel(point),

@@ -170,18 +170,28 @@ Item {
     width: 640; height: 400
     required property var paletteData
     property alias owner: title.menuBarOwner
+    property alias contrast: style.highContrast
+    property alias reduced: style.reduceMotion
+    readonly property real groupOpacity: group.opacity
     readonly property real progress: title.emphasis
     readonly property color ink: title.captionInk
     readonly property color selection: title.sidebarHighlight(paletteData.colors.selection)
     readonly property bool inSync: title.closeButton.activation === title.minimizeButton.activation
         && title.closeButton.activation === title.fullscreenButton.activation
         && title.closeButton.activation.value === title.resizeFrame.emphasis
+    ToolbarSurface {
+        id: group
+        width: 96
+        appearance: style
+        emphasis: title.emphasis
+    }
     Window { id: inactive }
     WindowTitleBar {
         id: title
         width: parent.width
         targetWindow: inactive
         appearance: QtObject {
+            id: style
             property var tokens: paletteData
             property string scheme: "light"
             property bool highContrast: false
@@ -203,6 +213,7 @@ Item {
     view.show()
     QTest.qWait(30)
     assert item.property('ink') == QColor(colors['muted'])
+    assert item.property('groupOpacity') == 0.55
     resting = item.property('selection')
     assert resting == QColor('#22000000')
     item.setProperty('owner', True)
@@ -212,18 +223,29 @@ Item {
         if 0 < progress < 1:
             break
     assert 0 < progress < 1 and item.property('inSync')
+    opacity = item.property('groupOpacity')
+    assert abs(opacity - (0.55 + 0.45 * progress)) < 1e-6
     selection = item.property('selection')
     assert resting.alpha() < selection.alpha() < 255, selection
     ink = item.property('ink')
     for a, b, actual in zip(QColor(colors['muted']).getRgb(), QColor(colors['text']).getRgb(), ink.getRgb()):
         assert abs(a + (b-a)*progress - actual) <= 1
     item.setProperty('owner', False)
+    assert item.property('groupOpacity') == opacity
     assert item.property('ink') == ink and item.property('selection') == selection
     QTest.qWait(tokens['motion']['control'] + 80)
     assert item.property('ink') == QColor(colors['muted'])
     assert item.property('selection') == resting
+    assert item.property('groupOpacity') == 0.55
+    item.setProperty('reduced', True)
+    item.setProperty('owner', True)
+    assert item.property('groupOpacity') == 1
+    item.setProperty('owner', False)
+    assert item.property('groupOpacity') == 0.55
+    item.setProperty('contrast', True)
+    assert item.property('groupOpacity') == 1
     view.close()
-    print('window frame, caption and all three controls share focus progress')
+    print('window frame, toolbar, caption and all three controls share focus progress')
 
 
 if __name__ == '__main__':

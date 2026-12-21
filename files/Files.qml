@@ -585,7 +585,7 @@ ApplicationWindow {
     }
     component HeaderGroup: Luma.ToolbarSurface {
         appearance: theme
-        windowActive: chrome.decoratedActive
+        emphasis: chrome.emphasis
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
     }
@@ -5596,7 +5596,7 @@ ApplicationWindow {
                                         color: dark ? "#636777" : "#180c1931"
                                         anchors.fill: parent
                                         appearance: theme
-                                        windowActive: chrome.decoratedActive
+                                        emphasis: chrome.emphasis
                                     }
                                     color: tabButton.accented ? theme.tokens.colors.accent
                                         : tabTrack.visible && !tabButton.visualFocus
@@ -8231,16 +8231,24 @@ ApplicationWindow {
             }
         }
     }
-    // An opened conflict can still be waiting for Qt Quick's layout pass.
+    // A new window size can reach the timer before Qt lays out the
+    // toolbar. Publish the new bounds together with the painted controls.
     Connections {
-        target: browser.diagnostics && conflictDialog.visible ? root : null
-        function onFrameSwapped() { uiDiagnostics.publish() }
+        target: browser.diagnostics ? root : null
+        function onWidthChanged() { uiDiagnostics.resizing = true }
+        function onHeightChanged() { uiDiagnostics.resizing = true }
+        function onFrameSwapped() {
+            if (!uiDiagnostics.resizing && !conflictDialog.visible) return
+            uiDiagnostics.resizing = false
+            uiDiagnostics.publish()
+        }
     }
 
     Timer {
         id: uiDiagnostics
         interval: 80; repeat: true; running: browser.diagnostics
-        onTriggered: if (!conflictDialog.visible) publish()
+        property bool resizing: false
+        onTriggered: if (!resizing && !conflictDialog.visible) publish()
         function box(item) {
             if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);

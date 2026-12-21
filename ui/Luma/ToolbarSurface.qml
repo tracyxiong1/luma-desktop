@@ -3,8 +3,8 @@ import QtQuick
 Rectangle {
     id: groupFace
     required property var appearance
-    required property bool windowActive
-    opacity: windowActive || appearance.highContrast ? 1 : 0.55
+    required property real emphasis
+    opacity: appearance.highContrast ? 1 : 0.55 + 0.45 * emphasis
     height: 32
     radius: height / 2
     readonly property bool dark: appearance.scheme === "dark"

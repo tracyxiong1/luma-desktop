@@ -88,14 +88,14 @@ ApplicationWindow {
         }
         Luma.ToolbarSurface {
             appearance: theme
-            windowActive: chrome.decoratedActive
+            emphasis: chrome.emphasis
             anchors.left: commands.left
             anchors.verticalCenter: commands.verticalCenter
             width: screenTool.width + windowTool.width
         }
         Luma.ToolbarSurface {
             appearance: theme
-            windowActive: chrome.decoratedActive
+            emphasis: chrome.emphasis
             anchors.right: commands.right
             anchors.verticalCenter: commands.verticalCenter
             width: height

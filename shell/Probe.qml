@@ -398,7 +398,7 @@ ApplicationWindow {
             id: face
             width: parent.width
             appearance: theme
-            windowActive: chrome.decoratedActive
+            emphasis: chrome.emphasis
         }
         Row {
             id: groupRow

@@ -4322,7 +4322,7 @@ ApplicationWindow {
                                     background: Luma.ToolbarSurface {
                                         appearance: theme
                                         height: scope.height
-                                        windowActive: true
+                                        emphasis: 1
                                         Rectangle {
                                             anchors.fill: parent
                                             radius: parent.radius
