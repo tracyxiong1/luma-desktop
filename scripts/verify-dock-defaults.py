@@ -1400,6 +1400,29 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     assert all(restored[k] == window[k] for k in ('x', 'y', 'width', 'height'))
                     record('Ctrl+Super+F and Ctrl+Super+R fill and restore the original Files frame')
                     _, cell = target(entry)
+                    # The chooser owns the last 11px of the pin. Artwork spans both targets.
+                    pin, neighbor = [b['geometry'] for b in ui()['dock_buttons'][:2]]
+                    middle = pin['x'] + pin['width']/2
+                    gap = (pin['x'] + pin['width'] + neighbor['x'])/2
+                    desk.send('mousemove', round((dock['x'] + gap)*scale),
+                              round((dock['y'] + dock['height']/2)*scale))
+                    def aligned_dot():
+                        app = next(b for b in ui()['dock_buttons'] if b['pin_id'] == entry)
+                        mark = app['status_mark']['geometry']
+                        spread = app['icon_spread']
+                        if spread > -1.9 or not mark['visible']:
+                            return False
+                        cx = (dock['x'] + middle + spread)*scale
+                        cy = (dock['y'] + mark['y'] + mark['height']/2)*scale
+                        path = base/'files-running-dot.png'
+                        snapshot(desk, path)
+                        with Image.open(path) as frame:
+                            dots = [x for x in range(round(cx-6*scale), round(cx+6*scale))
+                                    if min(frame.getpixel((x, round(cy)))[:3]) > 210]
+                        return len(dots) >= 2 and abs((dots[0]+dots[-1]+1)/2-cx) <= 0.8
+                    wait(aligned_dot, 'running dot follows the magnified Files icon')
+                    assert target(entry)[1] == cell
+                    record('running dot tracks Files artwork while its activation target stays put')
                     desk.send('mousemove', round((dock['x'] + cell['x'] + cell['width']/2)*scale),
                               round((dock['y'] + cell['y'] + cell['height']/2)*scale), 'click', 3)
 

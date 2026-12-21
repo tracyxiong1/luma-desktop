@@ -5125,6 +5125,8 @@ ApplicationWindow {
                                         spacing: dockButtonContent.statusGap
                                         Item {
                                             id: dockStatus
+                                            // Follow the artwork sideways, staying on the baseline during launch.
+                                            transform: Translate { x: dockIcon.spread }
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: shellWindow.dockMetric(16)
                                             height: shellWindow.shortTools ? 8 : shellWindow.dockMetric(shortMark ? 9 : 14)
