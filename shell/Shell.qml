@@ -2305,7 +2305,24 @@ ApplicationWindow {
             delegate: StripDivider {
                 required property Item modelData
                 visible: modelData === trashButton || dockApplications.contentWidth > 0
-                x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2)
+                // Center the hairline between the growing artwork edges. The
+                // grid and its pointer targets stay fixed throughout the wave.
+                readonly property real shift: {
+                    if (!theme.dockMagnification || theme.reduceMotion || shellWindow.fittedCell) return 0
+                    let left, right
+                    if (modelData === trashButton) {
+                        left = topMenusButton.toolScale
+                        right = trashButton.toolScale
+                    } else {
+                        if (dockLayout.scrollingStrip || minimizedRepeater.count || !dockRepeater.count) return 0
+                        const last = dockRepeater.itemAt(dockRepeater.count - 1)
+                        if (!last) return 0
+                        left = last.icon.scale
+                        right = shellWindow.launcherFirst ? switchApps.toolScale : launcherButton.toolScale
+                    }
+                    return (left - right) * shellWindow.stripIconSize / 4
+                }
+                x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2 + shift)
                 anchors.verticalCenter: parent.verticalCenter
             }
         }

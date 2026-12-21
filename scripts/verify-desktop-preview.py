@@ -9,7 +9,7 @@ import tempfile
 from capture import capture
 from control_client import ControlClient
 from validation_remote import RemoteInput
-from profile_record import read_private_json
+from profile_record import read_private_json, write_private_json
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,14 +64,44 @@ def main():
                         return strip(remote, 0, size['width'], size['height'])
                     return capture(session['display'], session['xauthority'], None, session['host_window'])
 
-                wait(lambda: painted(screenshot()), 'desktop visible').save(base/'desktop.png')
                 desk = SESSION['Desktop'](run, session, control, remote)
                 state = SESSION['read'](run/'shell-state.json')
                 dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
-                files = next(r for r in state['dock_applications'] if r['pin_id'] == pins[0])
-                button = next(b for b in state['switcher_ui']['dock_controls']
-                              if b['key'] == 'application:'+str(files['id']))
-                desk.click(dock, button['geometry'])
+                pins_by_id = {r['pin_id']: 'application:'+str(r['id']) for r in state['dock_applications']}
+                buttons = {b['key']: b['geometry'] for b in state['switcher_ui']['dock_controls']}
+
+                def dividers(left=0, right=0):
+                    image = painted(screenshot())
+                    if image is None:
+                        return None
+                    # The glass hairline has a dark neighbor and a bright center.
+                    # Check actual pixels after the layout and hover animations.
+                    for key, offset in (('launcher', left), ('trash', right)):
+                        cx = round(dock['x'] + buttons[key]['x']) - 4 + offset
+                        cy = round(dock['y'] + dock['height']/2)
+                        band = image.crop((cx-1, cy-6, cx+2, cy+6)).convert('L')
+                        for row in range(band.height):
+                            if band.getpixel((1, row)) - max(band.getpixel((0, row)), band.getpixel((2, row))) < 30:
+                                return None
+                    return image
+
+                def reduced_motion(enabled):
+                    write_private_json(config/'appearance.json', dict(appearance, reduce_motion=enabled))
+                    wait(lambda: SESSION['read'](run/'shell-state.json')['switcher_ui']['motion']['reduced'] == enabled,
+                         'apply the motion preference')
+
+                wait(dividers, 'both dividers painted beside the initial pins').save(base/'desktop.png')
+                for key, name, offsets in ((pins_by_id[pins[-1]], 'settings', (2, 0)),
+                                           ('launcher', 'launcher', (-2, 0)),
+                                           ('trash', 'trash', (0, -2)),
+                                           (pins_by_id[pins[0]], 'files-pin', (0, 0))):
+                    desk.send('mousemove', *desk.hit_point(dock, buttons[key]))
+                    wait(lambda: dividers(*offsets), 'divider spacing at '+name).save(base/(name+'.png'))
+                    if key == 'trash':
+                        reduced_motion(True)
+                        wait(dividers, 'both dividers settle while still over Trash').save(base/'reduced.png')
+                        reduced_motion(False)
+                desk.click(dock, buttons[pins_by_id[pins[0]]])
                 wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'Files opens')
                 desk.send('mousemove', 20, 200)
 
