@@ -34,7 +34,19 @@ def assert_header_edge(frame, owner, mode):
             assert max(abs(a-b) for a, b in zip(color, fill)) <= 2, (x, y, color, fill)
 
 
-def exercise(desk, home, startup=False, restart=False, chinese=False):
+def exercise(desk, home, startup=False, restart=False, chinese=False, appearance=None):
+    mode = appearance or 'light'
+    dark = mode.startswith('dark')
+    colors = SESSION.read(ROOT/'ui/tokens.json')['highContrastColors' if mode.endswith('contrast') else 'colors']
+    accent = bytes.fromhex(colors[mode.split('-')[0]]['accent'][1:])
+
+    def highlighted(rgb):
+        return all(abs(a-b) <= 12 for a, b in zip(rgb, accent))
+
+    def idle_ink(image):
+        bins = image.histogram()
+        return sum(bins[150:] if dark else bins[:130])
+
     window = desk.open_app('Files', FILES)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
@@ -84,12 +96,12 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             x, y = box['x']+40, box['y']+22+32*target
             pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
-            if sum(pixels[i, 0][2] - pixels[i, 0][0] > 80 for i in range(150)) > 90:
+            if sum(highlighted(pixels[i, 0]) for i in range(150)) > 90:
                 if group in groups:
-                    # The selected symbol is white, with a clear gap before its label.
+                    # The selected symbol contrasts with the accent, with a clear gap before its label.
                     def ink(left, right):
                         region = frame.crop((box['x']+left, y-9, box['x']+right, y+9))
-                        return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
+                        return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if (max(rgb) <= 105 if dark else min(rgb) >= 195))
                     offset = 21 if group == groups[2] else 0
                     if (ink(10+offset, 28+offset) < 7 or ink(28+offset, 31+offset)
                             or ink(32+offset, 70+offset) < 12):
@@ -97,7 +109,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
                     if group == '前往':
                         trash = frame.crop((box['x']+10, box['y']+22+32*(len(rows)-1)-9,
                                             box['x']+28, box['y']+22+32*(len(rows)-1)+9)).convert('L')
-                        if sum(trash.histogram()[:130]) < 8:
+                        if idle_ink(trash) < 8:
                             return None
                     if group == groups[2]:
                         # A checkmark belongs to the leading column only.
@@ -106,7 +118,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
                         # Refresh stays unselected in this sequence.
                         bottom = box['y'] + 22 + 32*(len(rows)-1)
                         refresh = frame.crop((x-9, bottom-9, x+9, bottom+9)).convert('L')
-                        if sum(refresh.histogram()[:130]) < 8:
+                        if idle_ink(refresh) < 8:
                             return None
                 if snapshot:
                     frame.save(desk.run/snapshot)
@@ -167,7 +179,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
                 frame = capture(session['display'], session['xauthority'], None, session['host_window'])
                 # Ctrl+T extends farther left than the compact control symbol.
                 strip = frame.crop((right-52, y-8, right-34, y+8)).convert('RGB')
-                white = sum(n for n, rgb in strip.getcolors(288) if min(rgb) >= 195)
+                white = sum(n for n, rgb in strip.getcolors(288) if (max(rgb) <= 105 if dark else min(rgb) >= 195))
                 if (expanded and white < 6) or (not expanded and white > 0):
                     return False
                 assert menu()['selection'] == index
@@ -228,7 +240,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
             x, y = (round(original[k] - original['geometry_offset'][k] + tile[k]) for k in ('x', 'y'))
             # Diagnostics may precede the frame with the blue hover fill.
             stripe = frame.crop((x+3, y+7, x+7, y+24)).convert('RGB')
-            if sum(n for n, (r, g, b) in stripe.getcolors(68) if b-r > 100) > 48:
+            if sum(n for n, rgb in stripe.getcolors(68) if highlighted(rgb)) > 48:
                 return frame
         wait(painted_tile, 'left tile highlight is visible').save(desk.run/'green-menu.png')
         desk.send('click', 1)
@@ -657,7 +669,10 @@ def main():
     mode_group.add_argument('--restart-shell', action='store_true')
     mode_group.add_argument('--startup', action='store_true', help='check X11 startup feedback beside Files menus')
     mode_group.add_argument('--tab-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
+    parser.add_argument('--window-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
     args = parser.parse_args()
+    if args.window_appearance and not args.chinese:
+        parser.error('--window-appearance requires --chinese for the window layout checks')
     base = Path(tempfile.mkdtemp(prefix='files-menu-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'session'
@@ -666,13 +681,14 @@ def main():
         (home/'Documents'/name).mkdir()
     profile = base/'profile'
     mode = args.tab_appearance
-    if mode:
+    appearance = args.window_appearance or mode
+    if appearance:
         SessionProfile(profile).close()
         preference = profile/'config/luma/appearance.json'
         preference.parent.mkdir(mode=0o700)
         write_private_json(preference.parent/"qt-appmenu.json", dict(version=1, enabled=True))
-        write_private_json(preference, dict(version=1, scheme=mode.split('-')[0],
-                                            high_contrast=mode.endswith('contrast')))
+        write_private_json(preference, dict(version=1, scheme=appearance.split('-')[0],
+                                            high_contrast=appearance.endswith('contrast')))
     with SESSION.launch(run, home, profile, demo=False, remote=args.remote_input,
                         extra_env={"LC_ALL": "zh_CN.UTF-8"} if args.chinese else {},
                         extra_args=('--profile', 'release') + (('--with-xwayland',) if args.startup else ())) as (_, session), ControlClient(session['runtime']) as control:
@@ -709,11 +725,11 @@ def main():
                         return frame
                     wait(compact_header, 'compact toolbar edge in '+mode).save(run/'compact-header.png')
             else:
-                exercise(desk, home, args.startup, args.restart_shell, args.chinese)
+                exercise(desk, home, args.startup, args.restart_shell, args.chinese, appearance)
         finally:
             if remote:
                 remote.close(control)
-    (base/'result.json').write_text(json.dumps(dict(passed=True, chinese=args.chinese, remote=args.remote_input, appearance=mode, startup=args.startup, restart_shell=args.restart_shell))+'\n')
+    (base/'result.json').write_text(json.dumps(dict(passed=True, chinese=args.chinese, remote=args.remote_input, appearance=appearance, startup=args.startup, restart_shell=args.restart_shell))+'\n')
 
 
 if __name__ == '__main__':
