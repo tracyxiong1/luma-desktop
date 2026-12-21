@@ -34,13 +34,17 @@ Label {
     // In command lists, give single-character keys a common column so that
     // Ctrl+T and Ctrl+W place their modifiers at the same horizontal position.
     property bool alignKey: false
+    // Spaces mixes letter bindings with function keys up to F12.
+    property bool functionKeyColumn: false
+    readonly property string finalKey: symbol.slice(symbol.lastIndexOf("\u2009") + 1)
     readonly property bool splitKey: alignKey && compact && !pointer.hovered
-        && /\u2009[A-Z0-9←→↑↓↵]$/.test(symbol)
+        && (/^[A-Z0-9←→↑↓↵]$/.test(finalKey)
+            || (functionKeyColumn && /^F[0-9]{1,2}$/.test(finalKey)))
     rightPadding: splitKey ? Math.ceil(keyWidth.advanceWidth) + 1 : 0
     TextMetrics {
         id: keyWidth
         font: hint.font
-        text: "W"
+        text: hint.functionKeyColumn ? "F10" : "W"
     }
     Label {
         visible: hint.splitKey
@@ -50,11 +54,11 @@ Label {
         horizontalAlignment: Text.AlignHCenter
         font: hint.font
         color: hint.color
-        text: visible ? hint.symbol.slice(-1) : ""
+        text: visible ? hint.finalKey : ""
         Accessible.ignored: true
     }
     // Keep the right edge fixed. The parent announces the Linux binding.
-    text: splitKey ? symbol.slice(0, -2) : pointer.hovered && compact ? shortcut : symbol || fallback
+    text: splitKey ? symbol.slice(0, -finalKey.length - 1) : pointer.hovered && compact ? shortcut : symbol || fallback
     textFormat: Text.PlainText
     font.pixelSize: theme.tokens.font.body
     horizontalAlignment: Text.AlignRight

@@ -373,6 +373,8 @@ Popup {
         Accessible.description: shortcut
         MenuShortcutLabel {
             id: hint
+            alignKey: true
+            functionKeyColumn: true
             visible: desktopAction.showShortcut
             anchors.right: parent.right
             anchors.rightMargin: 8
