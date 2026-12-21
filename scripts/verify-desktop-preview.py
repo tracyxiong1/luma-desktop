@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the README preview in an isolated desktop."""
 import argparse
+from contextlib import ExitStack
 from pathlib import Path
 import runpy
 import tempfile
@@ -50,158 +51,177 @@ def main():
                 if all(high-low > 100 for low, high in (area.getextrema() for area in (bar, dock, coast))):
                     return image
 
-            if args.remote:
-                strip = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
-                with ControlClient(session['runtime']) as control:
+            with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
+                remote = None
+                if args.remote:
                     remote = RemoteInput(session, run, control)
-                    try:
-                        size = remote.handshake
-                        frame = wait(lambda: painted(strip(remote, 0, size['width'], size['height'])),
-                                     'desktop visible over RFB')
-                    finally:
-                        remote.close(control)
-            else:
-                frame = wait(lambda: painted(capture(session['display'], session['xauthority'], None,
-                                                     session['host_window'])), 'desktop visible locally')
-            frame.save(base/'desktop.png')
-            if not args.remote:
-                with ControlClient(session['runtime']) as control:
-                    desk = SESSION['Desktop'](run, session, control, None)
-                    state = SESSION['read'](run/'shell-state.json')
-                    dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
-                    files = next(r for r in state['dock_applications'] if r['pin_id'] == pins[0])
-                    button = next(b for b in state['switcher_ui']['dock_controls']
-                                  if b['key'] == 'application:'+str(files['id']))
-                    desk.click(dock, button['geometry'])
-                    wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'Files opens')
-                    desk.send('mousemove', 20, 200)
+                    cleanup.callback(remote.close, control)
+                    strip = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
+                    size = remote.handshake
 
-                    def files_ui():
-                        return SESSION['read'](run/'files-state.json').get('ui', {})
+                def screenshot():
+                    if remote:
+                        return strip(remote, 0, size['width'], size['height'])
+                    return capture(session['display'], session['xauthority'], None, session['host_window'])
 
-                    wait(lambda: files_ui().get('chrome', {}).get('height') == 52, 'unified Files title bar')
+                wait(lambda: painted(screenshot()), 'desktop visible').save(base/'desktop.png')
+                desk = SESSION['Desktop'](run, session, control, remote)
+                state = SESSION['read'](run/'shell-state.json')
+                dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+                files = next(r for r in state['dock_applications'] if r['pin_id'] == pins[0])
+                button = next(b for b in state['switcher_ui']['dock_controls']
+                              if b['key'] == 'application:'+str(files['id']))
+                desk.click(dock, button['geometry'])
+                wait(lambda: (w := desk.window('org.luma.Files')) and w['active'], 'Files opens')
+                desk.send('mousemove', 20, 200)
 
-                    def controls_painted():
-                        chrome = files_ui()['chrome']
-                        window = desk.window('org.luma.Files')
-                        image = capture(session['display'], session['xauthority'], None, session['host_window'])
-                        inset = chrome['height'] // 2
-                        for index, key in enumerate(('close', 'minimize', 'fullscreen')):
-                            box = chrome[key]
-                            cx = int(inset + 20 * index)
-                            if not box['x'] < cx < box['x'] + box['width']:
-                                return None
-                            # Check the painted diameter, not just the larger input target.
-                            for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4)):
-                                pixel = image.getpixel((window['x'] + cx + dx, window['y'] + int(inset) + dy))
-                                rgb = bytes.fromhex(box['fill'][1:])
-                                if max(abs(a-b) for a, b in zip(pixel, rgb)) > 25:
-                                    return None
-                        return image
+                def files_ui():
+                    return SESSION['read'](run/'files-state.json').get('ui', {})
 
-                    wait(controls_painted, 'evenly inset window controls').save(base/'files.png')
+                wait(lambda: files_ui().get('chrome', {}).get('height') == 52, 'unified Files title bar')
+
+                def controls_painted():
+                    chrome = files_ui()['chrome']
                     window = desk.window('org.luma.Files')
-                    resize = files_ui()['resizeFrame']
-                    handle = next(h for h in resize['handles'] if h['name'] == 'right')
-                    x, y = desk.hit_point(window, dict(x=resize['origin']['x'] + handle['x'],
-                                                       y=resize['origin']['y'] + handle['y'],
-                                                       width=handle['w'], height=handle['h']))
-                    desk.send('mousemove', x, y, 'mousedown', 1)
-                    try:
-                        wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
-                             'grab the Files resize handle')
-                        for width in (939, 880, 879, 760):
-                            desk.send('mousemove', x + width - resize['width'], y)
-                            wait(lambda: files_ui()['resizeFrame']['width'] == width, f'{width}px toolbar')
-                            ui = files_ui()
-                            assert ui['unifiedToolbar'] and ui['singleToolbar'] == (width >= 880)
-                            assert ui['chrome']['drag']['width'] >= 96
-                            group = [ui['chrome']['fullscreen'], ui['sidebarButton'], ui['back'], ui['forward']]
-                            assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(group, group[1:]))
-                            assert group[-1]['x'] + group[-1]['width'] <= ui['listing']['x'] - 11
-                        def medium_frame():
-                            image = controls_painted()
-                            if image is None:
-                                return None
-                            # The last presented frame can lag one resize behind the model.
-                            y_mid = window['y'] + 200
-                            edge = window['x'] + 760
-                            if (min(image.getpixel((edge-12, y_mid))[:3]) > 230 and
-                                    min(image.getpixel((edge+12, y_mid))[:3]) < 210):
-                                return image
-                        wait(medium_frame, '760px window edge and controls').save(base/'medium.png')
-                    finally:
-                        desk.send('mouseup', 1)
-
-                    def click_tool(key):
-                        desk.click(desk.window('org.luma.Files'), files_ui()[key])
-
-                    def both_tabs():
-                        ui = files_ui()
-                        strip = ui['tabs']
-                        targets = [row['geometry'] for row in ui['tabTargets']]
-                        if (ui['busy'] or len(targets) != 2 or ui['trailBox']['width'] < 100
-                                or ui['chrome']['drag']['width'] < 96
-                                or targets[0]['x'] < strip['x']
-                                or targets[-1]['x'] + targets[-1]['width'] > strip['x'] + strip['width']):
+                    image = screenshot()
+                    inset = chrome['height'] // 2
+                    for index, key in enumerate(('close', 'minimize', 'fullscreen')):
+                        box = chrome[key]
+                        cx = int(inset + 20 * index)
+                        if not box['x'] < cx < box['x'] + box['width']:
                             return None
-                        image = medium_frame()
-                        if image is None:
-                            return None
-                        for target in targets:
-                            cx, cy = desk.hit_point(window, target)
-                            label = image.crop((cx-20, cy-7, cx+20, cy+7)).convert('L')
-                            if sum(label.histogram()[:130]) < 30:
+                        # Check the painted diameter, not just the larger input target.
+                        for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4)):
+                            pixel = image.getpixel((window['x'] + cx + dx, window['y'] + int(inset) + dy))
+                            rgb = bytes.fromhex(box['fill'][1:])
+                            if max(abs(a-b) for a, b in zip(pixel, rgb)) > 25:
                                 return None
+                    return image
+
+                wait(controls_painted, 'evenly inset window controls').save(base/'files.png')
+                window = desk.window('org.luma.Files')
+                desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
+                tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')
+                assert len(tiles) == 8 and tiles[0]['enabled']
+                desk.send('mousemove', *desk.hit_point(window, tiles[0]))
+
+                def highlighted_layout():
+                    chrome = files_ui()['chrome']
+                    if not chrome['layoutShortcut'] or not chrome['layoutHeading']:
+                        return None
+                    image = screenshot()
+                    cx, cy = desk.hit_point(window, tiles[0])
+                    sample = image.crop((cx-20, cy-14, cx+20, cy+14)).convert('RGB')
+                    if sum(b-r > 100 for r, g, b in sample.get_flattened_data()) > 500:
                         return image
 
-                    click_tool('changeView')
-                    wait(lambda: files_ui()['iconView'], 'medium icon view')
-                    add_point = desk.hit_point(window, files_ui()['newTab'])
-                    desk.send('mousemove', *add_point, 'click', '--repeat', 2, '--delay', 120, 1)
-                    wait(lambda: len(files_ui()['tabTargets']) == 3, 'repeat New Tab at the same point', 3)
-                    click_tool('closeTab')
-                    wait(both_tabs, 'return to two tabs with Reopen visible')
-                    assert desk.hit_point(window, files_ui()['newTab']) == add_point
-                    click_tool('closeTab')
-
-                    def restore_button():
+                wait(highlighted_layout, 'left tile highlighted with shortcut').save(base/'layouts.png')
+                desk.send('mousemove', 20, 200)
+                wait(lambda: not files_ui()['chrome']['tileActions'], 'window layout menu dismisses')
+                resize = files_ui()['resizeFrame']
+                handle = next(h for h in resize['handles'] if h['name'] == 'right')
+                x, y = desk.hit_point(window, dict(x=resize['origin']['x'] + handle['x'],
+                                                   y=resize['origin']['y'] + handle['y'],
+                                                   width=handle['w'], height=handle['h']))
+                desk.send('mousemove', x, y, 'mousedown', 1)
+                try:
+                    wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
+                         'grab the Files resize handle')
+                    for width in (939, 880, 879, 760):
+                        desk.send('mousemove', x + width - resize['width'], y)
+                        wait(lambda: files_ui()['resizeFrame']['width'] == width, f'{width}px toolbar')
                         ui = files_ui()
-                        box = ui['reopenTab']
-                        if not box or ui['tabPicker'] or box['x'] < ui['chrome']['drag']['x'] + 96:
-                            return None
-                        if box['x'] + box['width'] + 2 != ui['newTab']['x']:
-                            return None
-                        image = medium_frame()
+                        assert ui['unifiedToolbar'] and ui['singleToolbar'] == (width >= 880)
+                        assert ui['chrome']['drag']['width'] >= 96
+                        group = [ui['chrome']['fullscreen'], ui['sidebarButton'], ui['back'], ui['forward']]
+                        assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(group, group[1:]))
+                        assert group[-1]['x'] + group[-1]['width'] <= ui['listing']['x'] - 11
+                    def medium_frame():
+                        image = controls_painted()
                         if image is None:
                             return None
-                        cx, cy = desk.hit_point(window, box)
-                        icon = image.crop((cx-9, cy-9, cx+9, cy+9)).convert('L')
-                        return box if sum(icon.histogram()[:145]) >= 20 else None
+                        # The last presented frame can lag one resize behind the model.
+                        y_mid = window['y'] + 200
+                        edge = window['x'] + 760
+                        if (min(image.getpixel((edge-12, y_mid))[:3]) > 230 and
+                                min(image.getpixel((edge+12, y_mid))[:3]) < 210):
+                            return image
+                    wait(medium_frame, '760px window edge and controls').save(base/'medium.png')
+                finally:
+                    desk.send('mouseup', 1)
 
-                    desk.click(window, wait(restore_button, 'restore icon painted before New Tab'))
-                    wait(lambda: files_ui().get('tabPicker'), 'two tabs after restoring the closed tab')
-                    desk.send('mousemove', 30, 40)
+                def click_tool(key):
+                    desk.click(desk.window('org.luma.Files'), files_ui()[key])
 
-                    wait(both_tabs, 'two complete Home tabs and a readable path').save(base/'tabs.png')
-                    click_tool('iconSizeControl')
-                    wait(lambda: files_ui()['iconSizePopup'], 'icon sizes open from the compact button')
-                    desk.send('key', 'Escape')
-                    wait(lambda: not files_ui()['iconSizePopup'], 'dismiss the icon size menu')
-                    click_tool('closeTab')
-                    wait(lambda: not files_ui().get('tabPicker'), 'one tab')
-                    desk.send('mousemove', x + 760 - resize['width'], y, 'mousedown', 1)
-                    try:
-                        wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
-                             'grab the medium Files resize handle')
-                        desk.send('mousemove', x + 700 - resize['width'], y)
-                        wait(lambda: files_ui()['chrome']['height'] == 44,
-                             'switch to compact toolbar')
-                    finally:
-                        desk.send('mouseup', 1)
-                    wait(controls_painted, 'compact window controls').save(base/'compact.png')
-                    desk.click(desk.window('org.luma.Files'), files_ui()['chrome']['close'])
-                    wait(lambda: not desk.window('org.luma.Files'), 'compact close button dismisses Files')
+                def both_tabs():
+                    ui = files_ui()
+                    strip = ui['tabs']
+                    targets = [row['geometry'] for row in ui['tabTargets']]
+                    if (ui['busy'] or len(targets) != 2 or ui['trailBox']['width'] < 100
+                            or ui['chrome']['drag']['width'] < 96
+                            or targets[0]['x'] < strip['x']
+                            or targets[-1]['x'] + targets[-1]['width'] > strip['x'] + strip['width']):
+                        return None
+                    image = medium_frame()
+                    if image is None:
+                        return None
+                    for target in targets:
+                        cx, cy = desk.hit_point(window, target)
+                        label = image.crop((cx-20, cy-7, cx+20, cy+7)).convert('L')
+                        if sum(label.histogram()[:130]) < 30:
+                            return None
+                    return image
+
+                click_tool('changeView')
+                wait(lambda: files_ui()['iconView'], 'medium icon view')
+                add_point = desk.hit_point(window, files_ui()['newTab'])
+                if remote:
+                    desk.send('mousemove', *add_point, 'click', 1, 'sleep', .12, 'click', 1)
+                else:
+                    desk.send('mousemove', *add_point, 'click', '--repeat', 2, '--delay', 120, 1)
+                wait(lambda: len(files_ui()['tabTargets']) == 3, 'repeat New Tab at the same point', 3)
+                click_tool('closeTab')
+                wait(both_tabs, 'return to two tabs with Reopen visible')
+                assert desk.hit_point(window, files_ui()['newTab']) == add_point
+                click_tool('closeTab')
+
+                def restore_button():
+                    ui = files_ui()
+                    box = ui['reopenTab']
+                    if not box or ui['tabPicker'] or box['x'] < ui['chrome']['drag']['x'] + 96:
+                        return None
+                    if box['x'] + box['width'] + 2 != ui['newTab']['x']:
+                        return None
+                    image = medium_frame()
+                    if image is None:
+                        return None
+                    cx, cy = desk.hit_point(window, box)
+                    icon = image.crop((cx-9, cy-9, cx+9, cy+9)).convert('L')
+                    return box if sum(icon.histogram()[:145]) >= 20 else None
+
+                desk.click(window, wait(restore_button, 'restore icon painted before New Tab'))
+                wait(lambda: files_ui().get('tabPicker'), 'two tabs after restoring the closed tab')
+                desk.send('mousemove', 30, 40)
+
+                wait(both_tabs, 'two complete Home tabs and a readable path').save(base/'tabs.png')
+                click_tool('iconSizeControl')
+                wait(lambda: files_ui()['iconSizePopup'], 'icon sizes open from the compact button')
+                desk.send('key', 'Escape')
+                wait(lambda: not files_ui()['iconSizePopup'], 'dismiss the icon size menu')
+                click_tool('closeTab')
+                wait(lambda: not files_ui().get('tabPicker'), 'one tab')
+                desk.send('mousemove', x + 760 - resize['width'], y, 'mousedown', 1)
+                try:
+                    wait(lambda: control.request('metrics').get('pointer_resize_window') == window['id'],
+                         'grab the medium Files resize handle')
+                    desk.send('mousemove', x + 700 - resize['width'], y)
+                    wait(lambda: files_ui()['chrome']['height'] == 44,
+                         'switch to compact toolbar')
+                finally:
+                    desk.send('mouseup', 1)
+                wait(controls_painted, 'compact window controls').save(base/'compact.png')
+                desk.click(desk.window('org.luma.Files'), files_ui()['chrome']['close'])
+                wait(lambda: not desk.window('org.luma.Files'), 'compact close button dismisses Files')
 
 
 if __name__ == '__main__':

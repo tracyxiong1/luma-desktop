@@ -596,6 +596,18 @@ Rectangle {
     }
     Popup {
         id: layoutPopup
+        // Fade in without moving the hit targets under an approaching pointer.
+        // Dismiss immediately so another hover cannot hit a departing menu.
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: chrome.appearance.reduceMotion || chrome.appearance.highContrast
+                    ? 0 : chrome.appearance.tokens.motion.control
+                easing.type: Easing.OutCubic
+            }
+        }
         property int choices: 0
         // Reserve the lower rim when the menu sits inside a short tiled window.
         readonly property real roomBelowControls: chrome.targetWindow.height - controls.y - controls.height - 4
