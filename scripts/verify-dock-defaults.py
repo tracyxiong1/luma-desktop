@@ -1398,6 +1398,35 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             low, high = area.convert('L').getextrema()
                             return high - low > 100
                     wait(painted_commands, 'running Files menu paints the Minimize command')
+                    if not installed:
+                        popup = desk.control.request('metrics')['shell_popup_geometry']
+                        current = active_commands()
+                        quick = [row['popup_geometry'] for row in current['state_controls'] if row['in_view']
+                                 and row['operation'] in ('new_files_window', 'open_files_trash')]
+                        more = current['desktop_action_toggle']['popup_geometry']
+                        assert len(quick) == 2 and more['width'] == 30, (quick, more)
+                        assert all(button['width'] >= 108 for button in quick), quick
+                        with Image.open(base/'running-files.png') as frame:
+                            for button in quick:
+                                x = popup['x'] + button['x'] + 6
+                                y = popup['y'] + button['y'] + button['height']/2
+                                icon = frame.crop(tuple(round(v*scale) for v in (x, y-9, x+16, y+9)))
+                                assert sum(icon.convert('L').histogram()[:135]) >= 12, button
+                        def click_footer(box):
+                            desk.send('mousemove', *(round((popup[k]+box[k]+box[size]/2)*scale)
+                                      for k, size in [('x', 'width'), ('y', 'height')]), 'click', 1)
+                        click_footer(more)
+                        def back_button():
+                            menu = next((m for m in ui()['window_menus'] if m.get('opening') == current['opening']
+                                         and m['visible'] and m['desktop_actions']), None)
+                            if menu:
+                                button = menu['desktop_action_toggle']['popup_geometry']
+                                return button if button['width'] > 200 else None
+                        back = wait(back_button, 'More opens application actions with a full-width Back button')
+                        popup = desk.control.request('metrics')['shell_popup_geometry']
+                        click_footer(back)
+                        wait(painted_commands, 'Back restores the original Files commands')
+                        record('Files quick commands keep both symbols and More returns through Back')
                     desk.send('key', 'Escape')
                     wait(lambda: not active_commands() and not desk.control.request('metrics').get('shell_popup_geometry'),
                          'dismiss running Files commands')

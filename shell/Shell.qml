@@ -6124,18 +6124,42 @@ ApplicationWindow {
                                     RowLayout {
                                         id: dockQuickActions
                                         Layout.fillWidth: true
-                                        uniformCellSizes: true
                                         spacing: theme.tokens.space.xs
                                         visible: windowsMenu.needsActionToggle || windowsMenu.showsFilesQuickActions
                                         Repeater {
                                             id: quickWindowItems
                                             model: windowsMenu.visible && !windowsMenu.showingDesktopActions
                                                 ? windowsMenu.filesQuickActions : []
-                                            delegate: DockWindowActionButton { menu: windowsMenu; quick: true }
+                                            delegate: DockWindowActionButton {
+                                                menu: windowsMenu
+                                                quick: true
+                                                Layout.preferredWidth: 110
+                                            }
                                         }
                                         DockMenuButton {
                                             id: dockActionToggle
-                                            Layout.fillWidth: true
+                                            // Give quick commands the room for their symbols. On the
+                                            // secondary page Back remains a full-width text target.
+                                            readonly property bool compact: windowsMenu.showsFilesQuickActions
+                                            Layout.fillWidth: !compact
+                                            Layout.preferredWidth: compact ? 30 : implicitWidth
+                                            ToolTip.visible: compact && hovered && !down
+                                            ToolTip.delay: 500
+                                            ToolTip.text: Accessible.name
+                                            contentItem: Label {
+                                                text: dockActionToggle.compact ? "" : dockActionToggle.text
+                                                color: dockActionToggle.down ? dockActionToggle.colors.onAccent : dockActionToggle.colors.text
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                                elide: Text.ElideRight
+                                                Accessible.ignored: true
+                                                PanelSymbol {
+                                                    anchors.centerIn: parent
+                                                    visible: dockActionToggle.compact
+                                                    glyph: "more"
+                                                    ink: parent.color
+                                                }
+                                            }
                                             visible: windowsMenu.needsActionToggle
                                             text: windowsMenu.showingDesktopActions ? qsTranslate("Dock", "Back") : qsTranslate("Dock", "Actions")
                                             Accessible.name: windowsMenu.showingDesktopActions ? qsTranslate("Dock", "Back to windows") : qsTranslate("Dock", "Application actions")

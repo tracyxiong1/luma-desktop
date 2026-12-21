@@ -97,14 +97,21 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
         return (round((popup['x'] + box['x'] + box['width']/2)*scale),
                 round((popup['y'] + box['y'] + box['height']/2)*scale))
 
+    def presented(action, popup):
+        # Shell diagnostics can precede the native configure after a resize.
+        box = action.get('popup_geometry')
+        return not box or (popup and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
+                           and 0 <= box['y'] < box['y'] + box['height'] <= popup['height'])
+
     def invoke_pinned(menu, opening):
         def current_action():
             current = menu()
             if current and current['opening'] == opening:
+                popup = desk.control.request('metrics').get('shell_popup_geometry')
                 return next((item for item in current['desktop_actions']
                              if item['action'] == action_id and item['name'] == label
                              and item['geometry']['visible'] and item['geometry']['enabled']
-                             and item['in_view']), None)
+                             and item['in_view'] and presented(item, popup)), None)
 
         action = wait(current_action, f'the original Files popup offers {label}')
         desk.send('mousemove', *popup_point(action))
@@ -130,10 +137,19 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
                          if row['application'] == receiver['application'] and row['geometry']['visible']), None)
 
         entry = wait(dock_entry, 'the original Files Dock button is visible')
-        desk.send('mousemove', *dock_point(dock_control(entry)))
-        wait(lambda: desk.control.request('metrics')['pointer_window'] == next(
-            row['id'] for row in desk.state()['windows'] if row['shell_panel'] == 'dock'),
-             'the pointer enters the presented Dock')
+        # Output size can arrive before the vertical strip has reflowed.
+        # Track the same control through its final position before pressing.
+        last_point = None
+        def entered():
+            nonlocal last_point
+            point = dock_point(dock_control(entry))
+            if point != last_point:
+                desk.send('mousemove', *point)
+                last_point = point
+            dock = next(row for row in desk.state()['windows'] if row['shell_panel'] == 'dock')
+            hit = dock_entry()
+            return hit and hit.get('hovered', True) and desk.control.request('metrics')['pointer_window'] == dock['id']
+        wait(entered, 'the pointer enters the presented Dock')
         desk.send('click', 3)
 
         def menu():
@@ -152,7 +168,9 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
             visible = {row['operation']: row for row in current['state_controls']
                        if row['operation'] in names and row['window'] == str(receiver['id'])
                        and row['geometry']['enabled'] and row['in_view']}
-            return visible if set(visible) == names else None
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            if set(visible) == names and all(presented(item, popup) for item in visible.values()):
+                return visible
 
         buttons = wait(actions, 'both Files commands are in view when the compact Dock menu opens')
         popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'native popup geometry')
@@ -310,10 +328,14 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
     opened = wait(pinned_menu, 'the stopped Files pin opens its own native menu')
     assert not opened['items']
     if compact_edge:
-        wait(lambda: (current := pinned_menu()) and {
-            row['action'] for row in current['desktop_actions']
-            if row['in_view'] and row['geometry']['enabled']
-        } == {'NewWindow', 'OpenTrash'}, 'both actions are visible on the stopped Files pin')
+        def available_actions():
+            current = pinned_menu()
+            if current:
+                return {row['action'] for row in current['desktop_actions']
+                        if row['in_view'] and row['geometry']['enabled']}
+        required = {'NewWindow', 'OpenTrash'}
+        wait(lambda: available_actions() in (required, required | {'ReviewEmptyTrash'}),
+             'both actions are visible on the stopped Files pin')
     previous_view = diagnostic_mtime(1)
     invoke_pinned(pinned_menu, opened['opening'])
     pinned_window = wait(lambda: opened_window(after=previous_view), f'the pinned action starts Files with {label}')
@@ -1737,7 +1759,7 @@ def main():
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    source.add_argument('--worktree', action='store_true', help='test the Dock Trash tile or menu from source')
+    source.add_argument('--worktree', action='store_true', help='test the Dock actions from source')
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
@@ -1747,8 +1769,8 @@ def main():
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
-    if args.worktree and not (args.dock_trash_tile or args.dock_trash_menu):
-        parser.error('--worktree requires --dock-trash-tile or --dock-trash-menu')
+    if args.worktree and not (args.dock_trash_tile or args.dock_trash_menu or args.dock_new_window or args.dock_open_trash):
+        parser.error('--worktree requires a Dock scenario')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
