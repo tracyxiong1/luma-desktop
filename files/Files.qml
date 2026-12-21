@@ -10,6 +10,11 @@ import "../ui/Luma" as Luma
 ApplicationWindow {
     id: root
 
+    FileDate {
+        id: fileDate
+        running: root.visible && !listing.iconView && root.width >= 760
+    }
+
     // Keep selection visible behind another window without advertising keyboard focus.
     readonly property bool subdued: !chrome.decoratedActive && !theme.highContrast
     readonly property color sidebarSelection: chrome.sidebarHighlight(theme.tokens.colors.selection)
@@ -7714,7 +7719,7 @@ ApplicationWindow {
                                 Layout.column: listing.detailedColumns ? 3 : 2
                                 Layout.preferredWidth: listing.detailedColumns ? listing.modifiedColumnWidth : -1
                                 visible: !listing.iconView && root.width >= 760
-                                text: row.entryInfo.modified_label
+                                text: visible ? fileDate.label(row.entryInfo.modifiedMs, row.entryInfo.modified_label) : ""
                                 elide: Text.ElideRight
                                 font: row.font
                                 color: row.metadataInk
@@ -8241,6 +8246,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
+                        modifiedLabel: item.detailCells[2].text,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
                 }

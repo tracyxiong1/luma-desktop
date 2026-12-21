@@ -369,6 +369,7 @@ class Browser(QAbstractListModel):
             row=self.current.rows[index.row()]
             thumbnail = thumbnail_request(row)
             return dict(self.visible_row(row), selected=row['_name'] in self.current.selection,
+                        modifiedMs=row['modified'] // 1_000_000 if row['modified_label'] != '—' else None,
                         thumbnailKey=thumbnail[0] if thumbnail else '')
         return None
 

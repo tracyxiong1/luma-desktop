@@ -2,6 +2,8 @@
 """Verify the Files action row and its menu with real desktop input."""
 
 import argparse
+from datetime import datetime, timedelta
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -32,6 +34,9 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
     (home/'Archive').mkdir()
     (home/'Meeting Notes.txt').write_text('Files toolbar verification\n')
     (home/'Project Brief.txt').write_text('Desktop delivery\n')
+    if check_hints:
+        yesterday = (datetime.now() - timedelta(days=1)).replace(hour=12, minute=34).timestamp()
+        os.utime(home/'Meeting Notes.txt', (yesterday, yesterday))
     desk.open_app('Files', FILES)
     APP['expect_tabs'](desk.run, [home], 0)
 
@@ -52,6 +57,11 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
 
     wide = wait(lambda: (ui := view()).get('fileActionsButton') and len(ui['visibleRows']) == 3 and ui, 'the new Actions button is visible')
     assert not wide['compactWidth']
+    if check_hints:
+        labels = {row['name']: row['modifiedLabel'] for row in wide['visibleRows']}
+        assert labels['Meeting Notes.txt'].startswith('Yesterday, '), labels
+        assert labels['Project Brief.txt'].startswith('Today, '), labels
+        record('the Modified column distinguishes today from the previous calendar day')
     def displayed(ui, key):
         return key != 'undoTask' or ui.get('undoTaskVisible', True)
 
@@ -829,7 +839,7 @@ def main():
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     if not bundle:
-        sources += (product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
+        sources += (product/'files/FileDate.qml', product/'files/menu_translations.py', product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
     result = dict(passed=False, scheme=args.scheme, high_contrast=args.high_contrast, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,
