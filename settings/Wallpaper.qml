@@ -7,7 +7,7 @@ import "../ui/Luma" as Luma
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice,
+    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, tideButton,
                                           wallpaperClick, showItems, itemOrder, showCalendar]
     property alias chooseImage: chooseButton
     property alias desktopItems: showItems
@@ -23,7 +23,7 @@ ScrollView {
     contentWidth: availableWidth
 
     function diagnostics() {
-        return {choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
+        return {tide: settingsWindow.box(tideButton), choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
                 busy: !!wallpaper && wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
                 using_default: preview.usingDefault,
                 output_choice: settingsWindow.box(outputChoice), output_names: outputChoice.model.map(row => row.name),
@@ -170,7 +170,7 @@ ScrollView {
         GridLayout {
             Layout.alignment: Qt.AlignHCenter
             columns: root.availableWidth - 2 * theme.tokens.space.page >= chooseButton.implicitWidth + clearButton.implicitWidth
-                + fitChoice.implicitWidth + 2 * columnSpacing ? 3 : 2
+                + fitChoice.implicitWidth + tideButton.implicitWidth + 3 * columnSpacing ? 4 : 2
             columnSpacing: theme.tokens.space.md
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
@@ -191,7 +191,6 @@ ScrollView {
             }
             PreferenceChoice {
                 id: fitChoice
-                Layout.columnSpan: parent.columns === 2 ? 2 : 1
                 Layout.alignment: Qt.AlignHCenter
                 opacity: enabled || theme.highContrast ? 1 : 0.58
                 textRole: "label"
@@ -203,6 +202,16 @@ ScrollView {
                          && !root.wallpaper.busy && !chooser.visible
                 Accessible.name: "Wallpaper scaling"
                 onActivated: root.wallpaper.setImageFit(currentValue)
+            }
+            WallpaperButton {
+                id: tideButton
+                text: qsTr("Tide")
+                icon.source: Qt.resolvedUrl("../ui/wallpapers/tide.png")
+                icon.color: "transparent"
+                icon.width: 32
+                icon.height: 20
+                enabled: !!root.wallpaper && !root.wallpaper.busy && !chooser.visible
+                onClicked: root.wallpaper.choose(icon.source)
             }
         }
         Label {

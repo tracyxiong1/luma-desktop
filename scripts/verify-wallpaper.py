@@ -159,6 +159,19 @@ def main():
                 preview = default_preview(desk)
                 assert not ui(desk)['wallpaper']['clear']['enabled'] and not ui(desk)['wallpaper']['fit_choice']['enabled']
                 record('a fresh profile presents the bundled wallpaper and previews the same image', pixels=sample, preview=preview)
+                tide = ROOT/'ui/wallpapers/tide.png'
+                click(desk, 'tide')
+                wait(stored.is_file, 'Tide is imported for the selected display')
+                with Image.open(tide) as artwork:
+                    center = artwork.convert('RGB').getpixel((artwork.width//2, artwork.height//2))
+                key(desk, 'd')
+                pixels(desk, 'tide-desktop', center, tolerance=10)
+                key(desk, 'd')
+                wait(lambda: not workspace.model(desk)['desktop_shown'], 'restore Wallpaper settings')
+                click(desk, 'clear')
+                wait(lambda: not stored.exists(), 'restore default after Tide')
+                default_preview(desk)
+                record('Tide displays through the wallpaper importer and resets to the default')
                 choose_first_image(desk)
                 wait(stored.is_file, 'import publishes a normalized wallpaper copy')
                 background_id = ready['id']
