@@ -651,8 +651,15 @@ fn output_elements(
     }
     let mut materials = Vec::new();
     for window in window_scene.windows.iter().rev().filter(|w| {
-        !window_scene.omits(w) && state.window_is_presented_on(w, output, fullscreen.as_ref())
+        !window_scene.omits(w)
+            && (state.window_is_presented_on(w, output, fullscreen.as_ref())
+                || (state.workspaces.desktop_shown
+                    && window_scene.omitted_clients.is_empty()
+                    && state.slide_offset(w, output).is_some()))
     }) {
+        // Shift the render origin for surfaces, blur clips and shadows together.
+        let mut logical = logical;
+        logical.loc.x -= state.slide_offset(window, output).unwrap_or(0);
         let thumbnail = thumbnail.filter(|(dock, _, _)| *dock == window);
         let paint_thumbnail = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
             if let Some((_, target, viewport)) = thumbnail {

@@ -1418,6 +1418,7 @@ pub fn init_output(
                     let force_upload = !state.needs_redraw;
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;
+                    let sliding = state.advance_desktop_slide();
                     let was_overview = state.overview.scene.is_some();
                     state.refresh_overview();
                     if was_overview && state.overview.scene.is_none() {
@@ -1525,10 +1526,32 @@ pub fn init_output(
                             capture = Some(request.read(renderer, &framebuffer, size));
                         }
                         let screenshot = screenshot.or(screencast);
+                        // Outgoing windows only participate in host painting.
+                        // Input, frame callbacks and capture admission retain the new scene.
+                        let mut moving;
+                        let drawn =
+                            if sliding && state.workspaces.desktop_shown && screenshot.is_none() {
+                                moving = state
+                                    .space
+                                    .elements()
+                                    .filter(|w| {
+                                        state.window_is_presented(w)
+                                            || state
+                                                .space
+                                                .outputs()
+                                                .any(|o| state.slide_offset(w, o).is_some())
+                                    })
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                moving.sort_by_cached_key(|w| scene_order(state, w));
+                                &moving
+                            } else {
+                                &presented
+                            };
                         let frame_render = canvas.render(
                             state,
                             render::Scene {
-                                windows: &presented,
+                                windows: drawn,
                                 omitted_clients: &[],
                             },
                             renderer,

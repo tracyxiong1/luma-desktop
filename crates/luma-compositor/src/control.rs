@@ -804,6 +804,7 @@ impl Control {
                                 reply["reason"] = json!("shell_registration_required");
                             } else if let Ok(mode) = serde_json::from_value(request["mode"].clone()) {
                                 state.set_wallpaper_click_mode(mode);
+                                state.desktop_slide.enabled = request["motion"].as_bool().unwrap_or(false);
                                 reply["status"] = json!("accepted");
                             } else {
                                 reply["reason"] = json!("invalid_wallpaper_click_mode");

@@ -98,9 +98,12 @@ def exercise(desk, preference, phase, record):
     if phase == 'fresh':
         wait(lambda: state()['wallpaper_click'] == 'always', 'first login enables wallpaper clicks')
         original = geometry(note_id)
-        def edge(shown):
+        def screenshot():
             session = desk.session
-            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            return capture(session['display'], session['xauthority'], None, session['host_window'])
+
+        def edge(shown):
+            frame = screenshot()
             # The fixture lays out the physical buffers side by side.
             x = 0
             for output in state()['outputs']:
@@ -113,16 +116,68 @@ def exercise(desk, preference, phase, record):
                 x += output['physical_width']
             return frame
 
-        click_blank()
+        # The single-output fixture places the white editor on the left.
+        # Follow its right edge on the host, independent of logical geometry.
+        scale = state()['outputs'][0]['scale']
+        editor = window(note_id)
+        row = round((editor['y']+editor['height']*0.65)*scale)
+        def right_edge(frame):
+            return next((x for x in range(frame.width-1, -1, -1)
+                         if min(frame.getpixel((x, row))) > 220), -1)
+
+        def transition(outgoing, reduced=False):
+            if len(state()['outputs']) != 1:
+                click_blank()
+                return
+            press_blank()
+            desk.send('mouseup', 1)
+            samples = []
+            intermediate = None
+            deadline = time.monotonic()+3
+            while time.monotonic() < deadline:
+                frame = screenshot()
+                pos = right_edge(frame)
+                if not samples or samples[-1] != pos:
+                    samples.append(pos)
+                if 10 < pos < initial-10 and intermediate is None:
+                    intermediate = frame
+                # A focus change at fractional scale can shift the last
+                # antialiased edge pixel without moving the window.
+                if (pos == -1 if outgoing else abs(pos-initial) <= 1):
+                    break
+            assert (samples[-1] == -1 if outgoing else abs(samples[-1]-initial) <= 1), samples
+            if reduced:
+                assert all(x == -1 or abs(x-initial) <= 1 for x in samples), samples
+                return
+            assert intermediate is not None, samples
+            assert all((a-b if outgoing else b-a) >= -1 for a, b in zip(samples, samples[1:])), samples
+            intermediate.save(desk.run/('sliding-out.png' if outgoing else 'sliding-in.png'))
+            record(f'editor edge during {"exit" if outgoing else "return"}: {samples}')
+
+        initial = right_edge(screenshot())
+        transition(True)
         wait_shown(True)
         wait(lambda: note_id not in metrics()['presented_windows'], 'Notes leaves the scene')
         wait(lambda: edge(True), 'Show Desktop frame appears on each output').save(desk.run/'revealed.png')
-        click_blank()
+        # The window can clear the screen before its trailing shadow does.
+        # Exercise a complete return separately from an in-flight reversal.
+        time.sleep(.25)
+        transition(False)
         wait(lambda: not shown() and active(note_id) and note_id in metrics()['presented_windows'],
              'the second click restores the focused Notes window')
         assert geometry(note_id) == original
         wait(lambda: edge(False), 'desktop frame fades away').save(desk.run/'restored.png')
         record('first login reveals the desktop and restores the original focused window')
+        if len(state()['outputs']) == 1:
+            saved = SESSION['read'](preference)
+            write_private_json(preference, dict(saved, reduce_motion=True))
+            appearance = desk.run/'appearance'/f"{desk.session['shell_pid']}.json"
+            wait(lambda: SESSION['read'](appearance)['reduce_motion'], 'Shell switches to reduced motion')
+            transition(True, reduced=True)
+            wait_shown(True)
+            transition(False, reduced=True)
+            wait(lambda: not shown() and active(note_id), 'reduced motion restores Notes')
+            record('reduced motion switches directly between visible and hidden editor edges')
     else:
         click_blank()
         wait(lambda: not any(w['active'] for w in state()['windows']),
@@ -286,9 +341,12 @@ def exercise(desk, preference, phase, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--first-login-only', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.first_login_only and args.installed_bundle:
+        parser.error('first-login defaults are verified against the working tree')
     target = Path(tempfile.mkdtemp(prefix='wallpaper-click-', dir=ROOT / '.local/verification'))
     print(target, flush=True)
     home, profile = target / 'home', target / 'profile'
@@ -318,7 +376,7 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        phases = ['change', 'restart']
+        phases = [] if args.first_login_only else ['change', 'restart']
         if not args.installed_bundle:
             phases.extend(['fresh', 'disabled'])
         for phase in phases:

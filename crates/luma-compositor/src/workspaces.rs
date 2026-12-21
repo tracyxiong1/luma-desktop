@@ -392,11 +392,14 @@ impl Luma {
         if self.workspaces.desktop_shown == shown {
             return true;
         }
+        let outgoing = shown.then(|| self.desktop_travel());
         if !self.workspaces.set_desktop_shown(shown) {
             return false;
         }
         self.workspace_scene_boundary();
         self.restore_workspace_focus();
+        let travel = outgoing.unwrap_or_else(|| self.desktop_travel());
+        self.begin_desktop_slide(travel);
         true
     }
 

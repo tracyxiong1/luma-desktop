@@ -1357,10 +1357,10 @@ class Desktop(QObject):
         if bindings != self._hot_corners:
             self._hot_corners = bindings
             self.command("set_hot_corners", bindings=bindings)
-        wallpaper_click = self._appearance.wallpaperClick
+        wallpaper_click = (self._appearance.wallpaperClick, not self._appearance.reduceMotion)
         if wallpaper_click != self._wallpaper_click:
             self._wallpaper_click = wallpaper_click
-            self.command("set_wallpaper_click", mode=wallpaper_click)
+            self.command("set_wallpaper_click", mode=wallpaper_click[0], motion=wallpaper_click[1])
         title_bar_double_click = self._appearance.titleBarDoubleClick
         if title_bar_double_click != self._title_bar_double_click:
             self._title_bar_double_click = title_bar_double_click

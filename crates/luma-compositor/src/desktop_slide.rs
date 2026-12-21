@@ -1,0 +1,150 @@
+//! Render-only Show Desktop offsets. Never move the client's input geometry.
+use crate::Luma;
+use smithay::{desktop::Window, output::Output};
+use std::{collections::HashMap, time::Instant};
+
+#[derive(Default)]
+pub(crate) struct DesktopSlide {
+    pub enabled: bool,
+    run: Option<Run>,
+}
+
+struct Run {
+    started: Instant,
+    revision: u64,
+    outputs: u64,
+    start: f64,
+    fraction: f64,
+    // Only surfaces visible on this output before hiding (or after restoring).
+    travel: HashMap<(u64, Output), i32>,
+}
+
+fn progress(start: f64, showing: bool, elapsed: f64) -> f64 {
+    let end = if showing { 1.0 } else { 0.0 };
+    end + (start - end) * (1.0 - elapsed.clamp(0.0, 1.0)).powi(3)
+}
+
+impl Luma {
+    fn desktop_motion_allowed(&self) -> bool {
+        self.desktop_slide.enabled
+            && !self.session_locked()
+            && self.screencast.active_generation().is_none()
+            && self.overview.scene.is_none()
+            && !self.grouped_work.enabled
+    }
+
+    pub(crate) fn desktop_travel(&self) -> HashMap<(u64, Output), i32> {
+        let mut travel = HashMap::new();
+        if !self.desktop_motion_allowed() {
+            return travel;
+        }
+        for output in self.space.outputs() {
+            if self.foreground_fullscreen_on(output).is_some() {
+                continue;
+            }
+            let Some(area) = self.space.output_geometry(output) else {
+                continue;
+            };
+            for w in self.space.elements() {
+                if self.is_shell(w)
+                    || self.is_trusted_portal_window(w)
+                    || self.presentation_fit(w).is_some()
+                    || !self.window_is_presented_on(w, output, None)
+                {
+                    continue;
+                }
+                let (Some(id), Some(rect)) = (self.window_ids.get(w), self.space.element_bbox(w))
+                else {
+                    continue;
+                };
+                let left = rect.loc.x + rect.size.w - area.loc.x;
+                let right = area.loc.x + area.size.w - rect.loc.x;
+                let dx = if left <= right {
+                    -left - 48
+                } else {
+                    right + 48
+                };
+                travel.insert((*id, output.clone()), dx);
+            }
+        }
+        travel
+    }
+
+    pub(crate) fn begin_desktop_slide(&mut self, travel: HashMap<(u64, Output), i32>) {
+        let old = self.desktop_slide.run.take();
+        if travel.is_empty() {
+            return;
+        }
+        let start = old
+            .filter(|run| {
+                run.revision.checked_add(1) == Some(self.workspaces.revision)
+                    && run.outputs == self.output_applied_serial
+            })
+            .map_or(
+                if self.workspaces.desktop_shown {
+                    0.0
+                } else {
+                    1.0
+                },
+                |run| run.fraction,
+            );
+        self.desktop_slide.run = Some(Run {
+            started: Instant::now(),
+            revision: self.workspaces.revision,
+            outputs: self.output_applied_serial,
+            start,
+            fraction: start,
+            travel,
+        });
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn advance_desktop_slide(&mut self) -> bool {
+        let Some(mut run) = self.desktop_slide.run.take() else {
+            return false;
+        };
+        let elapsed = run.started.elapsed().as_secs_f64() / 0.24;
+        if elapsed >= 1.0
+            || !self.desktop_motion_allowed()
+            || run.revision != self.workspaces.revision
+            || run.outputs != self.output_applied_serial
+        {
+            return false;
+        }
+        run.fraction = progress(run.start, self.workspaces.desktop_shown, elapsed);
+        self.desktop_slide.run = Some(run);
+        self.needs_redraw = true;
+        true
+    }
+
+    pub(crate) fn slide_offset(&self, w: &Window, output: &Output) -> Option<i32> {
+        let run = self.desktop_slide.run.as_ref()?;
+        let dx = run
+            .travel
+            .get(&(*self.window_ids.get(w)?, output.clone()))?;
+        if !self.window_workspace_admitted(w)
+            || !self.on_current_workspace(w)
+            || !self.mapped_windows.contains(w)
+            || self.minimized_windows.contains_key(w)
+            || !self.window_has_buffer(w)
+            || self.fullscreen_ancestor(w).is_some()
+            || self.presentation_fit(w).is_some()
+        {
+            return None;
+        }
+        Some((*dx as f64 * run.fraction).round() as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reversing_preserves_drawn_position() {
+        let middle = progress(0.0, true, 0.35);
+        assert!(middle > 0.35 && middle < 1.0);
+        assert_eq!(progress(middle, false, 0.0), middle);
+        assert_eq!(progress(middle, false, 1.0), 0.0);
+        assert_eq!(progress(middle, true, 1.0), 1.0);
+    }
+}
