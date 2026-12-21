@@ -461,8 +461,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                           if b > r+25 and (g-r)*direction > 18]
                 if len(colors) >= 10*scale:
                     rows.append(sum(colors)/len(colors))
-            # The activation target is taller than the artwork.
-            assert len(rows) >= 12*scale, (identity, len(rows))
+            # A full side row keeps its target and reserves space for the status mark.
+            assert box['height'] == 54 and entry(identity)['icon_size'] == 36, entry(identity)
+            assert 26*scale <= len(rows) <= 36*scale + 1, (identity, len(rows))
+            record('side icon fills the reserved artwork area', app=identity, painted_rows=len(rows))
             edge = len(rows)//6
             assert rows[edge] > rows[-edge-1] + 45, (identity, rows)
         record('monogram highlights fade into darker lower edges')

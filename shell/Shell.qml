@@ -4821,7 +4821,13 @@ ApplicationWindow {
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 padding: shellWindow.regularBottom ? shellWindow.dockMetric(2) : shellWindow.dockMetric(4)
                                 // Center on the entire row regardless of the optional grip and chooser.
-                                readonly property bool sideArtwork: shellWindow.spaciousSidebar && !applicationEntry.compactRow
+                                readonly property bool sideArtwork: shellWindow.verticalDock && shellWindow.dockArtwork
+                                    && !applicationEntry.compactRow
+                                // Full rows have room for the icon and the same compact mark as the bottom Dock.
+                                readonly property int sideSize: theme.dockMagnification
+                                    ? shellWindow.dockMetric(30) : shellWindow.sideIconSize
+                                readonly property int sideContentHeight: sideArtwork
+                                    ? sideSize + shellWindow.dockMetric(10) : shellWindow.dockMetric(41)
                                 leftPadding: shellWindow.iconStrip || sideArtwork ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
                                     : shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
@@ -4829,7 +4835,7 @@ ApplicationWindow {
                                     : shellWindow.iconStrip && windowChooser.visible ? -windowChooser.width
                                     : shellWindow.regularBottom ? 0 : theme.tokens.space.xxs
                                 topPadding: shellWindow.iconStrip || applicationEntry.compactRow ? 0 : shellWindow.verticalDock
-                                    ? Math.max(0, (height - shellWindow.dockMetric(sideArtwork && !theme.dockMagnification ? 50 : 41) - iconHeadroom) / 2)
+                                    ? Math.max(0, (height - sideContentHeight - iconHeadroom) / 2)
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
                                 bottomPadding: applicationEntry.compactRow ? 0 : padding
                                 text: applicationInfo.name
@@ -4925,7 +4931,7 @@ ApplicationWindow {
                                         // Reserve room for the running mark and hover lift even at 48px.
                                         readonly property int preferredSize: shellWindow.shortTools ? 25
                                             : shellWindow.iconStrip ? shellWindow.stripIconSize
-                                            : applicationButton.sideArtwork && !theme.dockMagnification ? shellWindow.sideIconSize
+                                            : applicationButton.sideArtwork ? applicationButton.sideSize
                                             : shellWindow.dockArtwork && !theme.dockMagnification ? shellWindow.dockMetric(30)
                                             : shellWindow.dockMetric(shellWindow.regularBottom && !theme.dockMagnification
                                                 ? (applicationInfo.has_icon ? 38 : 34) : 26)
