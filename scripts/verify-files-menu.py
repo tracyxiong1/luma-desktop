@@ -100,7 +100,8 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             x, y = box['x']+40, box['y']+22+32*target
-            pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
+            # Sample under the glyphs so long labels do not mask the selection.
+            pixels = frame.crop((x, y+10, x+150, y+11)).convert('RGB').load()
             if sum(highlighted(pixels[i, 0]) for i in range(150)) > 90:
                 if group in groups:
                     # The selected symbol contrasts with the accent, with a clear gap before its label.
@@ -520,10 +521,10 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         area = view['listing']
         # Sample a clear band between the Go shadow and the date column,
         # or left of Control Center. Both layouts here are at scale one.
-        x = 510 if active else 350
+        x = 516 if active else 350
         y = round(owner['y'] - owner['geometry_offset']['y'] + area['y'] + view['rowHeight']/2)
-        # Files uses a neutral inactive row under unrelated popups.
-        expected = tuple(bytes.fromhex(palette['accent'][1:] if active else 'dcdce0'))
+        # Control Center keeps the owner decoration but releases list focus.
+        expected = tuple(bytes.fromhex(palette['accent' if active else 'selection'][1:]))
         return all(image.getpixel((col, y))[:3] == expected for col in range(x, x+12))
 
     for width, height in ((640, 480), (800, 600)):
@@ -609,11 +610,14 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         if not SESSION.read(desk.run/'shell-state.json')['top_panel']['control_center']['native_focused']:
             return False
         image = capture(session['display'], session['xauthority'], None, session['host_window'])
-        if not lights(image, False) or not selected_fill(image, False):
+        chrome = ui()['chrome']
+        if chrome['active'] or not chrome['menuBarOwner'] or not chrome['decoratedActive']:
+            return False
+        if not lights(image, True) or not selected_fill(image, False):
             return False
         image.save(desk.run/'control-center-inactive.png')
         return True
-    wait(inactive, 'unrelated panel popup leaves Files decoration inactive')
+    wait(inactive, 'Control Center preserves Files decoration while the list loses focus')
     desk.send('key', 'Escape')
     wait(lambda: desk.window(FILES)['active'], 'Files regains focus after Control Center')
     resize_panel(original['width'], original['height'], groups)
