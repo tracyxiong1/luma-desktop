@@ -148,6 +148,12 @@ def exercise(desk, external, record):
                 return False
             y = top + index * stride
             icon = picture.crop((left, y, left+36, y+36)).convert('RGB')
+            if name == 'Terminal':
+                # The recessed metal bezel and upper reflection are not screen
+                # pixels. Check the two strokes and cursor inside the display.
+                for region, minimum in (((6, 9, 18, 16), 7), ((6, 16, 18, 24), 7), ((18, 20, 29, 26), 5)):
+                    if sum(icon.crop(region).convert('L').histogram()[180:]) < minimum:
+                        return False
             colors = icon.getcolors(36*36)
             counts[name] = (sum(n for n, (r, g, b) in colors if b-r > 90),
                             sum(n for n, (r, g, b) in colors if r-b > 100),
@@ -155,7 +161,7 @@ def exercise(desk, external, record):
                             sum(n for n, (r, g, b) in colors if 90 < r < 170 and abs(b-r) < 40))
         return (counts.keys() == expected.keys()
                 and counts['Files'][0] > 350 and counts['Notes'][1] > 180
-                and counts['Terminal'][2] > 650 and counts['Settings'][3] > 190
+                and counts['Terminal'][2] > 500 and counts['Settings'][3] > 190
                 and 100 < counts['Settings'][2] < 400)
 
     gap = json.loads((ROOT/'ui/tokens.json').read_text())['space']['xs']

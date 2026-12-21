@@ -867,7 +867,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     return False
                 snapshot(desk, base/'launcher-search.png')
                 with Image.open(base/'launcher-search.png') as frame:
-                    # Canvas tiles can paint after their row labels. Sample the
+                    # A capture may precede presentation. Once all four labels
+                    # are readable, missing symbols must fail on that same frame.
+                    for button in buttons:
+                        x, y = (popup[k] + button[k] for k in ('x', 'y'))
+                        label = frame.crop(tuple(round(v*scale) for v in
+                            (x+button['width']/2, y+7, x+button['width']-6, y+29))).convert('L')
+                        histogram = label.histogram()
+                        if sum(histogram[:130]) < 8 or sum(histogram[235:]) < label.width*label.height/2:
+                            return False
+                    # Require icons on the first sample with readable labels. Sample the
                     # interior so the selection background cannot pass by itself.
                     row = ui()['catalog_actions'].get('result_popup_geometry')
                     if not row:
@@ -878,17 +887,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         tile = frame.crop(tuple(round(v*scale) for v in
                             (cx-12, cy-12, cx+12, cy+12))).convert('L')
                         low, high = tile.getextrema()
-                        if high - low < 60:
-                            return False
-                    # A capture may precede presentation. Once all four labels
-                    # are readable, missing symbols must fail on that same frame.
-                    for button in buttons:
-                        x, y = (popup[k] + button[k] for k in ('x', 'y'))
-                        label = frame.crop(tuple(round(v*scale) for v in
-                            (x+button['width']/2, y+7, x+button['width']-6, y+29))).convert('L')
-                        histogram = label.histogram()
-                        if sum(histogram[:130]) < 8 or sum(histogram[235:]) < label.width*label.height/2:
-                            return False
+                        assert high - low >= 60, (index, low, high)
                     for button in buttons:
                         x, y = (popup[k] + button[k] for k in ('x', 'y'))
                         patch = frame.crop(tuple(round(v*scale) for v in

@@ -3615,7 +3615,9 @@ ApplicationWindow {
                                         ApplicationIcon {
                                             anchors.fill: parent
                                             info: catalogInfo
-                                            useArtwork: true
+                                            // Built-in PNGs are exported from DockArtwork. Load them
+                                            // with the labels instead of waiting for a new Canvas.
+                                            useArtwork: !catalogInfo.artwork
                                         }
                                     }
                                     Loader {
