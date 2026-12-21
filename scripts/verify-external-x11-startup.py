@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import time
 
+from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -183,9 +184,34 @@ def exercise(desk, x11, record):
         clock = rendered.get('clock_geometry', {})
         return status.get('truncated') and status['x'] + status['width'] <= clock['x']
     wait(compact, 'the startup label elides without covering the clock')
+    def hint():
+        return helpers.read(run/'shell-state.json')['top_panel']['header_hint']
+    status = panel()
+    scale = desk.state()['outputs'][0]['scale']
+    def shot():
+        return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+    before = shot()
+    desk.send('mousemove', round((status['x'] + status['width']/2)*scale), round(14*scale))
+    shown = wait(lambda: h if (h := hint()).get('text') == status['text']
+                 and h['lines'] > 1 and not h['truncated'] else None, 'full startup name wraps beneath the panel', 5)
+    assert not shown['focused'] and window('Luma Notes')['active'], shown
+    assert 0 <= shown['x'] and shown['x'] + shown['width'] <= 640 and shown['y'] >= 28, shown
+    from PIL import ImageChops
+    left, top = shown['x'], shown['y']
+    def painted():
+        frame = shot()
+        diff = ImageChops.difference(before, frame).convert('L')
+        for y in (top+15, top+shown['height']-15):
+            region = diff.crop(tuple(round(v*scale) for v in (left+15, y-5, left+shown['width']-15, y+5)))
+            if sum(region.histogram()[60:]) < 50:
+                return None
+        return frame
+    wait(painted, 'both lines of startup feedback appear in the frame', 4).save(run/'startup-hint.png')
     send('remove', 'compact_TIME7')
     feedback(0)
-    record('the status remains visible and elides before the clock on a compact output')
+    wait(lambda: not hint(), 'startup hint retires without moving the pointer')
+    assert window('Luma Notes')['active']
+    record('a truncated startup label reveals its full name without taking focus and retires on completion')
 
 
 def main():

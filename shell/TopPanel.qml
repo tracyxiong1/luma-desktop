@@ -97,6 +97,7 @@ Window {
     readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
         : batteryButton.visible && batteryButton.hovered ? batteryButton
         : networkButton.visible && networkButton.hovered ? networkButton
+        : startupHover.hovered && statusLabel.visible && statusLabel.truncated ? statusLabel
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
@@ -131,7 +132,8 @@ Window {
             flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
             color: "transparent"
             visible: panel.hintHeader !== null
-            width: Math.min(panel.width, Math.ceil(label.implicitWidth) + 2 * gap)
+            readonly property bool startupHint: panel.hintHeader === statusLabel
+            width: Math.min(startupHint ? 340 : panel.width, Math.ceil(label.implicitWidth) + 2 * gap)
             height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight
             readonly property int gap: theme.tokens.space.lg
             readonly property int tipHeight: width < 40 ? 0 : 6
@@ -148,7 +150,8 @@ Window {
             }
             function snapshot() {
                 return visible ? {text: label.text, x: anchorPosition.x, y: anchorPosition.y,
-                                  width: width, height: height, focused: active} : {}
+                                  width: width, height: height, focused: active,
+                                  lines: label.lineCount, truncated: label.truncated} : {}
             }
             PopupBackdrop {
                 id: face
@@ -182,7 +185,10 @@ Window {
                 anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                text: panel.hintHeader === timeLabel ? clock.fullDate
+                wrapMode: hint.startupHint ? Text.Wrap : Text.NoWrap
+                maximumLineCount: hint.startupHint ? 4 : 1
+                text: hint.startupHint ? statusLabel.text
+                    : panel.hintHeader === timeLabel ? clock.fullDate
                     : panel.hintHeader === networkButton ? networkButton.hintText
                     : panel.hintHeader === batteryButton ? batteryButton.hintText
                     : panel.hintHeader?.Accessible.name ?? ""
@@ -948,6 +954,7 @@ Window {
         Item { Layout.fillWidth: true; visible: !panel.compactHeaders || fileButton.visible }
         PanelLabel {
             id: statusLabel
+            HoverHandler { id: startupHover }
             readonly property var startup: panel.bridge.startupFeedback
             readonly property bool reportingStartup: startup.count > 0
             visible: panel.width >= 480 && reportingStartup
@@ -958,7 +965,7 @@ Window {
             elide: Text.ElideRight
             Accessible.focusable: false
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
-            onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
+            onTextChanged: if (reportingStartup && visible) Accessible.announce(statusLabel.text, Accessible.Polite)
         }
         ToolButton {
             id: batteryButton
