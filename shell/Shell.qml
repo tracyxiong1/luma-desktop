@@ -5488,9 +5488,17 @@ ApplicationWindow {
                                         : applicationInfo.window_count > 1 || windowChooser.hovered || windowChooser.activeFocus
                                             ? theme.tokens.colors.accent : "#bf293343"
                                     border.color: "#80ffffff"
+                                    SubmenuChevron {
+                                        visible: applicationInfo.window_count <= 1
+                                        anchors.centerIn: parent
+                                        rotation: 90
+                                        scale: Math.min(1, parent.width / 20)
+                                        ink: theme.tokens.colors.onAccent
+                                    }
                                     Label {
+                                        visible: applicationInfo.window_count > 1
                                         anchors.fill: parent
-                                        text: applicationInfo.window_count > 1 ? String(applicationInfo.window_count) : "▾"
+                                        text: String(applicationInfo.window_count)
                                         color: theme.tokens.colors.onAccent
                                         font.pixelSize: shellWindow.dockMetric(11)
                                         font.weight: Font.DemiBold

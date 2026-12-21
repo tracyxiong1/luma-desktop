@@ -197,6 +197,21 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
 
     image, delta = wait(painted, 'the expected tooltip rectangle contains real compositor pixels')
     image.save(report/'dock-name-hint.png')
+    if worktree and position != 'bottom' and scale >= 1.5 and check_shadow:
+        key = 'chooser:' + entry(LONG[0])['key'].split(':', 1)[1]
+        button = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
+        panel = dock()
+        cx, cy = (panel[axis] - panel['geometry_offset'][axis] + button[axis] + button['width']/2
+                  for axis in ('x', 'y'))
+        gray = image.convert('L')
+        def peak(dx, dy):
+            x, y = round((cx+dx)*scale), round((cy+dy)*scale)
+            return gray.crop((x-1, y-1, x+2, y+2)).getextrema()[1]
+        # Two bright shoulders and a dark gap distinguish the V from a solid triangle.
+        gap = peak(0, -2)
+        strokes = [peak(-3, -2), peak(3, -2), peak(0, 1.5)]
+        assert min(strokes) > gap + 65, (strokes, gap)
+        record('sidebar chooser paints an open chevron', strokes=strokes, gap=gap)
     if glass and position == 'bottom' and width == 640 and scale == 1:
         # Interior samples avoid the outer stroke and the text baseline.
         x = (crop[0] + crop[2]) // 2
