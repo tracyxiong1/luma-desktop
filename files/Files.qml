@@ -216,16 +216,18 @@ ApplicationWindow {
         // Keep the task group anchored while the size picker appears.
         // Grouping history in the sidebar frees 62px before the 940px split.
         // Reserve the same 96px drag region and command sizes at both thresholds.
+        // Pool the three 2px gaps in the icon-view group for the Search separator.
         readonly property int extraWidth: packed ? root.width - (splitNavigation ? 940 : 880)
-            + (browser.hasClosedTabs ? 0 : 30) : 0
+            + (browser.hasClosedTabs ? 0 : 30) + 6 : 0
         readonly property int taskCount: browser.hasClosedTabs ? 7 : 6
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
         // Keep the right gap fixed too, so the view switch stays under the pointer.
         readonly property int spareWidth: extraWidth - taskCount * (taskWidth - 28)
         readonly property int taskGap: Math.min(4, spareWidth)
         readonly property bool separateFilter: packed && spareWidth - taskGap >= 8
+        // List view releases the 28px size picker and has one fewer expanding control.
         readonly property int commandSpace: packed ? Math.min(6, Math.floor(
-            (spareWidth - taskGap - (separateFilter ? 8 : 0) + (fileWindows.iconView ? 0 : 30)) / 8)) : 0
+            (spareWidth - taskGap - (separateFilter ? 8 : 0) + (fileWindows.iconView ? 0 : 28)) / (fileWindows.iconView ? 8 : 7))) : 0
         readonly property int commandWidth: 28 + commandSpace
         onToggleAddressChanged: if (toggleAddress && (address.activeFocus || address.edited)) pathOpen = true
         HeaderGroup {
@@ -6932,7 +6934,7 @@ ApplicationWindow {
                 }
                 RowLayout {
                     id: viewTools
-                    spacing: chrome.packed ? 2 : 5
+                    spacing: chrome.packed ? 0 : 5
                     readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + (chrome.navigationOnly ? 250 : 460)
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
                     anchors.fill: parent

@@ -381,7 +381,13 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         click(wide['locationButton'])
         wait(lambda: view()['addressVisible'] and view()['address']['focused'], 'path button opens editor')
         key('Escape')
-        wait(lambda: view()['singleToolbar'] and view()['listingFocused'], 'Escape restores the one-row toolbar')
+        # Focus returns before RowLayout has moved the buttons back from the address row.
+        def restored_toolbar():
+            ui = view()
+            return (ui['singleToolbar'] and ui['listingFocused']
+                    and all(ui['fileActionsButton'].get(k) == wide['fileActionsButton'][k]
+                            for k in ('x', 'y', 'width', 'height')))
+        wait(restored_toolbar, 'Escape restores the one-row toolbar and Actions target')
     simplified = wide.get('singleToolbar') and not wide['newTab']
     if simplified:
         if not wide['hidden']:
@@ -407,6 +413,10 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         wait(lambda: view()['listingStatus'] == '3 items', 'footer tracks deselection')
     if check_hints and wide.get('singleToolbar'):
         search = wide['nameFilterButton']
+        history = wide['taskHistory']
+        gap = search['x'] - history['x'] - history['width']
+        assert gap >= 10, (history, search)
+        record(f'Search has a separate toolbar group with a {gap}px gap after History')
         assert toolbar[-1]['x'] + toolbar[-1]['width'] <= search['x']
         assert search['x'] + search['width'] <= wide['resizeFrame']['width'] - 6
         click(search)
