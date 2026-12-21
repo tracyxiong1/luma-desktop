@@ -330,6 +330,7 @@ Window {
             focusPolicy: Qt.StrongFocus
             focus: GridView.isCurrentItem
             topPadding: 4
+            hoverEnabled: true
             readonly property bool chosen: root.isSelected(modelData)
             property bool doubleActivation: false
             property string dragRevision: ""
@@ -476,9 +477,8 @@ Window {
             background: Rectangle {
                 anchors.margins: 3
                 radius: theme.tokens.radius.medium
-                color: theme.highContrast && item.chosen ? theme.tokens.colors.selection
-                       : item.hovered && !theme.highContrast ? "#22ffffff" : "transparent"
-                border.width: item.activeFocus ? 2 : 0
+                color: theme.highContrast && item.chosen ? theme.tokens.colors.selection : "transparent"
+                border.width: item.activeFocus && (theme.highContrast || item.focusReason !== Qt.MouseFocusReason) ? 2 : 0
                 border.color: theme.tokens.colors.focus
             }
             contentItem: Column {
@@ -488,7 +488,15 @@ Window {
                     width: 56
                     height: 56
                     radius: 9
-                    color: item.chosen && !theme.highContrast ? "#5507182c" : "transparent"
+                    // Only the artwork moves. Keep the caption and drag target fixed.
+                    readonly property bool pressing: item.down && !items.Drag.active
+                    scale: pressing && !theme.reduceMotion && !theme.highContrast ? 0.93 : 1
+                    Behavior on scale {
+                        enabled: !theme.reduceMotion && !theme.highContrast && !items.Drag.active
+                        NumberAnimation { duration: 90; easing.type: Easing.OutQuad }
+                    }
+                    color: theme.highContrast ? "transparent" : pressing ? "#8007182c"
+                        : item.chosen ? "#5507182c" : item.hovered ? "#33ffffff" : "transparent"
                     border.width: item.chosen && !theme.highContrast ? 1 : 0
                     border.color: "#80ffffff"
                     Luma.PlatformIcon {

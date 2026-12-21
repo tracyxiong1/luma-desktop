@@ -176,6 +176,63 @@ def chooser(desk, path, handler):
     return window, state['ui']
 
 
+def exercise_icon_feedback(desk, folder, document, appearance, record):
+    box = row(desk, folder.name)
+    x, y = round(box['x'] + box['width']/2), round(box['y'] + 32)
+
+    def sample(name):
+        frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/(name+'.png'),
+                        desk.session['host_window'])
+        band = frame.crop((x-24, y, x+24, y+1)).convert('RGB')
+        blue = sum(n for n, (r, g, b) in band.getcolors(48) if b-r > 100 and g > 100)
+        return frame.getpixel((x+25, y))[0], frame.getpixel((x+37, y))[0], blue
+
+    desk.send('mousemove', 450, 32)
+    idle = sample('folder-idle')
+    desk.send('mousemove', x, y)
+    hover = wait(lambda: s if (s := sample('folder-hover'))[0] > idle[0]+15 else None,
+                 'the folder hover brightens the icon inset')
+    assert hover[1:] == idle[1:], (idle, hover)
+    desk.send('mousedown', 1)
+    try:
+        pressed = wait(lambda: s if (s := sample('folder-down'))[2] <= idle[2]-2 else None,
+                       'pressing the folder contracts the artwork')
+    finally:
+        desk.send('mouseup', 1)
+    wait(lambda: row(desk, folder.name)['selected'] and sample('folder-up')[2] == idle[2],
+         'releasing restores the folder and selects it')
+
+    def ring(name, entry):
+        target = row(desk, entry)
+        frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/(name+'.png'),
+                        desk.session['host_window'])
+        r, g, b = frame.getpixel((round(target['x'])+1, round(target['y'])+32))[:3]
+        return b-r > 130
+
+    assert not ring('pointer-selection', folder.name), 'pointer selection has an outer focus ring'
+    desk.send('mousemove', 450, 32, 'key', 'Tab')
+    wait(lambda: row(desk, document.name)['focused'], 'Tab returns to the original file')
+    wait(lambda: ring('keyboard-selection', document.name), 'Tab restores the outer focus ring')
+    write_private_json(appearance, dict(version=1, scheme='light', reduce_motion=True))
+    wait(lambda: shell(desk)['switcher_ui']['motion']['reduced'], 'reduced motion is active')
+    # Start a fresh click outside the double-click interval.
+    time.sleep(.6)
+    desk.send('mousemove', x, y, 'mousedown', 1)
+    try:
+        wait(lambda: sample('reduced-down')[0] < idle[0], 'pressed tint without motion')
+        time.sleep(.15)
+        reduced = sample('reduced-down')
+        assert reduced[0] < idle[0] and reduced[2] == idle[2], reduced
+    finally:
+        desk.send('mouseup', 1)
+    desk.send('mousemove', 450, 32, 'key', 'Tab')
+    wait(lambda: row(desk, document.name)['focused'], 'Tab after reduced motion click')
+    write_private_json(appearance, dict(version=1, scheme='light', reduce_motion=False))
+    wait(lambda: not shell(desk)['switcher_ui']['motion']['reduced'], 'motion restored')
+    record('folder feedback stays inside the icon and leaves keyboard navigation intact',
+           idle=idle, hover=hover, pressed=pressed, reduced=reduced)
+
+
 def exercise_captions(desk, folder, document, appearance, record):
     def focused(name):
         item = row(desk, name)
@@ -227,6 +284,7 @@ def exercise_captions(desk, folder, document, appearance, record):
             write_private_json(appearance, dict(version=1, scheme='light', high_contrast=False))
             wait(suffixes_visible, 'leaving high contrast restores the suffix colors')
             record('desktop file suffixes distinguish text and image entries and follow high contrast')
+            exercise_icon_feedback(desk, folder, document, appearance, record)
         capture(desk.session['display'], desk.session['xauthority'], desk.run/f'captions-{height}.png',
                 desk.session['host_window'])
         desk.send('key', 'Page_Down')
