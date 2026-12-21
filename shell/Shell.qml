@@ -2156,6 +2156,28 @@ ApplicationWindow {
                 GradientStop { position: 1; color: "#45d8efff" }
             }
         }
+        // Keep the end reflections tied to the bevel as pins come and go.
+        Rectangle {
+            id: dockEnds
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: parent.radius - 1
+            visible: dockSurface.glass && !shellWindow.switcherState.active
+            opacity: theme.scheme === "dark" ? 0.58 : 1
+            readonly property real falloff: Math.min(0.5, radius / Math.max(1,
+                shellWindow.verticalDock ? height : width))
+            gradient: Gradient {
+                orientation: shellWindow.verticalDock ? Gradient.Vertical : Gradient.Horizontal
+                GradientStop { position: 0; color: "#85f2fcff" }
+                GradientStop { position: dockEnds.falloff * 0.13; color: "#35d5efff" }
+                GradientStop { position: dockEnds.falloff * 0.42; color: "#26031228" }
+                GradientStop { position: dockEnds.falloff; color: "#00031228" }
+                GradientStop { position: 1 - dockEnds.falloff; color: "#00031228" }
+                GradientStop { position: 1 - dockEnds.falloff * 0.42; color: "#26031228" }
+                GradientStop { position: 1 - dockEnds.falloff * 0.13; color: "#35d5efff" }
+                GradientStop { position: 1; color: "#85f2fcff" }
+            }
+        }
         Repeater {
             model: shellWindow.iconStrip ? [shellWindow.launcherFirst ? switchApps.parent : launcherButton, trashButton] : []
             delegate: StripDivider {

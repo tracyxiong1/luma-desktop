@@ -172,6 +172,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 top, body, shade, lip = map(glass_green, (4, 38, 66, 73))
                 assert top > body+10 and body > shade+14 and lip > shade+10, (top, body, shade, lip)
                 record(f'Dock glass top, body, shade and lower reflection: {top}, {body}, {shade}, {lip}')
+                # Measure inward from each end, clear of Files and Trash.
+                mid_y = round((dock['y'] + dock['height']/2)*scale)
+                ends = []
+                for edge, direction in ((dock['x'], 1), (dock['x'] + dock['width'], -1)):
+                    glint, shoulder, trough = [frame.getpixel((int((edge + direction*d)*scale), mid_y))[1]
+                                               for d in (1.5, 4.5, 10.5)]
+                    assert glint > shoulder+20 and shoulder > trough+15, (glint, shoulder, trough)
+                    ends.append((glint, shoulder, trough))
+                record(f'Dock reflections taper inward at both rounded ends: {ends}')
                 # Sample inside each launcher cell, away from the bright gutters.
                 grid = ui()['buttons']['launcher']
                 cx = dock['x'] + grid['x'] + grid['width']/2
