@@ -489,7 +489,7 @@ Popup {
         topInset: 2
         bottomInset: 2
         background: Rectangle {
-            radius: theme.tokens.radius.small
+            radius: theme.highContrast ? theme.tokens.radius.small : theme.tokens.radius.panel - menu.padding
             color: !row.highlighted ? "transparent" : row.down
                 ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
         }
@@ -560,6 +560,7 @@ Popup {
     }
     background: Item {
         PopupBackdrop {
+            reflectedEdge: true
             appearance: theme
             width: menu.cascade ? menu.columnWidth : parent.width
             height: menu.cascade ? menu.parentHeight : parent.height
@@ -587,6 +588,7 @@ Popup {
             }
         }
         PopupBackdrop {
+            reflectedEdge: true
             visible: menu.cascade
             appearance: theme
             x: menu.columnWidth

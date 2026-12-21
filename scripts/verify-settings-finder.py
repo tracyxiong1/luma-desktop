@@ -308,7 +308,15 @@ def exercise_menu(desk, args, record):
                 and ink(box['width'] - 46, box['width'] - 10) >= 9):
             return frame
 
-    wait(painted_close, 'Close Window icon, label gap and shortcut').save(desk.run/'settings-file.png')
+    close_frame = wait(painted_close, 'Close Window icon, label gap and shortcut')
+    close_frame.save(desk.run/'settings-file.png')
+    if not args.installed_bundle:
+        box = desk.control.request('metrics')['shell_popup_geometry']
+        # Two pixels below each rounded end the fill begins between offsets 8 and 11.
+        for edge, direction in ((box['x'], 1), (box['x'] + box['width'] - 1, -1)):
+            for y in (box['y'] + 10, box['y'] + box['height'] - 11):
+                outer, inner = [close_frame.getpixel((edge + direction * dx, y)) for dx in (8, 11)]
+                assert outer[2] - outer[0] < 40 and inner[2] - inner[0] > 140, (outer, inner)
     desk.send('key', 'Return')
     wait(lambda: not desk.window(APP_ID) and not menu()['opened'], 'File closes the Settings window')
     record('File closes Settings through its window close handler')
