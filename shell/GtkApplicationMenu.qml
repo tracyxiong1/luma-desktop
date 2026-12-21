@@ -550,12 +550,9 @@ Popup {
                 shortcut: row.shortcut
                 elide: Text.ElideRight
             }
-            Label {
-                color: row.ink
+            SubmenuChevron {
+                ink: row.ink
                 visible: row.submenu
-                font.pixelSize: 19
-                text: "›"
-                Accessible.ignored: true
             }
         }
     }

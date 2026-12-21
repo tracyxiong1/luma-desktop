@@ -487,6 +487,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                         return b-r > 100
                                     return selected(185, 80) and selected(425, 158) and not selected(425, 132)
                             wait(painted_child, 'parent and extension highlights appear together')
+                            if not installed:
+                                # The white disclosure mark should straddle the selected
+                                # row center, independent of the menu's language and font.
+                                cx, cy = parent['x'] + 222, parent['y'] + 80
+                                box = tuple(round(v*scale) for v in (cx-8, cy-8, cx+8, cy+8))
+                                with Image.open(base/'view-sort.png') as frame:
+                                    red = frame.crop(box).getchannel('R')
+                                    mark = red.point(lambda v: 255 if v > 140 else 0).getbbox()
+                                assert mark and mark[2]-mark[0] >= 5*scale and mark[3]-mark[1] >= 8*scale, mark
+                                assert abs(mark[1]+mark[3]-red.height) <= 3*scale, mark
                         if key == 'size':
                             desk.send('click', 1)
                         else:

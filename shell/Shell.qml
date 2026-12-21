@@ -3788,7 +3788,6 @@ ApplicationWindow {
                                     ? "" : catalogInfo.duplicate_name ? catalogInfo.desktop_id : catalogInfo.comment || appSummary)
                                 readonly property string menuShortcut: {
                                     if (!applicationDirectory.systemMenu) return ""
-                                    if (orderParent) return "›"
                                     switch (systemAction) {
                                     case "system:desktop.show":
                                     case "system:desktop.restore": return desktop.shortcutLabels.show_desktop
@@ -4091,6 +4090,12 @@ ApplicationWindow {
                                               ? theme.tokens.colors.error : theme.tokens.colors.muted
                                         font.pixelSize: theme.tokens.font.small
                                         Accessible.ignored: true
+                                    }
+                                    SubmenuChevron {
+                                        visible: applicationResult.orderParent
+                                        Layout.row: 0
+                                        Layout.column: 2
+                                        ink: resultAction.color
                                     }
                                     MenuShortcutLabel {
                                         id: resultAction
