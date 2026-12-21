@@ -180,6 +180,15 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
         assert shadow + 10 < min(track_light(.25), track_light(.45)), shadow
         record('recessed track and thumb shadow separate the handle from the fill',
                track_red=levels, shadow_red=shadow)
+        for name in ('Decrease volume', 'Increase volume'):
+            cx, cy = point(name)
+            assert abs(cy - round((track[1] + track[3]/2)*scale)) <= 1
+            def ink(dx, dy):
+                return min(medium.getpixel((cx+round(dx*scale)+i, cy+round(dy*scale)+j))[0]
+                           for i in (-1, 0) for j in (-1, 0)) < 130
+            assert ink(-5, 0) and ink(5, 0), name
+            assert ink(0, -4) == ink(0, 4) == (name == 'Increase volume'), name
+        record('volume step marks share the track center and have distinct vertical strokes')
         before_wave = outer_wave(medium)
     send('mousemove', *point('Output volume', 'slider', .45), 'mousedown', 1)
     wait(lambda: pressed('Output volume', 'slider'), 'the actual slider captures the held pointer')
@@ -336,6 +345,13 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     send('key', 'Home')
     volume(0)
     assert audio.volumes('luma_b') == (0, 0)
+    if check_audio_layout:
+        def empty_track():
+            frame = speaker_frame()
+            cx, cy = point('Output volume', 'slider', 0)
+            # Immediately above the thumb the recessed track must remain visible.
+            return frame if frame.getpixel((cx + round(3*scale), cy - round(10*scale)))[0] < 210 else None
+        wait(empty_track, 'zero volume leaves no white fill around the thumb').save(run/'volume-zero.png')
     send('key', 'End')
     volume(100)
     assert audio.volumes('luma_b') == (100, 100)

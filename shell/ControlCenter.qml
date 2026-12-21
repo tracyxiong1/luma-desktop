@@ -328,6 +328,31 @@ Popup {
         }
     }
 
+    component VolumeStep: SoundButton {
+        id: stepButton
+        Layout.preferredWidth: 28
+        Layout.preferredHeight: 28
+        padding: 0
+        contentItem: Item {
+            Rectangle {
+                id: bar
+                anchors.centerIn: parent
+                width: 12
+                height: 2
+                radius: 1
+                color: stepButton.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+            }
+            Rectangle {
+                visible: stepButton.operation === "up"
+                anchors.centerIn: parent
+                width: bar.height
+                height: bar.width
+                radius: bar.radius
+                color: bar.color
+            }
+        }
+    }
+
     component SoundToggle: SoundButton {
         id: toggle
         // A new action needs a new hover. Never leave the previous label
@@ -396,6 +421,7 @@ Popup {
                 GradientStop { position: 1; color: track.dark ? "#1affffff" : "#2413233a" }
             }
             Rectangle {
+                visible: slider.position > 0
                 width: parent.height + (parent.width - parent.height) * slider.position
                 height: parent.height
                 radius: height / 2
@@ -2292,20 +2318,14 @@ Popup {
                     Layout.columnSpan: 3
                     visible: controls.sound.available
                     Layout.fillWidth: true
-                    SoundButton {
+                    VolumeStep {
                         id: volumeDown
-                        text: "−"
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
                         operation: "down"
                         Accessible.name: qsTr("Decrease volume")
                         enabled: controls.sound.volume > 0
                     }
                     AudioSlider { id: volumeSlider }
-                    SoundButton {
-                        text: "+"
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
+                    VolumeStep {
                         operation: "up"
                         Accessible.name: qsTr("Increase volume")
                         enabled: controls.sound.volume < 100
