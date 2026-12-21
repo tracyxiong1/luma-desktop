@@ -389,6 +389,10 @@ class PopupAuthority(QObject):
                 self.pointerMoved.emit(popup, position.x(), position.y(),
                                        bool(QGuiApplication.mouseButtons() & Qt.LeftButton))
                 continue
+            # A new press belongs to a command, never to the hold that opened the menu.
+            if (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease)
+                    and popup.property('openingHold') and window == popup.property('nativeMenuWindow')):
+                popup.setProperty('openingHold', False)
             navigation = popup.property('navigationEnabled')
             native_motion = event.type() == QEvent.MouseMove and popup.property('trackNativePointer')
             if not navigation and not native_motion:

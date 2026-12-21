@@ -2668,6 +2668,8 @@ ApplicationWindow {
                     // Keep native keyboard focus ready without painting a selection
                     // while the pointer is still on the opening menu title.
                     property bool awaitingRow: false
+                    readonly property bool contrastEnabled: theme.highContrast
+                    onContrastEnabledChanged: if (contrastEnabled) awaitingRow = false
                     function pointAtCatalogRow(x, y) {
                         // Moving the popup under a stationary pointer must not
                         // change a keyboard selection or cancel a held command.
@@ -5685,6 +5687,9 @@ ApplicationWindow {
                                 // Keep initial focus for keyboard and accessibility. The
                                 // pointer is still on the Dock, outside the command list.
                                 property bool awaitingCommand: false
+                                readonly property bool contrastEnabled: theme.highContrast
+                                onContrastEnabledChanged: if (contrastEnabled) awaitingCommand = false
+                                property bool openingHold: false
                                 parent: applicationEntry
                                 function snapshot() {
                                     const items = []
@@ -5973,7 +5978,7 @@ ApplicationWindow {
                                         }
                                     }
                                     function onPopupPointerMoved(popup, x, y, held) {
-                                        if (popup !== windowsMenu || held || windowsMenu.pendingAction.length) return
+                                        if (popup !== windowsMenu || (held && !windowsMenu.openingHold) || windowsMenu.pendingAction.length) return
                                         // Layout can move a footer under a stationary pointer while
                                         // reopening. Only actual pointer motion should take keyboard focus.
                                         for (const button of windowsMenu.footerControls()) {
@@ -6086,7 +6091,8 @@ ApplicationWindow {
                                     else focusMenuControl(controls[(index + direction + controls.length) % controls.length])
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
-                                function openAtEntry(opener = null, anchor = null, pointer = false) {
+                                function openAtEntry(opener = null, anchor = null, pointer = false, held = false) {
+                                    openingHold = held && !applicationInfo.window_count
                                     awaitingCommand = pointer && !theme.highContrast && !applicationInfo.window_count
                                     shellWindow.returningDockMenu = null
                                     keyboardOpener = desktop.rootFocused && opener?.activeFocus ? opener : null
@@ -6126,7 +6132,7 @@ ApplicationWindow {
                                         openAtEntry(fromKeyboard ? opener : null, anchor, !fromKeyboard)
                                 }
                                 function openHeld(press) {
-                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry(null, null, true)
+                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry(null, null, true, true)
                                 }
                                 function openAccessible() {
                                     if (desktop.beginPopupAccessible(windowsMenu)) openAtEntry()
@@ -7184,6 +7190,8 @@ ApplicationWindow {
                     sourceComponent: Popup {
                         id: trashMenu
                         property bool awaitingCommand: false
+                        readonly property bool contrastEnabled: theme.highContrast
+                        onContrastEnabledChanged: if (contrastEnabled) awaitingCommand = false
                         parent: shellWindow.contentItem
                         popupType: Popup.Window
                         focus: true

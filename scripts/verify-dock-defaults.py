@@ -8,7 +8,7 @@ from pathlib import Path
 import runpy
 import tempfile
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageColor, ImageStat
 
 from capture import capture
 from control_client import ControlClient
@@ -140,6 +140,61 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
     layout(PINS)
     dock = settled_panel(len(PINS))
     assert not any(w['role'] == 'application' for w in desk.state()['windows'])
+    if phase == 'menu-entry':
+        tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+        identity, box = target(PINS[0])
+        point = desk.hit_point(dock, box)
+        def menu():
+            return next((m for m in ui()['window_menus'] if m['dock_id'] == identity and m['visible']
+                         and m.get('native_focused') and len(m['desktop_actions']) == 3), None)
+
+        def row_point(index, right=False):
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            item = menu()
+            if not popup or not item:
+                return None
+            row = item['desktop_actions'][index]['popup_geometry']
+            x = row['width'] - 16 if right else row['width']/2
+            return (round((popup['x'] + row['x'] + x)*scale),
+                    round((popup['y'] + row['y'] + row['height']/2)*scale))
+
+        def painted(name, index, palette):
+            color = ImageColor.getrgb(tokens[palette]['light']['accent'])
+            def matches():
+                at = row_point(index, True)
+                if not at:
+                    return False
+                output = base/(name+'.png')
+                snapshot(desk, output)
+                with Image.open(output) as frame:
+                    return frame.getpixel(at)[:3] == color
+            wait(matches, name)
+
+        desk.send('mousemove', *point, 'mousedown', 1)
+        try:
+            wait(menu, 'primary hold opens the Files commands')
+            at = wait(lambda: row_point(1), 'Open Trash row is mapped')
+            desk.send('mousemove', *at)
+            wait(lambda: (item := menu()) and item['desktop_actions'][1]['focused'],
+                 'held pointer enters Open Trash', 3)
+            painted('hold-hover', 1, 'colors')
+        finally:
+            desk.send('mouseup', 1)
+        wait(menu, 'the opening press does not activate a command')
+        assert not desk.window('org.luma.Files')
+        desk.send('key', 'Escape')
+        wait(lambda: not menu(), 'the held menu closes')
+        record('holding Files tracks the pointer without spending the opening press twice')
+        desk.send('mousemove', *point, 'click', 3)
+        wait(menu, 'right click opens the Files commands')
+        preference = path.with_name('appearance.json')
+        write_private_json(preference, dict(read_private_json(preference, 4096), high_contrast=True))
+        painted('contrast-open', 0, 'highContrastColors')
+        record('enabling high contrast reveals the focused row in the open menu')
+        desk.send('mousemove', *row_point(0), 'click', 1)
+        wait(lambda: desk.window('org.luma.Files'), 'a new click opens Files')
+        record('a fresh click opens Files')
+        return
     if phase == 'create':
         appearance = read_private_json(path.with_name('appearance.json'), 4096)
         assert all(appearance[key] is True for key in (
@@ -1759,6 +1814,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--menu-entry', action='store_true', help='exercise held Dock input and live contrast changes')
     parser.add_argument('--keyboard-export', action='store_true', help='focus Window before Files exports its menu')
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
     parser.add_argument('--system-chrome', action='store_true', help='launch the installed Chrome as the fourth app')
@@ -1788,7 +1844,7 @@ def main():
             flags = ['--profile', 'release']
             if args.headless:
                 flags.append('--headless')
-            for phase in ('create', 'remove', 'empty', 'legacy'):
+            for phase in (('menu-entry',) if args.menu_entry else ('create', 'remove', 'empty', 'legacy')):
                 if phase == 'remove' and not args.installed_bundle:
                     # Go gains three shortcuts on next login. They must not
                     # displace any of the three actions on the Files pin.
