@@ -224,7 +224,7 @@ ApplicationWindow {
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && !theme.highContrast && !switcherState.active
     // Give the labelled controls the empty app viewport on a wide contrast Dock.
-    readonly property bool wideLabels: theme.highContrast && regularBottom && width >= dockMetric(496)
+    readonly property bool wideLabels: theme.highContrast && regularBottom && width >= dockMetric(400)
         && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
     readonly property bool dockArtwork: iconStrip || (verticalDock
         && !theme.highContrast && !switcherState.active)
@@ -303,7 +303,7 @@ ApplicationWindow {
         ? Math.floor((width - 2 * dockSpacing - dockMetric(54) - dockMetric(42) - 4 * dockLayout.columnSpacing) / 2)
         : iconStrip ? 2 * stripCell + stripGap : pairedUtilities ? width - 2 * dockSpacing
         : compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
-    readonly property int dockUtilityCaption: wideLabels ? dockMetric(theme.tokens.font.body) : compactBottom || pairedUtilities
+    readonly property int dockUtilityCaption: wideLabels && width >= dockMetric(496) ? dockMetric(theme.tokens.font.body) : compactBottom || pairedUtilities
         ? Math.min(theme.tokens.font.micro, dockMetric(theme.tokens.font.caption))
         : dockMetric(theme.tokens.font.caption)
     readonly property int dockSpacing: verticalDock ? (pairedUtilities ? theme.tokens.space.xs : dockMetric(6))
@@ -1631,19 +1631,25 @@ ApplicationWindow {
         property string hintTitle: Accessible.name
         readonly property real toolScale: utilityArtwork.scale
         readonly property alias spaceNumber: spaceLabel
+        // Keep the contrast caption when there is room for both cues.
+        readonly property int captionIcon: shellWindow.wideLabels && height >= 48
+            ? Math.min(32, Math.floor(height - captionMetrics.height - 6)) : 0
+        FontMetrics { id: captionMetrics; font: utility.font }
         padding: 0
         ToolArtwork {
             id: utilityArtwork
             button: utility
             text: utility.hintTitle
             anchors.centerIn: parent
-            width: Math.min(parent.width, parent.height, shellWindow.spaciousSidebar ? shellWindow.sideIconSize : shellWindow.stripIconSize)
+            anchors.verticalCenterOffset: utility.captionIcon ? -Math.ceil(captionMetrics.height / 2) : 0
+            width: utility.captionIcon || Math.min(parent.width, parent.height, shellWindow.spaciousSidebar ? shellWindow.sideIconSize : shellWindow.stripIconSize)
             height: width
-            glyph: shellWindow.toolArtworkEnabled ? utility.dockKey : ""
+            glyph: shellWindow.toolArtworkEnabled || utility.captionIcon ? utility.dockKey : ""
+            hintEnabled: visible && !utility.captionIcon
             // The pictorial button hides the compact D1 label. Show the
             // position, never the persistent workspace ID, on the seascape.
             Rectangle {
-                visible: utility.dockKey === "desktops" && workspaceButton.entries.length > 1
+                visible: !utility.captionIcon && utility.dockKey === "desktops" && workspaceButton.entries.length > 1
                     && workspaceButton.activeIndex >= 0
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
@@ -1675,6 +1681,7 @@ ApplicationWindow {
         contentItem: Text {
             text: shellWindow.toolArtworkEnabled ? "" : utility.text
             font: utility.font
+            topPadding: utility.captionIcon
             color: utility.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

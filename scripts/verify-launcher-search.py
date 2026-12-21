@@ -197,11 +197,27 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 return all(a['y'] + a['height'] <= b['y'] for a, b in (tools[:2], tools[2:]))
             ordered = [boxes['launcher'], *tools, boxes['trash']]
             widths = [box['width'] for box in tools]
-            return (ordered[0]['x'] < 32 and min(widths) >= 80 and max(widths)-min(widths) <= 1
+            return (ordered[0]['x'] < 32 and min(widths) >= 59 and max(widths)-min(widths) <= 1
                     and all(box['height'] >= 48 for box in tools)
                     and all(a['x'] + a['width'] <= b['x'] for a, b in zip(ordered, ordered[1:])))
         if contrast:
             wait(lambda: labelled_dock(True), 'four equal labelled controls fill the empty Dock')
+            def painted_tools():
+                dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                boxes = {row['key']: row['geometry'] for row in shell()['switcher_ui']['dock_controls']}
+                for key in ('apps', 'windows', 'desktops', 'top-menus'):
+                    box = boxes[key]
+                    x, y = round(dock['x'] + box['x']), round(dock['y'] + box['y'])
+                    right = x + round(box['width'])
+                    icon = frame.crop((x+4, y+4, right-4, y+34)).convert('RGB')
+                    caption = frame.crop((x+3, y+38, right-3, y+50)).convert('L')
+                    low, high = caption.getextrema()
+                    if high - low < 130 or sum(max(p)-min(p) > 60 for p in icon.get_flattened_data()) < 100:
+                        return None
+                return frame
+            wait(painted_tools, 'four colored icons above high contrast text').save(run/'contrast-tools.png')
+            record('all four contrast controls retain readable captions below their artwork')
         star = shell()['top_panel']['system_button']
         assert star['visible']
         def system_ready(action):
