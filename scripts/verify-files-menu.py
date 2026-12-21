@@ -418,6 +418,15 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         x11 = fixture['StartupWindows'](desk.session['xwayland_display'], desk.session['xwayland_authority'])
         try:
             resting = menu()['headers']
+            wallpaper = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['wallpaper']
+            target = Path(desk.session['session_profile'])/'config/wallpaper.png'
+            wallpaper(target, 'white', 'white')
+            def panel_frame():
+                return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            def neutral():
+                pixel = panel_frame().getpixel((640, 14))[:3]
+                return pixel[0] if 80 < min(pixel) and max(pixel) < 125 and max(pixel)-min(pixel) < 16 else None
+            level = wait(neutral, 'white wallpaper behind glass menu bar')
             x11.broadcast(b'new: ID=headers_TIME8 NAME="Opening helper" SCREEN=0\0')
             def fits():
                 view = SESSION.read(desk.run/'shell-state.json')['top_panel']
@@ -426,6 +435,17 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                         and view['window_button']['x'] + view['window_button']['width'] <= status['x']
                         and status['x'] + status['width'] <= view['search_button']['x'])
             wait(fits, 'startup label fits between Window and Search')
+            status = SESSION.read(desk.run/'shell-state.json')['top_panel']['startup_feedback']
+            left, right = round(status['x']), round(status['x'] + status['width'])
+            def startup_frame():
+                frame = panel_frame()
+                return frame if sum(frame.crop((left, 0, right, 28)).convert('L').histogram()[185:]) > 100 else None
+            frame = wait(startup_frame, 'startup feedback painted')
+            frame.save(desk.run/'startup-white.png')
+            shaded = sum(frame.getpixel((x, y-1))[0] > 185 and frame.getpixel((x, y))[0] < level-15
+                         for x in range(left, right) for y in range(3, 25))
+            assert shaded >= 12, (level, shaded)
+            print(f'Startup label has {shaded} shaded pixels beneath white strokes', flush=True)
             assert menu()['headers'] == resting
             x11.broadcast(b'remove: ID=headers_TIME8\0')
             wait(lambda: not SESSION.read(desk.run/'shell-state.json')['top_panel']['startup_feedback']['visible'],

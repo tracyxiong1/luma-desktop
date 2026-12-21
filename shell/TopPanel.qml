@@ -946,7 +946,7 @@ Window {
             }
         }
         Item { Layout.fillWidth: true; visible: !panel.compactHeaders || fileButton.visible }
-        Label {
+        PanelLabel {
             id: statusLabel
             readonly property var startup: panel.bridge.startupFeedback
             readonly property bool reportingStartup: startup.count > 0
@@ -955,9 +955,7 @@ Window {
             text: !reportingStartup ? "Desktop " + panel.bridge.menuInfo.desktop
                 : startup.count > 1 ? qsTr("Starting %1 apps…").arg(startup.count)
                 : startup.name ? qsTr("Starting %1…").arg(startup.name) : qsTr("Starting an app…")
-            textFormat: Text.PlainText
             elide: Text.ElideRight
-            color: panel.foreground
             Accessible.focusable: false
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
