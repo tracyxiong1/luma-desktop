@@ -30,6 +30,7 @@ class FilesTranslator(QTranslator):
         'Remove current folder from favorites': '从个人收藏中移除当前文件夹',
         'Add current folder to favorites': '将当前文件夹添加到个人收藏',
         'Remove favorite %1': '从个人收藏中移除“%1”',
+        'Show Favorites': '展开个人收藏', 'Hide Favorites': '折叠个人收藏',
         'Favorites': '个人收藏', 'Locations': '位置', 'Volumes': '宗卷', 'Home': '个人', 'Desktop': '桌面',
         'Documents': '文稿', 'Downloads': '下载', 'Filesystem': '文件系统', 'Trash': '废纸篓',
         ', unavailable location': '，位置不可用', ', read-only location': '，只读位置',

@@ -72,6 +72,9 @@ ApplicationWindow {
                 p.arc(8.5, 8.5, 6.25, 0, 2 * Math.PI)
                 p.moveTo(5.5, 8.5); p.lineTo(11.5, 8.5)
                 break
+            case "Disclosure":
+                p.moveTo(6.5, 4.5); p.lineTo(10.5, 8.5); p.lineTo(6.5, 12.5)
+                break
             case "Folder":
                 p.moveTo(1.5, 5.5); p.lineTo(15.5, 5.5)
                 p.lineTo(15.5, 13); p.quadraticCurveTo(15.5, 14.5, 14, 14.5)
@@ -6257,7 +6260,19 @@ ApplicationWindow {
                 bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
                     ? theme.tokens.radius.window : 0
 
+                property bool favoritesCollapsed: false
+                function discloseFavorites(collapse, keyboard) {
+                    if (!favoriteList.count || favoriteList.dragKey || favoriteOrderMenu.visible) return
+                    const focusHeader = keyboard || favoriteList.activeFocus
+                    favoritesCollapsed = collapse
+                    if (focusHeader)
+                        disclosure.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason)
+                }
                 function focusFirst() {
+                    if (favoritesCollapsed) {
+                        disclosure.forceActiveFocus(Qt.TabFocusReason)
+                        return true
+                    }
                     if (favoriteToggle.enabled) {
                         favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
                         return true
@@ -6280,6 +6295,7 @@ ApplicationWindow {
                     spacing: 4
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: sidebar.width < 150 ? 0 : 5
                         Label {
                             Layout.fillWidth: true
                             font.pixelSize: theme.tokens.font.caption
@@ -6287,6 +6303,40 @@ ApplicationWindow {
                             text: favoriteList.count ? qsTr("Favorites") : qsTr("Locations")
                             color: theme.tokens.colors.muted
                             padding: 8
+                            rightPadding: sidebar.width < 150 ? 0 : 8
+                            elide: Text.ElideRight
+                        }
+                        FavoriteButton {
+                            id: disclosure
+                            visible: favoriteList.count > 0
+                            Layout.preferredWidth: 22
+                            focusPolicy: sidebar.favoritesCollapsed ? Qt.TabFocus : Qt.NoFocus
+                            Accessible.name: sidebar.favoritesCollapsed ? qsTr("Show Favorites") : qsTr("Hide Favorites")
+                            contentItem: Item {
+                                PlaceSymbol {
+                                    anchors.centerIn: parent
+                                    location: "Disclosure"
+                                    ink: theme.tokens.colors.muted
+                                    rotation: sidebar.favoritesCollapsed ? 0 : 90
+                                    Behavior on rotation {
+                                        enabled: !theme.reduceMotion
+                                        NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+                                    }
+                                }
+                            }
+                            onClicked: sidebar.discloseFavorites(!sidebar.favoritesCollapsed, visualFocus)
+                            Keys.onReturnPressed: clicked()
+                            Keys.onRightPressed: event => {
+                                event.accepted = !event.modifiers
+                                if (!event.accepted) return
+                                sidebar.discloseFavorites(false, true)
+                                favoriteList.focusRow(favoriteList.currentIndex < 0 ? 0 : favoriteList.currentIndex)
+                            }
+                            Keys.onTabPressed: {
+                                if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
+                                else if (!favoriteList.focusRow(0)) places.focusLocation(0, 1)
+                            }
+                            Keys.onBacktabPressed: event => event.accepted = placesDrawer.opened && sidebar.focusLast()
                         }
                         FavoriteButton {
                             id: favoriteToggle
@@ -6305,13 +6355,18 @@ ApplicationWindow {
                             Accessible.name: browser.currentFavorite ? qsTr("Remove current folder from favorites")
                                 : qsTr("Add current folder to favorites")
                             Keys.onTabPressed: event => {
-                                if (favoriteList.count)
+                                if (favoriteList.visible)
                                     event.accepted = favoriteList.focusRow(0, false, Qt.TabFocusReason)
                                 else
                                     event.accepted = places.focusLocation(0, 1) || (placesDrawer.opened && sidebar.focusFirst())
                             }
                             Keys.onBacktabPressed: event => {
-                                event.accepted = placesDrawer.opened && sidebar.focusLast()
+                                if (sidebar.favoritesCollapsed) disclosure.forceActiveFocus(Qt.BacktabFocusReason)
+                                else event.accepted = placesDrawer.opened && sidebar.focusLast()
+                            }
+                            Keys.onLeftPressed: event => {
+                                event.accepted = !event.modifiers && favoriteList.visible
+                                if (event.accepted) sidebar.discloseFavorites(true, true)
                             }
                             Connections {
                                 target: browser
@@ -6334,7 +6389,8 @@ ApplicationWindow {
                         objectName: "favorite-folders"
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.min(contentHeight, Math.max(44, sidebar.height / 3))
-                        visible: count > 0
+                        visible: count > 0 && !sidebar.favoritesCollapsed
+                        onCountChanged: if (!count) sidebar.favoritesCollapsed = false
                         clip: true
                         model: browser.favoriteModel
                         keyNavigationEnabled: false
@@ -6454,7 +6510,7 @@ ApplicationWindow {
                                 Math.min(endY, favoriteList.contentY + 8 * direction))
                         }
                         function focusRow(index, remove = false, reason = Qt.OtherFocusReason) {
-                            if (index < 0 || index >= count)
+                            if (!visible || index < 0 || index >= count)
                                 return false
                             currentIndex = index
                             positionViewAtIndex(index, ListView.Contain)
@@ -6481,6 +6537,10 @@ ApplicationWindow {
                             const remove = row.removeButton.activeFocus
                             if (neighbor && browser.moveFavorite(key, neighbor, step))
                                 Qt.callLater(favoriteList.focusKey, key, remove)
+                        }
+                        Keys.onLeftPressed: event => {
+                            event.accepted = !event.modifiers
+                            if (event.accepted) sidebar.discloseFavorites(true, true)
                         }
                         Keys.onUpPressed: event => moveOrFocus(event, -1)
                         Keys.onDownPressed: event => moveOrFocus(event, 1)
@@ -6759,10 +6819,13 @@ ApplicationWindow {
                                 } else if (index !== places.model.findIndex(location => location.available)) {
                                     return
                                 }
-                                if (favoriteList.count) {
+                                if (favoriteList.visible) {
                                     event.accepted = favoriteList.focusRow(favoriteList.count - 1, true, Qt.BacktabFocusReason)
                                 } else if (favoriteToggle.enabled) {
                                     favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                                    event.accepted = true
+                                } else if (sidebar.favoritesCollapsed) {
+                                    disclosure.forceActiveFocus(Qt.BacktabFocusReason)
                                     event.accepted = true
                                 } else if (placesDrawer.opened) {
                                     event.accepted = sidebar.focusLast()
@@ -8197,6 +8260,8 @@ ApplicationWindow {
             trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
+            favoriteDisclosure: disclosure.visible ? box(disclosure) : ({}),
+            favoritesCollapsed: sidebar.favoritesCollapsed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             favoriteReorder: {active: favoriteList.dragging, insertion: favoriteList.insertionIndex,
                 offset: favoriteList.contentY, pointX: favoriteList.dragPoint.x, pointY: favoriteList.dragPoint.y,

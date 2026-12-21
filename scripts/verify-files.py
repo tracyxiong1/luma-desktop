@@ -3876,6 +3876,29 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     ev('mousemove', *star_center)
                     wait(lambda: grip_ink('favorites-restored.png', True), 'folder symbol returns after leaving')
                     record('favorite folder symbols yield to the drag handle only on hover')
+                    previous = second_view()['ui']
+                    ev('mousemove', *box_point(previous['favoriteDisclosure'], second_window()), 'click', 1)
+                    def folded():
+                        ui = second_view()['ui']
+                        return (ui['favoritesCollapsed'] and not ui['favoriteRows']
+                                and ui['places']['height'] > previous['places']['height'])
+                    wait(folded, 'collapsing Favorites releases the space to Locations')
+                    assert not files()['ui']['favoritesCollapsed'] and len(files()['ui']['favoriteRows']) == 2
+                    capture(session['display'], session['xauthority'], run/'favorites-collapsed.png', session['host_window'])
+                    ev('mousemove', *box_point(previous['favoriteDisclosure'], second_window()), 'click', 1)
+                    wait(second_alpha, 'the same disclosure restores both favorites')
+                    ev('mousemove', *box_point(second_alpha(), second_window()), 'click', 3)
+                    wait(lambda: second_view()['ui']['favoriteOrderMenu']['opened'], 'favorite receives menu focus')
+                    ev('key', 'Escape')
+                    wait(lambda: second_alpha()['focused'], 'keyboard returns to Alpha')
+                    ev('key', 'Left')
+                    wait(lambda: folded() and second_view()['ui']['favoriteDisclosure']['focused'],
+                         'Left collapses Favorites and focuses the disclosure')
+                    ev('key', 'Right')
+                    wait(lambda: second_alpha() and second_alpha()['focused'], 'Right restores Alpha focus')
+                    ordered([alpha, empty])
+                    assert second_view()['path'] == str(empty) and reader_view(second_view()) == reader
+                    record('Favorites folds in one window and restores keyboard focus without changing the folder')
                 record('pointer and keyboard reorder the favorites in both open windows without replacing the folder reader')
                 ev('key', 'ctrl+w')
                 wait(lambda: second_window() is None, 'only the second Files window closed')
