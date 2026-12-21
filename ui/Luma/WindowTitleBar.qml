@@ -170,6 +170,27 @@ Rectangle {
                         opacity: [0.45, 0.22, 0.09][index]
                     }
                 }
+                // Catch light on the upper lip and shade the lower lip.
+                // Taper both strokes before the curved corners.
+                Repeater {
+                    model: parent.visible ? 2 : 0
+                    Rectangle {
+                        id: lip
+                        required property int index
+                        x: parent.radius
+                        width: parent.width - 2 * x
+                        height: 1
+                        y: index ? parent.height - height : 0
+                        readonly property color ink: index ? "#44091830" : "#66ffffff"
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: Qt.alpha(lip.ink, 0) }
+                            GradientStop { position: 0.18; color: lip.ink }
+                            GradientStop { position: 0.82; color: lip.ink }
+                            GradientStop { position: 1; color: Qt.alpha(lip.ink, 0) }
+                        }
+                    }
+                }
             }
             // Round only the inner edge where the frame joins the list.
             Repeater {

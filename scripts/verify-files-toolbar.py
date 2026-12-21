@@ -184,6 +184,14 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                                 assert line == fill == rgb('sidebar'), (row, line, fill)
                             else:
                                 assert line[0] - fill[0] >= 8, (row, line, fill)
+                    mid = round((origin + x) / 2)
+                    bottom = top + window['height']
+                    lips = [frame.getpixel((mid, row))[0] for row in (top+4, top+5, bottom-6, bottom-5)]
+                    if contrast:
+                        assert lips == [rgb('sidebar')[0]] * 4, lips
+                    else:
+                        assert lips[0] > lips[1] and lips[0] - lips[3] >= 40, lips
+                    record(f'sidebar lighting follows the toolbar and respects high contrast {lips}')
                     record('sidebar edges follow the header and respect high contrast')
                 if contrast:
                     assert not wide['vividSelection'] and wide['rowHeight'] == 34 and not wide['emptyBands']
