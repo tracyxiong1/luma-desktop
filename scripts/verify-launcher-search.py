@@ -302,7 +302,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     if not is_divider(frame.getpixel(divider)):
                         return None
                     # The final row is Settings. Require ink on both sides of
-                    # the gear so a cropped or blank Canvas cannot pass.
+                    # the gear so a cropped or blank symbol cannot pass.
                     x, y = box['x'] + 21, box['y'] + box['height'] - first_y
                     for edge in (x-8, x):
                         tile = frame.crop((edge, y-8, edge+8, y+8)).convert('L')
@@ -453,6 +453,9 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             desk.click(bar, title)
             wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'desktop',
                  'clicking Desktop opens its own menu')
+            # A pointer-opened menu retains keyboard focus but only lights
+            # the title until row entry. High contrast always shows focus.
+            initial_fill = selected_rgb if contrast else panel_rgb
             def painted_desktop():
                 box = desk.control.request('metrics').get('shell_popup_geometry')
                 if (not box or abs(box['x'] - title['x']) > 1 or box['y'] != 28
@@ -460,7 +463,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     return None
                 frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
                 x = box['x'] + 155
-                if (frame.getpixel((x, box['y'] + first_y))[:3] == selected_rgb
+                if (frame.getpixel((x, box['y'] + first_y))[:3] == initial_fill
                         and frame.getpixel((x, box['y'] + box['height'] - first_y))[:3] == panel_rgb):
                     return frame
             wait(painted_desktop, 'Desktop paints four actions below its title').save(run/'desktop-title.png')
@@ -716,6 +719,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     desk.send('mousemove', box['x']+90, box['y']+center, 'click', 1)
                 else:
                     if action in ('OpenDesktop', 'OpenDocuments', 'OpenDownloads'):
+                        # Start at a visibly selected Home in both pointer and contrast modes.
+                        desk.send("key", "Home")
                         for _ in range(index):
                             desk.send('key', 'Down')
                         wait(lambda: focused_file_action() == action, 'Go selects '+action)
@@ -1507,6 +1512,7 @@ def main():
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
                ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
+               ROOT/'shell/SystemMenuSymbol.qml', ROOT/'shell/WorkspaceSymbol.qml',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output

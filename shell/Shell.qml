@@ -1145,181 +1145,6 @@ ApplicationWindow {
         }
         Component.onDestruction: cancel()
     }
-    component SystemMenuSymbol: Canvas {
-        readonly property bool orderChecked: action === "system:desktop_order." + theme.desktopItemOrder
-        onOrderCheckedChanged: requestPaint()
-        onAvailableChanged: if (available) requestPaint()
-        onVisibleChanged: if (visible) requestPaint()
-        width: 36
-        height: 36
-        scale: 0.5
-        required property color ink
-        required property string action
-        onInkChanged: requestPaint()
-        onActionChanged: requestPaint()
-        readonly property bool verticalMove: action.startsWith("shift") && shellWindow.verticalDock
-        onVerticalMoveChanged: requestPaint()
-        Accessible.ignored: true
-        onPaint: {
-            const pen = getContext("2d")
-            pen.reset()
-            pen.scale(2, 2)
-            pen.strokeStyle = ink
-            pen.lineWidth = 1.4
-            pen.lineJoin = "round"
-            pen.lineCap = "round"
-            pen.beginPath()
-            if (action === "Home") {
-                pen.moveTo(1, 8.5); pen.lineTo(9, 1.5); pen.lineTo(17, 8.5)
-                pen.moveTo(3, 7); pen.lineTo(3, 16); pen.lineTo(7, 16)
-                pen.lineTo(7, 11); pen.lineTo(11, 11); pen.lineTo(11, 16)
-                pen.lineTo(15, 16); pen.lineTo(15, 7)
-            } else if (action === "folder") {
-                pen.moveTo(1.5, 5.5); pen.lineTo(1.5, 4)
-                pen.quadraticCurveTo(1.5, 2.5, 3, 2.5)
-                pen.lineTo(7, 2.5); pen.lineTo(9, 5); pen.lineTo(15, 5)
-                pen.quadraticCurveTo(16.5, 5, 16.5, 6.5)
-                pen.lineTo(16.5, 14); pen.quadraticCurveTo(16.5, 15.5, 15, 15.5)
-                pen.lineTo(3, 15.5); pen.quadraticCurveTo(1.5, 15.5, 1.5, 14)
-                pen.closePath()
-                pen.moveTo(2, 7.5); pen.lineTo(16, 7.5)
-            } else if (action === "steps") {
-                for (let y of [4, 9, 14]) {
-                    pen.roundedRect(1.5, y-1.5, 3, 3, 1, 1)
-                    pen.moveTo(8, y); pen.lineTo(16, y)
-                }
-            } else if (action === "OpenDesktop") {
-                pen.roundedRect(1, 2.5, 16, 11, 1.75, 1.75)
-                pen.moveTo(9, 13.5); pen.lineTo(9, 16)
-                pen.moveTo(5.5, 16); pen.lineTo(12.5, 16)
-            } else if (action === "OpenDocuments") {
-                pen.moveTo(4, 1.5); pen.lineTo(10, 1.5); pen.lineTo(14.5, 6)
-                pen.lineTo(14.5, 16.5); pen.lineTo(4, 16.5); pen.closePath()
-                pen.moveTo(10, 1.5); pen.lineTo(10, 6); pen.lineTo(14.5, 6)
-                pen.moveTo(6.5, 9.5); pen.lineTo(12, 9.5)
-                pen.moveTo(6.5, 12.5); pen.lineTo(10.5, 12.5)
-            } else if (action === "OpenDownloads") {
-                pen.arc(9, 9, 7.5, 0, 2*Math.PI)
-                pen.moveTo(9, 5); pen.lineTo(9, 13)
-                pen.moveTo(5.5, 9.5); pen.lineTo(9, 13); pen.lineTo(12.5, 9.5)
-            } else if (action === "OpenFilesystem") {
-                pen.roundedRect(1.5, 3, 15, 12, 2, 2)
-                pen.moveTo(2, 10); pen.lineTo(16, 10)
-                pen.moveTo(12, 12.5); pen.lineTo(14, 12.5)
-            } else if (action === "openApp") {
-                pen.moveTo(8, 3); pen.lineTo(4, 3)
-                pen.quadraticCurveTo(2, 3, 2, 5); pen.lineTo(2, 14)
-                pen.quadraticCurveTo(2, 16, 4, 16); pen.lineTo(13, 16)
-                pen.quadraticCurveTo(15, 16, 15, 14); pen.lineTo(15, 10)
-                pen.moveTo(8, 10); pen.lineTo(16, 2)
-                pen.moveTo(10.5, 2); pen.lineTo(16, 2); pen.lineTo(16, 7.5)
-            } else if (action === "pin" || action === "unpin") {
-                pen.arc(9, 9, 7, 0, 2*Math.PI)
-                pen.moveTo(5.5, 9); pen.lineTo(12.5, 9)
-                if (action === "pin") { pen.moveTo(9, 5.5); pen.lineTo(9, 12.5) }
-            } else if (action.startsWith("shift")) {
-                pen.translate(9, 9)
-                if (verticalMove) pen.rotate(Math.PI/2)
-                if (action.endsWith("Back")) pen.rotate(Math.PI)
-                pen.moveTo(-6, 0); pen.lineTo(5, 0)
-                pen.moveTo(0, -5); pen.lineTo(5, 0); pen.lineTo(0, 5)
-                if (action.startsWith("shiftEdge")) {
-                    pen.moveTo(7, -6); pen.lineTo(7, 6)
-                }
-            } else if (action === "NewWindow") {
-                pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
-                pen.moveTo(2, 6)
-                pen.lineTo(16, 6)
-                pen.moveTo(9, 8.5)
-                pen.lineTo(9, 13)
-                pen.moveTo(6.75, 10.75)
-                pen.lineTo(11.25, 10.75)
-            } else if (action === "OpenTrash" || action === "ReviewEmptyTrash") {
-                pen.moveTo(2, 4.5)
-                pen.lineTo(16, 4.5)
-                pen.moveTo(7, 2)
-                pen.lineTo(11, 2)
-                pen.moveTo(4, 5)
-                pen.lineTo(5, 16)
-                pen.lineTo(13, 16)
-                pen.lineTo(14, 5)
-                if (action === "OpenTrash") {
-                    pen.moveTo(7.5, 7.5)
-                    pen.lineTo(7.5, 13)
-                    pen.moveTo(10.5, 7.5)
-                    pen.lineTo(10.5, 13)
-                } else {
-                    pen.moveTo(7, 8)
-                    pen.lineTo(11, 12)
-                    pen.moveTo(11, 8)
-                    pen.lineTo(7, 12)
-                }
-            } else if (!action) {
-                pen.translate(9, 9)
-                pen.arc(0, 0, 5.5, 0, 2*Math.PI)
-                pen.moveTo(2, 0)
-                pen.arc(0, 0, 2, 0, 2*Math.PI)
-                for (let i = 0; i < 8; ++i) {
-                    pen.moveTo(5.5, 0)
-                    pen.lineTo(7, 0)
-                    pen.rotate(Math.PI/4)
-                }
-            } else if (action.startsWith("system:dnd.")) {
-                pen.moveTo(8, 2)
-                pen.bezierCurveTo(-1, 3.5, 1, 16, 9, 16)
-                pen.quadraticCurveTo(14, 16, 16, 10.5)
-                pen.bezierCurveTo(10, 13, 5, 7, 8, 2)
-                if (action.endsWith(".off")) {
-                    pen.moveTo(2, 2)
-                    pen.lineTo(16, 16)
-                }
-            } else if (action === "system:session.lock") {
-                pen.roundedRect(4, 8, 10, 8, 2, 2)
-                pen.moveTo(6, 8)
-                pen.lineTo(6, 5)
-                pen.arc(9, 5, 3, Math.PI, 2*Math.PI)
-                pen.lineTo(12, 8)
-            } else if (action === "submenu:order") {
-                for (const y of [4, 9, 14]) {
-                    pen.moveTo(3, y)
-                    pen.lineTo(16 - (y - 4) * 0.75, y)
-                }
-            } else if (action.startsWith("system:desktop_order.")) {
-                if (orderChecked) {
-                    pen.moveTo(3, 9)
-                    pen.lineTo(7, 13)
-                    pen.lineTo(15, 4)
-                }
-            } else if (action.startsWith("system:desktop_items.")) {
-                for (const x of [2, 10]) {
-                    for (const y of [2, 10]) pen.roundedRect(x, y, 6, 6, 1.3, 1.3)
-                }
-            } else if (action.startsWith("system:desktop_calendar.")) {
-                pen.roundedRect(2, 3, 14, 13, 2, 2)
-                pen.moveTo(2, 7)
-                pen.lineTo(16, 7)
-                for (const x of [6, 12]) {
-                    pen.moveTo(x, 1.5)
-                    pen.lineTo(x, 4.5)
-                }
-                pen.roundedRect(5, 10, 2, 2, 0.5, 0.5)
-            } else if (action === "system:desktop.show") {
-                pen.roundedRect(1.5, 3, 15, 10, 2, 2)
-                pen.moveTo(9, 13)
-                pen.lineTo(9, 15.5)
-                pen.moveTo(6, 15.5)
-                pen.lineTo(12, 15.5)
-            } else {
-                pen.roundedRect(2, 6, 11, 9, 1.5, 1.5)
-                pen.moveTo(5, 4)
-                pen.lineTo(5, 3)
-                pen.lineTo(16, 3)
-                pen.lineTo(16, 12)
-                pen.lineTo(15, 12)
-            }
-            pen.stroke()
-        }
-    }
     component DockButton: Button {
         id: dockButton
         property string dockKey: ""
@@ -1840,6 +1665,7 @@ ApplicationWindow {
             sourceComponent: Item {
                 SystemMenuSymbol {
                     anchors.centerIn: parent
+                    verticalDock: shellWindow.verticalDock
                     action: actionLabel.symbol
                     ink: actionLabel.color
                 }
@@ -4219,6 +4045,7 @@ ApplicationWindow {
                                             SystemMenuSymbol {
                                                 anchors.centerIn: parent
                                                 ink: resultTitle.color
+                                                desktopItemOrder: theme.desktopItemOrder
                                                 action: applicationResult.orderParent ? "submenu:order"
                                                     : applicationDirectory.goMenu && applicationResult.launchDesktopAction === "NewWindow"
                                                     ? "Home" : applicationResult.systemAction || applicationResult.launchDesktopAction
