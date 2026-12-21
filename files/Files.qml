@@ -7818,7 +7818,8 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
-                    visible: !root.compactWidth && (!root.compactHeight || (!listing.iconView && !statusFooter.hasTaskFeedback))
+                    visible: !statusFooter.inlineNotice && !root.compactWidth
+                        && (!root.compactHeight || (!listing.iconView && !statusFooter.hasTaskFeedback))
                     padding: 4
                     horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.tokens.font.caption
@@ -7843,9 +7844,19 @@ ApplicationWindow {
         GridLayout {
             id: statusFooter
             readonly property bool hasTaskFeedback: fileTasks.showProgress || !!fileTasks.taskAnnouncement
+            // A short completion message replaces the counter in its existing
+            // slot. Keep path drop targets stationary between consecutive drags.
+            readonly property bool inlineNotice: hasTaskFeedback && !fileTasks.showProgress
+                && !root.compactWidth && !root.compactHeight && !fileOpener.message
+                && noticeMetrics.advanceWidth <= width && !fileTasks.taskAnnouncement.includes("\n")
+            TextMetrics {
+                id: noticeMetrics
+                font: footerText.font
+                text: fileTasks.taskAnnouncement
+            }
             Layout.fillWidth: true
             Layout.leftMargin: (chrome.unified ? sidebarSlot.width : 0) + Layout.rightMargin
-            Layout.bottomMargin: fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : (root.compactHeight ? 0 : 8)
+            Layout.bottomMargin: inlineNotice ? 0 : fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : (root.compactHeight ? 0 : 8)
             Layout.rightMargin: fileTasks.showProgress ? 14 : root.compactHeight ? 8 : 12
             visible: hasTaskFeedback || !!fileOpener.message
                 || (!root.shortBrowser && !listingStatus.visible)
@@ -7854,6 +7865,9 @@ ApplicationWindow {
             columnSpacing: 8
             Label {
                 id: footerText
+                Layout.preferredHeight: statusFooter.inlineNotice ? listingStatus.implicitHeight : -1
+                horizontalAlignment: statusFooter.inlineNotice ? Text.AlignHCenter : Text.AlignLeft
+                verticalAlignment: Text.AlignVCenter
                 Layout.row: 0
                 Layout.column: 0
                 Layout.fillWidth: true
@@ -8023,15 +8037,19 @@ ApplicationWindow {
             }
         }
     }
-    // A new window size can reach the timer before Qt lays out the
-    // toolbar. Publish the new bounds together with the painted controls.
+    // Resizing and inserting Undo both move toolbar targets. Publish the new
+    // bounds only after Qt has laid out and presented the controls.
+    Connections {
+        target: browser.diagnostics ? undoTask : null
+        function onVisibleChanged() { uiDiagnostics.layoutPending = true }
+    }
     Connections {
         target: browser.diagnostics ? root : null
-        function onWidthChanged() { uiDiagnostics.resizing = true }
-        function onHeightChanged() { uiDiagnostics.resizing = true }
+        function onWidthChanged() { uiDiagnostics.layoutPending = true }
+        function onHeightChanged() { uiDiagnostics.layoutPending = true }
         function onFrameSwapped() {
-            if (!uiDiagnostics.resizing && !conflictDialog.visible) return
-            uiDiagnostics.resizing = false
+            if (!uiDiagnostics.layoutPending && !conflictDialog.visible) return
+            uiDiagnostics.layoutPending = false
             uiDiagnostics.publish()
         }
     }
@@ -8039,8 +8057,8 @@ ApplicationWindow {
     Timer {
         id: uiDiagnostics
         interval: 80; repeat: true; running: browser.diagnostics
-        property bool resizing: false
-        onTriggered: if (!resizing && !conflictDialog.visible) publish()
+        property bool layoutPending: false
+        onTriggered: if (!layoutPending && !conflictDialog.visible) publish()
         function box(item) {
             if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);
