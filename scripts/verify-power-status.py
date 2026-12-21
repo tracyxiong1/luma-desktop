@@ -124,7 +124,7 @@ def estimate_text(seconds):
     return f'{hours} h {minutes} min' if hours else f'{minutes} min'
 
 
-def exercise(desk, a11y, power, record):
+def exercise(desk, a11y, power, record, radio=None):
     run, send = desk.run, desk.send
 
     def panel():
@@ -173,9 +173,21 @@ def exercise(desk, a11y, power, record):
     gap = neighbor["x"] - icon["x"] - icon["width"]
     assert gap == 0, (gap, icon, neighbor)
     record("battery and adjacent status targets meet without a dead strip")
+    if radio:
+        search = strip['search_button']
+        radio.serve('ethernet', flags=0)
+        def connected():
+            state = panel()
+            link = state['network']
+            if link['visible'] and link['kind'] == 'ethernet' and state['search_button'] == search:
+                if state['battery']['x'] + icon['width'] == link['x'] and link['x'] + link['width'] == search['x']:
+                    return state
+        joined = wait(connected, 'battery, Ethernet and Search form a continuous strip')
+        record('adding Ethernet moves the battery left without shifting Search')
     scale = desk.state()['outputs'][0]['scale']
     def painted_power(charging):
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        icon = panel()["battery"]
         center = icon['x'] + icon['width']/2
         box = frame.crop(tuple(round(v*scale) for v in (center-11, 10, center+8, 18))).convert('RGB')
         colors = box.getcolors(box.width * box.height)
@@ -235,6 +247,9 @@ def exercise(desk, a11y, power, record):
     a11y.node('No battery or UPS detected', 'label')
     assert power.property('IsPresent') is False
     wait(lambda: not panel()['battery']['visible'], 'removed battery leaves the menu bar')
+    if radio:
+        assert panel()['network'] == joined['network'] and panel()['search_button'] == search
+        record('removing the battery keeps Ethernet and Search stationary')
     close_controls()
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -347,7 +362,10 @@ def main():
     parser.add_argument('--upower-root', type=Path, required=True)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--settings', action='store_true', help='exercise System Settings Battery instead of Controls')
+    parser.add_argument('--with-network', action='store_true', help='add Ethernet while the battery is visible')
     args = parser.parse_args()
+    if args.settings and args.with_network:
+        parser.error('--with-network exercises the menu bar only')
     preload = str(args.upower_root.resolve()/'usr/lib/x86_64-linux-gnu/libumockdev-preload.so.0')
     if not Path(preload).is_file():
         parser.error("extract the umockdev package alongside libumockdev0 in --upower-root")
@@ -371,7 +389,10 @@ def main():
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if args.settings:
         paths.extend(ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'SettingsFinder.qml', 'Battery.qml'))
-    result = dict(passed=False, remote=args.remote_input, settings=args.settings, checks=[], source_sha256={
+    if args.with_network:
+        paths.extend([ROOT/'scripts/verify-wifi-radio.py', ROOT/'tests/clients/network_manager_radio.py',
+                      ROOT/'shell/panel_network.py'])
+    result = dict(passed=False, with_network=args.with_network, remote=args.remote_input, settings=args.settings, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -383,10 +404,17 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='luma-power-') as temporary:
             power = PowerFixture(args.upower_root, Path(temporary), base/'upower.log')
+            radio = None
             try:
                 power.start_bus()
+                extra = ()
+                if args.with_network:
+                    fixture = runpy.run_path(str(ROOT/'scripts/verify-wifi-radio.py'))['RadioFixture']
+                    radio = fixture(Path(temporary), base, base/'radio.log')
+                    radio.start_bus()
+                    extra = ('--network-manager-socket', str(radio.socket))
                 run = base/'session'
-                with helpers.launch(run, home, base/'profile', remote=args.remote_input,
+                with helpers.launch(run, home, base/'profile', remote=args.remote_input, extra_args=extra,
                                     extra_env={'DBUS_SYSTEM_BUS_ADDRESS': power.address,
                                                'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
                     result['running_core_sha256'] = session['compositor_build']['sha256']
@@ -396,14 +424,18 @@ def main():
                         try:
                             wait(lambda: a11y.request('locate'), 'shell AT-SPI registration')
                             desktop = helpers.Desktop(run, session, control, remote)
-                            test = exercise_settings if args.settings else exercise
-                            test(desktop, a11y, power, record)
+                            if args.settings:
+                                exercise_settings(desktop, a11y, power, record)
+                            else:
+                                exercise(desktop, a11y, power, record, radio)
                         finally:
                             a11y.close()
                             if remote:
                                 remote.close(control)
                 assert proc.returncode == 0
             finally:
+                if radio:
+                    radio.close()
                 power.close()
         assert not power.sys_root.exists() and not power.socket.exists()
         assert [path_identity(path) for path in references] == original
