@@ -106,9 +106,10 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
             actions = {row['name']: row for row in view['actions']}
             first, disabled = actions['New Desktop'], actions['Send current window to Desktop 1']
             assert first['visible'] and first['enabled'] and disabled['visible'] and not disabled['enabled']
+            secondary = source['material']['glassMenuInk'][scheme] if glass else colors
             measured = {
                 'create': sample(image, first['geometry'], dock, colors['text'], border=colors['focus']),
-                'disabled': sample(image, disabled['geometry'], dock, colors['disabled']),
+                'disabled': sample(image, disabled['geometry'], dock, secondary['disabled']),
             }
             if 'bundle' not in result:
                 selection = source['highContrastColors']['dark'] if contrast else source['colors']['light']
@@ -118,17 +119,32 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
                     assert row['shortcut'] == 'Super+' + key and row['shortcut_text'] == '⌘ ' + key
                     box = row['geometry']
                     measured[label] = sample(image, dict(box, x=box['x']+box['width']-68, width=64),
-                                             dock, colors['muted'])
-                return measured, (measured['create']['background'] == rgb(selection['accent'])
-                                  and measured['disabled']['background'] == rgb(colors['panel']))
+                                             dock, secondary['muted'])
+                if glass:
+                    # The disabled row must share the same material as its outer margin.
+                    box = disabled['geometry']
+                    x = dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']
+                    y = dock['y'] - dock['geometry_offset']['y'] + box['y'] + box['height']/2
+                    line = [image.getpixel((round((x+i)*scale), round(y*scale)))[:3] for i in range(-4, 5)]
+                    jump = max(abs(a-b) for left, right in zip(line, line[1:]) for a, b in zip(left, right))
+                    result.setdefault('glass_edges', {})[name] = dict(line=line, jump=jump)
+                    background_ok = (jump <= 3 and measured['disabled']['background'] != rgb(colors['panel'])
+                                     and measured['disabled']['contrast'] >= 3)
+                else:
+                    background_ok = measured['disabled']['background'] == rgb(colors['panel'])
+                return measured, measured['create']['background'] == rgb(selection['accent']) and background_ok
             return measured, (measured['create']['focus_edge_pixels'] >= 12
                               and measured['disabled']['background'] == rgb(colors['panel']))
 
     appearance = desk.run/'appearance'/f"{desk.session['shell_pid']}.json"
-    for name, scheme, contrast in (('dark', 'dark', False), ('light', 'light', False),
-                                    ('high-contrast', 'dark', True)):
+    modes = [('dark', 'dark', False), ('light', 'light', False)]
+    if section == 'workspace' and 'bundle' not in result:
+        modes.extend([('glass-light', 'light', False), ('glass-dark', 'dark', False)])
+    for name, scheme, contrast in modes + [('high-contrast', 'dark', True)]:
+        glass = name.startswith('glass-')
         if name != 'dark':
-            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=contrast, dock_position=result['position']))
+            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=contrast,
+                                                translucent_popups=glass, dock_position=result['position']))
         colors = source['highContrastColors' if contrast else 'colors'][scheme]
         wait(lambda: (state := HELPERS.read(appearance)).get('scheme') == scheme
              and state.get('high_contrast') == contrast, 'Shell applies '+name)

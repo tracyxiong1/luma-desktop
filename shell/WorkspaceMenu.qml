@@ -10,6 +10,8 @@ Popup {
     property point parentPosition: Qt.point(0, 0)
     property bool workspacePage: true
     property bool dockMenu: false
+    readonly property var secondaryInk: theme.translucentPopups && !theme.highContrast
+        ? theme.tokens.material.glassMenuInk[theme.scheme] : theme.tokens.colors
     readonly property bool trackNativePointer: dockMenu
     readonly property bool trackNativeEnter: dockMenu || (navigationEnabled && !workspacePage)
     Connections {
@@ -319,7 +321,7 @@ Popup {
     }
     onFocusedItemChanged: { Qt.callLater(revealFocus); diagnosticsChanged() }
     onHeightChanged: Qt.callLater(revealFocus)
-    background: PopupBackdrop { appearance: theme }
+    background: PopupBackdrop { appearance: theme; reflectedEdge: true }
     Connections {
         target: menu.bridge
         function onNativeFocusChanged() {
@@ -358,7 +360,7 @@ Popup {
         property int confirmKey: 0
         Layout.fillWidth: true
         readonly property bool selected: enabled && (down || activeFocus)
-        readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
+        readonly property color ink: !enabled ? menu.secondaryInk.disabled : selected ? theme.menuSelection.ink : colors.text
         leftPadding: 32
         property string shortcut: ""
         readonly property alias shortcutText: hint.symbol
@@ -380,7 +382,7 @@ Popup {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             shortcut: desktopAction.shortcut
-            color: desktopAction.enabled && !desktopAction.selected ? desktopAction.colors.muted : desktopAction.ink
+            color: desktopAction.enabled && !desktopAction.selected ? menu.secondaryInk.muted : desktopAction.ink
         }
         contentItem: Label {
             text: desktopAction.text
@@ -396,8 +398,7 @@ Popup {
             implicitHeight: 28
             radius: 6
             color: desktopAction.down ? desktopAction.colors.accentPressed
-                : desktopAction.selected ? theme.menuSelection.fill
-                : !desktopAction.enabled && menu.dockMenu ? desktopAction.colors.panel : "transparent"
+                : desktopAction.selected ? theme.menuSelection.fill : "transparent"
             border.width: desktopAction.activeFocus && theme.highContrast ? 2 : 0
             border.color: desktopAction.colors.focusContrast
         }
@@ -606,7 +607,7 @@ Popup {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 font.pixelSize: theme.tokens.font.small
-                                color: theme.tokens.colors.muted
+                                color: menu.secondaryInk.muted
                                 text: directionHint.modelData.title
                                 Accessible.description: directionHint.modelData.binding
                                 wrapMode: Text.WordWrap
@@ -617,7 +618,7 @@ Popup {
                                 Layout.preferredWidth: Math.ceil(bindingWidth.advanceWidth)
                                 shortcut: directionHint.modelData.binding
                                 font.pixelSize: theme.tokens.font.small
-                                color: theme.tokens.colors.muted
+                                color: menu.secondaryInk.muted
                                 TextMetrics {
                                     id: bindingWidth
                                     font: directionKeys.font
