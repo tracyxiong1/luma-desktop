@@ -445,13 +445,27 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             return wait(lambda: (value := shell()['dock_trash']).get('contents') == expected and value,
                         'Dock detects the real Trash is '+expected)
 
-        def trash_glyph(snapshot=None):
+        def trash_glyph(snapshot=None, check_paper=False):
             dock = dock_surface()
             control = wait(lambda: dock_button(TRASH), 'Trash icon is in view')
             x, y = point(dock, drop_box(control))
             scale = desk.state()['outputs'][0]['scale']
             size = round(4*scale)
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if check_paper:
+                # A transient Files hint can obscure the rim after the drag.
+                # Require both the yellow note and warm scrap in the same frame.
+                def crop(left, top, right, bottom):
+                    return image.crop((x+round(left*scale), y+round(top*scale),
+                                       x+round(right*scale), y+round(bottom*scale))).convert('RGB')
+                rim = crop(3, -24, 15, -13)
+                body = crop(-15, -3, 15, 16)
+                paper = sum(n for n, (r, g, b) in rim.getcolors(rim.width*rim.height)
+                            if r-b > 30 and g-b > 15)
+                warm = sum(n for n, (r, g, b) in body.getcolors(body.width*body.height)
+                           if r-b > 40 and g-b > 15)
+                if paper < 8*scale*scale or warm < 20*scale*scale:
+                    return None
             if snapshot:
                 radius = round(28*scale)
                 image.crop((x-radius, y-radius, x+radius, y+radius)).save(base/snapshot)
@@ -590,7 +604,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             presence('full')
             glyph = wait(filled_glyph, 'the actual glyph changes after the Dock drop')
             glyph.save(base/'trash-full.png')
-            trash_glyph('trash-full-tile.png')
+            wait(lambda: trash_glyph('trash-full-tile.png', check_paper=check_badge and position == 'bottom'),
+                 'paper above and behind the mesh is visible without an overlapping hint')
             record('a successful real Dock drop switches the painted icon to full')
 
         undo_target, undo_paths = result['batch'], paths

@@ -583,12 +583,26 @@ Item {
                         p.restore()
                     }
                 }
-                // Soft wire behind the specular bands keeps the curved sides
-                // readable even when the mesh is only a few pixels across.
-                for (let i=-9; i<=9; ++i) {
-                    const x = 32 + 6*i
-                    line(x-18,14,32 + (x-14)*0.78,59,"#65ffffff",1.1)
-                    line(x+18,14,32 + (x-50)*0.78,59,"#48ffffff",1)
+                // Project crossed wires onto the front half of the tapered
+                // basket. The weave tightens at the sides and near the foot.
+                for (const direction of [-1, 1]) {
+                    p.beginPath()
+                    for (let strand = -8; strand <= 8; ++strand) {
+                        let started = false
+                        for (let step = 0; step <= 16; ++step) {
+                            const t = step / 16
+                            const angle = strand * 0.3 + direction * (t - 0.5) * 1.7
+                            if (Math.abs(angle) > Math.PI / 2) continue
+                            const x = 32 + (23 - 5*t) * Math.sin(angle)
+                            const y = 12 + 44*t + (5 - 1.5*t) * Math.cos(angle)
+                            if (started) p.lineTo(x, y)
+                            else p.moveTo(x, y)
+                            started = true
+                        }
+                    }
+                    p.strokeStyle = direction > 0 ? "#87ffffff" : "#65ffffff"
+                    p.lineWidth = 1
+                    p.stroke()
                 }
                 const glaze = p.createLinearGradient(9,0,55,0)
                 for (const [t,c] of [[0,"#ce587086"],[0.09,"#85cbdcee"],[0.19,"#99ffffff"],
