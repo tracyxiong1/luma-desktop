@@ -345,7 +345,21 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
             return popup if popup and popup['width'] == 2*bounds['width'] and popup['x'] == bounds['x'] else None
         child = wait(expanded, 'Advanced opens alongside Tools')
         assert menu()['opening'] == opening
-        capture(session['display'], session['xauthority'], desk.run/'tools-cascade.png', session['host_window'])
+        def painted_arrow():
+            frame = capture(session['display'], session['xauthority'], desk.run/'tools-cascade.png', session['host_window'])
+            cx, cy = child['x'] + bounds['width'] - 16, child['y'] + 54
+            # Popup geometry can precede presentation of the second column.
+            for dx in (-40, 180):
+                r, _, b = frame.getpixel((round((cx+dx)*scale), round(cy*scale)))[:3]
+                if b-r <= 100:
+                    return False
+            box = tuple(round(v*scale) for v in (cx-8, cy-8, cx+8, cy+8))
+            red = frame.crop(box).getchannel('R')
+            mark = red.point(lambda v: 255 if v > 140 else 0).getbbox()
+            return (mark and mark[2]-mark[0] >= 5*scale and mark[3]-mark[1] >= 8*scale
+                    and abs(mark[1]+mark[3]-red.height) <= 3*scale and mark[2] < red.width)
+        wait(painted_arrow, 'selected submenu arrow is centered and visible')
+        record(f'Advanced disclosure aligns with the selected row at {scale}x')
         desk.send('mousemove', round((bounds['x'] + 100)*scale), round((bounds['y'] + 22)*scale))
         level(1, 'Tools')
         wait(lambda: menu()['selection'] == 0, 'pointer restores Apply Sample in the parent')
@@ -488,21 +502,24 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-panel', action='store_true', help='check all top bar menus at a 320-pixel primary width')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--scale', type=float, choices=(1.25, 1.5))
     args = parser.parse_args()
+    if args.scale and (not args.remote_input or args.compact_panel):
+        parser.error('--scale requires --remote-input without --compact-panel')
     base = Path(tempfile.mkdtemp(prefix='gtk-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in refs]
     sources = ('scripts/verify-gtk-application-menu.py', 'scripts/gtk_menu_worker.py', 'tests/clients/gtk_probe.py',
-               'shell/gtk_menu.py', 'shell/main.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
+               'shell/SubmenuChevron.qml', 'shell/gtk_menu.py', 'shell/main.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
                'shell/WorkspaceMenu.qml', 'shell/NotificationCenter.qml', 'shell/ControlCenter.qml', 'scripts/capture.py',
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
                'protocols/gtk-shell.xml', 'scripts/x11_client_identity.py', 'scripts/run-session.py',
                'dependencies/smithay/source.json', 'dependencies/smithay/0024-x11-gtk-menu-properties.patch')
     result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, with_material=args.with_material,
-                  compact_panel=args.compact_panel,
+                  compact_panel=args.compact_panel, scale=args.scale,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -546,7 +563,12 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), session, record, args.xwayland,
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.scale:
+                        remote.configure_output(1120, 720, args.scale)
+                        wait(lambda: desk.state()['outputs'][0]['scale'] == args.scale,
+                             'requested fractional scale is active')
+                    exercise(desk, session, record, args.xwayland,
                              compact_result=result if args.compact_panel else None)
                 finally:
                     if remote:
