@@ -112,12 +112,17 @@ impl DockSize {
     fn side_height(self, items: u32) -> i32 {
         // Keep six utilities and a divider gap, then one 54px row per
         // application with 8px between rows. Overflow scrolls as before.
-        let (limit, thickness) = self.dimensions();
+        let (base, thickness) = self.dimensions();
         let height = match items {
             0 => 342,
             1 => 396,
             2 => 458,
-            _ => return limit,
+            _ => {
+                // Match the independently rounded Shell row and gap at each size.
+                let pitch = (54 * thickness + 44) / 88 + (8 * thickness + 44) / 88;
+                let extra = i64::from(items - 3) * i64::from(pitch);
+                return i32::try_from(i64::from(base) + extra).unwrap_or(i32::MAX);
+            }
         };
         (height * thickness + 44) / 88
     }
@@ -637,9 +642,12 @@ mod tests {
             let heights = [0, 1, 2, 3].map(|items| size.side_height(items));
             assert!(heights.windows(2).all(|pair| pair[0] < pair[1]));
             assert_eq!(heights[3], size.dimensions().0);
-            assert_eq!(heights[3], size.side_height(u32::MAX));
+            assert_eq!(size.side_height(u32::MAX), i32::MAX);
         }
         assert_eq!(DockSize::Medium.side_height(1), 396);
+        assert_eq!(DockSize::Medium.side_height(6), 706);
+        assert_eq!(DockSize::Small.side_height(4), 502);
+        assert_eq!(DockSize::Large.side_height(4), 689);
     }
 
     #[test]

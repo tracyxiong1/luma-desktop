@@ -78,6 +78,8 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 普通和隔离应用可通过 **OpenFile** 传入文件描述符，向关联应用打开本地文件。确认期间替换文件、撤销沙箱读取授权或锁屏，会撤销本次打开。[OpenFile 验证](docs/verification/2026-11-20-m1-portal-open-file.md)
 
+侧边 Dock 会随应用数增加而变长，屏幕放不下时可滚动。运行中的应用在靠屏幕边缘的一侧显示圆点，分组最小化后显示短竖线。[侧边 Dock 实测](docs/verification/2026-12-22-side-dock-icons.md)
+
 底部 Dock 会随应用数量居中扩展。在常规 1280 像素宽的桌面上，已固定 Files、终端、设置时，打开 Chrome 就能直接点击第四个图标。右侧和左侧 Dock 保持原布局，底栏宽度不足时可用滚轮或滑块。[Dock 尺寸与窗口切换](docs/verification/2026-12-19-dock-11291128.md)
 
 在使用原版 Portal 1.22.1 的新配置中，系统会跟踪网页和邮件链接的启动结果。默认应用失效时调用方能收到失败，显式要求每次选择时仍显示选择器。[链接处理及 M2 回归](docs/verification/2026-12-19-m2-portal-7fc6c98c.md)

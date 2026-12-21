@@ -252,6 +252,14 @@ def exercise_side_dock(desk, document, appearance, record):
             # One application keeps a single row, centered below the menu bar.
             if (dock['y'], dock['height']) != (216, 396):
                 return None
+            buttons = shell(desk)['switcher_ui']['dock_buttons']
+            if len(buttons) != 1 or buttons[0]['icon_size'] != 40:
+                return None
+            mark = buttons[0]['status_mark']
+            box = mark['geometry']
+            center = box['x'] + box['width'] / 2
+            if mark['kind'] != 'running' or center != (13 if side == 'left' else dock['width'] - 13):
+                return None
             edge = dock['x'] if side == 'right' else 1280
             if dock['width'] >= dock['height'] or max(e['x'] + e['width'] for e in entries) != edge - 12:
                 return None

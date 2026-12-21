@@ -17,6 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import side_dock_height
 from validation_motion import first_frame
 from validation_remote import RemoteInput
 
@@ -85,6 +86,18 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         if compact and not (box['height'] < 54 and box['height'] == view['dock_scroll']['viewport_height']):
             return None
         panel = dock()
+        if worktree and view['dock_scroll']['vertical']:
+            # A resize or a newly mapped app can recenter the side surface.
+            # Wait for the Shell's matching rows before fixing the crop.
+            state = desk.state()
+            expected = side_dock_height(state, height, state['dock_size'])
+            if (not panel or panel['layout_pending'] or panel['height'] != expected
+                    or panel['x'] != (16 if state['dock_position'] == 'left' else width - panel['width'] - 16)
+                    or (neighbors and state['dock_items'] != len(NEIGHBORS) + 1 + int(not empty_desktop))
+                    or panel['y'] != 28 + (height - 28 - expected)//2
+                    or len(view['dock_buttons']) != state['dock_items']
+                    or (neighbors and view['dock_scroll']['content_height'] > view['dock_scroll']['viewport_height'])):
+                return None
         activation = next((control['geometry'] for control in view['dock_controls']
                            if control['key'] == row['key']), None)
         return (panel, box, activation) if panel and activation else None
@@ -112,20 +125,23 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         return ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(
             lambda value: 255 if value <= 4 else 0).getbbox()
 
+    centered = ui()['dock_scroll']['vertical'] and not compact and worktree
+
     def magnified_pixels(normal):
         def grown():
             frame = capture_frame()
             pixels = color_pixels(frame.crop(crop), COLOR)
             if (pixels and pixels[2]-pixels[0] >= 1.25*(normal[2]-normal[0])
                     and pixels[3]-pixels[1] >= 1.25*(normal[3]-normal[1])
-                    and abs(pixels[3]-normal[3]) <= 1):
+                    and (abs(pixels[1]+pixels[3]-normal[1]-normal[3]) <= 2 if centered
+                         else abs(pixels[3]-normal[3]) <= 1)):
                 if compact:
                     assert color_pixels(frame, COLOR) == tuple(value + crop[i % 2] for i, value in enumerate(pixels))
                 return pixels
             return None
 
         try:
-            return wait(grown, 'the visible icon grows upward by at least 25 percent')
+            return wait(grown, 'the visible icon grows by at least 25 percent without shifting its anchor')
         except AssertionError as error:
             frame = capture_crop()
             frame.save(desk.run/'dock-magnification-failure.png')
@@ -170,9 +186,18 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     move(*outside)
     wait(lambda: ui().get('dock_magnification'), 'the independent Shell adopts the preference')
     bottom = round((panel['y']-offset['y']+entry()['icon_bottom'])*scale)-crop[1]
-    normal = wait(lambda: pixels if (pixels := color_pixels(capture_crop(), COLOR))
-                  and abs(pixels[3]-bottom) <= 1 else None,
-                  'the real unscaled fixture icon is painted at its updated position')
+    def normal_icon():
+        frame = capture_frame()
+        pixels = color_pixels(frame.crop(crop), COLOR)
+        if pixels and abs(pixels[3]-bottom) <= 1:
+            return pixels
+        return None
+    try:
+        normal = wait(normal_icon, 'the real unscaled fixture icon is painted at its updated position')
+    except AssertionError as error:
+        frame = capture_frame()
+        frame.save(desk.run/'normal-icon-failure.png')
+        raise AssertionError(f'{error}, crop={crop}, bottom={bottom}, pixels={color_pixels(frame, COLOR)}') from error
     assert entry()['icon_scale'] == 1
 
     def neighbors_at_rest():
@@ -181,6 +206,11 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     if neighbors:
         start, near_start, near_end, end = NEIGHBORS
         vertical = ui()['dock_scroll']['vertical']
+        if vertical and worktree:
+            expected_height = side_dock_height(desk.state(), height)
+            assert panel['height'] == expected_height and panel['y'] == 28 + (height - 28 - expected_height)//2
+            assert ui()['dock_scroll']['content_height'] <= ui()['dock_scroll']['viewport_height']
+            record('the side Dock fits the entire application group below the menu bar', height=expected_height)
         expected = tuple(NEIGHBORS) if vertical else (near_end, end)
         painted_apps = expected if vertical else (near_end,)
 
@@ -288,7 +318,7 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     move(*hover)
     large = magnified_pixels(normal)
     assert entry()['geometry'] == box and desk.state()['outputs'][0]['work_area'] == work_area
-    record('the rendered icon grows above its caption with stable hit target and work area',
+    record('the rendered icon grows with stable hit target and work area',
            normal=normal, magnified=large, dock_button=box)
 
     if live_reduced_motion:

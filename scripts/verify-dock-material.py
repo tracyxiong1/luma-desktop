@@ -261,22 +261,35 @@ def main():
                     box = row['status_mark']['geometry']
                     x, y, width, height = dock_rect()
                     image = shot(f'{prefix}{kind}-{value}' + ('-focused' if focused else ''))
-                    if image.getpixel((x+3, y+3)) != solid:
+                    # A side Dock can shade its own transparent corner. Sample
+                    # the wallpaper above the shadow before reading the mark.
+                    if image.getpixel((x+3, y-32 if prefix else y+3)) != solid:
                         return None
                     cx = round(x + box['x'] + box['width']/2)
                     cy = int(y + box['y'] + box['height']/2)
-                    line = [image.getpixel((cx+i, cy))[0] for i in range(-6, 6)]
+                    vertical = prefix in ('left-', 'right-')
+                    if vertical:
+                        slot = row['geometry']
+                        assert abs(cy - (y + slot['y'] + slot['height']/2)) <= 1, (box, slot)
+                        edge = x if prefix == 'left-' else x + width
+                        assert abs(cx - edge) == 13, (box, edge, cx)
+                    line = [image.getpixel((cx, cy+i) if vertical else (cx+i, cy))[0] for i in range(-6, 6)]
                     if kind == 'minimized':
                         # White paper needs the dark rim to separate the line
                         # from the background. A font arrow cannot fill the span.
                         if min(line[3:9]) < 240 or min(line[:3]) >= 145 or min(line[9:]) >= 145:
                             return None
                         if focused:
-                            # The dark lower rim must separate the white mark
-                            # from the white inner stroke of the focus ring.
-                            below = [image.getpixel((cx, cy+i))[0] for i in range(1, 5)]
-                            if not (min(below[:2]) < 145 and max(below[2:]) > 235):
-                                return None
+                            # Check the rim toward the closest focus stroke.
+                            if vertical:
+                                direction = -1 if prefix == 'left-' else 1
+                                rim = [image.getpixel((cx + direction*i, cy))[0] for i in range(1, 6)]
+                                if min(rim[:3]) >= 145 or max(rim[2:]) <= 235:
+                                    return None
+                            else:
+                                below = [image.getpixel((cx, cy+i))[0] for i in range(1, 5)]
+                                if not (min(below[:2]) < 145 and max(below[2:]) > 235):
+                                    return None
                         return line, []
                     if (line[0] > 205 if value else line[0] < 100):
                         # At 1x the unpinned strip separates Settings from
@@ -400,7 +413,14 @@ def main():
             original = note()['id']
             def check_minimize(side):
                 prefix = '' if side == 'bottom' else side+'-'
-                initial = mark_state('running')
+                def positioned_mark():
+                    mark = mark_state('running')
+                    if not mark or side == 'bottom':
+                        return mark
+                    box = mark['geometry']
+                    center = box['x'] + box['width']/2
+                    return mark if center == (13 if side == 'left' else dock_rect()[2] - 13) else None
+                initial = wait(positioned_mark, side+' running mark reaches the outer edge')
                 activate_window_menu(desk.control, run, original, desk.send, operation='minimize')
                 wait(lambda: desk.state()['dock_keyboard']['active'], 'minimize returns keyboard focus to the Dock')
                 status_mark(0, 'minimized', focused=True, prefix=prefix)
@@ -423,6 +443,8 @@ def main():
                        dim=dim_line, bright=bright_line)
 
             check_minimize('right')
+            position('left')
+            check_minimize('left')
             position('bottom')
             wait(lambda: dock_rect() == (x, y, width, height), 'original bottom geometry returns')
             dim = status_mark(0)

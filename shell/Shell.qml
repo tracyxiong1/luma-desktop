@@ -5048,21 +5048,16 @@ ApplicationWindow {
                                 // Center on the entire row regardless of the optional grip and chooser.
                                 readonly property bool sideArtwork: shellWindow.verticalDock && shellWindow.dockArtwork
                                     && !applicationEntry.compactRow
-                                // Full rows have room for the icon and the same compact mark as the bottom Dock.
-                                readonly property int sideSize: theme.dockMagnification
-                                    ? shellWindow.dockMetric(30) : shellWindow.sideIconSize
-                                readonly property int sideContentHeight: sideArtwork
-                                    ? sideSize + shellWindow.dockMetric(10) : shellWindow.dockMetric(41)
                                 leftPadding: shellWindow.iconStrip || sideArtwork ? 0 : shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
                                     : shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 rightPadding: sideArtwork ? -anchors.rightMargin
                                     : shellWindow.iconStrip && windowChooser.visible ? -windowChooser.width
                                     : shellWindow.regularBottom ? 0 : theme.tokens.space.xxs
-                                topPadding: shellWindow.iconStrip || applicationEntry.compactRow ? 0 : shellWindow.verticalDock
-                                    ? Math.max(0, (height - sideContentHeight - iconHeadroom) / 2)
+                                topPadding: shellWindow.iconStrip || sideArtwork || applicationEntry.compactRow ? 0 : shellWindow.verticalDock
+                                    ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
-                                bottomPadding: applicationEntry.compactRow ? 0 : padding
+                                bottomPadding: sideArtwork || applicationEntry.compactRow ? 0 : padding
                                 text: applicationInfo.name
                                 readonly property string launchFailureReason: applicationInfo.launch_state === "failed"
                                     ? (applicationInfo.detail || "") : ""
@@ -5163,7 +5158,7 @@ ApplicationWindow {
                                         // Reserve room for the running mark and hover lift even at 48px.
                                         readonly property int preferredSize: shellWindow.shortTools ? 25
                                             : shellWindow.iconStrip ? shellWindow.stripIconSize
-                                            : applicationButton.sideArtwork ? applicationButton.sideSize
+                                            : applicationButton.sideArtwork ? shellWindow.sideIconSize
                                             : shellWindow.dockArtwork && !theme.dockMagnification ? shellWindow.dockMetric(30)
                                             : shellWindow.dockMetric(shellWindow.regularBottom && !theme.dockMagnification
                                                 ? (applicationInfo.has_icon ? 38 : 34) : 26)
@@ -5174,7 +5169,8 @@ ApplicationWindow {
                                         readonly property real compactBottom: parent.height - focusInset
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.horizontalCenterOffset: -dockButtonContent.alongside / 2
-                                        y: shellWindow.stackedArtwork && shellWindow.compactBottom
+                                        y: applicationButton.sideArtwork ? Math.round((parent.height - height) / 2)
+                                            : shellWindow.stackedArtwork && shellWindow.compactBottom
                                             ? Math.max(applicationButton.iconHeadroom,
                                                 Math.floor((parent.height - height - dockStatus.height) / 2))
                                             : applicationEntry.compactRow
@@ -5189,9 +5185,10 @@ ApplicationWindow {
                                             : shellWindow.stackedArtwork ? Math.min(preferredSize, availableWidth) : preferredSize
                                         readonly property real maximumScale: width > 0 && height > 0
                                             ? Math.min(applicationEntry.compactRow ? compactScaleLimit
-                                                : 1 + applicationButton.iconHeadroom / height, availableWidth / width)
+                                                : 1 + applicationButton.iconHeadroom / height, availableWidth / width,
+                                                applicationButton.sideArtwork ? (parent.height - 2) / height : 2)
                                             : 1
-                                        transformOrigin: Item.Bottom
+                                        transformOrigin: applicationButton.sideArtwork ? Item.Center : Item.Bottom
                                         // At full hover the top is already flush with the viewport.
                                         // Spend part of the magnification space on lifting the base instead.
                                         scale: visibleLift <= 0 ? dockIconMotion.value : Math.min(dockIconMotion.value,
@@ -5225,10 +5222,13 @@ ApplicationWindow {
                                     Row {
                                         id: dockCaption
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        anchors.horizontalCenterOffset: applicationEntry.compactRow && dockStatus.visible
+                                        // Follow the outside edge, leaving room for the pin and menu targets.
+                                        anchors.horizontalCenterOffset: applicationButton.sideArtwork
+                                            ? (desktop.dockPosition === "left" ? -1 : 1) * (parent.width / 2 - Math.max(7, shellWindow.dockMetric(7)))
+                                            : applicationEntry.compactRow && dockStatus.visible
                                             ? (dockIcon.width + dockButtonContent.statusGap) / 2 : 0
                                         // Keep the indicator clear of the inner keyboard focus stroke.
-                                        y: applicationEntry.compactRow ? (parent.height - height) / 2
+                                        y: applicationButton.sideArtwork || applicationEntry.compactRow ? (parent.height - height) / 2
                                             : dockIcon.y + dockIcon.height + (shellWindow.iconStrip ? -1 : 1)
                                         height: Math.max(dockStatus.visible ? dockStatus.height : 0,
                                             dockLabel.visible ? dockLabel.implicitHeight : 0)
@@ -5280,6 +5280,7 @@ ApplicationWindow {
                                                     + (shellWindow.dockMetric(10) - diameter) * minimizedMark.value
                                                 readonly property real markHeight: diameter
                                                     + (shellWindow.dockMetric(3) - diameter) * minimizedMark.value
+                                                rotation: applicationButton.sideArtwork ? 90 : 0
                                                 width: markWidth + (dockStatus.onGlass ? 2 : 0)
                                                 height: markHeight + (dockStatus.onGlass ? 2 : 0)
                                                 radius: height / 2
@@ -5323,6 +5324,7 @@ ApplicationWindow {
                                             readonly property bool startingDots: shortMark && kind === "starting"
                                             Row {
                                                 visible: dockStatus.startingDots
+                                                rotation: applicationButton.sideArtwork ? 90 : 0
                                                 anchors.centerIn: parent
                                                 spacing: dockStatus.onGlass ? 0 : shellWindow.dockMetric(1)
                                                 Repeater {
@@ -5496,6 +5498,7 @@ ApplicationWindow {
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
+                                    rightPadding: applicationButton.sideArtwork && desktop.dockPosition === "right" ? shellWindow.dockMetric(6) : 0
                                     text: shellWindow.stackedArtwork && !applicationEntry.showTools && applicationInfo.window_count <= 1 ? ""
                                         : shellWindow.verticalDock && shellWindow.dockArtwork && !applicationEntry.showTools ? ""
                                         : shellWindow.iconStrip ? (windowChooser.hovered || windowChooser.visualFocus ? "⋮" : "") : windowChooser.text
@@ -5561,6 +5564,7 @@ ApplicationWindow {
                                 }
                                 Grid {
                                     anchors.centerIn: parent
+                                    anchors.horizontalCenterOffset: applicationButton.sideArtwork && desktop.dockPosition === "left" ? shellWindow.dockMetric(4) : 0
                                     columns: 2
                                     spacing: 2
                                     opacity: shellWindow.iconStrip ? (pinGrip.containsMouse ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35

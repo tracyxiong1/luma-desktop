@@ -11,6 +11,9 @@ def side_dock_height(state, output_height, size='medium'):
         rows = state['dock_items']
         length = 342 + rows * 54 + max(0, rows - 1) * 8
         limit = (length * thickness + 44) // 88
+    if state.get('dock_side_grows') and state['dock_items'] > 3:
+        pitch = (54 * thickness + 44) // 88 + (8 * thickness + 44) // 88
+        limit += (state['dock_items'] - 3) * pitch
     return min(limit, output_height - 60)
 
 
