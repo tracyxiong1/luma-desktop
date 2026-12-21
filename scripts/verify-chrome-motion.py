@@ -5,7 +5,7 @@ from pathlib import Path
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
 
-from PySide6.QtCore import QPointF, QUrl
+from PySide6.QtCore import QPointF, Qt, QUrl
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -131,6 +131,29 @@ def check(scheme, shape, key):
     assert motion.property("value") == 0
     button.setProperty("down", True)
     assert button.property("fill") == active
+    button.setProperty("down", False)
+    button.setProperty("opticalOffset", {"close": 1, "minimize": 0, "expand": -1}[shape])
+    button.forceActiveFocus(Qt.TabFocusReason)
+    scale = view.devicePixelRatio()
+
+    def focus_pixel(dx, dy):
+        x = int((button.property("centerX") + dx) * scale)
+        y = int((button.height()/2 + dy) * scale)
+        actual = image.pixelColor(x, y).getRgb()
+        # The circular outer edge is antialiased at 1x.
+        return max(abs(a-b) for a, b in zip(actual, expected)) <= 18
+
+    for contrast in (True, False):
+        palette = tokens["highContrastColors"][scheme] if contrast else colors
+        expected = QColor(palette["focus"]).getRgb()
+        button.setProperty("appearance", dict(appearance, highContrast=contrast, tokens=dict(tokens, colors=palette)))
+        QTest.qWait(40)
+        assert button.property("visualFocus")
+        image = view.grabWindow()
+        for sign in (-1, 1):
+            assert focus_pixel(0, sign * 9), (scheme, shape, sign, scale)
+            assert focus_pixel(sign * 9, 0), (scheme, shape, sign, scale)
+            assert not focus_pixel(sign * 8, sign * 8)
     view.close()
     print(scheme, shape, shade.name(), 'reversal and instant modes passed')
 

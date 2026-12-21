@@ -96,8 +96,13 @@ Button {
                                               button.symbolInk.b, button.colorAmount))
         }
         Rectangle {
-            anchors.fill: parent; anchors.margins: 1
-            radius: 6; color: "transparent"
+            // Follow the optical center, leaving two pixels clear around the disc.
+            x: button.centerX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 20
+            height: width
+            radius: width / 2
+            color: "transparent"
             border.width: button.visualFocus ? 2 : 0
             border.color: button.appearance.tokens.colors.focus
         }
