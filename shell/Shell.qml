@@ -4777,7 +4777,27 @@ ApplicationWindow {
                 }
                 clip: true
                 onWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
-                onViewportExtentChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                onViewportExtentChanged: Qt.callLater(fitAfterResize)
+                function fitAfterResize() {
+                    shellWindow.revealFocusedDockEntry()
+                    if (!visible || !shellWindow.verticalDock || viewportExtent <= 0
+                            || moving || pinDragActive || contentExtent <= viewportExtent) return
+                    // A shorter viewport can straddle two rows after a drag.
+                    // Keep an intact row in place, otherwise center the closest one.
+                    let nearest = null
+                    let distance = Infinity
+                    for (const entry of shellWindow.dockEntries()) {
+                        if (!entry.visible || entry.height <= 0 || entry.height > viewportExtent) continue
+                        const delta = Math.max(0, contentY - entry.y,
+                            entry.y + entry.height - contentY - viewportExtent)
+                        if (delta === 0) return
+                        if (delta < distance) {
+                            nearest = entry
+                            distance = delta
+                        }
+                    }
+                    if (nearest) scrollTo(Math.round(nearest.y + (nearest.height - viewportExtent) / 2))
+                }
                 onContentExtentChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                 property string pinDragHandle: ""
                 property string pinDragSource: ""

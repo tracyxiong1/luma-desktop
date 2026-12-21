@@ -141,6 +141,21 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             if button.get('visible') and abs(button['width']-width) <= 1 and button['height'] == height:
                 return button
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
+        if side != 'bottom' and panel['height'] == 220:
+            def whole_row():
+                ui = shell()['switcher_ui']
+                if ui['dock_height'] != panel['height']:
+                    return None
+                controls = {row['key']: row for row in ui['dock_controls']}
+                for item in ui['dock_buttons']:
+                    key = item['key']
+                    pair = [controls.get(k) for k in (key, key.replace('application:', 'chooser:'))]
+                    if all(row and row['in_view'] and row['geometry']['visible'] for row in pair):
+                        return item['pin_id']
+            visible_pin = wait(whole_row, 'a whole application and its chooser fit after shrinking the sidebar')
+            record('short sidebar shows both controls of '+visible_pin)
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-paired.png',
+                    desk.session['host_window'])
         if result['contrast']:
             windows = 'Win.' if side != 'bottom' and panel['height'] < 376 else 'Windows'
             captions = ('应用', '窗口', '桌面1', '菜单') if result['chinese'] else ('Apps', windows, 'D1', 'Menus')
@@ -149,9 +164,8 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                 return all(controls[key].get('caption') == text and controls[key]['caption_fits']
                            for key, text in zip(('apps', 'windows', 'desktops', 'top-menus'), captions))
             wait(captions_fit, 'all four contrast captions fit on '+side)
-            if side == 'bottom' or panel['height'] == 220:
-                filename = 'bottom-captions.png' if side == 'bottom' else f'{side}-paired.png'
-                capture(desk.session['display'], desk.session['xauthority'], desk.run/filename,
+            if side == 'bottom':
+                capture(desk.session['display'], desk.session['xauthority'], desk.run/'bottom-captions.png',
                         desk.session['host_window'])
         if not result.get('bundle') and (side != 'bottom' and panel['height'] >= 376 or size == 'small') and phase == 'create':
             if side != 'bottom':
