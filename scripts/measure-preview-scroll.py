@@ -139,12 +139,22 @@ def summarize_timeline(timeline):
         summary['early_pause'] = pause(*max(onset, key=lambda pair: pair[1] - pair[0]))
     # Exclude the final lossless repaint. Keep the same rounded threshold
     # as pauses_over_100_ms, but count only intervals inside the input run.
-    stalls = [pause(a, b) for a, b in long_gaps
+    active = [(a, b) for a, b in long_gaps
               if b <= timeline['inputs'][-1] and int(b - a + .5) > 100]
+    stalls = [pause(a, b) for a, b in active]
     summary['active_pauses'] = dict(count=len(stalls),
                                     longest=max(stalls, key=lambda row: row['duration_ms'], default=None),
                                     bytes=sum(row['bytes'] for row in stalls),
                                     duration_ms=round(sum(row['duration_ms'] for row in stalls), 2))
+    if timeline.get('viewer'):
+        # Compare unchanged canvas samples inside pauses. Render work and
+        # a fragmented update can overlap, so report the joint state too.
+        samples = [sample for t, sample in zip(timeline['ticks'], timeline['viewer'])
+                   if any(a < t < b for a, b in active)]
+        summary['viewer_during_pauses'] = dict(samples=len(samples),
+            fragment=sum(s['fragment'] for s in samples),
+            pending=sum(s['pending'] for s in samples),
+            both=sum(s['pending'] and s['fragment'] for s in samples))
     return summary
 
 
@@ -175,6 +185,17 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             if (scale > 1) window.client.scaleViewport = true;
         }""", [password, scale])
     else:
+        if control:
+            # Read only the isolated viewer's state. Never expose the client
+            # or modify its decoder or render queue in the shipped viewer.
+            source = (ROOT/'remote/viewer.js').read_text() + """
+                window.sampleFrame = () => ({
+                    fragment: !!rfb?.frameStart,
+                    pending: !!rfb?._display.pending(),
+                    bytes: rfb?.health?.receivedBytes ?? null
+                });
+            """
+            page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
         page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#' if scale == 2 else '/?lite=1#'))
         page.locator('body[data-state=connected]').wait_for(timeout=25000)
     canvas = page.locator('canvas' if stock else '#desktop canvas').first
@@ -254,8 +275,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         let railChanges = 0;
         const ticks = [], changes = [], inputs = [], gaps = [], epoch = Date.now(), start = performance.now();
         let next = 0, previous, last = 0;
+        const viewer = [];
         function tick() {
             const t = performance.now() - start;
+            if (window.sampleFrame) viewer.push(window.sampleFrame());
             ticks.push(t);
             if (next < 120 && t >= next*40) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
@@ -288,7 +311,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
-                    const report = {rgbDiff,timeline:{ticks, changes, inputs},inputs:next,gaps,changed,railChanges,epoch};
+                    const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer},inputs:next,gaps,changed,railChanges,epoch};
                     if (!fromDock || !rgbDiff) return resolve(report);
                     const check = () => {
                         const current = snapshot();
@@ -309,6 +332,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert counts == dict(motion=120, axis=120), counts
     timeline = result.pop('timeline')
     if control:
+        assert len(timeline['viewer']) == len(timeline['ticks'])
+        assert all(sample['bytes'] is not None for sample in timeline['viewer'])
         trace = control.request('metrics')['frame_trace']
         control.request('trace_frames', enabled=False)
         origin = trace['session_epoch_us'] / 1000 - result['epoch']
