@@ -497,9 +497,14 @@ window.motionReady = () => {
                 hint = ui.get('dock_name_hint', {})
                 if (hint.get('source') == 'pointer' and hint.get('text') == 'System Settings'
                         and hint.get('name_presented') and not hint['truncated']):
-                    break
+                    scales = {button['desktop_id']: button['icon_scale'] for button in ui['dock_buttons']}
+                    if 1 < scales['org.luma.Notes.desktop'] < scales['org.luma.Settings.desktop']:
+                        results['dock']['settled_scales'] = scales
+                        break
             else:
-                raise AssertionError(('missing settled Dock name', hint))
+                raise AssertionError(('missing settled Dock name or neighbor growth', hint, ui['dock_buttons']))
+            results['dock']['sweeps'] = ui['dock_sweeps']
+            assert not ui['dock_sweeping'] and bool(ui['dock_sweeps']) == (scale == 2), ui['dock_sweeps']
             results['dock']['settled_hint'] = hint['text']
             page.mouse.click(294, box['y'] + box['height'] - 35)
             page.mouse.move(310, box['y'] + 370)

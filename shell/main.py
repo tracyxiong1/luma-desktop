@@ -1400,8 +1400,8 @@ class Desktop(QObject):
         self.sync_preferences()
 
     @Property(bool, constant=True)
-    def previewGrid(self):
-        return os.environ.get('LUMA_PREVIEW_GRID') == '1'
+    def headlessPreview(self):
+        return os.environ.get('LUMA_HEADLESS_PREVIEW') == '1'
 
     @Slot(str, int)
     @Slot(str, int, bool)

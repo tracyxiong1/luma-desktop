@@ -192,6 +192,13 @@ ApplicationWindow {
     }
     // Flat center for fractional-scale rounding, zero slope at the outer edge.
     function stripWeight(distance) {
+        // On a fast HD sweep keep both icons at the shared peak but
+        // taper the outer neighbors until the pointer settles.
+        if (dockHint.sweeping && distance > 0.5) {
+            // Preserve the slope at the midpoint and reach zero at 0.9 cells.
+            const outer = distance - 0.5
+            distance += 3.75 * outer * outer
+        }
         if (distance >= 1.5) return 0
         const t = Math.max(0, distance - 0.04) / 1.46
         // Keep the outer neighbor moving by more than one raster pixel at 1x.
@@ -454,6 +461,11 @@ ApplicationWindow {
         // Keep the initial delay shared across entries, but only present a
         // name after the pointer has rested on its current target.
         readonly property Timer settleDelay: Timer { interval: 160 }
+        property bool quickCrossing: false
+        property int sweepCount: 0
+        onSweepingChanged: if (sweeping) ++sweepCount
+        readonly property bool sweeping: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
+            && !theme.reduceMotion && quickCrossing && settleDelay.running
         readonly property bool pointerSettled: pointerReady && !settleDelay.running
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
             && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
@@ -487,6 +499,7 @@ ApplicationWindow {
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
+                quickCrossing = settleDelay.running
                 if (shellWindow.iconStrip && theme.dockMagnification) settleDelay.restart()
                 else settleDelay.stop()
                 if (!pointerReady && !pointerDelay.running) pointerDelay.start()
@@ -997,6 +1010,7 @@ ApplicationWindow {
             launcher_hovered: launcherButton.hovered,
             mode: switcherState.mode, catalog_actions: launcherPopup?.actionSnapshot() ?? {},
             generation: switcherState.generation, selected: switcherState.selected,
+            dock_sweeps: dockHint.sweepCount, dock_sweeping: dockHint.sweeping,
             dock_name_hint_instantiated: dockHintLoader.item !== null,
             dock_name_hint: dockHintLoader.item?.snapshot() ?? {},
             name: selectedEntry.name || "", position: selectedIndex + 1,
@@ -2434,7 +2448,7 @@ ApplicationWindow {
                     readonly property bool roundedLauncher: !barMenu && !theme.highContrast
                         && !compactLayout && height >= 420
                     readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
-                    readonly property bool previewGrid: desktop.previewGrid && gridMode && roundedLauncher
+                    readonly property bool previewGrid: desktop.headlessPreview && gridMode && roundedLauncher
                     onLauncherRadiusChanged: desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     onPreviewGridChanged: if (launcherRadius) desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     bridge: desktop

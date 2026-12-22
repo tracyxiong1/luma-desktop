@@ -1366,7 +1366,7 @@ def launch_generation(parser, args, core_recovery=None):
                 qt_env[key] = qt_base_environment[key]
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
-        shell_env['LUMA_PREVIEW_GRID'] = '1' if args.desktop_preview and args.headless else '0'
+        shell_env['LUMA_HEADLESS_PREVIEW'] = '1' if args.desktop_preview and args.headless else '0'
         shell_env.pop('LUMA_WIDGET_SNAPSHOT', None)
         if widget_host:
             shell_env['LUMA_WIDGET_SNAPSHOT'] = str(widget_host.path)
