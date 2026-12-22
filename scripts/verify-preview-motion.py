@@ -302,7 +302,7 @@ def measure(page, proxy, control, base, action, options):
         }
         tick();
     })""", dict(action=action, frameInput=options.frame_input, gridTravel=options.grid_travel,
-                traceScroll=options.trace_settings and action == 'appearance'))
+                traceScroll=options.trace_settings and action in ('launcher', 'appearance')))
     deliveries = ws.pop('delivery_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
@@ -327,12 +327,12 @@ def measure(page, proxy, control, base, action, options):
         tasks = browser_tasks(browser.stop_tracing())
         result['task_coverage'] = task_coverage(tasks, 0, 4000)
         (base/f'{action}-tasks.json').write_text(json.dumps(tasks)+'\n')
-    if options.trace_settings and action == 'appearance':
+    if options.trace_settings and action in ('launcher', 'appearance'):
         # Serialize after motion so extraction cannot interrupt animation.
         probes = page.evaluate('''() => window.scrollProbes.map(([t, cols]) =>
             [t, cols.map(c => Array.from(c.filter((v, i) => i % 4 === 0)))])''')
         shifts = visible_shifts(probes)
-        (base/'appearance-shifts.json').write_text(json.dumps(shifts)+'\n')
+        (base/f'{action}-shifts.json').write_text(json.dumps(shifts)+'\n')
         result['first_upward_ms'] = next((s['end_ms'] for s in shifts if s['up_device_px'] > 0), None)
     samples = result.pop('samples')
     (base/f'{action}-canvas.json').write_text(json.dumps(samples)+'\n')
@@ -474,7 +474,7 @@ def main():
     parser.add_argument('--settings-delay-ms', type=int, default=900,
                         help='wait after moving over Appearance before scrolling (default 900 ms)')
     parser.add_argument('--trace-settings', action='store_true',
-                        help='record HD viewer frame boundaries from launcher exit through settings scroll')
+                        help='trace launcher and settings scroll displacement and HD frame boundaries')
     parser.add_argument('--check-grid-refinement', action='store_true',
                         help='time grid settling and compare settled pixels with a lossless repaint')
     parser.add_argument('--motion-jpeg', action='store_true',
@@ -760,6 +760,14 @@ window.markSettings = name => {
                     const box = c.getBoundingClientRect(), ctx = c.getContext('2d');
                     const green = () => ctx.getImageData(Math.round(x*c.width/box.width),
                         Math.round(y*c.height/box.height), 1, 1).data[1];
+                    // A menu repaint can still be crossing the delayed link.
+                    // Require a stable baseline before sending the first wheel.
+                    const baseline = [green()];
+                    for (let i = 0; i < 30; ++i) {
+                        await new Promise(resolve => setTimeout(resolve, 40));
+                        baseline.push(green());
+                        if (baseline.length >= 6 && baseline.slice(-6).every(g => g === baseline.at(-1))) break;
+                    }
                     const before = green(), samples = [];
                     for (let i = 0; i < 16; ++i) {
                         c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
@@ -768,8 +776,9 @@ window.markSettings = name => {
                         samples.push(green());
                     }
                     await new Promise(resolve => setTimeout(resolve, 800));
-                    return {before, samples, after:green()};
+                    return {baseline, before, samples, after:green()};
                 }""", [x, y, delta])
+                assert len(set(hover['baseline'][-6:])) == 1, (name, hover)
                 assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, (name, hover)
                 assert abs(hover['after'] - hover['before']) <= 3, (name, hover)
                 return hover
