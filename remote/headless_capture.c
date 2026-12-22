@@ -77,8 +77,20 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
             top = row + 1 - run;
         }
     }
-    if (length >= height / 3)
-        rfbDoCopyRect(screen, x + inset, y + top, x + width - inset, y + top + length, 0, best);
+    if (length < height / 3) return;
+
+    // A scrollbar may differ on either edge. Include each matching margin
+    // independently so leading text need not be encoded again on every step.
+    int left = 0, right = width;
+    for (int row = top; row < top + length && (left == 0 || right == width); ++row) {
+        const char *line = pixels + row * stride;
+        const char *source = old + (row - best) * pitch;
+        if (!left && memcmp(line - inset * 4, source - inset * 4, inset * 4))
+            left = inset;
+        if (right == width && memcmp(line + bytes, source + bytes, inset * 4))
+            right -= inset;
+    }
+    rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
 }
 
 // Compare small tiles so a caret blink does not encode a whole desktop.

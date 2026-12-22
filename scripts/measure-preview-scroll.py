@@ -132,7 +132,8 @@ def measure(page, proxy, url, password):
     gaps = sorted(result['gaps'])
     assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) > 5, result
     assert result['changed'] < 520*260*.01, result
-    result.update(changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
+    result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=max(result['gaps'][1:]),
+                  changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
                   bytes=ws['sent_down']-start)
     return result
 
