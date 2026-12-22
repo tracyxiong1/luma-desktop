@@ -394,7 +394,7 @@ Popup {
         }
         background: Rectangle {
             implicitHeight: 28
-            radius: 6
+            radius: menu.dockMenu || theme.highContrast ? 6 : theme.tokens.radius.panel - menu.padding
             color: desktopAction.down ? desktopAction.colors.accentPressed
                 : desktopAction.selected ? theme.menuSelection.fill : "transparent"
             border.width: desktopAction.activeFocus && theme.highContrast ? 2 : 0

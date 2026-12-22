@@ -2751,7 +2751,7 @@ ApplicationWindow {
                     readonly property bool wideSearch: !showingActions && !compactLayout && !shortLayout && !automationMode
                     readonly property bool compactScopes: fromPanel && height < 400 && scopes.visible
                     readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout || wideSearch)
-                    padding: workspacePage ? theme.tokens.space.xl : systemMenu ? 6 : theme.tokens.space.section
+                    padding: (workspacePage || systemMenu) ? 6 : theme.tokens.space.section
                     topPadding: barMenu ? padding : shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
                         : shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding

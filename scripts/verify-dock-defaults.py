@@ -366,9 +366,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             desk.send('key', 'Escape')
                             wait(lambda: not shell()['catalog_popup_visible'], 'compact View closes')
                             record('528px desktop exposes View directly at the top edge')
-                            if shell()['top_panel']['native_focused']:
-                                desk.send('key', 'Escape')
-                            desk.send('mousemove', 250, 200, 'key', 'Super_L+F2')
+                            # Reuse the focus returned by Escape. Toggling Super+F2
+                            # during the native handoff can dismiss the bar instead.
+                            wait(lambda: shell()['top_panel']['native_focused'], 'View returns focus to the menu bar')
+                            desk.send('mousemove', 250, 200, 'key', 'Home')
                             wait(lambda: shell()['top_panel']['desktop_focused'], 'Spaces has keyboard focus')
                             desk.send('key', 'Left', 'Left')
                             wait(lambda: shell()['top_panel']['selected_menu'] == 'view', 'keyboard reaches View')
@@ -1125,9 +1126,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 wait(presented_page, 'the compositor presents the resized '+page+' page')
                 if page == 'desktops' and not desk.remote:
                     box = desk.control.request('metrics')['shell_popup_geometry']
+                    if not installed:
+                        with Image.open(base/'from-go-desktop.png') as frame:
+                            accent = tuple(bytes.fromhex(tokens['colors']['light']['accent'][1:]))
+                            x = round((box['x'] + box['width'] - 80)*scale)
+                            inset = next(i for i in range(16) if frame.getpixel((x, round((box['y']+i)*scale)))[:3] == accent)
+                            assert 5 <= inset <= 7, inset
                     # The expanded move binding reaches left of the compact arrow pair.
                     # CJK line metrics push the second hint down by nine pixels.
-                    move_y = 205 if chinese else 196
+                    move_y = 203 if chinese else 194
                     def binding_ink(image):
                         with Image.open(image) as frame:
                             area = tuple(round((box[axis] + offset)*scale) for axis, offset in
