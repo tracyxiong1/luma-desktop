@@ -14,7 +14,7 @@ from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
-from transport import BoundedWebSocket, CHUNK, LIMITS, proxy
+from transport import BoundedWebSocket, CHUNK, LIMITS, next_credit, proxy
 from rfb_capture import KeyEvent, PointerEvent, VERSION
 
 run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -164,6 +164,15 @@ try:
         assert stats['pong_count'] == 3
         assert stats['browser_probe_count'] == 1
         record('idle heartbeats, browser probe excluded from RFB, exact binary bytes and interleaved control', stats)
+
+    credit = 64 * 1024
+    for elapsed, expected in [(.24, 64), (.20, 80), (.20, 96), (.20, 96), (.14, 112),
+                              (.31, 64), (.31, 64)]:
+        credit = next_credit(credit, elapsed)
+        assert credit == expected * 1024
+    assert next_credit(88 * 1024, .2) == 96 * 1024
+    assert next_credit(512 * 1024, .1) == 512 * 1024
+    record('moderate links grow to 96 KiB and back off on slow receipts', {})
 
     with connection(receipts=True, interactive=True) as (client, backend, _, stats, thread):
         # Delay acknowledgements across the first full window. The probe

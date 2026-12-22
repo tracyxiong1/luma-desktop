@@ -201,6 +201,24 @@ def is_key_release(data):
             (len(data) == 12 and data[:4] == b'\xff\0\0\0'))
 
 
+def next_credit(credit, elapsed):
+    """Limit in-flight bytes using the last busy window's receipt time."""
+    if elapsed > .30:
+        return max(64 * 1024, credit // 2)
+    # Cover delayed receipts on moderate links without allowing the
+    # high-throughput growth policy until a window drains in 150 ms.
+    if credit < 96 * 1024 and elapsed < .235:
+        return min(96 * 1024, credit + 16 * 1024)
+    if credit < LIMITS['receipt_window_bytes']:
+        if elapsed < .15:
+            return min(LIMITS['receipt_window_bytes'], credit + 16 * 1024)
+    elif elapsed < .21:
+        # A 30 Mbps path at 90 ms RTT needs about 338 kB in flight.
+        # Keep the unsent queue bounded independently of this credit.
+        return min(LIMITS['interactive_window_bytes'], credit + 32 * 1024)
+    return credit
+
+
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
@@ -262,16 +280,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             check_deadlines(now)
             if sample and websocket.received_bytes >= sample[0]:
                 elapsed = now - sample[1]
-                if elapsed > .30:
-                    credit = max(64 * 1024, credit // 2)
-                elif credit < LIMITS['receipt_window_bytes']:
-                    if elapsed < .15:
-                        credit = min(LIMITS['receipt_window_bytes'], credit + 16 * 1024)
-                elif elapsed < .21:
-                    # A 30 Mbps path at 90 ms RTT needs about 338 kB in flight.
-                    # Expand only after the normal window has drained quickly.
-                    # Keep the unsent queue bounded independently of this credit.
-                    credit = min(LIMITS['interactive_window_bytes'], credit + 32 * 1024)
+                credit = next_credit(credit, elapsed)
                 sample = None
             if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
                 pending_ping = secrets.token_bytes(16)
