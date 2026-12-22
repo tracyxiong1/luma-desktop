@@ -434,6 +434,22 @@ class ClearRFB extends RFB {
       RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
     }
   }
+  followPointerMotion() {
+    // Keep pull-only servers supplied during short hover and scroll animations.
+    // Coalesce input bursts and leave idle refreshes to the normal RFB loop.
+    if (!interactive || this.continuousUpdatesSupported) return;
+    this.motionUntil = performance.now() + 220;
+    if (this.motionTimer) return;
+    const pull = () => {
+      this.motionTimer = null;
+      if (rfb !== this || document.hidden || !this.inputConnected() ||
+          this.continuousUpdatesSupported || this.initialPullDeferred ||
+          performance.now() >= this.motionUntil || !this.health?.check()) return;
+      if (!this._display.pending()) this.requestInputFrame();
+      this.motionTimer = setTimeout(pull, 32);
+    };
+    pull();
+  }
   _handleMouse(event) {
     if (this.touchInputInProgress) return stopEvent(event);
     super._handleMouse(event);
@@ -463,6 +479,7 @@ class ClearRFB extends RFB {
     }
     super._sendMouse(x, y, mask);
     if (this.inputConnected()) {
+      this.followPointerMotion();
       this.lastPointer = [this._display.absX(x), this._display.absY(y)];
       this.resumeViewportResize();
     }
@@ -599,7 +616,7 @@ class ClearRFB extends RFB {
     }
     const available = [encodings.encodingCopyRect];
     if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {
-      available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + 1);
+      available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Let Tight use JPEG for photos and gradients, retaining lossless text tiles.
       if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
     }
@@ -825,6 +842,7 @@ function state(name, text, canCancelConnect = false) {
 function stopClient(client) {
   if (!client) return;
   if (client.inputConnected() && client._screen.isConnected) rememberNativeScroll(client);
+  clearTimeout(client.motionTimer);
   client.health?.stop();
   client.transportConnected = false;
   // Stop sends before ungrabbing: noVNC clears its pressed-key state while
