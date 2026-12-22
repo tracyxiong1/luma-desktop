@@ -486,30 +486,40 @@ class ClearRFB extends RFB {
     if (this.touchInputInProgress) return stopEvent(event);
     if (!interactive || !this.inputConnected()) return super._handleWheel(event);
     stopEvent(event);
+    const now = performance.now();
+    const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY));
+    const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
+    // Match the compositor's finger timeout. A trackpad can accelerate past
+    // 50px, but keep isolated large deltas and 100/120px mouse notches discrete.
+    let carry = this.pixelCarry;
+    const continuing = carry && now - carry.time < 120 && posKey.every((v, i) => v === carry.key[i]);
     if (this.pixelScroll && !this.previewRegions[this.previewView] &&
         event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
-        Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) < 50) {
+        magnitude < (continuing ? 100 : 50)) {
       // Qt Wayland can turn each fractional sample into a whole pixel.
       // Carry signed fractions across the gesture, including reversals.
-      const now = performance.now();
-      const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
-      let carry = this.pixelCarry;
-      // Match the remote finger stop timeout in scrolling.rs.
-      if (!carry || now - carry.time >= 120 || posKey.some((v, i) => v !== carry.key[i])) {
-        carry = this.pixelCarry = {key: posKey, x: 0, y: 0};
-      }
+      if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0};
       carry.time = now;
       carry.x += event.deltaX;
       carry.y += event.deltaY;
       // Decimal samples can add up to just below a whole pixel (10 × 0.1).
-      const dx = wholePixels(carry.x) * 16, dy = wholePixels(carry.y) * 16;
-      carry.x -= dx / 16;
-      carry.y -= dy / 16;
+      let dx = wholePixels(carry.x), dy = wholePixels(carry.y);
+      carry.x -= dx;
+      carry.y -= dy;
       this.wheelAxes = null;
       if (!dx && !dy) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
-      this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, dx >> 8, dx, dy >> 8, dy]));
+      // The server accepts at most 50 logical pixels in sixteenths per packet.
+      // Split both axes together on whole pixels to avoid extra Qt rounding.
+      const parts = Math.max(Math.abs(dx), Math.abs(dy)) > 50 ? 2 : 1;
+      for (let remaining = parts; remaining > 0; remaining--) {
+        const stepX = Math.trunc(dx / remaining), stepY = Math.trunc(dy / remaining);
+        dx -= stepX;
+        dy -= stepY;
+        const sx = stepX * 16, sy = stepY * 16;
+        this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, sx >> 8, sx, sy >> 8, sy]));
+      }
       this.lastPointer = [x, y];
       this.followPointerMotion();
       return;
@@ -518,7 +528,6 @@ class ClearRFB extends RFB {
     // RFB wheel buttons represent whole notches. Round a pixel gesture to
     // the nearest notch and carry the rounding error into the next event.
     // A large mouse detent still produces just one press and release.
-    const now = performance.now();
     this.wheelAxes ??= [{}, {}];
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 19;
     const step = (axis, delta) => {

@@ -664,6 +664,26 @@ def main():
             resumed = settings_ready('appearance')['content_y']
             assert abs(resumed - 12) <= 1, resumed
             results['appearance']['edge_return'] = [edge, resumed]
+            # A touchpad can accelerate past the 50px wire limit mid-gesture.
+            # Keep the pointer in place and check both the wire and Qt offset.
+            fast_offsets = []
+            for sign in (1, -1):
+                pixels.clear()
+                wheel([[sign * x, sign * y] for x, y in
+                       [(0, 8.5), (3, 50), (7, 83.5), (0, 6)]], [], ctrl=False)
+                assert all(0 < max(abs(dx), abs(dy)) <= 800 for _, _, dx, dy in pixels), pixels
+                assert sum(dx for _, _, dx, _ in pixels) == sign * 10 * 16, pixels
+                assert sum(dy for _, _, _, dy in pixels) == sign * 148 * 16, pixels
+                page.wait_for_timeout(600)
+                fast_offsets.append(settings_ready('appearance')['content_y'])
+            results['appearance']['fast_scroll_offsets'] = fast_offsets
+            assert abs(fast_offsets[0] - resumed - 148) <= 1 and abs(fast_offsets[1] - resumed) <= 1, fast_offsets
+            # Fractional carry can make the largest continuous delta exactly
+            # two full packets. A 100px notch still ends this gesture.
+            pixels.clear()
+            wheel([[0, .25], [0, 99.75], [0, -100], [0, -83]], [8, 0, 8, 0], ctrl=False)
+            assert pixels == [(620, 740, 0, 800)] * 2, pixels
+            page.wait_for_timeout(500)
             page_offsets = {}
             ui = settings_ready('appearance')
             sections = ['displays', 'keyboard', 'recovery', 'wallpaper', 'search', 'sound', 'mouse', 'battery']
