@@ -128,13 +128,23 @@ def summarize_timeline(timeline):
     # Include gaps that start during the first second even if they end
     # later. Keep the initial response separate from ongoing motion.
     onset = [(a, b) for a, b in zip(changes, changes[1:]) if a < 1000]
-    if onset:
-        start, end = max(onset, key=lambda pair: pair[1] - pair[0])
+    def pause(start, end):
         writes = [(t, size) for t, size in timeline['writes'] if start < t <= end]
         edges = [start, *(t for t, _ in writes), end]
-        summary['early_pause'] = dict(start_ms=round(start, 2), duration_ms=round(end - start, 2),
-                                      bytes=sum(size for _, size in writes),
-                                      max_without_write_ms=round(max(b-a for a, b in zip(edges, edges[1:])), 2))
+        return dict(start_ms=round(start, 2), duration_ms=round(end - start, 2),
+                    bytes=sum(size for _, size in writes),
+                    max_without_write_ms=round(max(b-a for a, b in zip(edges, edges[1:])), 2))
+
+    if onset:
+        summary['early_pause'] = pause(*max(onset, key=lambda pair: pair[1] - pair[0]))
+    # Exclude the final lossless repaint. Keep the same rounded threshold
+    # as pauses_over_100_ms, but count only intervals inside the input run.
+    stalls = [pause(a, b) for a, b in long_gaps
+              if b <= timeline['inputs'][-1] and int(b - a + .5) > 100]
+    summary['active_pauses'] = dict(count=len(stalls),
+                                    longest=max(stalls, key=lambda row: row['duration_ms'], default=None),
+                                    bytes=sum(row['bytes'] for row in stalls),
+                                    duration_ms=round(sum(row['duration_ms'] for row in stalls), 2))
     return summary
 
 
