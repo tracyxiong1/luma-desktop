@@ -754,6 +754,8 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 拖动固定项左侧的六点手柄可以调整顺序。拖到应用条边缘时，固定项会自动滚动。也可以从菜单选择 **Move Left**、**Move Right**，或在侧边 Dock 选择 **Move Up**、**Move Down** 与相邻项交换。更新后的顺序保存在会话配置中。
 跨过多个位置时，可在同一菜单选择 **Move to Start** 或 **Move to End**，直接移到固定区的两端。
 
+在 **System Settings → Appearance** 关闭 **Show indicators for open applications**（为打开的应用显示指示点），可以隐藏 Dock 中运行应用的圆点。默认开启。关闭后应用继续运行，最小化窗口的短线和启动错误提示仍会显示。
+
 在 **System Settings → Appearance** 开启 **Show recently closed apps in the Dock** 后，应用条末端会显示当前会话最近正常退出的三个应用。这些应用曾打开窗口、未固定到 Dock，且当前未运行。点击带时钟标记的图标或在菜单选择 **Open** 即可重新打开，也可以选择 **Pin to Dock**。关闭此选项会隐藏这些条目。最近记录保留在当前会话中，Shell 重启后仍可使用。
 
 最近关闭项和前面的应用之间有一条分隔线。启用图标悬停放大时，相邻的最近关闭项会一起响应，放大效果只在各自的组内传递。

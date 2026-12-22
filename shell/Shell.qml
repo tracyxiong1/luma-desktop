@@ -5447,7 +5447,10 @@ ApplicationWindow {
                                                 default: return ""
                                                 }
                                             }
-                                            visible: kind === "recent" || glyph.length > 0 || kind === "running" || kind === "running_no_window" || kind === "minimized"
+                                            readonly property bool runningDot: kind === "running" || kind === "running_no_window"
+                                                || (kind === "minimized" && shortMark && theme.dockSeparateMinimized)
+                                            visible: runningDot ? theme.dockIndicators
+                                                : kind === "recent" || glyph.length > 0 || kind === "minimized"
                                             Accessible.ignored: true
                                             Rectangle {
                                                 anchors.centerIn: parent

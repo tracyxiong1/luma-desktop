@@ -198,16 +198,22 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
                            if control['key'] == row['key']), None)
         return (panel, box, activation) if panel and activation else None
 
-    panel, box, activation = wait(ready_dock, 'mapped Dock and icon at the requested height')
+    def locate_icon():
+        panel, box, activation = wait(ready_dock, 'mapped Dock and icon at the requested height')
+        offset = panel['geometry_offset']
+        x, y = panel['x']-offset['x']+box['x'], panel['y']-offset['y']+box['y']
+        # Keep a compact-row pointer clear of the icon and the separate menu button.
+        hover_x = panel['x'] - offset['x'] + activation['x'] + activation['width'] - 4 if compact else x + box['width']/2
+        hover = (hover_x, y + box['height'] - 5)
+        # Include both physical pixels touched by a fractional logical edge.
+        crop = (math.floor(x*scale), math.floor(y*scale),
+                math.ceil((x+box['width'])*scale), math.ceil((y+box['height'])*scale))
+
+        return panel, box, activation, offset, hover, crop
+
+    panel, box, activation, offset, hover, crop = locate_icon()
+
     work_area = desk.state()['outputs'][0]['work_area']
-    offset = panel['geometry_offset']
-    x, y = panel['x']-offset['x']+box['x'], panel['y']-offset['y']+box['y']
-    # Keep a compact-row pointer clear of the icon and the separate menu button.
-    hover_x = panel['x'] - offset['x'] + activation['x'] + activation['width'] - 4 if compact else x + box['width']/2
-    hover = (hover_x, y + box['height'] - 5)
-    # Include both physical pixels touched by a fractional logical edge.
-    crop = (math.floor(x*scale), math.floor(y*scale),
-            math.ceil((x+box['width'])*scale), math.ceil((y+box['height'])*scale))
 
     def capture_frame():
         return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
@@ -257,11 +263,11 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         def settings():
             return SESSION['read'](desk.run/'display-settings.json').get('ui', {})
 
-        def toggle():
+        def toggle(key='dock_magnification_control'):
             for _ in range(18):
                 wait(lambda: not settings().get('scrolling'), 'Appearance stops scrolling')
                 view = settings()
-                control, viewport = view['dock_magnification_control'], view['viewport']
+                control, viewport = view[key], view['viewport']
                 window = desk.window(SETTINGS)
                 if viewport['y'] <= control['y'] and control['y']+control['height'] <= view['window_height']:
                     desk.click(window, control)
@@ -271,11 +277,36 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
                 move(window['x']-offset['x']+viewport['x']+viewport['width']/2,
                      window['y']-offset['y']+viewport['y']+viewport['height']/2)
                 desk.send('click', direction)
-                wait(lambda: settings()['content_y'] != view['content_y'], 'scroll to the magnification setting')
-            raise AssertionError('Magnify Dock icons was not visible after scrolling')
+                wait(lambda: settings()['content_y'] != view['content_y'], 'scroll to the Dock setting')
+            raise AssertionError(f'{key} was not visible after scrolling')
 
         desk.click(desk.window(SETTINGS), wait(lambda: settings().get('appearance'), 'Appearance navigation'))
         wait(lambda: settings()['section'] == 'appearance', 'the Appearance page opens')
+        def running_mark():
+            return next((r['status_mark'] for r in ui()['dock_buttons']
+                         if r['status_mark']['kind'] == 'running'), None)
+
+        assert settings()['dock_indicators'] and wait(running_mark, 'running app')['geometry']['visible']
+        mark = running_mark()
+        rect = mark['geometry']
+        surface = dock()
+        left = (surface['x'] - surface['geometry_offset']['x'] + rect['x']) * scale
+        top = (surface['y'] - surface['geometry_offset']['y'] + rect['y']) * scale
+        bounds = (round(left), round(top), round(left+rect['width']*scale), round(top+rect['height']*scale))
+        def mark_pixels(enabled):
+            frame = capture_frame().crop(bounds)
+            if bool(color_pixels(frame, ImageColor.getrgb(mark['color']))) == enabled:
+                frame.save(desk.run/f'indicator-{enabled}.png')
+                return True
+        wait(lambda: mark_pixels(True), 'original running indicator pixels')
+        for enabled in (False, True):
+            toggle('dock_indicators_control')
+            wait(lambda: settings()['dock_indicators'] is enabled
+                 and SESSION['read'](preference).get('dock_indicators', True) is enabled
+                 and running_mark()['geometry']['visible'] is enabled, 'Dock running indicator visibility')
+            wait(lambda: mark_pixels(enabled), 'running indicator pixels follow the setting')
+        assert 'dock_indicators' not in SESSION['read'](preference)
+        record('running indicators default on and toggle live without closing the app')
         toggle()
         wait(lambda: settings()['dock_magnification'] and SESSION['read'](preference).get('dock_magnification'),
              'Settings applies and saves the preference')
@@ -283,6 +314,9 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
 
     move(*outside)
     wait(lambda: ui().get('dock_magnification'), 'the independent Shell adopts the preference')
+    if settings_round_trip:
+        # Opening Settings adds an unpinned running entry and recenters the Dock.
+        panel, box, activation, offset, hover, crop = locate_icon()
     bottom = round((panel['y']-offset['y']+entry()['icon_bottom'])*scale)-crop[1]
     def normal_icon():
         frame = capture_frame()

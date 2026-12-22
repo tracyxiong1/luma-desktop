@@ -495,7 +495,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck,
                menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileWithAltCheck, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
-               dockMagnificationCheck, dockSeparateMinimizedCheck, dockRecentAppsCheck, translucentPopupsCheck, applicationBlurCheck]
+               dockMagnificationCheck, dockSeparateMinimizedCheck, dockRecentAppsCheck, dockIndicatorsCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -607,6 +607,8 @@ ApplicationWindow {
             dock_size_highlighted: dockSizeChoice.highlightedIndex,
             dock_position: theme.dockPosition, dock_position_control: box(dockPositionChoice),
             dock_position_popup: dockPositionChoice.popup.visible, dock_position_highlighted: dockPositionChoice.highlightedIndex,
+            dock_indicators: theme.dockIndicators,
+            dock_indicators_control: box(dockIndicatorsCheck),
             dock_magnification: theme.dockMagnification,
             dock_magnification_control: box(dockMagnificationCheck),
             dock_separate_minimized: theme.dockSeparateMinimized,
@@ -1129,6 +1131,8 @@ ApplicationWindow {
                     destination: dockSeparateMinimizedCheck, keywords: "dock minimized restore 程序坞 最小化 还原"},
                 {title: dockRecentAppsCheck.text, section: "appearance", navigation: appearanceNavigation,
                     destination: dockRecentAppsCheck, keywords: "dock recent reopen closed apps 程序坞 最近 关闭"},
+                {title: dockIndicatorsCheck.text, section: "appearance", navigation: appearanceNavigation,
+                    destination: dockIndicatorsCheck, keywords: "dock indicators dots running open 程序坞 指示点 运行 打开"},
                 {title: "Hot Corners", section: "appearance", navigation: appearanceNavigation,
                     destination: hotCornerRepeater.itemAt(0)?.actionControl,
                     keywords: "corner dwell show desktop window application overview 热角 显示桌面 总览"},
@@ -1725,6 +1729,13 @@ ApplicationWindow {
                         Accessible.description: qsTr("Keep up to three recently closed apps from this session available to reopen.")
                         checked: theme.dockRecentApps
                         onClicked: theme.chooseDockRecentApps(!theme.dockRecentApps)
+                    }
+                    PreferenceToggle {
+                        id: dockIndicatorsCheck
+                        text: qsTr("Show indicators for open applications")
+                        Accessible.description: qsTr("Show a dot beside each open app in the Dock.")
+                        checked: theme.dockIndicators
+                        onClicked: theme.chooseDockIndicators(!theme.dockIndicators)
                     }
                 }
                 Label {

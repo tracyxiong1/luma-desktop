@@ -37,6 +37,8 @@ class PanelTranslator(QTranslator):
             'Enlarge each application icon when the pointer rests over its Dock button.': '指针悬停时放大程序坞中的应用图标。',
             'Show minimized windows separately': '单独显示最小化的窗口',
             'Restore each minimized window from its own Dock item.': '从程序坞中分别恢复各个最小化窗口。',
+            'Show indicators for open applications': '为打开的应用显示指示点',
+            'Show a dot beside each open app in the Dock.': '在程序坞中，为每个打开的应用显示一个圆点。',
             'Show recently closed apps in the Dock': '在程序坞中显示最近关闭的应用',
             'Keep up to three recently closed apps from this session available to reopen.': '保留本次会话中最近关闭的最多三个应用，方便重新打开。',
             'Hot Corners': '触发角', 'Top left': '左上角', 'Top right': '右上角',

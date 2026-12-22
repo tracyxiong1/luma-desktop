@@ -73,6 +73,7 @@ class Preferences:
     dock_separate_minimized: bool = False
     desktop_item_order: str = 'name'
     dock_recent_apps: bool = False
+    dock_indicators: bool = True
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -106,6 +107,8 @@ class Preferences:
             value['dock_magnification'] = True
         if self.dock_separate_minimized:
             value['dock_separate_minimized'] = True
+        if not self.dock_indicators:
+            value['dock_indicators'] = False
         if self.dock_recent_apps:
             value['dock_recent_apps'] = True
         if self.menu_bar_auto_hide != Preferences.menu_bar_auto_hide:
@@ -168,6 +171,7 @@ def read_preference(path, source):
     dock_position = preference.get('dock_position', Preferences.dock_position)
     dock_magnification = preference.get('dock_magnification', False)
     dock_separate_minimized = preference.get('dock_separate_minimized', False)
+    dock_indicators = preference.get('dock_indicators', True)
     dock_recent_apps = preference.get('dock_recent_apps', False)
     menu_bar_auto_hide = preference.get('menu_bar_auto_hide', Preferences.menu_bar_auto_hide)
     wallpaper_click = preference.get('wallpaper_click', Preferences.wallpaper_click)
@@ -186,6 +190,7 @@ def read_preference(path, source):
             or type(translucent_popups) is not bool or type(application_blur) is not bool
             or type(dock_auto_hide) is not bool or dock_size not in DOCK_SIZES
             or dock_position not in DOCK_POSITIONS or type(dock_magnification) is not bool
+            or type(dock_indicators) is not bool
             or type(dock_separate_minimized) is not bool or type(dock_recent_apps) is not bool
             or menu_bar_auto_hide not in MENU_BAR_AUTO_HIDE_MODES
             or wallpaper_click not in WALLPAPER_CLICK_MODES
@@ -202,4 +207,4 @@ def read_preference(path, source):
                        dock_size, dock_position, dock_magnification, menu_bar_auto_hide,
                        read_hot_corners(preference.get('hot_corners', {})), wallpaper_click, title_bar_double_click,
                        tile_margins, tile_by_dragging, fill_by_dragging, tile_with_alt, dock_separate_minimized,
-                       desktop_item_order, dock_recent_apps=dock_recent_apps)
+                       desktop_item_order, dock_recent_apps=dock_recent_apps, dock_indicators=dock_indicators)

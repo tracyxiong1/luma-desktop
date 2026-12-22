@@ -197,6 +197,10 @@ class Appearance(QObject):
         return self._preference.dock_separate_minimized
 
     @Property(bool, notify=changed)
+    def dockIndicators(self):
+        return self._preference.dock_indicators
+
+    @Property(bool, notify=changed)
     def dockRecentApps(self):
         return self._preference.dock_recent_apps
 
@@ -419,6 +423,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseDockSeparateMinimized(self, enabled):
         return self.save_preference(dock_separate_minimized=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseDockIndicators(self, enabled):
+        return self.save_preference(dock_indicators=enabled)
 
     @Slot(bool, result=bool)
     def chooseDockRecentApps(self, enabled):
