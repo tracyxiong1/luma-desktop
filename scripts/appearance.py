@@ -246,6 +246,11 @@ class Appearance(QObject):
     def accentChoices(self):
         return [dict(value=name, label=choice['label']) for name, choice in self._accents.items()]
 
+    @Property('QVariantMap', notify=changed)
+    def accentPreviews(self):
+        return {name: palette_colors(self.source, replace(self._preference, accent=name),
+                                     self._scheme)['accent'] for name in self._accents}
+
     @Property(str, notify=changed)
     def error(self):
         return self._error

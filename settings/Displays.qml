@@ -598,6 +598,7 @@ ApplicationWindow {
             schedule_draft: {light: lightStart.text, dark: darkStart.text, dirty: scheduleEditor.dirty},
             appearance_choices: [accentChoice, menuBarAutoHideChoice, titleBarDoubleClickChoice, dockSizeChoice, dockPositionChoice]
                 .map(choice => ({value: choice.currentValue, text: choice.displayText})),
+            accent_swatches: swatches.visible ? swatches.children.slice(0, swatchItems.count).map(item => box(item)) : [],
             accent: theme.accent, accent_choice: box(accentChoice), accent_displayed: accentChoice.currentValue,
             accent_popup: accentChoice.popup.visible,
             native_focused: displays.windowFocused(window),
@@ -1265,8 +1266,58 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     spacing: theme.tokens.space.md
-                    Label { Layout.fillWidth: true; text: qsTr("Accent color") }
+                    Label {
+                        id: accentLabel
+                        Layout.fillWidth: true
+                        text: qsTr("Accent color")
+                    }
+                    Row {
+                        id: swatches
+                        readonly property var previews: theme.accentPreviews
+                        visible: appearancePage.availableWidth >= 2 * theme.tokens.space.page
+                            + accentLabel.implicitWidth + implicitWidth + 142 + 2 * theme.tokens.space.md
+                        Repeater {
+                            id: swatchItems
+                            model: theme.accentChoices
+                            delegate: AbstractButton {
+                                id: swatch
+                                required property var modelData
+                                readonly property bool selected: theme.accent === modelData.value
+                                width: 26
+                                height: 26
+                                text: qsTr(modelData.label)
+                                // The adjacent combo provides one tab stop for the same choices.
+                                focusPolicy: Qt.NoFocus
+                                Accessible.name: text
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checked: selected
+                                ToolTip.visible: hovered && !window.scrollingPage
+                                ToolTip.delay: 500
+                                ToolTip.text: text
+                                onClicked: {
+                                    if (!selected && !theme.chooseAccent(modelData.value))
+                                        Qt.callLater(function() { window.revealControl(appearanceError) })
+                                }
+                                background: Rectangle {
+                                    radius: width / 2
+                                    color: "transparent"
+                                    border.color: swatch.selected ? theme.tokens.colors.text : theme.tokens.colors.muted
+                                    border.width: swatch.selected ? 2 : swatch.hovered && !window.scrollingPage ? 1 : 0
+                                }
+                                contentItem: Item {
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: swatch.down && !theme.reduceMotion ? 16 : 18
+                                        height: width
+                                        radius: width / 2
+                                        color: swatches.previews[swatch.modelData.value]
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Rectangle {
+                        visible: !swatches.visible
                         Layout.preferredWidth: theme.tokens.space.control
                         Layout.preferredHeight: width
                         radius: width / 2

@@ -423,6 +423,17 @@ def main():
                 w=app();box=settings()['ui']['light']
                 frame = pixels(f'{index}-settings-'+scheme,dict(window=(w['x']+170,w['y']+80,'window'),
                     sidebar=(w['x']+5,w['y']+100,'sidebar'),card=(w['x']+box['x']-8,w['y']+box['y']+box['height']/2,'surface')),scheme)
+                if not args.installed_bundle and not args.small_output:
+                    dots = settings()['ui']['accent_swatches']
+                    assert len(dots) == len(tokens['accents'])
+                    key = 'highContrastColors' if contrast_expected else 'colors'
+                    scale = state()['outputs'][0]['scale']
+                    for dot, (name, choice) in zip(dots, tokens['accents'].items()):
+                        x = w['x'] + dot['x'] + dot['width'] / 2
+                        y = w['y'] + dot['y'] + dot['height'] / 2
+                        color = choice.get(key, {}).get(scheme, {}).get('accent', tokens[key][scheme]['accent'])
+                        actual = frame.getpixel((round(x * scale), round(y * scale)))[:3]
+                        assert actual == tuple(bytes.fromhex(color[1:])), (name, scheme, actual, color)
                 if not args.installed_bundle and box['height'] >= 64:
                     # Sample the window body below its miniature toolbar.
                     scale = state()['outputs'][0]['scale']
@@ -561,6 +572,21 @@ def main():
                          and settings()['ui']['accent_displayed'] == 'default', 'failed save restores the previous item')
                     assert preference.read_bytes() == before and settings()['ui']['accent'] == 'default'
                 record('the actual accent menu keeps the previous selection on a locked save')
+
+                if not (args.installed_bundle or args.small_output or portal) and args.interaction == 'pointer':
+                    for name in ('teal', 'default'):
+                        ui = settings()['ui']
+                        dot = ui['accent_swatches'][list(tokens['accents']).index(name)]
+                        w = app()
+                        scale = state()['outputs'][0]['scale']
+                        ev('mousemove', round((w['x'] + dot['x'] + dot['width']/2)*scale),
+                           round((w['y'] + dot['y'] + dot['height']/2)*scale), 'click', 1)
+                        accent_expected = name
+                        wait(lambda: theme_states('dark'), 'swatch updates the live accent')
+                        assert settings()['ui']['accent_displayed'] == name
+                        assert not settings()['ui']['accent_popup']
+                        assert json.loads(preference.read_text()).get('accent', 'default') == name
+                    record('direct swatch clicks select teal and restore the default without opening the menu')
 
                 # The wide high-contrast Dock and the compact icon strip
                 # publish their new geometry after the palette acknowledgment.
