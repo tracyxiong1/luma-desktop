@@ -1,5 +1,30 @@
 """Presentation only. Menu actions always retain the compositor's window target."""
 
+import os
+
+
+BROWSER_EXECUTABLES = {
+    os.path.realpath('/opt/google/chrome/chrome'): 'google-chrome.desktop',
+    os.path.realpath('/usr/lib/chromium/chromium'): 'chromium.desktop',
+}
+
+
+def external_browser_entry(window, application, catalog):
+    """Resolve only display metadata for unclaimed native browser windows."""
+    if (not window or not application or application.get('identity_source') != 'window'
+            or application.get('desktop_id') or window.get('backend') != 'wayland'
+            or window.get('launch_instance_generation') is not None):
+        return None
+    pid = window.get('pid')
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        executable = os.readlink(f'/proc/{pid}/exe')
+    except OSError:
+        return None
+    desktop_id = BROWSER_EXECUTABLES.get(executable)
+    return catalog.get(desktop_id) if desktop_id else None
+
 
 BUILTIN_NAMES = {
     'org.luma.Files.desktop': 'Files',

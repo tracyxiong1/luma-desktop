@@ -54,7 +54,7 @@ from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
-from menu_label import application_label, launcher_entry, menu_label
+from menu_label import application_label, external_browser_entry, launcher_entry, menu_label
 from output_observer import OutputObserver
 
 
@@ -1247,7 +1247,11 @@ class Desktop(QObject):
             window = None
         application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
         owner = window.get('x11_owner') if window else None
-        return dict(name=menu_label(window, application, self._directory.launches, QGuiApplication.translate),
+        name = menu_label(window, application, self._directory.launches, QGuiApplication.translate)
+        if application and application.get('identity_source') == 'window':
+            name = next((row['name'] for row in self._applications.rows
+                         if row['application_id'] == application['id'] and row.get('external_browser')), name)
+        return dict(name=name,
                     app_id=window.get("app_id") if window else "",
                     window=str(window['id']) if window else '',
                     fullscreen=bool(window and window.get('fullscreen') and not window.get('layout_pending')),
@@ -2911,6 +2915,12 @@ class Desktop(QObject):
             if display_launch:
                 rows[-1]['name'] = display_launch['name']
                 catalog = catalog_by_id.get(display_launch['desktop_id'])
+            elif members and not catalog:
+                # A browser launched outside the app service still has a stable
+                # name and icon. Never infer actions, pin IDs or drop authority.
+                catalog = external_browser_entry(members[0], application, catalog_by_id)
+                if catalog:
+                    rows[-1].update(name=catalog['name'], external_browser=True)
             icon = catalog.get('icon', '') if catalog else ''
             rows[-1].update(has_icon=bool(icon), icon_url=icon_url(icon))
         rows = self.arrange_dock_pins(rows, catalog_by_id, preferred_pin)

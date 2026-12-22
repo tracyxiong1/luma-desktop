@@ -1,6 +1,8 @@
 import unittest
 
-from shell.menu_label import menu_label
+from unittest.mock import patch
+
+from shell.menu_label import BROWSER_EXECUTABLES, external_browser_entry, menu_label
 
 
 class MenuLabelTests(unittest.TestCase):
@@ -10,6 +12,21 @@ class MenuLabelTests(unittest.TestCase):
         self.app = dict(name=self.window['title'], identity_source='window', desktop_id=None)
         self.launch = dict(instance_generation='1', desktop_id='org.luma.Files.desktop',
                            name='Files', state='running_no_window')
+
+    def test_external_browser_presentation_requires_native_executable(self):
+        window = dict(backend='wayland', app_id='google-chrome', pid=42)
+        catalog = {'google-chrome.desktop': dict(name='Google Chrome', icon='google-chrome')}
+        path = next(path for path, key in BROWSER_EXECUTABLES.items() if key in catalog)
+        with patch('shell.menu_label.os.readlink', return_value=path) as lookup:
+            self.assertEqual(external_browser_entry(window, self.app, catalog), catalog['google-chrome.desktop'])
+            lookup.assert_called_once_with('/proc/42/exe')
+            self.assertIsNone(external_browser_entry(window, self.app, {}))
+            for change in (dict(backend='x11'), dict(launch_instance_generation='1'), dict(pid=None)):
+                self.assertIsNone(external_browser_entry(dict(window, **change), self.app, catalog))
+            lookup.return_value = '/tmp/google-chrome'
+            self.assertIsNone(external_browser_entry(window, self.app, catalog))
+            lookup.side_effect = FileNotFoundError()
+            self.assertIsNone(external_browser_entry(window, self.app, catalog))
 
     def test_first_frame_matches_registered_name(self):
         registered = dict(self.app, name='Files', identity_source='session_launch',

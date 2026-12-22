@@ -61,7 +61,7 @@ def stop(process):
         process.wait()
 
 
-def measure(page, proxy, url, password, screenshot, chrome):
+def measure(page, proxy, url, password, screenshot, chrome, tab):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -79,7 +79,11 @@ def measure(page, proxy, url, password, screenshot, chrome):
     canvas = page.locator('canvas' if stock else '#desktop canvas').first
     canvas.wait_for()
     page.wait_for_timeout(2500)
-    if chrome and not stock:
+    if tab:
+        # Focus the document away from the browser's update bubble.
+        page.mouse.click(canvas.bounding_box()['x'] + 450, canvas.bounding_box()['y'] + 380)
+        page.wait_for_timeout(800)
+    elif chrome and not stock:
         # Chrome 151 may open its update notice over the top-left of the
         # isolated window. Only click its close control on the known layout.
         if canvas.evaluate("""c => {
@@ -154,7 +158,7 @@ def measure(page, proxy, url, password, screenshot, chrome):
     return result
 
 
-def chrome_lists(stack, start, private, base, session, display, auth):
+def chrome_lists(stack, start, private, base, session, display, auth, tab):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -206,13 +210,16 @@ def chrome_lists(stack, start, private, base, session, display, auth):
         start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
                f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
                '--window-size=720,500', '--window-position=180,90',
-               f'--app=http://127.0.0.1:{server.server_port}/{name}'], **env)
+               ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}'], **env)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--chrome', action='store_true', help='compare the installed Google Chrome')
+    parser.add_argument("--tab", action="store_true", help="open the webpage in a normal Chrome tab")
     args = parser.parse_args()
+    if args.tab:
+        args.chrome = True
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
 
@@ -251,7 +258,7 @@ def main():
         time.sleep(1)
         assert server.poll() is None and bridge.poll() is None
         if args.chrome:
-            chrome_lists(stack, start, private, base, session, display, auth)
+            chrome_lists(stack, start, private, base, session, display, auth, args.tab)
         else:
             app = [sys.executable, __file__, '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -266,7 +273,7 @@ def main():
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
             with closing(FaultProxy(target, delay=.045, bits_per_second=4000000, path=path)) as proxy:
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
-                results[name] = measure(page, proxy, url, pw, base/f'{name}.png', args.chrome)
+                results[name] = measure(page, proxy, url, pw, base/f'{name}.png', args.chrome, args.tab)
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
                 if args.chrome:
