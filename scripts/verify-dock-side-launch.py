@@ -20,18 +20,27 @@ ENTRY = 'org.luma.LauncherProbe.desktop'
 GREEN = (20, 230, 125)
 
 
-def exercise(desk, edge, reduced, hover):
+def exercise(desk, edge, reduced, hover, scale):
+    if scale != 1:
+        change = desk.control.request('configure_output', width=800, height=600, scale=scale)
+        assert change['status'] == 'accepted', change
+        wait(lambda: (output := desk.state()['outputs'][0])['presented_configuration_id']
+             == change['configuration_id'] and output['scale'] == scale, 'the scaled desktop is presented')
+
     def row():
         state = SESSION['read'](desk.run/'shell-state.json')
         return next((b for b in state.get('switcher_ui', {}).get('dock_buttons', [])
                      if b['desktop_id'] == ENTRY), None)
 
     wait(lambda: desk.state()['dock_position'] == edge and row() and row()['geometry']['height'] == 54, 'pinned fixture on the sidebar')
-    dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+    dock = wait(lambda: next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
+                              and not w['layout_pending'] and w['buffer']
+                              and w['buffer']['width'] == round(w['width']*scale)), None),
+                'Dock buffer matches the output scale')
     box = row()['geometry']
-    x = round(dock['x'] - dock['geometry_offset']['x'] + box['x'])
-    y = round(dock['y'] - dock['geometry_offset']['y'] + box['y'])
-    width, height = round(box['width']), round(box['height'])
+    x = round((dock['x'] - dock['geometry_offset']['x'] + box['x'])*scale)
+    y = round((dock['y'] - dock['geometry_offset']['y'] + box['y'])*scale)
+    width, height = round(box['width']*scale), round(box['height']*scale)
 
     def sample():
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
@@ -46,8 +55,8 @@ def exercise(desk, edge, reduced, hover):
 
     if hover:
         desk.send('mousemove', x + width//2, y + height//2)
-        wait(lambda: row()['icon_scale'] >= 1.24, 'the side icon magnifies')
-    size = 50 if hover else 40
+        wait(lambda: row()['icon_scale'] >= 1.24999, 'the side icon magnifies')
+    size = (50 if hover else 40)*scale
     rest = wait(lambda: f if (f := sample()) and abs(f[1] - size) <= 1 else None, 'stationary launch artwork')
     rest[-1].save(desk.run/'rest.png')
     if hover:
@@ -66,7 +75,7 @@ def exercise(desk, edge, reduced, hover):
     peak = max(offsets)
     frames[offsets.index(peak)][-1].save(desk.run/'peak.png')
     assert min(offsets) >= 0 and offsets[-1] == 0, offsets
-    expected = 0 if reduced else 5 if hover else 10
+    expected = (0 if reduced else 5 if hover else 10)*scale
     assert abs(peak - expected) <= (0 if reduced else 1), offsets
     assert row()['geometry'] == box
     print(edge, 'peak displacement', peak, 'pixels in', len(frames), 'frames')
@@ -75,6 +84,7 @@ def exercise(desk, edge, reduced, hover):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('edge', choices=('left', 'right'))
+    parser.add_argument('--scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--reduce-motion', action='store_true')
     mode.add_argument('--hover', action='store_true')
@@ -94,9 +104,9 @@ def main():
     install_fixture_entry(profile/'data', ENTRY, 'Launcher Probe',
                           [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
                           visible=True, icon=str(icon), app_ids=('org.luma.LauncherProbe',))
-    with SESSION['launch'](live, home, profile, demo=False, extra_args=('--profile', 'release')) as (_, session):
+    with SESSION['launch'](live, home, profile, demo=False, extra_args=('--profile', 'release', '--max-output-size', '3200x2400')) as (_, session):
         with ControlClient(session['runtime']) as control:
-            exercise(SESSION['Desktop'](live, session, control), args.edge, args.reduce_motion, args.hover)
+            exercise(SESSION['Desktop'](live, session, control), args.edge, args.reduce_motion, args.hover, args.scale)
 
 
 if __name__ == '__main__':

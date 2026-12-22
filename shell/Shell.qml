@@ -5150,10 +5150,18 @@ ApplicationWindow {
                                         }
                                         // A side Dock lifts toward the desktop, away from its status mark.
                                         // Limit the excursion to the space left by the magnified artwork.
-                                        readonly property real visibleLift: Math.min(
-                                            applicationButton.sideArtwork ? Math.max(0, (parent.width - width * scale) / 2 - 1)
-                                                : Math.max(0, y),
-                                            launchMotion.lift * (1 - 0.5 * applicationEntry.magnificationWeight))
+                                        readonly property real outputDpr: desktop.panelDisplays[0]?.scale ?? Screen.devicePixelRatio
+                                        // Odd physical widths need a half-pixel center to keep both edges on the pixel grid.
+                                        readonly property real centerOffset: (width * scale * outputDpr) % 2 === 1
+                                            ? 0.5 / outputDpr : 0
+                                        readonly property real visibleLift: {
+                                            const lift = launchMotion.lift * (1 - 0.5 * applicationEntry.magnificationWeight)
+                                            if (!applicationButton.sideArtwork) return Math.min(Math.max(0, y), lift)
+                                            // The compositor can present a fractional scale even when Qt reports an integer DPR.
+                                            const dpr = outputDpr
+                                            const room = Math.max(0, (parent.width - width * scale) / 2 - 1)
+                                            return Math.min(Math.floor(room * dpr), Math.round(lift * dpr)) / dpr
+                                        }
                                         StripSpread {
                                             id: appSpread
                                             distance: applicationEntry.stripDistance
@@ -5162,7 +5170,7 @@ ApplicationWindow {
                                         readonly property real spread: appSpread.value
                                         transform: Translate {
                                             x: applicationButton.sideArtwork
-                                                ? (desktop.dockPosition === "left" ? 1 : -1) * dockIcon.visibleLift
+                                                ? dockIcon.centerOffset + (desktop.dockPosition === "left" ? 1 : -1) * dockIcon.visibleLift
                                                 : dockIcon.spread
                                             y: applicationButton.sideArtwork ? 0 : -dockIcon.visibleLift
                                         }
