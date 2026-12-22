@@ -424,6 +424,7 @@ def main():
     parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
     parser.add_argument('--profile-cpu', action='store_true', help='sample browser JavaScript leaf frames')
     parser.add_argument('--standard', action='store_true', help='use the default 1x preview on the same HiDPI client')
+    parser.add_argument("--dock-only", action="store_true", help="stop after the Dock sweep and settled hint checks")
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     parser.add_argument('--grid-travel', type=int, default=432,
@@ -431,6 +432,8 @@ def main():
     parser.add_argument('--motion-jpeg', action='store_true',
                         help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
     args = parser.parse_args()
+    if args.dock_only and (args.motion_jpeg or args.grid_travel != 432):
+        parser.error("--dock-only does not exercise launcher options")
     if args.motion_jpeg and args.standard:
         parser.error('motion JPEG experiment requires HD')
     if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
@@ -506,6 +509,13 @@ window.motionReady = () => {
             results['dock']['sweeps'] = ui['dock_sweeps']
             assert not ui['dock_sweeping'] and bool(ui['dock_sweeps']) == (scale == 2), ui['dock_sweeps']
             results['dock']['settled_hint'] = hint['text']
+            if args.dock_only:
+                assert not errors, errors
+                assert len(sockets) == 1 and not sockets[0].is_closed()
+                browser.close()
+                (base/'result.json').write_text(json.dumps(results, indent=2) + '\n')
+                print(results['dock'])
+                return
             page.mouse.click(294, box['y'] + box['height'] - 35)
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(1500)

@@ -206,11 +206,14 @@ ApplicationWindow {
         const shoulder = Math.max(0, Math.min(1, (distance - 0.7) / 0.5))
         return (1 - t*t) * (1 - t*t) * (1 + 0.6 * shoulder*shoulder * (3 - 2*shoulder))
     }
+    // During a rapid HD sweep follow the pointer curve directly. Easing
+    // every previous icon back to rest keeps sending obsolete artwork.
+    readonly property int stripMotionDuration: dockHint.sweeping ? 0 : theme.tokens.motion.control
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: DockHoverMotion {
         required property real distance
         required property real weight
-        duration: theme.tokens.motion.control
+        duration: shellWindow.stripMotionDuration
         animated: shellWindow.iconStrip && theme.dockMagnification && !theme.reduceMotion
         // Keep a fully magnified icon on its center pixel at pointer rest.
         targetValue: animated && weight < 1 && !shellWindow.fittedCell && !dockLayout.scrollingStrip
@@ -1527,7 +1530,7 @@ ApplicationWindow {
         opacity: button.down ? 0.72 : 1
         DockHoverMotion {
             id: hoverMotion
-            duration: theme.tokens.motion.control
+            duration: shellWindow.stripMotionDuration
             animated: theme.dockMagnification && !theme.reduceMotion
             // Match pinned applications across the divider. Reserve the
             // upper inset even for the taller Trash artwork and scrolling rows.
@@ -5365,7 +5368,7 @@ ApplicationWindow {
                                         DockHoverMotion {
                                             id: dockIconMotion
                                             value: 1
-                                            duration: theme.tokens.motion.control
+                                            duration: shellWindow.stripMotionDuration
                                             animated: theme.dockMagnification && !theme.reduceMotion
                                             targetValue: 1 + applicationEntry.magnificationWeight * (dockIcon.maximumScale - 1)
                                         }
