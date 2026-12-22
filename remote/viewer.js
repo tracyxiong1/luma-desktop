@@ -457,7 +457,33 @@ class ClearRFB extends RFB {
   }
   _handleWheel(event) {
     if (this.touchInputInProgress) return stopEvent(event);
-    super._handleWheel(event);
+    if (!interactive || !this.inputConnected()) return super._handleWheel(event);
+    stopEvent(event);
+    // RFB wheel buttons represent whole notches. Round a pixel gesture to
+    // the nearest notch and carry the rounding error into the next event.
+    // A large mouse detent still produces just one press and release.
+    const now = performance.now();
+    this.wheelAxes ??= [{}, {}];
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 19;
+    const step = (axis, delta) => {
+      if (!delta) return 0;
+      const direction = Math.sign(delta);
+      const pixels = Math.abs(delta) * unit;
+      if (direction !== axis.direction || now - axis.time > 250 || pixels >= 50) axis.remainder = 0;
+      axis.time = now;
+      axis.direction = direction;
+      axis.remainder += Math.min(pixels, 50);
+      if (axis.remainder < 25) return 0;
+      axis.remainder -= 50;
+      return direction * 50;
+    };
+    const deltaX = step(this.wheelAxes[0], event.deltaX);
+    const deltaY = step(this.wheelAxes[1], event.deltaY);
+    if (deltaX || deltaY) {
+      super._handleWheel(new WheelEvent('wheel', {
+        clientX: event.clientX, clientY: event.clientY, deltaX, deltaY,
+      }));
+    }
   }
   _sendMouse(x, y, mask) {
     const region = this.previewRegions[this.previewView];
@@ -580,6 +606,7 @@ class ClearRFB extends RFB {
     }
   }
   releaseInput(cancelTouch = true) {
+    this.wheelAxes = null;
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();
     const release = () => {

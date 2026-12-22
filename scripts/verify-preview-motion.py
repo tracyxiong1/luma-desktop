@@ -155,6 +155,9 @@ def main():
                                 path='/websocket')) as proxy, sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
+            sockets = []
+            page.on('websocket', lambda socket: sockets.append(socket)
+                    if urlsplit(socket.url).path == '/websocket' else None)
             page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#'))
             page.locator('body[data-state=connected]').wait_for(timeout=25000)
             page.wait_for_timeout(1000)
@@ -204,6 +207,34 @@ def main():
             assert offset > 0, offset
             results['appearance']['final_offset'] = offset
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
+            # Observe the real wire after motion measurements so the event
+            # listener cannot change their timing. Each press needs a release.
+            masks = []
+            sockets[-1].on('framesent', lambda frame: masks.append(frame[1])
+                           if isinstance(frame, bytes) and len(frame) == 6 and frame[0] == 5 else None)
+
+            def wheel(deltas, expected):
+                masks.clear()
+                canvas.evaluate("""(c, deltas) => {
+                    const box = c.getBoundingClientRect();
+                    for (const [deltaX, deltaY] of deltas)
+                        c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                            clientX:box.x+310, clientY:box.y+370, deltaX, deltaY}));
+                }""", deltas)
+                page.wait_for_timeout(100)
+                assert masks == expected, (deltas, masks, expected)
+
+            wheel([[0, 18]], [])
+            wheel([[0, 18]], [16, 0])
+            wheel([[0, 18]], [])
+            wheel([[0, -18], [0, -18]], [8, 0])
+            wheel([[25, 0], [-25, 0]], [64, 0, 32, 0])
+            wheel([[0, 120], [0, -120]], [16, 0, 8, 0])
+            wheel([[0, 10]] * 10, [16, 0, 16, 0])
+            wheel([[0, 20]], [])
+            page.wait_for_timeout(300)
+            wheel([[0, 20]], [])
+            results['wheel_steps_verified'] = True
             browser.close()
     transport = json.loads((run/'remote-transport.json').read_text())
     results['transport'] = {key: transport[key] for key in ('peak_output_bytes', 'peak_unconfirmed_bytes')}
