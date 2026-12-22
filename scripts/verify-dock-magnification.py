@@ -36,7 +36,7 @@ NEIGHBORS = {
 
 
 def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color,
-             live_reduced_motion, neighbors, worktree):
+             live_reduced_motion, neighbors, worktree, large_hidpi):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -128,11 +128,13 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     centered = ui()['dock_scroll']['vertical'] and not compact and worktree
 
     def magnified_pixels(normal):
+        # Large rounds the 48px base and 12px headroom separately to 57+14.
+        target = (142, 142) if large_hidpi else tuple(1.25*(normal[i+2]-normal[i]) for i in (0, 1))
         def grown():
             frame = capture_frame()
             pixels = color_pixels(frame.crop(crop), COLOR)
-            if (pixels and pixels[2]-pixels[0] >= 1.25*(normal[2]-normal[0])
-                    and pixels[3]-pixels[1] >= 1.25*(normal[3]-normal[1])
+            if (pixels and pixels[2]-pixels[0] >= target[0]
+                    and pixels[3]-pixels[1] >= target[1]
                     and (abs(pixels[1]+pixels[3]-normal[1]-normal[3]) <= 2 if centered
                          else abs(pixels[3]-normal[3]) <= 1)):
                 if compact:
@@ -141,7 +143,7 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
             return None
 
         try:
-            return wait(grown, 'the visible icon grows by at least 25 percent without shifting its anchor')
+            return wait(grown, f'the visible icon reaches {target} without shifting its anchor')
         except AssertionError as error:
             frame = capture_crop()
             frame.save(desk.run/'dock-magnification-failure.png')
@@ -321,6 +323,16 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     record('the rendered icon grows with stable hit target and work area',
            normal=normal, magnified=large, dock_button=box)
 
+    if large_hidpi:
+        assert (normal[2]-normal[0], normal[3]-normal[1]) == (114, 114)
+        frame = capture_crop().crop(large)
+        assert frame.size == (142, 142)
+        frame.save(desk.run/'magnified-detail.png')
+        values = [frame.getpixel((x, 70))[1] for x in range(48, 94)]
+        contrast = min(abs(a-b) for a, b in zip(values, values[1:]))
+        record('contrast between adjacent one-pixel stripes', minimum=contrast)
+        assert contrast >= 200, values
+
     if live_reduced_motion:
         saved = SESSION['read'](preference)
         write_private_json(preference, dict(saved, reduce_motion=False))
@@ -416,9 +428,15 @@ def main():
     parser.add_argument('--live-reduced-motion', action='store_true',
                         help='change the motion preference during the icon animation')
     parser.add_argument('--compact', action='store_true', help='exercise a large side Dock on a 320×240 output')
+    scenario.add_argument('--large-hidpi', action='store_true', help='check fine detail on a large 2x bottom Dock')
     parser.add_argument('--neighbors', action='store_true', help='measure the two neighboring icons as the pointer moves')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.large_hidpi:
+        if args.dock_position != 'bottom' or args.neighbors:
+            parser.error('--large-hidpi uses one app in the bottom Dock')
+        args.scale = 2
+        args.empty_desktop = True
     if args.compact and (args.dock_position == 'bottom' or args.settings):
         parser.error('--compact requires a side Dock and a preconfigured preference')
     if args.compact and args.neighbors:
@@ -449,7 +467,7 @@ def main():
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
             appearance = dict(version=1, scheme='light', dock_position=args.dock_position, reduce_motion=args.reduced_motion)
-            if args.compact:
+            if args.compact or args.large_hidpi:
                 appearance['dock_size'] = 'large'
             if not args.settings:
                 appearance['dock_magnification'] = True
@@ -465,7 +483,11 @@ def main():
                     install_fixture_entry(profile/'data',entry_id,f'Neighbor {index}', ['/usr/bin/true'],
                                           visible=True,icon=str(sample))
             write_private_json(config/'dock-pins.json', dict(version=1, entries=pins))
-            Image.new('RGB', (96, 96), COLOR).save(icon)
+            fixture = Image.new('RGB', (142, 142) if args.large_hidpi else (96, 96), COLOR)
+            if args.large_hidpi:
+                for x in range(40, 102):
+                    fixture.paste('white' if x % 2 else 'black', (x, 50, x+1, 90))
+            fixture.save(icon)
             install_fixture_entry(profile/'data', APP, 'Magnification Probe', ['/usr/bin/touch', marker],
                                   visible=True, icon=str(icon))
             run = base/'session'
@@ -484,7 +506,7 @@ def main():
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
                              record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
                              compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion,
-                             neighbors=args.neighbors, worktree=not bundle)
+                             neighbors=args.neighbors, worktree=not bundle, large_hidpi=args.large_hidpi)
                 finally:
                     if remote:
                         remote.close(control)

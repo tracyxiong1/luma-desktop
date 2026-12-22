@@ -13,6 +13,8 @@ PROVIDER = 'application-icons'
 FALLBACK = Path(__file__).resolve().parents[1]/'ui/icons/application.png'
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_DIMENSION = 4096
+# A magnified large Dock tile needs 71 logical pixels at up to 2x.
+MAX_ICON_PIXELS = 160
 
 
 BUILTIN_ARTWORK = {
@@ -62,7 +64,7 @@ class ApplicationIcons(QQuickImageProvider):
             QIcon.setThemeName('hicolor')
 
     def requestImage(self, key, size, requested):
-        dimensions = QSize(min(requested.width(), 128), min(requested.height(), 128))
+        dimensions = QSize(min(requested.width(), MAX_ICON_PIXELS), min(requested.height(), MAX_ICON_PIXELS))
         if dimensions.isEmpty():
             dimensions = QSize(24, 24)
         try:
