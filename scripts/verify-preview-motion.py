@@ -94,6 +94,31 @@ def motion_timeline(samples, costs, epoch, trace, deliveries):
                 probe_ms=[round(v, 2) for v in costs])
 
 
+def downlink_coverage(timeline, downlink, mbps, rtt_ms):
+    """Estimate how long each probe gap overlapped scheduled downstream delivery."""
+    if not mbps:
+        return None
+    origin = timeline['downlink_origin_ms'] + rtt_ms / 2
+    spans = []
+    for arrival, size, _, delay in downlink:
+        end = origin + (arrival + delay) * 1000
+        # The relay serializes reads in order. Ignore scheduler overhead
+        # within a read, and merge adjacent spans to avoid double counting.
+        start = end - size * 8 / (mbps * 1000)
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(end, spans[-1][1])
+        else:
+            spans.append([start, end])
+    busy = duration = 0
+    for gap in timeline['gaps']:
+        start, end = gap['start_ms'], gap['end_ms']
+        overlap = sum(max(0, min(b, end) - max(a, start)) for a, b in spans)
+        gap['scheduled_delivery_ms'] = round(overlap, 2)
+        busy += overlap
+        duration += end - start
+    return round(100 * busy / duration, 1) if duration else None
+
+
 def browser_tasks(raw):
     # Keep timing and event types only. Trace arguments may contain the URL.
     events = json.loads(raw)['traceEvents']
@@ -297,6 +322,8 @@ def measure(page, proxy, control, base, action, options):
         timeline = motion_timeline(samples, costs, epoch, trace, deliveries)
         # Relay arrivals use monotonic seconds, unlike socket writes.
         timeline['downlink_origin_ms'] = clock_offset_ms - epoch
+        result['long_gap_delivery_percent'] = downlink_coverage(
+            timeline, downlink, options.mbps, options.rtt_ms)
         timeline['clock_drift_ms'] = round((time.time_ns() - time.monotonic_ns()) / 1e6 - clock_offset_ms, 3)
         assert len(timeline['gaps']) == sum(gap >= 50 for gap in visible)
         assert any(0 <= t <= samples[-1][0] for t, _ in timeline['exports'])

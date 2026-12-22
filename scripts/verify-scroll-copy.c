@@ -176,6 +176,28 @@ static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client)
     }
 }
 
+static void check_sparse_grid(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    static uint32_t frame[832][W];
+    frame[7][4] = 1;
+    frame[24][4] = 2;
+    for (int wait = 0; wait <= 1; ++wait) {
+        memset(backing, 0, sizeof(backing));
+        awaiting_pull = wait;
+        refresh(screen, (const char *)frame, W, 832, X, Y, 1);
+        awaiting_pull = 0;
+        sraRegion *bounds = sraRgnCreateRect(X + 4, Y + 7, X + 5, Y + (wait ? 8 : 25));
+        if (wait) {
+            sraRegion *second = sraRgnCreateRect(X + 4, Y + 24, X + 5, Y + 25);
+            sraRgnOr(bounds, second);
+            sraRgnDestroy(second);
+        }
+        check_damage_and_clear(client, bounds);
+        sraRgnDestroy(bounds);
+        for (int row = 0; row < 832; ++row)
+            assert(!memcmp(frame[row], &backing[Y + row][X], sizeof(frame[row])));
+    }
+}
+
 // Opaque artwork can move farther than half a viewport between updates.
 // The surrounding material changes independently, even within one tile.
 static void check_grid_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
@@ -373,6 +395,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
         }
     }
     awaiting_pull = 0;
+    check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
     check_scroll_edges(screen, client);
