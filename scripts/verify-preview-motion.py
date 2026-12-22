@@ -317,9 +317,22 @@ def main():
             returned = settings_ready('appearance')['content_y']
             assert abs(returned - offset) <= 1, (offset, returned)
             results['appearance']['diagonal_scroll_delta'] = returned - after
+            fractional = []
+            for delta in (-0.25, 0.25):
+                wheel([[0, delta]] * 48, [], ctrl=False)
+                page.wait_for_timeout(500)
+                fractional.append(settings_ready('appearance')['content_y'] - returned)
+            results['appearance']['fractional_offsets'] = fractional
+            assert abs(fractional[0] + 12) <= 1 and abs(fractional[1]) <= 1, fractional
             pixels.clear()
-            wheel([[0, 18], [1.5, -2.25]], [], ctrl=False)
-            assert pixels == [(620, 740, 0, 288), (620, 740, 24, -36)], pixels
+            wheel([[0, 18], [1.5, -2.25], [0.5, -0.75]], [], ctrl=False)
+            assert pixels == [(620, 740, 0, 288), (620, 740, 16, -32), (620, 740, 16, -16)], pixels
+            pixels.clear()
+            wheel([[0, 0.75], [0, -0.75], [0, 0.75]], [], ctrl=False)
+            page.wait_for_timeout(300)
+            wheel([[0, 0.75]], [], ctrl=False)
+            wheel([[0, 0.75]], [], ctrl=False, x=311)
+            assert not pixels, pixels
             # Ctrl+wheel stays on the discrete path for zoom.
             wheel([[0, 18]], [])
             wheel([[0, 18]], [16, 0])

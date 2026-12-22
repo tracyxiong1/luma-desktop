@@ -463,16 +463,30 @@ class ClearRFB extends RFB {
     if (this.pixelScroll && !this.previewRegions[this.previewView] &&
         event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
         Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) < 50) {
-      const dx = Math.round(event.deltaX * 16), dy = Math.round(event.deltaY * 16);
+      // Qt Wayland can turn each fractional sample into a whole pixel.
+      // Carry signed fractions across the gesture, including reversals.
+      const now = performance.now();
+      const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
+      let carry = this.pixelCarry;
+      if (!carry || now - carry.time > 250 || posKey.some((v, i) => v !== carry.key[i])) {
+        carry = this.pixelCarry = {key: posKey, x: 0, y: 0};
+      }
+      carry.time = now;
+      carry.x += event.deltaX;
+      carry.y += event.deltaY;
+      const dx = Math.trunc(carry.x) * 16, dy = Math.trunc(carry.y) * 16;
+      carry.x -= dx / 16;
+      carry.y -= dy / 16;
+      this.wheelAxes = null;
       if (!dx && !dy) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
       this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, dx >> 8, dx, dy >> 8, dy]));
       this.lastPointer = [x, y];
       this.followPointerMotion();
-      this.wheelAxes = null;
       return;
     }
+    this.pixelCarry = null;
     // RFB wheel buttons represent whole notches. Round a pixel gesture to
     // the nearest notch and carry the rounding error into the next event.
     // A large mouse detent still produces just one press and release.
@@ -620,6 +634,7 @@ class ClearRFB extends RFB {
     }
   }
   releaseInput(cancelTouch = true) {
+    this.pixelCarry = null;
     this.wheelAxes = null;
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();

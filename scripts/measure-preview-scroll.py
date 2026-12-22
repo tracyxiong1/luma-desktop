@@ -325,6 +325,15 @@ def main():
                     print('small scroll offsets', offsets, flush=True)
                     assert abs(offsets[0] - 12) <= 1 and abs(offsets[1]) <= 1, offsets
                     results[name]['small_scroll_offsets'] = offsets
+                    fractional = []
+                    for delta in (0.25, -0.25):
+                        for _ in range(48):
+                            page.mouse.wheel(0, delta)
+                        page.wait_for_timeout(900)
+                        current = (base/'luma-scroll.txt').read_text().splitlines()
+                        fractional.append(int(current[-1]) - positions[-1])
+                    assert abs(fractional[0] - 12) <= 1 and abs(fractional[1]) <= 1, fractional
+                    results[name]['fractional_offsets'] = fractional
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     results[name]['tab_switch'] = check_tabs(page, run, desktop_id)
