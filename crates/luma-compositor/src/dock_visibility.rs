@@ -133,12 +133,13 @@ impl DockSize {
         let thickness = self.dimensions().1;
         let metric = |px| (px * thickness + 44) / 88;
         let trim = 2 * (metric(8) + metric(5)) - metric(4);
-        let cells = i64::from(items) + 6;
+        // Keep the launcher under the pointer when the first app opens.
+        let cells = i64::from(items.max(1)) + 6;
+        // An empty strip needs only the Trash divider.
+        let trim = if items == 0 { trim - metric(5) } else { trim };
         let ideal = cells * i64::from(self.icon_pitch()) + i64::from(trim);
         i32::try_from(ideal)
             .unwrap_or(i32::MAX)
-            // Stay above the Shell’s stacked-layout breakpoint without pins.
-            .max(metric(400))
             .min(output_width - 2 * DOCK_MARGIN)
             .max(1)
     }
@@ -654,9 +655,8 @@ mod tests {
     #[test]
     fn bottom_dock_fits_more_entries_without_consuming_the_margins() {
         for size in [DockSize::Small, DockSize::Medium, DockSize::Large] {
-            let floor = (400 * size.dimensions().1 + 44) / 88;
-            assert_eq!(size.bottom_width(0, 1280), floor);
-            assert!(size.bottom_width(1, 1280) > floor);
+            let growth = size.bottom_width(1, 1280) - size.bottom_width(0, 1280);
+            assert!((4..=6).contains(&growth));
             assert_eq!(
                 size.bottom_width(2, 1280) - size.bottom_width(1, 1280),
                 size.icon_pitch()

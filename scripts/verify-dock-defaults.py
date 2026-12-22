@@ -12,6 +12,7 @@ from PIL import Image, ImageChops, ImageColor, ImageStat
 
 from capture import capture
 from control_client import ControlClient
+from session_profile import SessionProfile
 from profile_record import read_private_json, write_private_json
 from validation import wait
 from validation_dock import bottom_dock_width, drag_bottom_thumb
@@ -124,13 +125,19 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 return (min(app['icon_scale'], tool['tool_scale']) > 1.16
                         and abs(app['icon_scale'] - tool['tool_scale']) < .03)
 
-            # open_app clicks the launcher and uses only the keyboard thereafter.
-            # Its old center now falls between the launcher and Files. Check the
-            # stationary pointer before a new motion can mask stale coordinates.
+            # open_app leaves the pointer at the old launcher center.
+            # Check the stationary hover before moving to the shared edge.
+            current = desk.hit_point(dock, grid)
+            assert abs(launcher_center[0] - current[0]) < 12 * scale, (launcher_center, current)
+
+            def launcher_hover():
+                view = ui()
+                tool = next(c for c in view['dock_controls'] if c['key'] == 'launcher')
+                return tool['tool_scale'] > 1.2 and tool['tool_scale'] > view['dock_buttons'][0]['icon_scale']
+
+            wait(launcher_hover, 'stationary pointer still magnifies Applications', 4)
+            record('the stationary pointer stays over Applications')
             target = (round((dock['x'] + boundary)*scale), round((dock['y'] + dock['height']/2)*scale))
-            assert launcher_center == target, (launcher_center, target)
-            wait(shared_edge, 'recentered Dock updates magnification without a pointer move', 4)
-            record('the stationary pointer follows the recentered Dock')
             desk.send('mousemove', *target)
             wait(shared_edge, 'Applications and unpinned Files grow together at their shared edge', 4)
             snapshot(desk, base/'launcher-first.png')
@@ -2061,6 +2068,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--empty-only', action='store_true', help='start with an explicitly unpinned profile')
     parser.add_argument('--menu-entry', action='store_true', help='exercise held Dock input and live contrast changes')
     parser.add_argument('--keyboard-export', action='store_true', help='focus Window before Files exports its menu')
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
@@ -2091,7 +2099,15 @@ def main():
             flags = ['--profile', 'release']
             if args.headless:
                 flags.append('--headless')
-            for phase in (('menu-entry',) if args.menu_entry else ('create', 'remove', 'empty', 'legacy')):
+            phases = ('menu-entry',) if args.menu_entry else ('create', 'remove', 'empty', 'legacy')
+            if args.empty_only:
+                SessionProfile(profile).close()
+                path.parent.mkdir(mode=0o700, exist_ok=True)
+                write_private_json(path, dict(version=1, entries=[]))
+                write_private_json(path.with_name("appearance.json"),
+                                   dict(version=1, scheme="light", dock_magnification=True))
+                phases = ('empty',)
+            for phase in phases:
                 if phase == 'remove' and not args.installed_bundle:
                     # Go gains three shortcuts on next login. They must not
                     # displace any of the three actions on the Files pin.

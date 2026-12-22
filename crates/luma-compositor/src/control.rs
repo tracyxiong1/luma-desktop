@@ -2228,6 +2228,7 @@ impl Luma {
         model["dock_fits_side_items"] = Value::Bool(true);
         model["dock_side_grows"] = Value::Bool(true);
         model["dock_fits_unpinned"] = Value::Bool(true);
+        model["dock_reserves_first_app"] = Value::Bool(true);
         model["minimized_window_order"] = json!(self
             .minimized_windows
             .keys()

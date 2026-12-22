@@ -23,6 +23,8 @@ def bottom_dock_width(state, output_width, size='medium'):
     if 'dock_icon_pitch' in state and (state.get('dock_fits_unpinned') or state['dock_items'] >= 3):
         pitch, trim = {'small': (54, 19), 'medium': (62, 22), 'large': (73, 25)}[size]
         floor = {'small': 345, 'medium': 400, 'large': 473}[size]
+        if state.get("dock_reserves_first_app"):
+            floor = 7 * pitch + trim - {'small': 4, 'medium': 5, 'large': 6}[size]
         return min(max(floor, (6 + state['dock_items']) * pitch + trim), output_width - 32)
     return min(base + max(0, state.get('dock_items', 0) - 3) * step, output_width - 32)
 
