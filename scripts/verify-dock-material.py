@@ -217,13 +217,21 @@ def main():
         menu['wallpaper'](target, RIGHT, LEFT)
         points('wallpaper-dock', lambda p: gradient(p, True) and p[4:] == [RIGHT, LEFT])
         flipped_bar = points('wallpaper-bar', lambda p: gradient(p, True), panel=True)
-        direct = wait(lambda: next((row for row in filter_samples() if row['direct_layers'] == 2), None),
-                      'the changed wallpaper goes through both current filters directly')
+        # Older installed bundles draw the changed scene directly first.
+        rebuilt = {'refreshed': 2, 'reused': 0, 'direct_layers': 0}
+        direct = {'refreshed': 0, 'reused': 0, 'direct_layers': 2}
+        changed_filters = wait(lambda: next((row for row in filter_samples()
+                                            if row == rebuilt or (args.installed_bundle and row == direct)), None),
+                               'both filters replace the previous wallpaper')
+        if not args.installed_bundle:
+            assert all(row['direct_layers'] == 0 for row in filter_samples())
+        if changed_filters == rebuilt:
+            reset_trace()
         desk.send('key', 'Right', 'sleep', .12, 'key', 'Right')
-        restored = wait(lambda: next((row for row in filter_samples() if row['refreshed'] == 2), None),
-                        'both sampled layers rebuilt after the wallpaper changed')
-        record('changed wallpaper bypasses the old filtered pixels and subsequent redraw rebuilds the cache',
-               changed=direct, settled=restored)
+        settled = rebuilt if changed_filters == direct else expected
+        wait(lambda: settled in filter_samples(), 'both wallpaper filters settle after redraw')
+        record('changed wallpaper replaces both cached layers and redraw settles',
+               changed=changed_filters, settled=settled)
         record('both sampling buffers retire their pixels when the wallpaper changes')
 
         settings = desk.window(SETTINGS)
@@ -288,7 +296,8 @@ def main():
                                 if min(rim[:3]) >= 145 or max(rim[5:]) <= 235:
                                     return None
                             else:
-                                below = [image.getpixel((cx, cy+i))[0] for i in range(1, 5)]
+                                # The bottom focus stroke sits five pixels below the mark center.
+                                below = [image.getpixel((cx, cy+i))[0] for i in range(1, 6)]
                                 if not (min(below[:2]) < 145 and max(below[2:]) > 235):
                                     return None
                         return line, []

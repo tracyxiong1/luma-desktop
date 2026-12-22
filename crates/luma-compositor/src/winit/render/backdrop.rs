@@ -360,11 +360,16 @@ impl Backdrop {
         let shape_changed = target.shape.replace(filter) != Some(filter);
         let changed = changed || shape_changed;
         if let Some(cache) = target.filtered.as_mut() {
-            if changed {
-                // Changed scenes use the original direct draw. An animating
-                // backdrop does not pay for writing and reading a cache.
+            // A short-lived change behind a stationary bar should invalidate
+            // the output once. Switching to direct drawing and back assigns
+            // two successive element IDs, damaging the whole bar twice.
+            let refresh_bar = changed
+                && !shape_changed
+                && cache.ready.is_some()
+                && matches!(shape.kind, BackdropKind::Dock | BackdropKind::MenuBar);
+            if changed && !refresh_bar {
                 cache.ready = None;
-            } else if cache.ready.is_none() {
+            } else if refresh_bar || cache.ready.is_none() {
                 match cache.refresh(renderer, &target.source, program, filter) {
                     Ok(()) => self.passes.refreshed += 1,
                     Err(error) => {
