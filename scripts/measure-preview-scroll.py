@@ -200,7 +200,7 @@ def idle_scroll(canvas, point, log, start_y, connection):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -278,7 +278,8 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     ]:
         start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
                f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
-               '--window-size=720,500', '--window-position=180,90',
+               '--window-size=1080,640' if large_window else '--window-size=720,500',
+               '--window-position=20,32' if large_window else '--window-position=180,90',
                ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}' +
                ('?history' if tab else '')], **env)
 
@@ -351,10 +352,11 @@ def main():
     parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
     parser.add_argument('--sidebar', action='store_const', const=176, default=0,
                         help='add a fixed navigation column alongside the browser list')
+    parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     args = parser.parse_args()
     use_browser = args.chrome or args.chromium or args.tab
-    if (args.idle or args.sidebar) and not use_browser:
-        parser.error('--idle and --sidebar require --tab, --chrome or --chromium')
+    if (args.idle or args.sidebar or args.large_window) and not use_browser:
+        parser.error('--idle, --sidebar and --large-window require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
@@ -394,7 +396,7 @@ def main():
         time.sleep(1)
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
-            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable, args.sidebar)
+            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable, args.sidebar, args.large_window)
         else:
             app = [sys.executable, __file__, '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -411,6 +413,8 @@ def main():
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
                 results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar)
                 results[name]['sidebar_px'] = args.sidebar
+                if use_browser:
+                    results[name]['requested_window'] = [1080, 640] if args.large_window else [720, 500]
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
                 if use_browser:

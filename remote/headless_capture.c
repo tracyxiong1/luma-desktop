@@ -92,6 +92,9 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             right = col;
         }
     }
+    // A large update can include a static sidebar or header. Cap the
+    // verified moving region to avoid expensive overlapping canvas copies.
+    if ((right - left) * length > 512 * 1024) return 0;
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
     return 1;
 }
@@ -100,9 +103,8 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
                         int width, int height) {
     if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
         return;
-    // Large overlapping canvas copies stalled the browser on HiDPI scrolls.
-    // Keep those updates on the normal lossless tile path.
-    if (width * height > 512 * 1024) return;
+    // Bound the search separately from the browser copy budget.
+    if (width * height > 768 * 1024) return;
     if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32) || width < 512)
         return;
 

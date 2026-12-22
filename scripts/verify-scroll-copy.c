@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <rfb/rfbregion.h>
 
-enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 832 };
+enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 1024 };
 static uint32_t backing[ROWS][PITCH], update[H][W], expected[ROWS][PITCH];
 
 static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
@@ -28,12 +28,19 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
-static void check_region(rfbClientPtr client, sraRegion *region) {
-    sraRegion *missing = sraRgnCreateRgn(region);
-    sraRgnSubtract(missing, client->modifiedRegion);
-    sraRgnSubtract(client->modifiedRegion, region);
-    assert(sraRgnEmpty(missing) && sraRgnEmpty(client->modifiedRegion));
+static void check_region(sraRegion *actual, sraRegion *expected_region) {
+    sraRegion *missing = sraRgnCreateRgn(expected_region);
+    sraRegion *extra = sraRgnCreateRgn(actual);
+    sraRgnSubtract(missing, actual);
+    sraRgnSubtract(extra, expected_region);
+    assert(sraRgnEmpty(missing) && sraRgnEmpty(extra));
     sraRgnDestroy(missing);
+    sraRgnDestroy(extra);
+}
+
+static void check_damage_and_clear(rfbClientPtr client, sraRegion *region) {
+    check_region(client->modifiedRegion, region);
+    sraRgnMakeEmpty(client->modifiedRegion);
 }
 
 static void check_damage(rfbScreenInfoPtr screen) {
@@ -54,7 +61,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRegion *left = sraRgnCreateRect(X, Y + 1, X + 10, Y + 5);
     sraRegion *right = sraRgnCreateRect(X + W - 1, Y + 15, X + W, Y + 16);
     sraRgnOr(left, right);
-    check_region(client, left);
+    check_damage_and_clear(client, left);
     sraRgnDestroy(left);
     sraRgnDestroy(right);
     refresh(screen, (const char *)update, W, H, X, Y, 1);
@@ -72,7 +79,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
         refresh(screen, (const char *)pixels, width, 3, X, Y, 1);
         assert(!memcmp(expected, backing, sizeof(backing)));
         sraRegion *bounds = sraRgnCreateRect(X, Y, X + width, Y + 3);
-        check_region(client, bounds);
+        check_damage_and_clear(client, bounds);
         sraRgnDestroy(bounds);
     }
     // On a large HiDPI update two halves of one icon share one band.
@@ -92,10 +99,50 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRegion *bottom = sraRgnCreateRect(X + W - 1, Y + TALL - 1, X + W, Y + TALL);
     sraRgnOr(left, right);
     sraRgnOr(left, bottom);
-    check_region(client, left);
+    check_damage_and_clear(client, left);
     sraRgnDestroy(left);
     sraRgnDestroy(right);
     sraRgnDestroy(bottom);
+    // A large update may contain a smaller scrolling pane. Only the
+    // pane with a fixed sidebar fits the browser copy budget.
+    enum { LARGE = 960 };
+    static uint32_t shifted[LARGE][W];
+    client->useCopyRect = TRUE;
+    for (int sidebar = 0; sidebar <= 128; sidebar += 128) {
+        for (int dy = -36; dy <= 36; dy += 72) {
+            sraRgnMakeEmpty(client->modifiedRegion);
+            sraRgnMakeEmpty(client->copyRegion);
+            for (int row = 0; row < ROWS; ++row)
+                for (int col = 0; col < PITCH; ++col)
+                    backing[row][col] = row * PITCH + col;
+            memcpy(expected, backing, sizeof(backing));
+            for (int row = 0; row < LARGE; ++row) {
+                int source = row - dy;
+                for (int col = 0; col < W; ++col)
+                    shifted[row][col] = expected[Y + row][X + col] =
+                        col < sidebar ? backing[Y + row][X + col] :
+                        source < 0 || source >= LARGE ? UINT32_MAX : backing[Y + source][X + col];
+            }
+            refresh(screen, (const char *)shifted, W, LARGE, X, Y, 1);
+            assert(!memcmp(expected, backing, sizeof(backing)));
+            if (!sidebar) {
+                assert(sraRgnEmpty(client->copyRegion));
+                sraRegion *full = sraRgnCreateRect(X, Y, X + W, Y + LARGE);
+                check_damage_and_clear(client, full);
+                sraRgnDestroy(full);
+                continue;
+            }
+            assert(client->copyDY == dy && !sraRgnEmpty(client->copyRegion));
+            int top = Y + (dy > 0 ? dy : 0);
+            sraRegion *copied = sraRgnCreateRect(X + sidebar, top, X + W, top + LARGE - abs(dy));
+            check_region(client->copyRegion, copied);
+            sraRegion *remaining = sraRgnCreateRect(X + sidebar, Y, X + W, Y + LARGE);
+            sraRgnSubtract(remaining, client->copyRegion);
+            check_damage_and_clear(client, remaining);
+            sraRgnDestroy(remaining);
+            sraRgnDestroy(copied);
+        }
+    }
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);
