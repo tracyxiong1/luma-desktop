@@ -64,7 +64,7 @@ const isNarrowDownload = bitsPerSecond =>
 
 // Decode before both the receipt counter and the RFB client. A reconnect
 // always gets a fresh dictionary, and credit counts reconstructed bytes.
-function installImageCache(socket) {
+function installImageCache(socket, version = 1) {
   const slots = [];
   const reuse = {until: 0};
   let saved = 0, since = 0;
@@ -97,7 +97,7 @@ function installImageCache(socket) {
         if (code & 0x8000) {
           block = slots[code & 0x7fff];
         } else {
-          if (code < 256 || pos + code > bytes.length) throw new Error();
+          if (code < (version === 2 ? 128 : 256) || pos + code > bytes.length) throw new Error();
           block = bytes.slice(pos, pos + code);
           slots[cursor] = block;
           cursor = (cursor + 1) % 512;
@@ -1449,15 +1449,15 @@ async function connect(recovering = false) {
     const parameters = new URLSearchParams({lease});
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
-    if (interactive && hd.checked && parameters.has('receipt') && session.transport.browser.image_cache === 1) {
-      parameters.set('images', '1');
+    if (interactive && hd.checked && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
+      parameters.set('images', String(session.transport.browser.image_cache));
     }
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
     sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
-    const reuse = parameters.has('images') ? installImageCache(socket) : null;
+    const reuse = parameters.has('images') ? installImageCache(socket, Number(parameters.get('images'))) : null;
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
     // Keep the WebSocket status before noVNC publishes its disconnect event.

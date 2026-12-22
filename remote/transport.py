@@ -41,7 +41,7 @@ BROWSER_LIMITS = {
     'layout_frame_limit_s': 24.0,
     'receipt_window_bytes': LIMITS['receipt_window_bytes'],
     'send_bytes': 64 * 1024,
-    'image_cache': 1,
+    'image_cache': 2,
     'send_age_s': 1.0,
 }
 CHUNK = 64 * 1024
@@ -222,7 +222,8 @@ def next_credit(credit, elapsed):
 
 class ImageCache:
     """Connection-local FIFO. Markers choose boundaries, never establish equality."""
-    def __init__(self):
+    def __init__(self, version=1):
+        self.version = version
         self.slots = [None] * 512
         self.index = {}
         self.cursor = 0
@@ -258,7 +259,17 @@ class ImageCache:
                 edges = (scan, pos)
             else:
                 edges = (pos,)
+            # Baseline JPEG stores height and width after the SOF precision.
+            # Keep those four bytes literal so tables survive changing tile sizes.
+            gap = None
+            if self.version == 2 and scan >= left + 2 * 128 + 4 and len(commands) <= 128 - 3 * 4:
+                frame = data.find(b'\xff\xc0', left + 3, scan)
+                if frame + 5 - left >= 128 and scan - (frame + 9) >= 128:
+                    gap = frame + 5
+                    edges = (gap, scan, pos) if end >= 0 and pos - scan >= 128 else (gap, scan)
             for edge in edges:
+                if left == gap:
+                    left += 4
                 block = data[left:edge]
                 slot = self.index.get(block)
                 literals.extend(data[start:left])
@@ -279,7 +290,7 @@ class ImageCache:
         return encoded
 
 
-def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None, image_cache=False):
+def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None, image_cache=0):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -293,7 +304,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     # Grow only after a busy window drains promptly. Control frames never
     # wait for credit and the byte stream is never discarded or reordered.
     adaptive = interactive and receipts
-    images = ImageCache() if adaptive and image_cache else None
+    images = ImageCache(image_cache) if adaptive and image_cache else None
     credit = 64 * 1024 if adaptive else LIMITS['receipt_window_bytes']
     chunk = 16 * 1024 if adaptive else CHUNK
     sample = None

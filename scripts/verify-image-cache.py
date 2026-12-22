@@ -17,8 +17,8 @@ def block(i):
     return b'\xff\xd8\xff' + i.to_bytes(2, 'big') + b'x' * 260 + b'\xff\xd9'
 
 
-def main():
-    cache = ImageCache()
+def verify(version):
+    cache = ImageCache(version)
     rng = random.Random(42)
     messages = [b'RFB 003.008\n', block(0), block(0), b'prefix' + block(0) + block(1) + block(0) + b'tail',
                 block(2)[:80], block(2)[80:], block(3) * 60, block(4) * 60,
@@ -37,10 +37,26 @@ def main():
     for cut in range(1, len(second)):
         messages.extend([b'prefix' + second[:cut], second[cut:] + b'tail'])
     messages.extend([block(0), block(0), rng.randbytes(16384)])
+    dimensions = len(messages)
+    prefix = b'\xff\xd8\xff' + b'q' * 120 + b'\xff\xc0\x00\x11\x08'
+    tables = b'h' * 432
+    def tile(height, size):
+        return prefix + height.to_bytes(2, 'big') + b'\x01\x00' + tables + b'\xff\xda' + b'z' * size + b'\xff\xd9'
+    messages.extend([tile(10, 300), tile(11, 300), tile(12, 123), tile(13, 124),
+                     tile(14, 300)[:-2], block(7)*29 + tile(15, 300), block(8)*30 + tile(16, 300)])
+    messages.extend(tile(i, i % 400) for i in range(1100))
     frames = [cache.encode(m) for m in messages]
-    trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder']()
+    if version == 2:
+        assert len(frames[dimensions+1]) == 17
+        assert len(frames[dimensions+2]) == 13 + 127
+        assert frames[dimensions+3][0] == 3
+        assert len(frames[dimensions+4]) == 13 + 302
+        assert frames[dimensions+5][0] == frames[dimensions+6][0] == 32
+    else:
+        assert len(frames[dimensions+1]) == 9 + len(prefix) + 4 + len(tables)
+    trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
     assert [trace.decode(frame) for frame in frames] == messages
-    assert len(frames[2]) == 5 and len(frames[-3]) > 256 and len(frames[-2]) == 5
+    assert len(frames[2]) == 5 and len(frames[dimensions-3]) > 256 and len(frames[dimensions-2]) == 5
     assert len(frames[pair+1]) == 9 + len(second) - len(header)
     assert len(frames[pair+2]) == 9
     assert frames[pair+3][0] == frames[pair+4][0] == 32
@@ -65,7 +81,7 @@ const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 function connect() {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;
-  socket.reuse = installImageCache(socket);
+  socket.reuse = installImageCache(socket, Number(process.argv[1]));
   socket.received = [];
   socket.addEventListener('message', e => socket.received.push(
     typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('base64')));
@@ -106,7 +122,9 @@ for (const [original, encoded] of rows) {
 assert.equal(socket.closed, undefined);
 socket.dispatchEvent(new MessageEvent('message', {data:'probe'}));
 assert.deepEqual(socket.received, ['probe']);
-for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==']) {
+const short = Number(process.argv[1]) === 2 ? 127 : 255;
+const undersize = Buffer.concat([Buffer.from([1,0,0,0,short]), Buffer.alloc(short)]);
+for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base64')]) {
   const fresh = connect();
   receive(fresh, invalid);
   assert.equal(fresh.closed, 4002);
@@ -115,9 +133,10 @@ for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==']) {
 }
 """
     rows = [[base64.b64encode(b).decode() for b in row] for row in zip(messages, frames)]
-    subprocess.run(['node', '-e', decoder + test], input=json.dumps(rows).encode(), check=True)
-    print(f'{len(rows)} image cache frames passed')
+    subprocess.run(['node', '-e', decoder + test, str(version)], input=json.dumps(rows).encode(), check=True)
+    print(f'{len(rows)} image cache v{version} frames passed')
 
 
 if __name__ == '__main__':
-    main()
+    for version in (1, 2):
+        verify(version)

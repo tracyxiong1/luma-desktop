@@ -126,7 +126,7 @@ class GatewayServer(LibProxyServer):
 class Connection:
     browser_lease: str
     receipts: bool = False
-    image_cache: bool = False
+    image_cache: int = 0
     interactive: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
@@ -1020,8 +1020,9 @@ class Handler(ProxyRequestHandler):
             if self.server.stopping.is_set() or not readiness['input_ready'] or readiness['input_state'] != 'fenced':
                 return self.json_response(409 if readiness['input_state'] in ('active', 'draining', 'fenced') else 503,
                                           {'error': 'input_unavailable', **readiness})
+            images = params.get('images')
             connection = Connection(lease, receipts=params.get('receipt') == ['1'],
-                                    image_cache=params.get('images') == ['1'],
+                                    image_cache=int(images[0]) if images in (['1'], ['2']) else 0,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection
             with self.server.state_lock:

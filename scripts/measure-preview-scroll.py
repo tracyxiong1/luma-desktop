@@ -173,7 +173,8 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False)
 
 class ImageTraceDecoder:
     """Rebuild the negotiated image-cache stream before looking for JPEG markers."""
-    def __init__(self):
+    def __init__(self, version=1):
+        self.minimum = 128 if version == 2 else 256
         self.slots = {}
         self.cursor = 0
 
@@ -190,7 +191,7 @@ class ImageTraceDecoder:
             if code & 0x8000:
                 block = self.slots[code & 0x7fff]
             else:
-                assert code >= 256 and pos + code <= len(payload)
+                assert code >= self.minimum and pos + code <= len(payload)
                 block = payload[pos:pos+code]
                 pos += code
                 self.slots[self.cursor] = block
@@ -225,8 +226,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
 
         def attach(socket):
             # Populate the dictionary during warm-up too. Reconnects start empty.
-            cached = parse_qs(urlsplit(socket.url).query).get('images') == ['1']
-            decoder = ImageTraceDecoder() if cached else None
+            cached = parse_qs(urlsplit(socket.url).query).get('images')
+            decoder = ImageTraceDecoder(int(cached[0])) if cached in (['1'], ['2']) else None
 
             def capture(payload):
                 nonlocal wire_bytes
@@ -421,6 +422,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     if trace_images:
         result['reuse'] = repeated_images(messages)
         result['reuse']['wire_payload'] = wire_bytes
+        # Replay identical packet boundaries from empty dictionaries. This
+        # excludes warm-up entries and avoids comparing different frame counts.
+        sys.path[:0] = [str(ROOT/'remote'), str(ROOT/'.local/remote/usr/lib/python3/dist-packages')]
+        try:
+            from transport import ImageCache
+        finally:
+            del sys.path[:2]
+        for version in (1, 2):
+            cache = ImageCache(version)
+            result['reuse'][f'cold_v{version}'] = sum(len(cache.encode(m)) for m in messages)
         messages.clear()
     if pointer_log:
         counts = pointer_events(pointer_log, start_byte, check_wheel=True, feed=feed)
