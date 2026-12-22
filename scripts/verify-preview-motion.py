@@ -6,6 +6,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import runpy
+from statistics import median
 import struct
 import tempfile
 import time
@@ -299,6 +300,11 @@ def measure(page, proxy, control, base, action, trace_browser=False):
     full = [frame['physical_size'][0] * frame['physical_size'][1] for frame in exports]
     assert all(0 < area <= limit for area, limit in zip(areas, full))
     result['partial_exports'] = sum(area < limit for area, limit in zip(areas, full))
+    # Fewer exports can lower total pixels while making motion less smooth.
+    # Keep the per-export distribution alongside the end-to-end canvas gaps.
+    result['sampled_export_pixels'] = sum(areas)
+    result['pixels_per_export_median'] = median(areas)
+    result['pixels_per_export_p95'] = sorted(areas)[int(.95 * len(areas))]
     result['readback_fraction'] = sum(areas) / sum(full)
     # Compare same-frame damage before the exporter accumulates skipped frames.
     if 'damage' in trace:
