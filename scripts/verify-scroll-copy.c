@@ -3,6 +3,7 @@
 #include "../remote/headless_capture.c"
 #undef main
 #include <assert.h>
+#include <time.h>
 #include <rfb/rfbregion.h>
 
 enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 1024 };
@@ -24,7 +25,11 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
             update[y][x] = pixel;
         }
     }
-    assert(try_copy_scroll(screen, (const char *)update, X, Y, W, H, 192, 192));
+    struct copied_area copied;
+    assert(try_copy_scroll(screen, (const char *)update, X, Y, W, H, 192, 192, &copied));
+    assert(copied.left == left && copied.right == W - right);
+    assert(copied.top == (shift > 0 ? shift : 0));
+    assert(copied.bottom == H + (shift < 0 ? shift : 0));
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
@@ -47,7 +52,8 @@ static void check_repeated_rows(rfbScreenInfoPtr screen) {
             memcpy(list[row], &backing[Y + src][X], sizeof(list[row]));
             memcpy(&expected[Y + row][X], list[row], sizeof(list[row]));
         }
-        assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32));
+        assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
+                               &(struct copied_area){0}));
         assert(!memcmp(expected, backing, sizeof(backing)));
     }
 }
@@ -65,6 +71,59 @@ static void check_region(sraRegion *actual, sraRegion *expected_region) {
 static void check_damage_and_clear(rfbClientPtr client, sraRegion *region) {
     check_region(client->modifiedRegion, region);
     sraRgnMakeEmpty(client->modifiedRegion);
+}
+
+// A narrow control may change alongside a scroll on either side. Exercise
+// both directions, partial bands and a non-aligned gap between controls.
+static void check_scroll_edges(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { HEIGHT = 773 };
+    static uint32_t frame[HEIGHT][W];
+    struct timespec begin, end;
+    long long elapsed = 0;
+    const int rounds = getenv("LUMA_BENCH_SCROLL") ? 400 : 8;
+    for (int pass = 0; pass < rounds; ++pass) {
+        int dy = pass & 1 ? 13 : -13;
+        int left = pass & 2 ? 53 : 0, right = pass & 4 ? W - 19 : W;
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+        for (int y = 0; y < ROWS; ++y)
+            for (int x = 0; x < PITCH; ++x)
+                backing[y][x] = y * PITCH + x;
+        memcpy(expected, backing, sizeof(backing));
+        for (int y = 0; y < HEIGHT; ++y) {
+            int src = y - dy;
+            for (int x = 0; x < W; ++x) {
+                uint32_t value = backing[Y + y][X + x];
+                if (x >= left && x < right)
+                    value = src < 0 || src >= HEIGHT ? UINT32_MAX : backing[Y + src][X + x];
+                else if ((x == left - 1 || x == right) && y % 37 == 11)
+                    value ^= 0xff000000;
+                frame[y][x] = expected[Y + y][X + x] = value;
+            }
+        }
+        clock_gettime(CLOCK_MONOTONIC, &begin);
+        refresh(screen, (const char *)frame, W, HEIGHT, X, Y, 1);
+        clock_gettime(CLOCK_MONOTONIC, &end);
+        elapsed += (end.tv_sec - begin.tv_sec) * 1000000000LL + end.tv_nsec - begin.tv_nsec;
+        assert(!memcmp(expected, backing, sizeof(backing)));
+        assert(client->copyDY == dy && !sraRgnEmpty(client->copyRegion));
+        if (pass < 8) {
+            // A correct local framebuffer alone does not guarantee the
+            // remote viewer will receive the edge updates.
+            for (int y = 11; y < HEIGHT; y += 37) {
+                int edges[] = {left - 1, right};
+                for (int i = 0; i < 2; ++i) {
+                    int x = edges[i];
+                    if (x < 0 || x >= W) continue;
+                    sraRegion *pixel = sraRgnCreateRect(X + x, Y + y, X + x + 1, Y + y + 1);
+                    sraRgnSubtract(pixel, client->modifiedRegion);
+                    assert(sraRgnEmpty(pixel));
+                    sraRgnDestroy(pixel);
+                }
+            }
+        }
+    }
+    if (rounds > 8) printf("mean refresh %.1f us (%d frames)\n", elapsed / (rounds * 1000.), rounds);
 }
 
 static void check_damage(rfbScreenInfoPtr screen) {
@@ -167,6 +226,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
             sraRgnDestroy(copied);
         }
     }
+    check_scroll_edges(screen, client);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);

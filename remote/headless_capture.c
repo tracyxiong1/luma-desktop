@@ -33,11 +33,14 @@ static int listen_local(const char *path) {
     return fd;
 }
 
+struct copied_area { int left, top, right, bottom; };
+
 // A vertically scrolled list often retains whole scanlines. Find a candidate
 // displacement on a few changed rows, then verify every byte before telling
 // the client to copy pixels. Leave edge controls to the normal tile pass.
 static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
-                           int width, int height, int inset, int trailing) {
+                           int width, int height, int inset, int trailing,
+                           struct copied_area *copied) {
     const size_t bytes = (width - inset - trailing) * 4;
     const size_t stride = width * 4, pitch = screen->width * 4;
     const char *old = screen->frameBuffer + y * pitch + (x + inset) * 4;
@@ -103,16 +106,17 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // verified moving region to avoid expensive overlapping canvas copies.
     if ((right - left) * length > 512 * 1024) return 0;
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
+    *copied = (struct copied_area){left, top, right, top + length};
     return 1;
 }
 
 static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
-                        int width, int height) {
+                        int width, int height, struct copied_area *copied) {
     if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
         return;
     // Bound the search separately from the browser copy budget.
     if (width * height > 768 * 1024) return;
-    if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32) || width < 512)
+    if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32, copied) || width < 512)
         return;
 
     // A fixed sidebar may be on either side of the scrolling viewport.
@@ -140,9 +144,21 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
     }
     // Skip the mixed boundary tile. Keep enough text for a unique match.
     if (width - (left + 16) - (right + 16) >= 192 && (left > 80 || right > 80))
-        try_copy_scroll(screen, pixels, x, y, width, height, left + 16, right + 16);
+        try_copy_scroll(screen, pixels, x, y, width, height, left + 16, right + 16, copied);
     else
-        try_copy_scroll(screen, pixels, x, y, width, height, 96, 96);
+        try_copy_scroll(screen, pixels, x, y, width, height, 96, 96, copied);
+}
+
+// rfbDoCopyRect already moved the verified pixels in the backing buffer.
+// Only compare the margins on these rows, including any moving scrollbar.
+static int same_row(const char *base, const char *pixels, size_t pitch, size_t stride,
+                    int row, const struct copied_area *copied) {
+    base += row * pitch;
+    pixels += row * stride;
+    if (row < copied->top || row >= copied->bottom) return !memcmp(base, pixels, stride);
+    size_t end = (size_t)copied->right * 4;
+    return (!copied->left || !memcmp(base, pixels, copied->left * 4)) &&
+           (end == stride || !memcmp(base + end, pixels + end, stride - end));
 }
 
 // Compare small tiles so a caret blink does not encode a whole desktop.
@@ -155,7 +171,8 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
         return;
     }
-    if (partial) copy_scroll(screen, pixels, x, y0, width, height);
+    struct copied_area copied = {0};
+    if (partial) copy_scroll(screen, pixels, x, y0, width, height, &copied);
     // Most input updates leave entire scanlines alone. Skip them in one
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
     size_t pitch = (size_t)screen->width * 4;
@@ -171,12 +188,10 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     for (int top = 0; top < height; top += tile) {
         int bottom = top + tile < height ? top + tile : height;
         int row = top;
-        while (row < bottom && !memcmp(base + row * pitch,
-                                       pixels + row * stride, stride))
+        while (row < bottom && same_row(base, pixels, pitch, stride, row, &copied))
             ++row;
         if (row == bottom) continue;
-        while (bottom > row + 1 && !memcmp(base + (bottom - 1) * pitch,
-                                           pixels + (bottom - 1) * stride, stride))
+        while (bottom > row + 1 && same_row(base, pixels, pitch, stride, bottom - 1, &copied))
             --bottom;
         // Separated runs in a band can change on different scanlines.
         // Retain one rectangle per run but exclude its own unchanged rows.
@@ -185,7 +200,11 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             int right = left + tile_width < width ? left + tile_width : width;
             size_t bytes = (right - left) * 4;
             int changed = 0;
-            for (int y = row; y < bottom; ++y) {
+            // Even when a margin changed, whole tiles inside the verified
+            // copy are clean. Keep the normal run boundary at the first one.
+            int covered = row >= copied.top && bottom <= copied.bottom &&
+                          left >= copied.left && right <= copied.right;
+            for (int y = row; !covered && y < bottom; ++y) {
                 size_t pos = y * stride + left * 4;
                 // Constant lengths let the compiler inline full eight-pixel tiles.
                 // The final tile can be shorter, even on a single scanline.
