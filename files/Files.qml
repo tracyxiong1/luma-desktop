@@ -7487,6 +7487,7 @@ ApplicationWindow {
                                 Layout.row: 0
                                 Layout.column: 0
                                 Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
+                                id: entryArtwork
                                 Layout.preferredWidth: listing.iconView ? listing.iconWidth : listing.listIconWidth
                                 Layout.preferredHeight: listing.iconView ? listing.iconWidth + (root.shortBrowser ? 1 : 2)
                                                                         : (root.shortBrowser ? 20 : listing.detailedColumns ? 22 : 29)
@@ -7497,6 +7498,23 @@ ApplicationWindow {
                                     radius: 6
                                     color: theme.scheme === "dark" ? "#36ffffff" : "#21000000"
                                     Accessible.ignored: true
+                                }
+                                // Keep the folder tab distinct against a blue selection.
+                                Loader {
+                                    active: row.accented && !listing.iconView && row.entryInfo.directory
+                                        && !thumbnail.visible && !theme.highContrast
+                                    anchors.centerIn: parent
+                                    sourceComponent: Shapes.Shape {
+                                        width: 18
+                                        height: 18
+                                        scale: Math.min(entryArtwork.width, entryArtwork.height) / 18
+                                        opacity: theme.scheme === "dark" ? 0.72 : 0.48
+                                        Shapes.ShapePath {
+                                            strokeColor: "transparent"
+                                            fillColor: theme.tokens.colors.onAccent
+                                            PathSvg { path: "M0 4 Q0 1 3 1 H6 Q7 1 8 2 L9 3 H15 Q18 3 18 6 V14 Q18 17 15 17 H3 Q0 17 0 14 Z" }
+                                        }
+                                    }
                                 }
                                 Luma.PlatformIcon {
                                     anchors.fill: parent

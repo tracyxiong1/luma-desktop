@@ -200,6 +200,16 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     record('high contrast keeps a distinct outline around the selected file')
                 else:
                     assert wide['vividSelection'] and wide['rowHeight'] == 26
+                    if check_hints:
+                        # Archive is the first row, with an 18px icon after 8px padding.
+                        edge_y = round(y + 13)
+                        accent = rgb('accent')
+                        edges = [frame.getpixel((round(x + dx), edge_y))[1] for dx in (8, 25)]
+                        gaps = [(accent[1] - value if dark else value - accent[1]) for value in edges]
+                        assert min(gaps) >= 60, (accent, edges)
+                        for dx in (7, 26):
+                            assert frame.getpixel((round(x + dx), edge_y))[:3] == accent
+                        record(f'selected folder edges stay inside the icon and separate from the row {gaps}')
                     base_color, alternate = rgb('surface'), rgb('window')
                     if dark and 'listBase' in wide:
                         base_color = rgb('window')
