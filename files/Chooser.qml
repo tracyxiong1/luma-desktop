@@ -372,6 +372,48 @@ ApplicationWindow {
             if (chooser.creatingFolder) newFolder.open(); else newFolder.close();
         }
     }
+    component ChoiceField: ComboBox {
+        id: field
+        hoverEnabled: true
+        leftPadding: mirrored ? 32 : 10
+        rightPadding: mirrored ? 10 : 32
+        implicitHeight: root.shortLayout ? 24 : 28
+        background: Rectangle {
+            implicitWidth: 104
+            radius: 8
+            color: field.down ? theme.tokens.colors.selection
+                : field.hovered ? theme.tokens.colors.header : theme.tokens.colors.surface
+            border.width: field.visualFocus ? 2 : 1
+            border.color: field.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+        contentItem: Label {
+            text: field.displayText
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+            color: theme.tokens.colors.text
+        }
+        indicator: Rectangle {
+            x: field.mirrored ? 4 : field.width - width - 4
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: 18
+            implicitHeight: 18
+            radius: 6
+            color: !field.enabled ? theme.tokens.colors.sidebar
+                : field.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+            Repeater {
+                model: 2
+                Luma.SubmenuChevron {
+                    required property int index
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: index ? 3 : -3
+                    rotation: index ? 90 : -90
+                    scale: 0.7
+                    ink: field.enabled ? theme.tokens.colors.onAccent : theme.tokens.colors.muted
+                }
+            }
+        }
+    }
     Popup {
         id: optionsPopup
         anchors.centerIn: Overlay.overlay
@@ -407,21 +449,47 @@ ApplicationWindow {
             component NavigationButton: ToolButton {
                 Layout.preferredHeight: root.shortLayout ? 24 : implicitHeight
             }
-            NavigationButton {
+            component NavigationIcon: NavigationButton {
+                id: control
+                required property string glyph
+                hoverEnabled: true
+                implicitWidth: root.compact ? 22 : 28
+                implicitHeight: root.compact ? 24 : 28
+                padding: 0
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: Accessible.name
+                contentItem: Item {
+                    ToolbarGlyph {
+                        anchors.centerIn: parent
+                        symbol: control.glyph
+                        ink: control.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                        cutout: theme.tokens.colors.surface
+                    }
+                }
+                background: Rectangle {
+                    radius: 7
+                    color: control.down ? theme.tokens.colors.selection
+                        : control.hovered ? theme.tokens.colors.sidebar : "transparent"
+                    border.width: control.visualFocus ? 2 : 0
+                    border.color: theme.tokens.colors.focus
+                }
+            }
+            NavigationIcon {
                 id: back
-                text: "‹"; Accessible.name: "Back"
+                glyph: "back"; Accessible.name: "Back"
                 visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canBack
                 onClicked: { browser.back(); listing.forceActiveFocus(); }
             }
-            NavigationButton {
+            NavigationIcon {
                 id: forward
-                text: "›"; Accessible.name: "Forward"
+                glyph: "forward"; Accessible.name: "Forward"
                 visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canForward
                 onClicked: { browser.forward(); listing.forceActiveFocus(); }
             }
-            NavigationButton { id: up; visible: !root.compactFilter; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
+            NavigationIcon { id: up; visible: !root.compactFilter; glyph: "parent"; Accessible.name: "Parent folder"; onClicked: browser.up() }
             Item {
                 id: addressSlot
                 Layout.fillWidth: true
@@ -444,16 +512,12 @@ ApplicationWindow {
                     onSubmitted: listing.forceActiveFocus()
                 }
             }
-            NavigationButton { id: refresh; visible: !root.compactFilter; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
-            NavigationButton {
+            NavigationIcon { id: refresh; visible: !root.compactFilter; glyph: "refresh"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            NavigationIcon {
                 id: filterButton
-                text: root.nameFilterOpen ? (root.compact ? "×" : qsTr("Clear Filter"))
-                                          : (root.compact ? "⌕" : qsTr("Filter"))
+                glyph: root.nameFilterOpen ? "clear" : "search"
                 Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
                 enabled: !root.modalOpen && !chooser.busy && !browser.busy
-                ToolTip.visible: hovered
-                ToolTip.delay: 600
-                ToolTip.text: Accessible.name
                 onClicked: root.nameFilterOpen ? root.closeNameFilter() : root.openNameFilter()
             }
             NavigationButton {
@@ -712,9 +776,8 @@ ApplicationWindow {
                 checked: chooser.allowEditing
                 onToggled: chooser.setAllowEditing(checked)
             }
-            ComboBox {
+            ChoiceField {
                 id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
-                contentItem: Label { text: filters.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
                 delegate: ItemDelegate { required property string modelData; width: filters.width; contentItem: Label { text: modelData; textFormat: Text.PlainText; elide: Text.ElideRight } }
             }
             ScrollView {
@@ -735,9 +798,8 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Label { text: modelData.label; textFormat: Text.PlainText; color: theme.tokens.colors.text; Layout.fillWidth: true; elide: Text.ElideRight }
                             CheckBox { id: choiceCheck; visible: modelData.options.length === 0; checked: modelData.selected === "true"; onToggled: chooser.setChoice(modelData.id, checked ? "true" : "false"); Accessible.name: modelData.label }
-                            ComboBox {
+                            ChoiceField {
                                 id: choiceCombo; visible: modelData.options.length > 0; model: modelData.options; textRole: "label"; valueRole: "id"; Component.onCompleted: currentIndex = indexOfValue(modelData.selected); onActivated: chooser.setChoice(modelData.id, currentValue); Accessible.name: modelData.label
-                                contentItem: Label { text: choiceCombo.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
                                 delegate: ItemDelegate { required property var modelData; width: choiceCombo.width; contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight } }
                             }
                         }
