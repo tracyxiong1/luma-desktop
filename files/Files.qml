@@ -3678,8 +3678,47 @@ ApplicationWindow {
             value: Math.max(56, trashAction.implicitContentWidth + trashAction.leftPadding + trashAction.rightPadding)
         }
     }
+    component TrashCaption: Label {
+        property string glyph: ""
+        text: root.compactWidth && glyph ? "" : parent.text
+        color: parent.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        Accessible.ignored: true
+        ToolbarGlyph {
+            visible: root.compactWidth && !!parent.glyph
+            anchors.centerIn: parent
+            scale: 0.85
+            symbol: parent.glyph
+            ink: parent.color
+            cutout: theme.tokens.colors.surface
+        }
+    }
+    component TrashButtonFace: Rectangle {
+        implicitWidth: root.height < 180 ? 0 : root.compactWidth ? 32 : 72
+        implicitHeight: root.height < 180 ? 22 : 28
+        radius: height / 2
+        color: !parent.enabled ? "transparent" : parent.down ? theme.tokens.colors.selection
+            : parent.hovered ? theme.tokens.colors.sidebar : theme.tokens.colors.surface
+        border.width: parent.visualFocus ? 2 : 1
+        border.color: parent.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+    }
     FileTaskDialog {
         id: trashBrowser
+        background: Rectangle {
+            radius: trashBrowser.shortPanel ? 8 : theme.tokens.radius.window
+            color: theme.tokens.colors.window
+            border.width: 1
+            border.color: theme.tokens.colors.border
+        }
+        header: Label {
+            text: trashBrowser.title
+            horizontalAlignment: Text.AlignHCenter
+            topPadding: 12
+            font.pixelSize: theme.tokens.font.body + 2
+            font.weight: Font.DemiBold
+            color: theme.tokens.colors.text
+        }
         title: qsTr("Trash")
         focus: true
         standardButtons: Dialog.Close
@@ -3793,6 +3832,12 @@ ApplicationWindow {
             }
         }
         footer: DialogButtonBox {
+            background: Item {}
+            delegate: Button {
+                background: TrashButtonFace {}
+                leftPadding: trashBrowser.shortPanel ? 4 : 14
+                rightPadding: leftPadding
+            }
             TrashActionButton {
                 id: trashRestoreSelected
                 objectName: "trash-restore-selected"
@@ -3843,6 +3888,8 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 PageButton {
                     id: trashPrevious
+                    contentItem: TrashCaption { glyph: "back" }
+                    background: TrashButtonFace {}
                     label: qsTr("Previous")
                     symbol: "‹"
                     enabled: !trashBrowser.waiting && trashBrowser.page > 0
@@ -3860,6 +3907,8 @@ ApplicationWindow {
                 }
                 PageButton {
                     id: trashNext
+                    contentItem: TrashCaption { glyph: "forward" }
+                    background: TrashButtonFace {}
                     label: qsTr("Next")
                     symbol: "›"
                     enabled: !trashBrowser.waiting && trashBrowser.page + 1 < trashBrowser.pages
@@ -3867,6 +3916,8 @@ ApplicationWindow {
                 }
                 Button {
                     id: trashRefresh
+                    contentItem: TrashCaption { glyph: "refresh" }
+                    background: TrashButtonFace {}
                     objectName: "trash-refresh"
                     text: root.compactWidth ? "↻" : qsTr("Refresh")
                     Accessible.name: qsTr("Refresh Trash")
@@ -3876,6 +3927,8 @@ ApplicationWindow {
                 }
                 Button {
                     id: trashFilterButton
+                    contentItem: TrashCaption { glyph: trashBrowser.filterOpen ? "closeTab" : "search" }
+                    background: TrashButtonFace {}
                     objectName: "trash-filter-button"
                     text: trashBrowser.filterOpen ? (root.compactWidth ? "×" : qsTr("Clear Filter"))
                                                   : (root.compactWidth ? "⌕" : qsTr("Filter"))
@@ -3885,6 +3938,10 @@ ApplicationWindow {
                 }
                 Button {
                     id: emptyTrash
+                    contentItem: TrashCaption {}
+                    leftPadding: trashBrowser.shortPanel ? 4 : 10
+                    rightPadding: leftPadding
+                    background: TrashButtonFace {}
                     text: root.compactWidth ? qsTr("Empty…") : qsTr("Empty Trash…")
                     Accessible.name: qsTr("Empty Trash")
                     visible: !trashBrowser.shortPanel || !trashBrowser.filterOpen
@@ -3928,7 +3985,23 @@ ApplicationWindow {
             }
             Label {
                 id: trashStatus
+                readonly property bool spacious: !trashBrowser.shortPanel && !trashContents.visible
+                    && trashBrowser.contentItem.height >= 185 && !trashBrowser.view.error
                 Layout.fillWidth: true
+                Layout.fillHeight: spacious
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                topPadding: spacious && !trashBrowser.nameFilter.length && !trashBrowser.waiting ? 72 : 0
+                font.weight: spacious ? Font.DemiBold : Font.Normal
+                color: theme.tokens.colors.text
+                Luma.PlatformIcon {
+                    visible: trashStatus.spacious && !trashBrowser.nameFilter.length && !trashBrowser.waiting
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.round((parent.height - parent.topPadding - parent.contentHeight) / 2)
+                    width: 64
+                    height: width
+                    source: visible ? "../ui/icons/dock-trash.png" : ""
+                }
                 visible: trashBrowser.waiting || !!trashBrowser.view.error || !trashContents.view.count
                 wrapMode: Text.WordWrap
                 text: trashBrowser.waiting ? qsTr("Checking Trash…")

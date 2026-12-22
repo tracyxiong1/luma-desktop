@@ -14,7 +14,7 @@ defaults = runpy.run_path(str(Path(__file__).with_name('verify-dock-defaults.py'
 session = defaults['SESSION']
 
 
-def check_pending_resize(desk, base):
+def check_pending_resize(desk, base, *, click_trash=False):
     # Hold only this test's Shell so the first frame is observable on fast hosts.
     with paused_process(desk.session['shell_pid']):
         desk.send('windowsize', '--sync', desk.session['host_window'], 480, 520)
@@ -29,7 +29,7 @@ def check_pending_resize(desk, base):
                 return False
             assert abs(fit['width'] - 448) < 0.01 and abs(fit['x'] - 16) < 0.01, fit
             assert abs(fit['scale'] - 448/642) < 0.001, fit
-            path = base/'pending-480.png'
+            path = base/('pending-click.png' if click_trash else 'pending-480.png')
             defaults['snapshot'](desk, path)
             with Image.open(path) as frame:
                 if frame.size != (480, 520):
@@ -44,6 +44,10 @@ def check_pending_resize(desk, base):
                 return blue > 200 and silver > 400
 
         wait(fitted, 'pending Dock frame fits both end icons', 3)
+        if click_trash:
+            # Aim at the visible bin, without using the compositor's hit-test transform.
+            desk.send('mousemove', 438, 478, 'click', 1)
+
     def committed():
         dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
         return dock['buffer']['width'] == 448 and not dock.get('presentation')
@@ -125,6 +129,39 @@ def exercise(desk, base, profile):
         print(scheme, level, width, 'passed', flush=True)
         if step == 0:
             check_pending_resize(desk, base)
+
+    desk.send('key', 'Escape')
+    desk.send('windowsize', '--sync', desk.session['host_window'], 1280, 520)
+    wait(lambda: ui()['dock_width'] == 642 and not desk.state()['dock_keyboard']['active'],
+         'restore wide Dock before the pointer check')
+    files = desk.window('org.luma.Files')
+    assert files['can_open_files_trash'] and not files['showing_trash']
+    check_pending_resize(desk, base, click_trash=True)
+
+    def trash_active():
+        windows = desk.state()['windows']
+        return (any(w['id'] == files['id'] and not w['showing_trash'] for w in windows)
+                and any(w['app_id'] == 'org.luma.Files' and w['showing_trash'] and w['active']
+                        for w in windows))
+
+    wait(trash_active, 'projected Trash opens its own window and preserves the original folder')
+    receipt = session['read'](desk.run/'shell-state.json')['dock_actions']['last']
+    assert receipt['actor'] == 'input' and receipt['status'] == 'accepted' and receipt['consumed'], receipt
+    assert receipt['window'] == str(files['id']) and not receipt['replayed'], receipt
+
+    def empty_trash():
+        view = (session['read'](desk.run/'files-state-2.json') or {}).get('ui', {})
+        if not view.get('trashVisible') or view.get('trashStatus') != 'Trash is empty':
+            return False
+        path = base/'trash-open.png'
+        defaults['snapshot'](desk, path)
+        with Image.open(path) as frame:
+            # The silver bin is centered in the empty panel above the status.
+            patch = frame.crop((210, 160, 270, 275)).convert('L')
+            return sum(patch.histogram()[140:]) > 400
+
+    wait(empty_trash, 'the empty Trash illustration is painted')
+    print('pending click passed', flush=True)
 
 
 def main():
