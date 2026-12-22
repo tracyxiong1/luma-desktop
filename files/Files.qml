@@ -4670,6 +4670,15 @@ ApplicationWindow {
         }
     }
 
+    property bool showStatusBar: true
+    Action {
+        id: toggleStatusBar
+        text: root.showStatusBar ? qsTr("Hide Status Bar") : qsTr("Show Status Bar")
+        shortcut: "Ctrl+/"
+        enabled: root.menuAvailable && !root.shortBrowser
+        onTriggered: root.showStatusBar = !root.showStatusBar
+    }
+
     function commandHint(command) {
         if (command === newWindowAction) return "Ctrl+N"
         if (command === newFolderAction) return "Ctrl+Shift+N"
@@ -4680,6 +4689,7 @@ ApplicationWindow {
         if (command === pasteFilesAction) return "Ctrl+V"
         if (command === duplicateAction) return "Ctrl+Shift+D"
         if (command === renameAction) return "F2"
+        if (command === toggleStatusBar) return "Ctrl+/"
         if (command === toggleSidebar) return "Ctrl+Alt+S"
         return ""
     }
@@ -4752,6 +4762,7 @@ ApplicationWindow {
                 onTriggered: browser.setHidden(!browser.showHidden)
             }
             FileCommand { command: toggleSidebar }
+            FileCommand { command: toggleStatusBar }
             FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
         }
         Platform.Menu {
@@ -7846,7 +7857,7 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
-                    visible: !statusFooter.inlineNotice && !root.compactWidth
+                    visible: root.showStatusBar && !statusFooter.inlineNotice && !root.compactWidth
                         && (!root.compactHeight || (!listing.iconView && !statusFooter.hasTaskFeedback))
                     padding: 4
                     horizontalAlignment: Text.AlignHCenter
@@ -7887,7 +7898,7 @@ ApplicationWindow {
             Layout.bottomMargin: inlineNotice ? 0 : fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : (root.compactHeight ? 0 : 8)
             Layout.rightMargin: fileTasks.showProgress ? 14 : root.compactHeight ? 8 : 12
             visible: hasTaskFeedback || !!fileOpener.message
-                || (!root.shortBrowser && !listingStatus.visible)
+                || (root.showStatusBar && !root.shortBrowser && !listingStatus.visible)
             columns: 3
             rowSpacing: root.compactHeight ? 0 : 3
             columnSpacing: 8
@@ -7899,7 +7910,8 @@ ApplicationWindow {
                 Layout.row: 0
                 Layout.column: 0
                 Layout.fillWidth: true
-                visible: !listingStatus.visible || statusFooter.hasTaskFeedback
+                visible: (root.showStatusBar && !listingStatus.visible) || statusFooter.hasTaskFeedback
+                    || (root.compactWidth && !!fileOpener.message)
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
                 text: fileTasks.showProgress ? (fileTasks.message || fileTasks.progress)

@@ -108,7 +108,7 @@ class RemoteInput:
                  'Down':0xff54, 'Up':0xff52, 'Home':0xff50, 'End':0xff57, 'Insert':0xff63, 'Delete':0xffff,
                  'KP_Home':0xff95, 'KP_End':0xff9c,
                  'Page_Up':0xff55, 'Page_Down':0xff56, 'space':0x20,
-                 'equal':0x3d, 'minus':0x2d, 'grave':0x60,
+                 'equal':0x3d, 'minus':0x2d, 'slash':0x2f, 'grave':0x60,
                  'F1':0xffbe, 'F2':0xffbf, 'F3':0xffc0, 'F4':0xffc1, 'F5':0xffc2,
                  'F6':0xffc3, 'F7':0xffc4, 'F8':0xffc5, 'F9':0xffc6, 'F10':0xffc7,
                  'F11':0xffc8, 'F12':0xffc9}

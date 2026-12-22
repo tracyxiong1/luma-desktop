@@ -236,6 +236,22 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
     expect(home)
     initial_menu = ready_menu(window)
+    view_group = groups[2]
+    hide_status, show_status = ('隐藏状态栏', '显示状态栏') if chinese else ('Hide Status Bar', 'Show Status Bar')
+    before = wait(lambda: state if (state := ui()).get('listingStatus') else None, 'visible status bar')
+    def status_changed(hidden):
+        state = ui()
+        height = state['listing']['height']
+        return (bool(state['listingStatus']) != hidden
+                and (height > before['listing']['height'] if hidden else height == before['listing']['height'])
+                and row(view_group, show_status if hidden else hide_status).get('enabled'))
+    for hidden, label in ((True, hide_status), (False, show_status)):
+        choose(view_group, label)
+        wait(lambda: status_changed(hidden), 'status bar toggles and listing resizes')
+    for hidden in (True, False):
+        desk.send('key', 'ctrl+slash')
+        wait(lambda: status_changed(hidden), 'status bar shortcut updates the menu')
+    expect(home)
     if chinese:
         wait(lambda: ui().get('listingStatus') == '已选择 1 项，共 1 项', 'localized selection count')
         wait(lambda: any(row['name'] == 'Documents' and row['typeLabel'] == '文件夹'

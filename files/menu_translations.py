@@ -57,6 +57,7 @@ class FilesTranslator(QTranslator):
         'Duplicate': '复制', 'Rename…': '重新命名…', 'Batch Rename…': '批量重新命名…',
         'Find by Name': '按名称查找', 'As Icons': '为图标', 'As List': '为列表',
         'Show Hidden Files': '显示隐藏文件', 'Show Sidebar': '显示边栏', 'Hide Sidebar': '隐藏边栏',
+        'Hide Status Bar': '隐藏状态栏', 'Show Status Bar': '显示状态栏',
         'Hide Hidden Files': '不显示隐藏文件', 'Actions ▾': '操作 ▾',
         'Refresh': '刷新', 'Back': '后退', 'Forward': '前进', 'Parent Folder': '上层文件夹',
         'Go to Folder…': '前往文件夹…', 'Open Trash…': '打开废纸篓…',
