@@ -6,13 +6,15 @@ import tempfile
 from PIL import Image
 
 from control_client import ControlClient
+from profile_record import read_private_json, write_private_json
 from validation import wait
+from validation_dock import bottom_dock_width
 
 defaults = runpy.run_path(str(Path(__file__).with_name('verify-dock-defaults.py')))
 session = defaults['SESSION']
 
 
-def exercise(desk, base):
+def exercise(desk, base, profile):
     def ui():
         return session['read'](desk.run/'shell-state.json')['switcher_ui']
 
@@ -25,7 +27,21 @@ def exercise(desk, base):
         focus = wait(lambda: key if (key := ui()['dock_focus']) and key != previous else None, 'next control')
         if focus.startswith('application:'):
             break
-    for step, width in enumerate((1280, 600, 520, 519, 480, 410, 360, 320, 480, 520)):
+    wallpaper = runpy.run_path(str(Path(__file__).with_name('verify-menu-bar-material.py')))['wallpaper']
+    sizes = (1280, 600, 520, 519, 480, 410, 360, 320, 480, 520)
+    preference = profile/'config/luma/appearance.json'
+    cases = [('light', None, width) for width in sizes]
+    for scheme in ('light', 'dark'):
+        for level in (255, 8):
+            cases.extend((scheme, level, width) for width in (1280, 480, 320))
+    current_scheme, current_level = 'light', None
+    for step, (scheme, level, width) in enumerate(cases):
+        if current_scheme != scheme:
+            write_private_json(preference, dict(read_private_json(preference, 4096), scheme=scheme))
+            current_scheme = scheme
+        if current_level != level:
+            wallpaper(profile/'config/wallpaper.png', (level,)*3, (level,)*3)
+            current_level = level
         desk.send('windowsize', '--sync', desk.session['host_window'], width, 520)
 
         def painted():
@@ -34,6 +50,11 @@ def exercise(desk, base):
             if (output['width'], output['height']) != (width, 520):
                 return False
             dock = next(w for w in state['windows'] if w.get('shell_panel') == 'dock')
+            # The host can resize a frame before the Dock commits its new buffer.
+            expected = bottom_dock_width(state, width)
+            if (dock['width'] != expected or not dock.get('buffer') or dock['buffer']['width'] != expected
+                    or dock['height'] != state['dock_bottom_thickness']):
+                return False
             view = ui()
             pin = view['dock_buttons'][0]
             mark = pin['status_mark']
@@ -51,12 +72,19 @@ def exercise(desk, base):
             with Image.open(path) as frame:
                 if frame.size != (width, 520) or not 0 <= cx < width or not 0 <= cy < bottom <= 520:
                     return False
-                # The white dot and white inner focus stroke need a dark gap.
+                if level is not None and frame.getpixel((1, 518))[:3] != (level,)*3:
+                    return False
+                # The glass indicator keeps white ink, but the inner focus stroke follows the theme.
                 column = [min(frame.getpixel((cx, y))[:3]) for y in range(cy, bottom)]
-                return column[0] > 210 and min(column[2:-4]) < 155 and column[-4] > 210
+                inner, outer = column[-4], column[-3]
+                if not (inner > 210 and outer < 60 if scheme == 'light' else inner < 60 and outer > 120):
+                    return False
+                row = [min(frame.getpixel((x, cy))[:3]) for x in range(cx-4, cx+5)]
+                return (min(row[3:5]) > 210 and min(row[:3]) < 155 and min(row[6:]) < 155
+                        and column[0] > 210 and min(column[2:-4]) < 155)
 
         wait(painted, f'{width}px Files running mark clears the keyboard focus ring')
-        print(width, 'passed', flush=True)
+        print(scheme, level, width, 'passed', flush=True)
 
 
 def main():
@@ -71,7 +99,7 @@ def main():
         with session['launch'](run, home, Path(private)/'profile', demo=False, remote=False,
                                extra_args=['--profile', 'release']) as (_, info):
             with ControlClient(info['runtime']) as control:
-                exercise(session['Desktop'](run, info, control, None), base)
+                exercise(session['Desktop'](run, info, control, None), base, Path(private)/'profile')
 
 
 if __name__ == '__main__':
