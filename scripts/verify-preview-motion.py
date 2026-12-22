@@ -18,11 +18,30 @@ ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
 
 
+def long_export_gaps(frames):
+    """Count complete >=50 ms intervals and the skips seen between their endpoints."""
+    counts = dict(consecutive=0, no_damage=0, awaiting_request=0, mixed=0)
+    previous = None
+    skipped = set()
+    for frame in frames:
+        if 'headless_export' not in frame:
+            skipped.add(frame['headless_skip'])
+            continue
+        end = frame['start_us'] + frame['total_us']
+        if previous is not None and end - previous >= 50_000:
+            key = 'mixed' if len(skipped) > 1 else next(iter(skipped), 'consecutive')
+            counts[key] += 1
+        previous = end
+        skipped.clear()
+    return counts
+
+
 def measure(page, proxy, control, base, action):
     redraws = control.request('metrics')['remote_pointer_redraw_requests']
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     ws = proxy.latest()
     start = ws['sent_down']
+    ws['downlink_trace'] = []
     result = page.locator('#desktop canvas').first.evaluate("""(canvas, action) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect(), start = performance.now();
@@ -88,6 +107,15 @@ def measure(page, proxy, control, base, action):
         tick();
     })""", action)
     result['bytes'] = ws['sent_down'] - start
+    # Each relay read records its arrival, size, prior queued transmission
+    # time and scheduled last-byte delay. Neither delay includes propagation.
+    downlink = ws.pop('downlink_trace').copy()
+    assert downlink and all(0 <= ahead <= end for _, _, ahead, end in downlink)
+    (base/f'{action}-downlink.json').write_text(json.dumps(downlink)+'\n')
+    for index, key in ((2, 'backlog'), (3, 'serialization_end')):
+        times = sorted(sample[index] for sample in downlink)
+        result[f'{key}_ms_p95'] = round(times[int(len(times)*.95)] * 1000, 2)
+        result[f'{key}_ms_max'] = round(times[-1] * 1000, 2)
     metrics = control.request('metrics')
     result['early_pointer_redraws'] = metrics['remote_pointer_redraw_requests'] - redraws
     trace = metrics['frame_trace']
@@ -142,6 +170,8 @@ def measure(page, proxy, control, base, action):
         assert reason in skips, frame
         skips[reason] += 1
     result['export_skips'] = skips
+    result['export_gaps_at_least_50ms'] = long_export_gaps(frames)
+    assert sum(result['export_gaps_at_least_50ms'].values()) == sum(gap >= 50_000 for gap in gaps)
     areas = [frame['headless_export']['pixels'] for frame in exports]
     full = [frame['physical_size'][0] * frame['physical_size'][1] for frame in exports]
     assert all(0 < area <= limit for area, limit in zip(areas, full))

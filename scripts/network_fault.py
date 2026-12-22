@@ -162,17 +162,26 @@ class FaultProxy:
                 state[peak] = max(state[peak], state[queued])
                 if state[queued] > 4 * 1024 * 1024:
                     raise RuntimeError('test relay buffer limit')
+                trace = state.get('downlink_trace') if direction == 'down' else None
+                if trace is not None:
+                    arrival = time.monotonic()
                 if not state['bits_per_second']:
+                    if trace is not None:
+                        trace.append((arrival, len(data), 0, 0))
                     queues[direction].append((data, time.monotonic() + state['delay']))
                     return
                 # Reserve serialization before propagation. In a shared
                 # relay, simultaneous TCP connections use the same timeline.
                 with clock_lock:
                     rate = self.bits_per_second if self.shared_clock is not None else state['bits_per_second']
+                    if trace is not None:
+                        ahead = max(0, available_at[direction] - arrival)
                     for offset in range(0, len(data), 4096):
                         part = data[offset:offset + 4096]
                         available_at[direction] = max(time.monotonic(), available_at[direction]) + len(part) * 8 / rate
                         queues[direction].append((part, available_at[direction] + state['delay']))
+                    if trace is not None:
+                        trace.append((arrival, len(data), ahead, available_at[direction] - arrival))
 
             if self.shared_clock is not None and state['bits_per_second']:
                 enqueue('up', request)
