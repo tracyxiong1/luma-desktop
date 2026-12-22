@@ -63,10 +63,15 @@ def sample(page, canvas, connection, control, x, y):
     control.request('trace_frames', enabled=False)
     row['early'] = metrics['remote_pointer_redraw_requests'] - previous
     trace = metrics['frame_trace']
+    # The first commit after entry need not be the visible change. Keep
+    # compositor timing separate from the browser's pixel observation.
+    row['enter'] = round((trace['session_epoch_us'] + trace['dock_enter_us']) / 1000 - epoch, 2)
+    row['enter_to_commit'] = trace['dock_enter_to_commit_us'] / 1000
     row['frames'] = [frame for frame in trace['samples'] if frame['surface_commits'].get('dock')]
     assert row['changed'] >= 40 and row['frames'], row
     assert 0 <= row['early'] <= 1, row['early']
-    first = row['frames'][0]
+    first = next(frame for frame in row['frames']
+                 if frame['start_us'] >= trace['dock_enter_us'] + trace['dock_enter_to_commit_us'])
     row['render'] = round((trace['session_epoch_us'] + first['start_us']) / 1000 - epoch, 2)
     row['commit_wait'] = first['oldest_commit_wait_us'] / 1000
     row['packets'] = [(t - epoch, direction, size) for t, direction, size in packets]
@@ -115,7 +120,10 @@ def main():
                 assert proxy.latest() is connection
                 rows.append(dict(name=name, x=x, y=y, mbps=args.mbps, **row))
                 (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')
-            print({k: round(median(r[k] for r in rows), 2) for k in ('up', 'commit_wait', 'render', 'down', 'delivery', 'visible', 'early')})
+            disabled = control.request('metrics')['frame_trace']
+            assert not disabled['enabled'] and 'dock_enter_us' not in disabled
+            assert 'dock_enter_to_commit_us' not in disabled
+            print({k: round(median(r[k] for r in rows), 2) for k in ('up', 'enter', 'enter_to_commit', 'commit_wait', 'render', 'down', 'delivery', 'visible', 'early')})
             browser.close()
 
 

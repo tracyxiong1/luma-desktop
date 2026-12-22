@@ -12,6 +12,9 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use smithay::reexports::calloop::{
+    generic::Generic, Interest, Mode, PostAction, RegistrationToken,
+};
 use smithay::{
     backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
     desktop::Window,
@@ -164,6 +167,7 @@ impl SnapshotWrite {
 struct Peer {
     id: u64,
     stream: UnixStream,
+    input_wake: Option<RegistrationToken>,
     pid: i32,
     input: Vec<u8>,
     output: Vec<u8>,
@@ -314,6 +318,7 @@ mod tests {
             Peer {
                 id: 1,
                 stream,
+                input_wake: None,
                 pid: 1,
                 input: Vec::new(),
                 output: Vec::new(),
@@ -540,6 +545,7 @@ impl Control {
                     self.peers.push(Peer {
                         id: self.next_peer_id,
                         stream,
+                        input_wake: None,
                         pid: credentials.pid.as_raw_nonzero().get(),
                         input: Vec::new(),
                         output: Vec::new(),
@@ -648,6 +654,21 @@ impl Control {
                                 .remote_input
                                 .command(peer.id, peer.pid, command, &request);
                             state.apply_remote_input_effect(effect);
+                            // Wake on input instead of waiting for the periodic frame tick.
+                            // The normal bounded pump still owns all reads and lease checks.
+                            if result.is_ok()
+                                && command == "register_remote_owner"
+                                && peer.input_wake.is_none()
+                                && state.remote_input.uses_control_events()
+                            {
+                                peer.input_wake = peer.stream.try_clone().ok().and_then(|stream| {
+                                    let source = Generic::new(stream, Interest::READ, Mode::Edge);
+                                    state
+                                        .loop_handle
+                                        .insert_source(source, |_, _, _| Ok(PostAction::Continue))
+                                        .ok()
+                                });
+                            }
                             match result {
                                 Ok(()) => reply["status"] = json!("accepted"),
                                 Err(reason) => reply["reason"] = json!(reason),
@@ -1461,7 +1482,12 @@ impl Control {
                 }
             }
         }
-        self.peers.retain(|peer| {
+        self.peers.retain_mut(|peer| {
+            if peer.closed {
+                if let Some(token) = peer.input_wake.take() {
+                    state.loop_handle.remove(token);
+                }
+            }
             refresh_after_io |= peer.closed;
             !peer.closed
         });

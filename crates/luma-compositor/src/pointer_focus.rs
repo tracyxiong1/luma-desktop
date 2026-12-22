@@ -154,7 +154,7 @@ impl PointerTarget<Luma> for PointerFocus {
         PointerTarget::<Luma>::enter(&self.surface, seat, data, &self.local_motion(event));
         // Arm only the first Dock commit on entry, never the motion stream.
         // This callback runs under the pointer lock; recheck focus at dispatch.
-        if data.remote_pointer_redraw.enabled
+        if (data.remote_pointer_redraw.enabled || data.frame_trace.tracing())
             && seat == &data.seat
             && data.space.elements().any(|window| {
                 window
@@ -163,8 +163,11 @@ impl PointerTarget<Luma> for PointerFocus {
                     && data.is_dock(window)
             })
         {
-            data.remote_pointer_redraw
-                .pressed(&self.surface, data.remote_input.input_source());
+            data.frame_trace.dock_enter();
+            if data.remote_pointer_redraw.enabled {
+                data.remote_pointer_redraw
+                    .pressed(&self.surface, data.remote_input.input_source());
+            }
         }
     }
 

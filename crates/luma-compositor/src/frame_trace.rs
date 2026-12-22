@@ -110,6 +110,8 @@ pub struct FrameTrace {
     generation: u64,
     total: u64,
     samples: VecDeque<FrameSample>,
+    first_dock_enter: Option<Instant>,
+    first_dock_commit: Option<Instant>,
     previous: Option<Instant>,
     oldest_commit: Option<Instant>,
     surface_commits: SurfaceCommits,
@@ -147,6 +149,16 @@ impl FrameTrace {
         };
     }
 
+    pub(crate) fn tracing(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn dock_enter(&mut self) {
+        if self.enabled {
+            self.first_dock_enter.get_or_insert_with(Instant::now);
+        }
+    }
+
     pub(crate) fn commit_start(&self) -> Option<Instant> {
         self.enabled.then(Instant::now)
     }
@@ -155,7 +167,12 @@ impl FrameTrace {
         self.oldest_commit.get_or_insert(started);
         let counter = match source {
             CommitSource::MenuBar => &mut self.surface_commits.menu_bar,
-            CommitSource::Dock => &mut self.surface_commits.dock,
+            CommitSource::Dock => {
+                if self.first_dock_enter.is_some() {
+                    self.first_dock_commit.get_or_insert(started);
+                }
+                &mut self.surface_commits.dock
+            }
             CommitSource::OtherShell => &mut self.surface_commits.other_shell,
             CommitSource::Application => &mut self.surface_commits.application,
             CommitSource::Unattributed => &mut self.surface_commits.unattributed,
@@ -236,6 +253,13 @@ impl FrameTrace {
         }
         // Map session-relative samples to an external clock only on request.
         if self.enabled {
+            if let Some(enter) = self.first_dock_enter {
+                snapshot["dock_enter_us"] = micros(enter.duration_since(session_start)).into();
+                if let Some(commit) = self.first_dock_commit {
+                    snapshot["dock_enter_to_commit_us"] =
+                        micros(commit.duration_since(enter)).into();
+                }
+            }
             if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
                 snapshot["session_epoch_us"] =
                     micros(now.saturating_sub(session_start.elapsed())).into();
