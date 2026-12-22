@@ -41,6 +41,11 @@ const RECOVERED_RFB_ROUND_TRIP_MS = 80;
 const SLOW_RFB_PROBES = 2;
 const RECOVERED_RFB_PROBES = 5;
 const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
+// A lossless update still being received after several display frames can
+// build a queue faster than it drains. Re-evaluate on the next large update.
+const SLOW_FRAME_BITS_PER_MS = 7000;
+const SLOW_FRAME_MIN_MS = 80;
+const SLOW_FRAME_HOLD_MS = 3000;
 const CONNECTION_END_MESSAGES = {
   graphics_timeout: '桌面画面停止响应，已暂停操作。请重新连接。',
   transport_closed: '桌面连接中断，已暂停操作。请重新连接。',
@@ -132,6 +137,7 @@ class ClearRFB extends RFB {
     this.previewView = 'all';
     this.previewRegions = {};
     this.slowRoundTrips = 0;
+    this.slowFrameUntil = 0;
     this.recoveredRoundTrips = 0;
     this.previewFrame = document.createElement('div');
     this.previewFrame.className = 'preview-frame';
@@ -275,6 +281,18 @@ class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
     if (complete) {
+      if (this.frameStart) {
+        const now = performance.now();
+        const elapsed = now - this.frameStart.time;
+        const bytes = this.health.receivedBytes - this.frameStart.bytes;
+        // Only measure active transfer within a fragmented update, excluding
+        // idle time between frames. Let fresh samples or expiry clear the cap.
+        if (bytes >= 32 * 1024) {
+          const slow = elapsed >= SLOW_FRAME_MIN_MS && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
+          this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
+        }
+        this.frameStart = null;
+      }
       const fullFrame = this.unpaintedFrame?.length === 0;
       if (fullFrame) {
         this.fullFrameReady = true;
@@ -299,6 +317,9 @@ class ClearRFB extends RFB {
         this.dispatchEvent(new Event('initialupdate'));
       }
     } else if (this._FBU.rects > 0) {
+      if (interactive && this.health && !this.frameStart) {
+        this.frameStart = { time: performance.now(), bytes: this.health.receivedBytes };
+      }
       this.health?.frameFragment();
     }
     return complete;
@@ -521,7 +542,9 @@ class ClearRFB extends RFB {
         this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, sx >> 8, sx, sy >> 8, sy]));
       }
       this.lastPointer = [x, y];
-      this.followPointerMotion();
+      // Avoid queuing obsolete lossless frames behind a slow transfer.
+      // The normal RFB loop requests the next update as soon as one decodes.
+      if (!hd.checked || now >= this.slowFrameUntil) this.followPointerMotion();
       return;
     }
     this.pixelCarry = null;

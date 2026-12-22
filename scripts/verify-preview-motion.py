@@ -38,6 +38,22 @@ def check_grid_tile(png, x, y, scale):
         return levels
 
 
+def backdrop_reuse(frames):
+    """Count submitted content frames, excluding empty redraws from the reuse streak."""
+    streak = longest = refreshes = commits = 0
+    for frame in frames:
+        filters = frame.get('backdrop_filters') or {}
+        if filters.get('refreshed'):
+            refreshes += 1
+        if filters.get('reused', 0) < 2 or filters.get('direct_layers') or filters.get('refreshed'):
+            streak = 0
+        elif frame['pending_commits']:
+            commits += 1
+            streak += 1
+            longest = max(longest, streak)
+    return dict(refresh_frames=refreshes, reused_commit_frames=commits, longest_reuse=longest)
+
+
 def long_export_gaps(frames):
     """Count complete >=50 ms intervals and the skips seen between their endpoints."""
     counts = dict(consecutive=0, no_damage=0, awaiting_request=0, mixed=0)
@@ -293,6 +309,10 @@ def measure(page, proxy, control, base, action, options):
                                    late_tick=sum(g['max_tick_ms'] >= 50 for g in timeline['gaps']))
     result['frames'] = trace['total']
     result['sampled'] = len(frames)
+    result['backdrop'] = backdrop_reuse(frames)
+    # The wallpaper is stationary throughout these scenes. Require a run
+    # beyond the surface damage history, allowing transient popup changes.
+    assert result['backdrop']['longest_reuse'] >= 12, (action, result['backdrop'])
     for key in ('interval_us', 'total_us', 'bind_render_us', 'oldest_commit_wait_us'):
         values = sorted(frame[key] for frame in frames if frame.get(key) is not None)
         if values:
