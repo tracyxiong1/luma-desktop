@@ -142,6 +142,14 @@ def exercise(desk, note, record, *, bottom_dock):
         time.sleep(.6)
         hint = HELPERS.read(desk.run/'shell-state.json')['switcher_ui'].get('dock_name_hint')
         assert not hint, hint
+        ui = HELPERS.read(desk.run/"shell-state.json")["switcher_ui"]
+        boxes = [b['geometry'] for b in ui['dock_controls']]
+        assert len(boxes) == 7 and ui['dock_height'] == 48, ui['dock_controls']
+        assert all(0 <= b['y'] and b['y'] + b['height'] <= ui['dock_height']
+                   and b['width'] >= 27 and b['height'] >= 30 for b in boxes), boxes
+        assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(boxes, boxes[1:])), boxes
+        assert boxes[0]['x'] >= 0 and boxes[-1]['x'] + boxes[-1]['width'] <= ui['dock_width'], boxes
+        record('all seven targets fit the 48-pixel Dock on one row')
         record('no delayed Dock hint covers the fitted editor after a resize')
     check_bar('compact-find.png')
     assert find()['field']['width'] > 0 and desk.window(NOTES['APP'])['id'] == window['id']

@@ -153,6 +153,15 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         wait(lambda: ui()['dock_scroll']['position'] == 0, 'one reverse notch restores the first row')
         record('wheel moves by exactly one sidebar row in both directions')
 
+    if worktree and position == 'bottom' and width == 320:
+        # Adding Notes changes the fitted pitch. A point from the two-pin
+        # layout can land on the new third icon once its buffer arrives.
+        def narrow_ready():
+            panel, view = dock(), ui()
+            return (panel and not panel['layout_pending'] and len(view['dock_buttons']) == 3
+                    and panel['width'] == view['dock_width'] and panel['height'] == view['dock_height'])
+        wait(narrow_ready, 'the narrow Dock has the final three-entry geometry')
+
     if position == 'bottom' and width == 640:
         snapshot = wait(lambda: view if len((view := ui())['dock_buttons']) == 3 else None,
                         'two pinned entries and the running Notes')

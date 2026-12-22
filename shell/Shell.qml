@@ -184,7 +184,7 @@ ApplicationWindow {
     // Horizontal pitch follows the preferred size even when the compositor
     // trims excess glass on a narrow output. Keep vertical margins physical.
     readonly property bool widthTrimmed: !verticalDock && bottomHeight <= 76 && height < bottomHeight
-        && height >= 56 && width < 400 && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
+        && height >= 48 && width < 400 && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
     readonly property int insetReduction: !verticalDock && (height === bottomHeight || widthTrimmed) ? bottomTrim : 0
     function dockMetric(value) {
         const thickness = verticalDock ? width : (widthTrimmed ? bottomHeight : height) + 2 * insetReduction
@@ -288,7 +288,8 @@ ApplicationWindow {
     // Stack the two buttons in each group only if two app rows also fit:
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && !spaciousSidebar && height < dockMetric(376)
-    readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38 : dockMetric(54)
+    readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38
+        : widthTrimmed ? Math.min(height - 4, dockMetric(54)) : dockMetric(54)
     // Preserve full-size tools when the compositor removes unused app rows.
     // Constrained outputs still fall back to the compact layout.
     readonly property int sidebarEntries: dockRepeater.count + minimizedRepeater.count
@@ -2101,7 +2102,7 @@ ApplicationWindow {
         transform: Scale {
             xScale: Math.round(divider.width * divider.pixelScale) / (divider.width * divider.pixelScale)
         }
-        height: shellWindow.dockMetric(42)
+        height: shellWindow.denseStrip ? shellWindow.stripIconSize - 4 : shellWindow.dockMetric(42)
         color: theme.highContrast ? theme.tokens.colors.border
              : dockSurface.glass || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
         gradient: dockSurface.glass ? highlightFade : null
@@ -4846,7 +4847,8 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
-                            readonly property int normalHeight: shellWindow.shortTools ? shellWindow.dockUtilityHeight
+                            readonly property int normalHeight: shellWindow.shortTools || shellWindow.widthTrimmed
+                                ? shellWindow.dockUtilityHeight
                                 : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool canMagnify: dockIconHover.hovered
