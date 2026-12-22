@@ -58,6 +58,40 @@ def exercise(run, page, proxy, results):
     }''', timeout=20000)
     results['hd_width'] = canvas.evaluate('c=>c.width')
     assert proxy.latest() is first
+    if results['hd_soak_seconds']:
+        box = canvas.bounding_box()
+        # A live socket alone does not prove the canvas still paints. Track
+        # the icon row, away from the clock, tooltip and local cursor.
+        sample = """c => {
+            const row = c.getContext('2d').getImageData(c.width/2-450,c.height-72,900,1).data;
+            let hash = 0;
+            for (let i=0; i<row.length; i+=4) hash=(31*hash+row[i])|0;
+            return hash;
+        }"""
+        changes = results['hd_sweep_changes'] = []
+        started = time.monotonic()
+        previous = canvas.evaluate(sample)
+        while time.monotonic() - started < results['hd_soak_seconds']:
+            count = 0
+            for i in range(40):
+                step = i if len(changes) % 2 == 0 else 39-i
+                page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
+                                box['y'] + box['height'] - 36)
+                page.wait_for_timeout(36)
+                current = canvas.evaluate(sample)
+                count += current != previous
+                previous = current
+            changes.append(count)
+            assert connected.is_visible() and proxy.latest() is first, 'HD connection replaced'
+            assert canvas.evaluate('c=>c.width') == results['hd_width']
+            assert count > 0, 'no visible Dock updates during an HD sweep'
+            assert not errors, errors
+            if len(changes) % 10 == 0:
+                print('HD sweeps on the same connection:', len(changes), flush=True)
+        results['hd_elapsed_s'] = time.monotonic() - started
+        results['hd_peak_queue_bytes'] = first['peak_queued_down']
+        page.mouse.move(box['x'] + 100, box['y'] + 100)
+        page.wait_for_timeout(1500)
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
     first['blocked'].add('down')
@@ -92,12 +126,16 @@ def exercise(run, page, proxy, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
+    parser.add_argument('--hd-soak-seconds', type=int, default=0)
     args = parser.parse_args()
+    if min(args.soak_seconds, args.hd_soak_seconds) < 0:
+        parser.error('soak durations must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-recovery-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, soak_seconds=args.soak_seconds, rtt_ms=90, bits_per_second=4000000)
+    results = dict(passed=False, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
+                   rtt_ms=90, bits_per_second=4000000)
     try:
         with launch(run, home, None, demo=False, remote=True,
                     extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session):
