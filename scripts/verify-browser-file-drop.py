@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Files drags into a real browser file input in an isolated Luma session."""
+"""Verify file drops or portal selections in a real browser in an isolated Luma session."""
 import argparse
 from contextlib import contextmanager, suppress
 import hashlib
@@ -29,9 +29,12 @@ HTML = '''<!doctype html>
 <input id="upload" type="file" multiple aria-label="Choose or drop files"
        style="position:fixed;inset:0;width:100%;height:100%;background:#ecf1fb">
 <script>
-const state = {enters: 0, overs: 0, leaves: 0, drops: 0, changes: 0, types: [], effectAllowed: null, hoverFileCount: 0,
+const state = {cancels: 0, enters: 0, overs: 0, leaves: 0, drops: 0, changes: 0, types: [], effectAllowed: null, hoverFileCount: 0,
                droppedNames: [], files: [], error: null};
 const field = document.getElementById('upload');
+field.addEventListener('cancel', event => {
+    if (event.isTrusted) state.cancels++;
+});
 field.addEventListener('dragenter', event => {
     if (event.isTrusted) {
         state.enters++;
@@ -106,6 +109,91 @@ def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, 
     page = browser.contexts[0].pages[0]
     page.set_content(HTML)
     yield page, f'Chrome {browser.version}'
+
+
+def exercise_chooser(desk, page, sources, record, backend):
+    def active(app):
+        return next((w for w in desk.state()['windows'] if w['active'] and w['buffer']
+                     and (w['app_id'] == app if app else w['title'].startswith('Luma file upload check'))), None)
+
+    def open_picker():
+        browser = wait(lambda: active(None), 'active upload page')
+        assert browser['backend'] == backend
+        desk.click(browser, dict(x=0, y=0, width=browser['width'], height=browser['height']))
+        try:
+            return wait(lambda: active('org.luma.FileChooser'), 'Luma portal file picker', 8)
+        except AssertionError:
+            print([(w['app_id'], w['title'], w['active']) for w in desk.state()['windows']], flush=True)
+            raise
+
+    open_picker()
+    desk.send('key', 'Escape')
+    wait(lambda: active(None), 'focus returns to upload page')
+    page.wait_for_function('state.cancels === 1', timeout=8000)
+    assert page.evaluate('state.changes === 0 && field.files.length === 0')
+    record('cancel returns to the browser without submitting any files')
+    picker = open_picker()
+
+    def chooser_state():
+        portal = json.loads((desk.run/'portal-state.json').read_text())
+        request = next((r for r in portal['requests'] if r['pid'] == picker['pid']), None)
+        if not request:
+            return {}
+        path = desk.run/(request['handle'].split('/')[-1] + '-chooser.json')
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    folder = next(iter(sources)).parent
+    for index in range(40):
+        (folder/f'other-{index:02}.txt').touch()
+    desk.send('key', 'ctrl+l')
+    wait(lambda: chooser_state().get('ui', {}).get('addressFocused'), 'chooser address focus')
+    desk.send('type', '--clearmodifiers', '--', str(folder))
+    wait(lambda: chooser_state()['ui']['addressText'] == str(folder), 'typed folder')
+    desk.send('key', 'Return')
+    view = wait(lambda: (v := chooser_state()).get('path') == str(folder)
+                and len(v['rows']) == len(sources) + 40 and not v['browser_busy']
+                and v['ui']['generation'] == v['generation'] and v, 'test files loaded')
+    assert view['mode'] == 'open'
+    desk.click(picker, view['ui']['listing'])
+    names = {path.name for path in sources}
+    indices = [i for i, row in enumerate(view['rows']) if row['name'] in names]
+    assert len(indices) == 2, indices
+    desk.send('key', 'Home')
+    wait(lambda: chooser_state()['selected'] == 0, 'first row focused')
+    if desk.remote:
+        def first_y():
+            return next((r['geometry']['y'] for r in chooser_state()['ui']['rows'] if r['index'] == 0), None)
+
+        start = wait(first_y, 'first row visible')
+        for delta in (12, -12):
+            desk.remote.scroll_pixels(delta)
+            expected = start - (12 if delta > 0 else 0)
+            wait(lambda: (y := first_y()) is not None and abs(y - expected) <= 1, 'pixel scroll in browser chooser')
+            assert chooser_state()['selected'] == 0
+        record('small scroll and reversal keep the first row selected')
+    for _ in range(indices[0]):
+        desk.send('key', 'Down')
+    for _ in range(indices[1] - indices[0]):
+        desk.send('key', 'ctrl+Down')
+    wait(lambda: chooser_state()['selected'] == indices[1], 'focus reaches second file')
+    desk.send('key', 'ctrl+space')
+    wait(lambda: [i for i, row in enumerate(chooser_state()['rows']) if row['selected']] == indices,
+         'only the two requested files selected')
+    desk.send('key', 'Return')
+    wait(lambda: active(None), 'browser focus after selection')
+    page.wait_for_function('state.changes === 1 || state.error', timeout=8000)
+    observed = page.evaluate('state')
+    assert not observed['error'] and observed['drops'] == 0, observed
+    expected = [{'name': path.name, 'bytes': list(data)} for path, (_, data) in sources.items()]
+    assert sorted(observed['files'], key=lambda f: f['name']) == sorted(expected, key=lambda f: f['name']), observed
+    record('portal selection returns exact Unicode names and bytes to the page', app_id=view['app_id'])
+    open_picker()
+    desk.send('key', 'Escape')
+    wait(lambda: active(None), 'browser focus after canceling a replacement')
+    page.wait_for_function('state.cancels === 2', timeout=8000)
+    assert page.evaluate('state.changes === 1 && field.files.length === 2')
+    assert page.evaluate('Array.from(field.files, file => file.name)') == [f['name'] for f in observed['files']]
+    record('canceling a replacement keeps the previous selection')
 
 
 def exercise(desk, page, sources, record, *, backend, label):
@@ -260,6 +348,7 @@ def main():
     parser.add_argument('--firefox-executable', type=Path, help='use a specific installed Playwright Firefox')
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--chooser', action='store_true', help='exercise the portal file picker instead of drag and drop')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     product, launcher, bundle = ROOT, None, None
@@ -275,7 +364,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix=f'{args.browser}-file-drop-', dir=output))
     print(base, flush=True)
     label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, backend=args.backend, browser=args.browser,
+    result = dict(passed=False, checks=[], chooser=args.chooser, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if args.browser == 'chrome':
         result['chrome'] = subprocess.check_output([args.chrome, '--version'], text=True).strip()
@@ -309,6 +398,8 @@ def main():
                                       visible=True, app_ids=('google-chrome',))
             live = base/'live'
             flags = ('--profile', bundle['profile'] if bundle else 'release')
+            if args.chooser:
+                flags += ('--with-portal',)
             if args.backend == 'x11':
                 flags += ('--with-x11',)
             with helpers['launch'](live, home, profile, remote=args.remote_input, demo=False,
@@ -328,7 +419,11 @@ def main():
                                 backend=args.backend) as (page, version):
                             result['browser_version'] = version
                             try:
-                                failures = exercise(desk, page, sources, record, backend=args.backend, label=label)
+                                if args.chooser:
+                                    exercise_chooser(desk, page, sources, record, args.backend)
+                                    failures = []
+                                else:
+                                    failures = exercise(desk, page, sources, record, backend=args.backend, label=label)
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:
