@@ -400,13 +400,43 @@ def main():
                         return SESSION['read'](run/'files-state.json')
                     locations = [row for row in listing()['places'] if row.get('standard') and not row['mount']]
                     assert [row['label'] for row in locations] == ['Home', *media], locations
-                    for index, (label, name) in enumerate(media.items(), 1):
-                        y = 108 + 28 * index
-                        assert sum(sidebar_blue(initial, x, row) > 80 for x in range(17, 36)
-                                   for row in range(y-9, y+10)) >= 35, label
-                        desk.send('mousemove', window['x']+50, window['y']+y, 'click', 1)
-                        wait(lambda: (state := listing())['path'] == str(Path(home)/name)
+                    def symbol(image, box, inset):
+                        left, top = round(box['x']) + inset, round(box['y'])
+                        dots = {(x, y) for x in range(17) for y in range(round(box['height']))
+                                if sidebar_blue(image, left+x, top+y) > 80}
+                        if not dots:
+                            return set()
+                        first = min(y for x, y in dots)
+                        return {(x, y-first) for x, y in dots}
+
+                    title_marks = set()
+                    for label, name in media.items():
+                        destination = str(Path(home)/name)
+                        row = next(item['geometry'] for item in files_ui()['visiblePlaces']
+                                   if item['path'] == destination)
+                        reference = symbol(initial, row, 6)
+                        assert len(reference) >= 35, label
+                        desk.click(window, row)
+                        wait(lambda: (state := listing())['path'] == destination
                              and not state['busy'] and not state['error'], 'open '+label)
+
+                        def painted_place():
+                            image = screenshot()
+                            crumb = files_ui()['crumbs'][-1]
+                            if crumb['label'] != name:
+                                return None
+                            path_icon = symbol(image, crumb['geometry'], 20)
+                            # Antialiasing differs over glass and the white path bar.
+                            if len(reference & path_icon) < 0.75 * len(reference | path_icon):
+                                return None
+                            return image
+
+                        frame = wait(painted_place, 'path bar symbol for '+label)
+                        frame.save(base/(label+'.png'))
+                        x = window['x'] + round(files_ui()['tabs']['x']) + 14
+                        y = window['y'] + 28
+                        title_marks.add(frame.crop((x-5, y-5, x+5, y+5)).tobytes())
+                    assert len(title_marks) == len(media), 'each folder has a distinct title mark'
                     return
                 search = files_ui()['nameFilterButton']
                 right_inset = window['width'] - (search['x'] + search['width']/2)

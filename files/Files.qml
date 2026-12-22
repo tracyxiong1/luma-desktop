@@ -5606,6 +5606,16 @@ ApplicationWindow {
                                         source: visible ? "../ui/icons/folder.png" : ""
                                         mipmap: true
                                         Accessible.ignored: true
+                                        Loader {
+                                            active: parent.visible && browser.crumbModel.currentSymbol.length > 0
+                                            anchors.centerIn: parent
+                                            anchors.verticalCenterOffset: 2
+                                            sourceComponent: PlaceSymbol {
+                                                location: browser.crumbModel.currentSymbol
+                                                scale: 0.62
+                                                ink: "#002d57"
+                                            }
+                                        }
                                         Shapes.Shape {
                                             visible: tabEntry.home
                                             anchors.fill: parent
@@ -7971,11 +7981,13 @@ ApplicationWindow {
                                         active: crumbButton.showPlace
                                         anchors.verticalCenter: parent.verticalCenter
                                         sourceComponent: crumbButton.crumbEntry.home || !crumbButton.crumbEntry.depth
+                                            || crumbButton.crumbEntry.symbol
                                             ? placeIcon : folderIcon
                                         Component {
                                             id: placeIcon
                                             PlaceSymbol {
-                                                location: crumbButton.crumbEntry.home ? "Home" : "Filesystem"
+                                                location: crumbButton.crumbEntry.home ? "Home"
+                                                    : crumbButton.crumbEntry.symbol || "Filesystem"
                                                 ink: theme.tokens.colors.accent
                                             }
                                         }

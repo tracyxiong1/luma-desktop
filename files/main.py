@@ -219,12 +219,29 @@ class FavoriteModel(QAbstractListModel):
 
 
 class BreadcrumbModel(QAbstractListModel):
+    currentSymbolChanged = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
     def __init__(self, path, parent):
         super().__init__(parent)
         self.parts = Path(path).parts
         self.home_parts = Path.home().parts
+        self.symbols = {}
+
+    @Property(str, notify=currentSymbolChanged)
+    def currentSymbol(self):
+        return self.symbols.get(self.parts, '')
+
+    def update_symbols(self, places):
+        symbols = {Path(row['path']).parts: row['label'] for row in places
+                   if row.get('standard') and row['label'] in SIDEBAR_LOCATIONS}
+        if symbols == self.symbols:
+            return
+        previous = self.currentSymbol
+        self.symbols = symbols
+        self.dataChanged.emit(self.index(0), self.index(len(self.parts)-1), [self.EntryRole])
+        if previous != self.currentSymbol:
+            self.currentSymbolChanged.emit()
 
     def roleNames(self):
         return {self.EntryRole: b'crumbEntry'}
@@ -236,10 +253,12 @@ class BreadcrumbModel(QAbstractListModel):
         if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.parts):
             depth = index.row()
             return dict(label=display(self.parts[depth]), depth=depth,
+                        symbol=self.symbols.get(self.parts[:depth+1], ''),
                         home=depth > 0 and self.parts[:depth+1] == self.home_parts)
         return None
 
     def update(self, path):
+        previous = self.currentSymbol
         parts = Path(path).parts
         prefix = 0
         for old, new in zip(self.parts, parts):
@@ -255,6 +274,8 @@ class BreadcrumbModel(QAbstractListModel):
             self.beginInsertRows(root, prefix, len(parts) - 1)
             self.parts = parts
             self.endInsertRows()
+        if previous != self.currentSymbol:
+            self.currentSymbolChanged.emit()
 
 
 class Browser(QAbstractListModel):
@@ -502,6 +523,7 @@ class Browser(QAbstractListModel):
         if self._places != places:
             visible = self.places
             self._places = places
+            self._crumb_model.update_symbols(places)
             self.placeTargetsChanged.emit()
             if self.places != visible:
                 self.placesChanged.emit()
