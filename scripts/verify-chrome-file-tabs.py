@@ -88,6 +88,17 @@ def exercise(desk, home, report):
          and s['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT, 'Quick Look shows the new text')
     report['steps'].append('Downloads collision preserved original and Files previewed ' + target.name)
 
+    desk.send('key', 'space')
+    wait(lambda: not state()['ui']['previewVisible'], 'Space closes Quick Look')
+    desk.send('key', 'space')
+    wait(lambda: (s := state())['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT,
+         'Space reopens the same selection without another click')
+    desk.send('key', 'Escape')
+    wait(lambda: not state()['ui']['previewVisible'], 'Escape closes Quick Look')
+    desk.send('key', 'alt+Left')
+    fixture['recovery'].expect_tabs(desk.run, [home], 0)
+    report['steps'].append('Space toggles Quick Look and Back returns to Home')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
