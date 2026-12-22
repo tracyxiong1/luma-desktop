@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real Latin key events -> Fcitx -> native preedit, candidates and CJK commit."""
+import argparse
 import json
 import os
 import re
@@ -14,16 +15,22 @@ from validation import wait
 from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--google-chrome', action='store_true', help='use the installed Google Chrome binary')
+args = parser.parse_args()
+browser = Path('/opt/google/chrome/chrome') if args.google_chrome else None
+browser_args = ['--chromium-executable', str(browser)] if browser else []
 registry_probe = ROOT / '.local/registry-probe'
 subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / '.local/sysroot/usr/include'),
                 str(ROOT / 'tests/clients/registry_probe.c'), '-l:libwayland-client.so.0',
                 '-o', str(registry_probe)], check=True)
 run = ROOT / '.local/verification' / f"ime-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-                            '--with-chromium', '--with-ime', '--output-dir', str(run)], cwd=ROOT,
+                            '--with-chromium', *browser_args, '--with-ime', '--output-dir', str(run)], cwd=ROOT,
                            env=dict(os.environ, LUMA_IME_WAYLAND_DEBUG='1'),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-result = {'scope': 'Native Qt Quick / GTK 3 / sandboxed Chromium, Fcitx Pinyin, one software output',
+browser_name = 'Google Chrome' if browser else 'Chromium'
+result = {'scope': f'Native Qt Quick / GTK 3 / sandboxed {browser_name}, Fcitx Pinyin, one software output',
           'gpu_validation': False, 'checks': []}
 session = None
 
@@ -36,6 +43,11 @@ def record(name, **details):
 try:
     wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
     session = json.loads((run / 'session.json').read_text())
+    if browser:
+        executable = Path(f"/proc/{session['chromium_pid']}/exe").resolve(strict=True)
+        assert executable.samefile(browser)
+        result['browser'] = dict(executable=str(executable), version=subprocess.check_output(
+            [str(browser), '--version'], text=True).strip())
     env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
 
     def ev(*values):
@@ -55,7 +67,7 @@ try:
 
         def activate(kind):
             w = wait(lambda: window(kind), kind + ' window')
-            result.setdefault('dock_input', []).append(activate_window(control, run, w['id'], ev))
+            result.setdefault('dock_input', []).append(activate_window(control, run, w['id'], ev, settle=True))
             if kind == 'gtk':
                 rect = json.loads((run / 'gtk-geometry.json').read_text())['entry']
                 x = w['x'] - w['geometry_offset']['x'] + rect[0] + rect[2] // 2
@@ -164,17 +176,25 @@ try:
         ev('key', 'ctrl+a', 'BackSpace')
         ev('type', '--clearmodifiers', '--delay', 100, 'nihao')
         wait(lambda: preedit('qt').replace(' ', '') == 'nihao', 'composition before move')
+        initial = wait(lambda: popup('qt'), 'candidate before moving Notes')
         before = window('qt')
+        # Place the caret inside the output with less than one candidate
+        # row below it, independent of the current Notes toolbar height.
+        output = control.state()['state']['outputs'][0]
+        cursor = initial['cursor']
+        target_y = output['height'] - (cursor['y'] - before['y']) - cursor['height'] - 8
         sx, sy = before['x'] + 150, before['y'] + 24
         ev('mousemove', sx, sy, 'mousedown', 1)
         try:
             for step in range(1, 5):
                 ev('sleep', .06, 'mousemove', sx + round((1150 - sx) * step / 4),
-                   sy + round((644 - sy) * step / 4))
+                   sy + round((target_y + 24 - sy) * step / 4))
         finally:
             ev('mouseup', 1)
-        wait(lambda: (window('qt')['x'], window('qt')['y']) == (1000, 620), 'move parent near output edge')
+        wait(lambda: (window('qt')['x'], window('qt')['y']) == (1000, target_y), 'move parent near output edge')
         edge = check_popup('qt', 'qt-edge-preedit')
+        bottom = edge['cursor']['y'] + edge['cursor']['height']
+        assert 0 <= output['height'] - bottom < edge['height'], edge
         assert edge['y'] + edge['height'] <= edge['cursor']['y'], edge
         ev('mousemove', edge['x'] + 18, edge['y'] + 15, 'click', 1)
         wait(lambda: committed('qt') == '你好', 'commit with candidate near output edge')
