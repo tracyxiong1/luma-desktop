@@ -2,7 +2,7 @@ import { clientToElement } from '/novnc/core/util/element.js';
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
-import { releaseCapture, stopEvent } from '/novnc/core/util/events.js';
+import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { RemoteVideo } from '/video.js';
@@ -18,7 +18,9 @@ const modifierFlags = new Map([
   ['MetaLeft', 'metaKey'], ['MetaRight', 'metaKey'],
 ]);
 // DOM orders right before middle in buttons. RFB orders them by button number.
-const mouseButtonBits = [1, 4, 2];
+const mouseButtonBits = [1, 4, 2, 8];
+const backMask = 1 << 7;
+const heldMouseMask = 7 | backMask;
 // Inverse of the rotation already applied to each output in the RFB canvas.
 const previewTransforms = {
   0: [1, 0, 0, 1],
@@ -458,6 +460,19 @@ class ClearRFB extends RFB {
   _handleMouse(event) {
     if (this.touchInputInProgress) return stopEvent(event);
     if (event.type === 'mousedown' || event.type === 'mouseup') this.pixelCarry = null;
+    // DOM buttons 3 and 4 overlap RFB wheel bits. The Luma input seat
+    // supports Back on bit 7. Never turn an unsupported Forward into scroll.
+    if ((event.type === 'mousedown' || event.type === 'mouseup') && event.button >= 3) {
+      stopEvent(event);
+      if (event.button !== 3 || !this.inputConnected()) return;
+      const down = event.type === 'mousedown';
+      if (!down && !(this._mouseButtonMask & backMask)) return;
+      const pos = clientToElement(event.clientX, event.clientY, this._canvas);
+      if (down) setCapture(this._canvas);
+      this._handleMouseButton(pos.x, pos.y, down, backMask);
+      if (down) this.requestInputFrame();
+      return;
+    }
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
@@ -565,7 +580,7 @@ class ClearRFB extends RFB {
   }
   get inputInProgress() {
     return this.touchInputInProgress || Object.keys(this._keyboard._keyDownList).length > 0 ||
-      Boolean(this._mouseButtonMask & 7);
+      Boolean(this._mouseButtonMask & heldMouseMask);
   }
   resumeViewportResize() {
     if (this.resizeAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
@@ -620,8 +635,9 @@ class ClearRFB extends RFB {
       // down/up after this capture handler, including the last button release.
       if (event.type === 'pointerdown') buttons &= ~changed;
       if (event.type === 'pointerup') buttons |= changed;
-      const observed = (buttons & 1) | ((buttons & 4) >> 1) | ((buttons & 2) << 1);
-      mask &= observed | this.touchButtonMask | ~7;
+      const observed = (buttons & 1) | ((buttons & 4) >> 1) | ((buttons & 2) << 1) |
+        (buttons & 8 ? backMask : 0);
+      mask &= observed | this.touchButtonMask | ~heldMouseMask;
     }
     if (!stale.length && mask === this._mouseButtonMask) return;
     if (!this.health?.check()) return;

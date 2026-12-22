@@ -226,6 +226,50 @@ def main():
                 return state['switcher_ui']['catalog_actions']
 
             assert catalog()['grid_columns'] > 0
+            # Exercise a real DOM auxiliary button through the preview, not a
+            # direct RFB injection. The viewer itself must stay on this page.
+            initial = catalog()
+            popup = control.request('metrics')['shell_popup_geometry']
+            tile = initial['result_popup_geometry']
+            x = box['x'] + popup['x'] + tile['x'] + tile['width']/2
+            y = box['y'] + popup['y'] + tile['y'] + tile['height']/2
+            page.mouse.click(x, y, button='right')
+            page.wait_for_timeout(650)
+            assert catalog()['desktop_id'] == initial['result_desktop_id'], (popup, tile, catalog())
+            cdp = page.context.new_cdp_session(page)
+            side_masks = []
+            def observe_side(frame):
+                if isinstance(frame, bytes) and len(frame) == 6 and frame[0] == 5:
+                    side_masks.append(frame[1])
+            socket = sockets[-1]
+            socket.on('framesent', observe_side)
+            for button, bits in [('forward', 16), ('back', 8)]:
+                for event, buttons in [('mousePressed', bits), ('mouseReleased', 0)]:
+                    cdp.send('Input.dispatchMouseEvent', dict(type=event, x=x, y=y, button=button,
+                                                              buttons=buttons, clickCount=1))
+            page.wait_for_timeout(650)
+            assert side_masks == [128, 0], side_masks
+            assert sockets[-1] is socket and not socket.is_closed()
+            restored = catalog()
+            assert not restored['desktop_id'] and restored['opening'] == initial['opening']
+            assert restored['result_desktop_id'] == initial['result_desktop_id']
+            results['side_button_masks'] = side_masks.copy()
+            side_masks.clear()
+            cdp.send('Input.dispatchMouseEvent', dict(type='mousePressed', x=x, y=y, button='back',
+                                                      buttons=8, clickCount=1))
+            page.evaluate("window.dispatchEvent(new FocusEvent('blur'))")
+            page.wait_for_timeout(200)
+            assert side_masks == [128, 0], side_masks
+            cdp.send('Input.dispatchMouseEvent', dict(type='mouseReleased', x=x, y=y, button='back',
+                                                      buttons=0, clickCount=1))
+            page.wait_for_timeout(200)
+            socket.remove_listener('framesent', observe_side)
+            cdp.detach()
+            assert side_masks == [128, 0], side_masks
+            results['side_blur_masks'] = side_masks
+            page.keyboard.press('ArrowUp')
+            page.mouse.move(310, box['y'] + 370)
+            page.wait_for_timeout(400)
             page.keyboard.press('Control+g')
             page.wait_for_timeout(800)
 
