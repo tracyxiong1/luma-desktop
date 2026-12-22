@@ -467,6 +467,8 @@ def main():
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     parser.add_argument('--grid-travel', type=int, default=432,
                         help='logical pixels per 800 ms launcher leg with --frame-input')
+    parser.add_argument('--sidebar-delay-ms', type=int, default=1600,
+                        help='probe sidebar input this long after shrinking the viewport')
     parser.add_argument('--section-delay-ms', type=int, default=0,
                         help='wait after Displays opens before clicking Appearance')
     parser.add_argument('--settings-delay-ms', type=int, default=900,
@@ -488,7 +490,7 @@ def main():
         parser.error('motion JPEG experiment requires HD')
     if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
         parser.error('custom grid travel requires --frame-input and a positive distance')
-    if min(args.rtt_ms, args.mbps, args.settings_delay_ms, args.section_delay_ms) < 0:
+    if min(args.rtt_ms, args.mbps, args.settings_delay_ms, args.section_delay_ms, args.sidebar_delay_ms) < 0:
         parser.error('link parameters and settings delay must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-motion-', dir=ROOT/'.local/verification'))
     home, run = base/'home', base/'live'
@@ -1022,8 +1024,29 @@ window.markSettings = name => {
                 nav = ui['battery_navigation']
                 page.mouse.click(box['x'] + 78, box['y'] + 167 + nav['y'] - ui['appearance']['y'])
                 settings_ready('battery')
+            if args.trace_settings:
+                page.evaluate("""() => {
+                    const start = performance.now(), events = window.resizeEvents = [];
+                    let previous;
+                    function sample(kind) {
+                        const state = document.body.dataset.state;
+                        const ready = window.motionReady();
+                        const inert = document.querySelector('#desktop').inert;
+                        const height = document.querySelector('#desktop canvas').height;
+                        const key = [state, ready, inert, height].join();
+                        if (kind || previous !== key)
+                            events.push({ms: Math.round(performance.now()-start), kind: kind || 'frame',
+                                         state, ready, inert, height});
+                        previous = key;
+                    }
+                    document.addEventListener('wheel', () => sample('wheel'), {once:true, capture:true});
+                    requestAnimationFrame(function tick() {
+                        sample();
+                        if (performance.now()-start < 5000) requestAnimationFrame(tick);
+                    });
+                }""")
             page.set_viewport_size({'width': 640, 'height': 530})
-            page.wait_for_timeout(1600)
+            page.wait_for_timeout(args.sidebar_delay_ms)
             ui = settings_ready('battery')
             viewport = ui['sections_viewport']
             nav = ui['battery_navigation']
@@ -1031,9 +1054,17 @@ window.markSettings = name => {
             assert start >= 12 and nav['y'] >= viewport['y'] and (
                 nav['y'] + nav['height'] <= viewport['y'] + viewport['height'] + 1
             ), (start, nav, viewport, ui['sidebar_limit'])
+            pixels.clear()
             wheel([[0, -12]], [], ctrl=False, x=78, y=170)
             page.wait_for_timeout(600)
             moved = settings_ready('battery')
+            if args.trace_settings:
+                trace = dict(events=page.evaluate('() => window.resizeEvents'), pixels=pixels.copy(),
+                             before=start, after=moved['sidebar_y'])
+                (base/'sidebar-resize.json').write_text(json.dumps(trace, indent=2)+'\n')
+                probe = next(event for event in trace['events'] if event['kind'] == 'wheel')
+                assert probe['state'] == 'connected' and not probe['inert'], trace
+                assert len(pixels) == 1 and pixels[0][2:] == (0, -12 * 16), trace
             assert abs(moved['sidebar_y'] - start + 12) <= 1, (start, moved['sidebar_y'])
             assert moved['content_y'] == ui['content_y']
             window = next(w for w in control.state()['state']['windows']

@@ -320,6 +320,7 @@ class ClearRFB extends RFB {
       if (fullFrame) {
         this.fullFrameReady = true;
         this.unpaintedFrame = null;
+        this.dispatchEvent(new Event('framecovered'));
       }
       this.health?.frameDecoded(fullFrame);
       if (this.waitingForOutputBoundary && this.outputRefresh.boundaryReceived) {
@@ -1705,7 +1706,19 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       }
       // Once the geometry is confirmed, leave the shared link to framebuffer data.
       presentedWhileDecoding = layoutReady ? snapshot : null;
-      await new Promise(resolve => setTimeout(resolve, 100));
+      // Wake on fresh pixel coverage instead of waiting a whole poll.
+      // The next iteration still checks the display queue and revalidates
+      // the server configuration before accepting any input.
+      await new Promise(resolve => {
+        const delay = layoutReady && client.fullFrameReady ? 16 : 100;
+        const timer = setTimeout(wake, delay);
+        function wake() {
+          clearTimeout(timer);
+          client.removeEventListener('framecovered', wake);
+          resolve();
+        }
+        if (!client.fullFrameReady) client.addEventListener('framecovered', wake);
+      });
     }
   } catch {
     if (!current()) return;
@@ -1734,11 +1747,15 @@ function scheduleOutput(force = false) {
     client.resizeAfterSecondary = true;
     return;
   }
+  // Start a single shrink promptly. Keep the longer debounce when
+  // the browser is still sending a sequence of resize notifications.
+  const shrink = !force && connected && outputTimer === null && client.presentedSize &&
+    (desktop.clientWidth < client.presentedSize.width || desktop.clientHeight < client.presentedSize.height);
   clearTimeout(outputTimer);
   outputTimer = setTimeout(() => {
     outputTimer = null;
     updateOutput(client, connectionLease);
-  }, 200);
+  }, shrink ? 100 : 200);
 }
 
 function watchPixelRatio() {

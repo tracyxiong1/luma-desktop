@@ -169,6 +169,8 @@ class Viewer(helpers.Desktop):
                                             box['y'] + box['height'] / 2))
 
     def send(self, command, *args):
+        if command == 'mousemove' and len(args) == 2:
+            return self.mouse_move(*self.point(*args))
         if command == 'key':
             for key in args:
                 self.page.keyboard.press({'ctrl+a': 'Control+A', 'Return': 'Enter'}.get(key, key))
@@ -1093,8 +1095,11 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
            dpr=right['scale'], rect=dual.rect(shifted), initial_qt_screens=initial_qt['screens'])
 
     def click_probe(output, x, y, *, at=None, tolerance=2):
-        point = at or desk.window_point(desk.window(dual.APP), output, x, y)
-        before = helpers.read(report).get('click_count', 0)
+        probe = helpers.read(report)
+        # Qt reports clicks relative to the content inside its frame.
+        left, top = probe['content_origin']
+        point = at or desk.window_point(desk.window(dual.APP), output, x + left, y + top)
+        before = probe.get('click_count', 0)
         desk.mouse_click(*point)
         def received():
             client = helpers.read(report)
