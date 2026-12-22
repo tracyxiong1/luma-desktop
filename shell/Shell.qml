@@ -2852,6 +2852,8 @@ ApplicationWindow {
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
+                            result_offset: applicationList.contentY - applicationList.originY,
+                            result_scroll_limit: Math.max(0, applicationList.contentHeight - applicationList.height),
                             grid_columns: gridMode ? appGrid.columns : 0,
                             view_toggle: headerSurface && viewToggle.visible ? shellWindow.buttonGeometry(viewToggle, true, headerSurface) : null,
                             result_display_name: item ? item.displayName : "",
@@ -3611,6 +3613,18 @@ ApplicationWindow {
                         }
                         ListView {
                             id: resultList
+                            Luma.PixelScroll {
+                                view: resultList
+                                enabled: resultList.visible && resultList.interactive && !applicationDirectory.barMenu
+                                    && bottom > resultList.originY
+                                reduceMotion: theme.reduceMotion
+                            }
+                            Timer {
+                                id: resultScrollSettled
+                                interval: 150
+                                onTriggered: if (applicationDirectory.opened) shellWindow.recordSwitcherUi()
+                            }
+                            onContentYChanged: if (visible && applicationDirectory.opened) resultScrollSettled.restart()
                             // Keep both columns in one native grab and one activation model.
                             interactive: applicationDirectory.orderStart < 0
                             highlightFollowsCurrentItem: interactive

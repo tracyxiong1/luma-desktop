@@ -211,6 +211,45 @@ def main():
             page.mouse.click(294, box['y'] + box['height'] - 35)
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(1500)
+
+            def dispatch_wheel(deltas, ctrl=False, x=310, y=370):
+                canvas.evaluate("""(c, [deltas, ctrlKey, x, y]) => {
+                    const box = c.getBoundingClientRect();
+                    for (const [deltaX, deltaY] of deltas)
+                        c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                            clientX:box.x+x, clientY:box.y+y, deltaX, deltaY, ctrlKey}));
+                }""", [deltas, ctrl, x, y])
+
+            def catalog(query=''):
+                state = json.loads((run/'shell-state.json').read_text())
+                assert state['catalog_query'] == query, state['catalog_query']
+                return state['switcher_ui']['catalog_actions']
+
+            assert catalog()['grid_columns'] > 0
+            page.keyboard.press('Control+g')
+            page.wait_for_timeout(800)
+
+            def check_list_scroll(query):
+                listing = catalog(query)
+                assert listing['search_focused']
+                assert listing['grid_columns'] == 0 and listing['result_scroll_limit'] >= 12, listing
+                offsets = [listing['result_offset']]
+                for delta in (12, -12):
+                    dispatch_wheel([[0, delta]])
+                    page.wait_for_timeout(650)
+                    offsets.append(catalog(query)['result_offset'])
+                    assert abs(offsets[-1] - offsets[-2] - delta) <= 1, offsets
+                return offsets
+
+            results['launcher_list_offsets'] = check_list_scroll('')
+            page.keyboard.press('a')
+            page.wait_for_timeout(800)
+            results['launcher_search_offsets'] = check_list_scroll('a')
+            page.keyboard.press('Backspace')
+            page.wait_for_timeout(600)
+            page.keyboard.press('Control+g')
+            page.wait_for_timeout(800)
+            assert catalog()['grid_columns'] > 0
             results['launcher'] = measure(page, proxy, control, base, 'launcher')
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
@@ -248,12 +287,7 @@ def main():
 
             def wheel(deltas, expected, ctrl=True, x=310, y=370):
                 masks.clear()
-                canvas.evaluate("""(c, [deltas, ctrlKey, x, y]) => {
-                    const box = c.getBoundingClientRect();
-                    for (const [deltaX, deltaY] of deltas)
-                        c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
-                            clientX:box.x+x, clientY:box.y+y, deltaX, deltaY, ctrlKey}));
-                }""", [deltas, ctrl, x, y])
+                dispatch_wheel(deltas, ctrl, x, y)
                 page.wait_for_timeout(100)
                 assert masks == expected, (deltas, masks, expected)
 
