@@ -73,16 +73,24 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     }
     if (length < height / 3) return 0;
 
-    // A scrollbar may differ on either edge. Include each matching margin
-    // independently so leading text need not be encoded again on every step.
+    // A static sidebar and scrolling text can share a boundary tile.
+    // Intersect matching margins across rows, dropping only through the
+    // last mismatched pixel on each side. Each edge moves monotonically.
     int left = 0, right = width;
-    for (int row = top; row < top + length && (left == 0 || right == width); ++row) {
-        const char *line = pixels + row * stride;
-        const char *source = old + (row - best) * pitch;
-        if (!left && memcmp(line - inset * 4, source - inset * 4, inset * 4))
-            left = inset;
-        if (right == width && memcmp(line + bytes, source + bytes, trailing * 4))
-            right -= trailing;
+    const int end = width - trailing;
+    for (int row = top; row < top + length && (left < inset || right > end); ++row) {
+        const char *line = pixels + row * stride - inset * 4;
+        const char *source = old + (row - best) * pitch - inset * 4;
+        if (left < inset && memcmp(line + left * 4, source + left * 4, (inset - left) * 4)) {
+            int col = inset - 1;
+            while (col > left && !memcmp(line + col * 4, source + col * 4, 4)) --col;
+            left = col + 1;
+        }
+        if (right > end && memcmp(line + end * 4, source + end * 4, (right - end) * 4)) {
+            int col = end;
+            while (col + 1 < right && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
+            right = col;
+        }
     }
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
     return 1;
