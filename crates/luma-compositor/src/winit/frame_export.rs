@@ -154,6 +154,9 @@ impl FrameExport {
             ),
             Fourcc::Abgr8888,
         )?;
+        // The copy can already wait for rendering on software drivers.
+        // Keep it separate from the subsequent CPU mapping in the trace.
+        let copied = start.map(|start| micros(start.elapsed()));
         let bytes = renderer.map_texture(&mapping)?;
         let mapped = start.map(|start| (micros(start.elapsed()), Instant::now()));
         let mut pixels = File::from(memfd_create(
@@ -185,6 +188,7 @@ impl FrameExport {
         )?;
         Ok(mapped.map(|(readback_us, published)| ExportTiming {
             readback_us,
+            copy_framebuffer_us: copied.unwrap(),
             publish_us: micros(published.elapsed()),
             reversed: mapping.flipped(),
             pixels: region.size.w as u64 * region.size.h as u64,

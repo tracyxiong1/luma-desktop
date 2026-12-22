@@ -117,6 +117,7 @@ pub(crate) enum ExportSkip {
 #[derive(Serialize)]
 pub(crate) struct ExportTiming {
     pub readback_us: u64,
+    pub copy_framebuffer_us: u64,
     pub publish_us: u64,
     pub reversed: bool,
     pub pixels: u64,

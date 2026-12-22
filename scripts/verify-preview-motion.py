@@ -197,6 +197,18 @@ def measure(page, proxy, control, base, action):
               if frame.get('backdrop_filters', {}).get('direct_layers')]
     result['direct_material_exports'] = len(direct)
     result['partial_material_exports'] = sum(direct)
+    copies, maps = [], []
+    for frame in exports:
+        timing = frame['headless_export']
+        if 'copy_framebuffer_us' in timing:
+            copy = timing['copy_framebuffer_us']
+            assert 0 <= copy <= timing['readback_us'], timing
+            copies.append(copy)
+            maps.append(timing['readback_us'] - copy)
+    if copies:
+        assert len(copies) == len(exports)
+        result['copy_framebuffer_us_p95'] = sorted(copies)[int(len(copies) * .95)]
+        result['map_texture_us_p95'] = sorted(maps)[int(len(maps) * .95)]
     for key in ('readback_us', 'publish_us', 'other_bind_render_us'):
         values = []
         for frame in exports:
