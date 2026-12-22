@@ -419,9 +419,25 @@ Item {
                 p.shadowOffsetY = 1.6 * rasterScale
                 p.fill()
                 p.restore()
-                p.strokeStyle = gradient("#caffffff", "#440064d6", 6, 58)
-                p.lineWidth = 1
+                // Keep the reflected light inside the profile so the nose
+                // retains a crisp silhouette against the porcelain.
+                p.save()
+                p.clip()
+                const profileReflection = p.createLinearGradient(28, 14, 57, 29)
+                profileReflection.addColorStop(0, "#59ffffff")
+                profileReflection.addColorStop(0.28, "#00ffffff")
+                profileReflection.addColorStop(0.82, "#000041bc")
+                profileReflection.addColorStop(1, "#490041bc")
+                p.fillStyle = profileReflection
+                p.fillRect(24, 6, 35, 53)
+                const profileLip = gradient("#f5ffffff", "#9b82e5ff", 6, 58)
+                profileLip.addColorStop(0.48, "#40ffffff")
+                profileLip.addColorStop(0.64, "#a3eaffff")
+                profileLip.addColorStop(0.78, "#28003da8")
+                p.strokeStyle = profileLip
+                p.lineWidth = 2.4
                 p.stroke()
+                p.restore()
                 line(18, 19, 18, 25, dark ? "#f4fbff" : "#14243a", 3.4)
                 line(45, 19, 45, 25, "#07244a", 3.4)
                 p.beginPath()
