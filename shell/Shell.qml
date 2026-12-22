@@ -3565,6 +3565,7 @@ ApplicationWindow {
                         }
                         GridView {
                             id: appGrid
+                            reuseItems: true
                             Layout.row: 3
                             Layout.columnSpan: 2
                             Layout.fillWidth: true
@@ -3970,6 +3971,7 @@ ApplicationWindow {
                                     if (index >= 0 && trashReview && applicationDirectory.opened && applicationList.currentItem === applicationResult)
                                         applicationList.focusResult(index - 1)
                                 }
+                                GridView.onPooled: invalidate(true)
                                 Component.onDestruction: invalidate()
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onDownPressed: tile ? appGrid.focusResult(index + appGrid.columns) : resultList.nextResult()

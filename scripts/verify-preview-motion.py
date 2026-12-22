@@ -25,7 +25,8 @@ def measure(page, proxy, control, base, action):
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect(), start = performance.now();
         let previous, last = 0, next = 0, inputs = 0;
-        const gaps = [];
+        const gaps = [], samples = [];
+        let priorColumns;
         function tick() {
             const elapsed = performance.now() - start;
             if (elapsed >= 4000) {
@@ -36,7 +37,7 @@ def measure(page, proxy, control, base, action):
                 const tail_ms = Math.round(elapsed - last);
                 gaps.push(tail_ms);
                 gaps.sort((a,b) => a-b);
-                resolve({inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
+                resolve({samples, inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
                          max_ms:gaps.at(-1), first_ms, tail_ms,
                          motion_p95_ms:motion[Math.floor(motion.length*.95)],
                          motion_max_ms:motion.at(-1),
@@ -60,6 +61,21 @@ def measure(page, proxy, control, base, action):
                              : ctx.getImageData(600,300,1,650);
             let hash = 0;
             for (let i=0; i<row.data.length; i+=4) hash = (31*hash + row.data[i]) | 0;
+            // Keep the historical probe and independently check nearby content.
+            // A single column may be blank between icons throughout a scroll.
+            const columns = [hash];
+            if (!dock) {
+                for (const x of [515, 730, 870]) {
+                    const pixels = ctx.getImageData(x,300,1,650).data;
+                    let value = 0;
+                    for (let i=0; i<pixels.length; i+=4) value = (31*value + pixels[i]) | 0;
+                    columns.push(value);
+                }
+            }
+            const mask = columns.reduce((bits,v,i) =>
+                priorColumns && priorColumns[i] !== v ? bits | (1<<i) : bits, 0);
+            samples.push([Math.round(elapsed), mask]);
+            priorColumns = columns;
             if (previous !== undefined && previous !== hash) {
                 gaps.push(Math.round(elapsed-last));
                 last = elapsed;
@@ -73,6 +89,18 @@ def measure(page, proxy, control, base, action):
     trace = control.request('metrics')['frame_trace']
     control.request('trace_frames', enabled=False)
     (base/f'{action}-frames.json').write_text(json.dumps(trace, indent=2)+'\n')
+    samples = result.pop('samples')
+    (base/f'{action}-canvas.json').write_text(json.dumps(samples)+'\n')
+
+    def intervals(times):
+        return [b-a for a, b in zip(times, times[1:])]
+
+    assert result['changes'] > 5, result
+    result['raf_max_ms'] = max(intervals([t for t, _ in samples]))
+    visible = sorted(intervals([t for t, mask in samples if mask]))
+    result['any_probe_max_ms'] = visible[-1]
+    result['any_probe_p95_ms'] = visible[int(.95*len(visible))]
+    result['any_probe_pauses_over_100_ms'] = sum(gap > 100 for gap in visible)
     frames = trace['samples']
     assert trace['enabled'] and frames
     result['frames'] = trace['total']
@@ -84,6 +112,8 @@ def measure(page, proxy, control, base, action):
     exports = [frame for frame in frames if 'headless_export' in frame]
     assert exports, 'expected a traced headless export during motion'
     result['exports'] = len(exports)
+    ends = [frame['start_us'] + frame['total_us'] for frame in exports]
+    result['sampled_export_gap_max_us'] = max(intervals(ends), default=None)
     areas = [frame['headless_export']['pixels'] for frame in exports]
     full = [frame['physical_size'][0] * frame['physical_size'][1] for frame in exports]
     assert all(0 < area <= limit for area, limit in zip(areas, full))
@@ -101,7 +131,7 @@ def measure(page, proxy, control, base, action):
             assert remainder >= 0
             values.append(timing.get(key, remainder))
         result[key + '_p95'] = sorted(values)[int(len(values) * .95)]
-    assert proxy.latest() is ws and result['changes'] > 5, result
+    assert proxy.latest() is ws, result
     return result
 
 
