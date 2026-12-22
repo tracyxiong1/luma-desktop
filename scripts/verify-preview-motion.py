@@ -29,10 +29,18 @@ def measure(page, proxy, control, base, action):
         function tick() {
             const elapsed = performance.now() - start;
             if (elapsed >= 4000) {
-                gaps.push(Math.round(elapsed - last));
+                // Separate the startup round trip from pauses during motion.
+                // Keep the original inclusive statistics for comparisons.
+                const first_ms = gaps[0] ?? null;
+                const motion = gaps.slice(1).sort((a,b) => a-b);
+                const tail_ms = Math.round(elapsed - last);
+                gaps.push(tail_ms);
                 gaps.sort((a,b) => a-b);
                 resolve({inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
-                         max_ms:gaps.at(-1)});
+                         max_ms:gaps.at(-1), first_ms, tail_ms,
+                         motion_p95_ms:motion[Math.floor(motion.length*.95)],
+                         motion_max_ms:motion.at(-1),
+                         pauses_over_100_ms:motion.filter(g=>g>100).length});
                 return;
             }
             if (elapsed >= next) {
