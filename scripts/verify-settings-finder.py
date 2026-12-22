@@ -216,6 +216,21 @@ def exercise_menu(desk, args, record):
     wait(lambda: ui().get('section') == 'appearance' and not menu()['opened'], 'View opens Appearance')
     if args.chinese:
         for scheme in ('dark', 'light'):
+            wait(lambda: ui()['section'] == 'appearance' and ui()['native_focused'] and not menu()['opened'],
+                 'Settings has regained input focus before choosing ' + scheme)
+            def previews_ready():
+                # The remote menu can still cover the previous frame after
+                # Settings has already published the new page geometry.
+                owner, state = desk.window(APP_ID), ui()
+                if not owner or not owner['active'] or not state['native_focused']:
+                    return False
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                def center(key):
+                    box = state[key]
+                    return frame.getpixel((round(owner['x'] + box['x'] + box['width']/2),
+                                           round(owner['y'] + box['y'] + box['height']*.4)))[:3]
+                return min(center('light')) > 180 and max(center('dark')) < 120
+            wait(previews_ready, 'both appearance previews are visible before clicking')
             desk.click(desk.window(APP_ID), ui()[scheme])
             def painted_scheme():
                 view = ui()
@@ -234,6 +249,15 @@ def exercise_menu(desk, args, record):
                        for p in (pixel, strip, bar_pixel)):
                     return frame
             wait(painted_scheme, 'Appearance card follows '+scheme).save(desk.run/('appearance-'+scheme+'.png'))
+            if scheme == 'dark' and not args.installed_bundle:
+                desk.click(desk.window(APP_ID), ui()['wallpaper_navigation'])
+                wait(lambda: ui()['section'] == 'wallpaper' and ui()['wallpaper']['image_ready'],
+                     'Wallpaper opens with the dark appearance')
+                runpy.run_path(str(ROOT/'scripts/verify-wallpaper.py'))['default_preview'](desk)
+                (desk.run/'default-preview.png').replace(desk.run/'wallpaper-dark.png')
+                desk.send('key', 'ctrl+bracketleft')
+                wait(lambda: ui()['section'] == 'appearance' and ui()['native_focused'],
+                     'return to Appearance before restoring light mode')
         record('Chinese Appearance switches to Dark and back to Light')
     rows = select('View', 'Appearance', 'Appearance')
     assert [r['label'] for r in rows if r.get('checked')] == [localized('Appearance')], rows
@@ -325,6 +349,12 @@ def exercise_menu(desk, args, record):
         assert page['visible_click'] == page['wallpaper_click'], page
         assert page['visible_order'] == page['desktop_item_order'], page
         assert page['visible_fit'] == page['image_fit'], page
+        if args.chinese:
+            assert page['labels'] == ['选取图像…', '使用默认墙纸', '潮汐', '点按墙纸以显示桌面',
+                                      '显示桌面项目', '桌面项目排序方式', '显示日历小组件'], page
+            assert page['click_labels'] == ['关闭', '始终', '仅在分组工作时'], page
+            assert page['order_labels'] == ['名称', '最新在前', '最大在前', '扩展名'], page
+            record('Chinese Wallpaper controls and menu labels accompany the saved values')
         record('Wallpaper displays all three saved choices before any picker opens')
     if desk.remote:
         width, height = 640, 480
@@ -723,7 +753,8 @@ def main():
     home.mkdir(mode=0o700)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in refs]
-    sources = [Path(__file__), ROOT/'shell/panel_translations.py', ROOT/'shell/GtkApplicationMenu.qml', *sorted((ROOT/'settings').glob('*.qml')),
+    sources = [Path(__file__), ROOT/'scripts/verify-wallpaper.py', ROOT/'scripts/validation_wallpaper.py',
+               ROOT/'shell/panel_translations.py', ROOT/'shell/GtkApplicationMenu.qml', *sorted((ROOT/'settings').glob('*.qml')),
                ROOT/'settings/default_applications.py', ROOT/'settings/main.py',
                ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py', ROOT/'ui/Luma/WindowTitleBar.qml',
                ROOT/'scripts/validation_orca.py', ROOT/'scripts/verify-shell-accessibility.py',

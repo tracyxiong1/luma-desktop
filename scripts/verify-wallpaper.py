@@ -47,12 +47,16 @@ def click(desk, control):
     desk.click(wait(lambda: desk.window(SETTINGS), 'actual Settings window'), geometry)
 
 
-def choose_first_image(desk):
+def choose_first_image(desk, title='Choose Wallpaper'):
+    owner = desk.window(SETTINGS)['id']
+    def chooser(window):
+        return window['parent'] == owner and window['title'].startswith(title)
+
     click(desk, 'choose')
     last_windows = []
     def shown():
         last_windows[:] = desk.state()['windows']
-        return next((w for w in last_windows if w['title'].startswith('Choose Wallpaper')
+        return next((w for w in last_windows if chooser(w)
                      and w['visible'] and w['buffer']), None)
     try:
         dialog = wait(shown, 'actual wallpaper file dialog')
@@ -61,7 +65,7 @@ def choose_first_image(desk):
         raise AssertionError(f'Wallpaper chooser state {ui(desk).get("wallpaper")}, windows {details}') from None
     desk.click(dialog, dict(x=dialog['width']*.38, y=dialog['height']*.135, width=0, height=0))
     desk.send('key', 'Return')
-    wait(lambda: not any(w['title'].startswith('Choose Wallpaper') and w['mapped'] for w in desk.state()['windows']),
+    wait(lambda: not any(chooser(w) and w['mapped'] for w in desk.state()['windows']),
          'real file selection accepted')
 
 

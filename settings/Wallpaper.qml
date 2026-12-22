@@ -23,7 +23,11 @@ ScrollView {
     contentWidth: availableWidth
 
     function diagnostics() {
-        return {tide: settingsWindow.box(tideButton), choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
+        return {labels: [chooseButton.text, clearButton.text, tideButton.text, wallpaperClickLabel.text,
+                         showItems.text, itemOrderLabel.text, showCalendar.text],
+                fit_labels: fitChoice.model.map(row => row.label), click_labels: wallpaperClick.model.map(row => row.text),
+                order_labels: itemOrder.model.map(row => row.text), output_labels: outputChoice.model.map(row => row.label),
+                tide: settingsWindow.box(tideButton), choose: settingsWindow.box(chooseButton), clear: settingsWindow.box(clearButton),
                 busy: !!wallpaper && wallpaper.busy, message: result.text, image_ready: preview.status === Image.Ready,
                 using_default: preview.usingDefault,
                 output_choice: settingsWindow.box(outputChoice), output_names: outputChoice.model.map(row => row.name),
@@ -44,10 +48,10 @@ ScrollView {
     Dialogs.FileDialog {
         id: chooser
         property var target: null
-        title: "Choose Wallpaper"
+        title: qsTr("Choose Wallpaper")
         parentWindow: root.settingsWindow
         currentFolder: wallpapers.homeFolder
-        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP)", "All files (*)"]
+        nameFilters: [qsTr("Images (*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP)"), qsTr("All files (*)")]
         onAccepted: {
             if (target && wallpapers.get(target.name) === target)
                 target.choose(selectedFile)
@@ -76,7 +80,7 @@ ScrollView {
         Item { Layout.preferredHeight: theme.tokens.space.xs }
         Label {
             Layout.leftMargin: theme.tokens.space.page
-            text: "Wallpaper"
+            text: qsTr("Wallpaper")
             visible: settingsWindow.compactNavigation
             Accessible.role: Accessible.Heading
             font.pixelSize: theme.tokens.font.page
@@ -87,10 +91,10 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             visible: model.length > 1
             enabled: !chooser.visible
-            model: wallpapers.displays
+            model: wallpapers.displays.map(row => ({name: row.name, label: qsTranslate("Displays", row.label)}))
             textRole: "label"
             valueRole: "name"
-            Accessible.name: "Wallpaper display"
+            Accessible.name: qsTr("Wallpaper display")
         }
         Item {
             id: previewArea
@@ -164,7 +168,7 @@ ScrollView {
                     asynchronous: true
                     sourceSize.width: 640
                     sourceSize.height: 480
-                    Accessible.name: "Wallpaper preview"
+                    Accessible.name: qsTr("Wallpaper preview")
                 }
             }
         }
@@ -177,7 +181,7 @@ ScrollView {
             Layout.rightMargin: theme.tokens.space.page
             WallpaperButton {
                 id: chooseButton
-                text: "Choose Image…"
+                text: qsTr("Choose Image…")
                 enabled: !!root.wallpaper && !root.wallpaper.busy
                 onClicked: {
                     chooser.target = root.wallpaper
@@ -190,17 +194,17 @@ ScrollView {
                 opacity: enabled || theme.highContrast ? 1 : 0.58
                 textRole: "label"
                 valueRole: "value"
-                model: [{label: "Fill", value: "fill"}, {label: "Fit", value: "fit"},
-                        {label: "Stretch", value: "stretch"}]
+                model: [{label: qsTr("Fill"), value: "fill"}, {label: qsTr("Fit"), value: "fit"},
+                        {label: qsTr("Stretch"), value: "stretch"}]
                 currentIndex: savedIndex(root.wallpaper ? root.wallpaper.imageFit : "fill")
                 enabled: !!root.wallpaper && root.wallpaper.configured && !preview.usingDefault
                          && !root.wallpaper.busy && !chooser.visible
-                Accessible.name: "Wallpaper scaling"
+                Accessible.name: qsTr("Wallpaper scaling")
                 onActivated: root.wallpaper.setImageFit(currentValue)
             }
             WallpaperButton {
                 id: clearButton
-                text: "Use Default"
+                text: qsTr("Use Default")
                 icon.source: preview.defaultSource
                 icon.color: "transparent"
                 icon.width: 48
@@ -225,9 +229,9 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: !root.wallpaper ? "" : root.wallpaper.busy ? "Importing image…"
-                  : root.wallpaper.message || (root.wallpaper.configured && preview.usingDefault
-                      ? "The saved image could not be read." : "")
+            text: !root.wallpaper ? "" : root.wallpaper.busy ? qsTr("Importing image…")
+                  : qsTr(root.wallpaper.message) || (root.wallpaper.configured && preview.usingDefault
+                      ? qsTr("The saved image could not be read.") : "")
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: root.wallpaper && root.wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
@@ -287,7 +291,7 @@ ScrollView {
             }
             PreferenceToggle {
                 id: showItems
-                text: "Show Desktop Items"
+                text: qsTr("Show Desktop Items")
                 checkable: true
                 checked: desktopItemsPreference.shown
                 nextCheckState: function() {
@@ -344,7 +348,7 @@ ScrollView {
                 Layout.fillWidth: true
                 Layout.leftMargin: 14
                 Layout.rightMargin: 14
-                text: desktopItemsPreference.message
+                text: qsTr(desktopItemsPreference.message)
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: theme.tokens.colors.errorStrong
@@ -352,7 +356,7 @@ ScrollView {
             }
             PreferenceToggle {
                 id: showCalendar
-                text: "Show Calendar Widget"
+                text: qsTr("Show Calendar Widget")
                 checked: desktopCalendarPreference.shown
                 nextCheckState: function() {
                     desktopCalendarPreference.setShown(!desktopCalendarPreference.shown)
@@ -364,7 +368,7 @@ ScrollView {
                 Layout.fillWidth: true
                 Layout.leftMargin: 14
                 Layout.rightMargin: 14
-                text: desktopCalendarPreference.message
+                text: qsTr(desktopCalendarPreference.message)
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 color: theme.tokens.colors.errorStrong

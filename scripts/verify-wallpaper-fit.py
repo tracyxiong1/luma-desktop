@@ -140,6 +140,7 @@ def preview(desk, name, target, colors, placement):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--chinese', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -158,13 +159,13 @@ def main():
         lease.close()
     left_fit, right_fit = [path.with_suffix('.layout.json') for path in (left, right)]
     image_digests = [digest(path) for path in (left, right)]
-    product_sources = ('settings/Wallpaper.qml', 'shell/WallpaperWindow.qml',
+    product_sources = ('shell/panel_translations.py', 'settings/Wallpaper.qml', 'shell/WallpaperWindow.qml',
                        'ui/Luma/WallpaperImage.qml', 'ui/Luma/qmldir',
                        'scripts/wallpaper.py', 'scripts/profile_record.py',
                        'crates/luma-compositor/src/winit/render.rs', 'crates/luma-compositor/src/window_layout.rs')
     harness_sources = ('scripts/verify-wallpaper.py', 'scripts/verify-dual-wallpaper.py',
                        'scripts/verify-wallpaper-fit.py', 'scripts/validation_wallpaper.py')
-    result = dict(passed=False, remote_input=args.remote_input, gpu_validation=False, checks=[])
+    result = dict(passed=False, chinese=args.chinese, remote_input=args.remote_input, gpu_validation=False, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -176,6 +177,9 @@ def main():
         assert json.loads(path.read_text()) == {'version': 1, 'fit': mode}
         assert path.stat().st_mode & 0o777 == 0o600
 
+    locale = {'LC_ALL': 'zh_CN.UTF-8'} if args.chinese else {}
+    read_error = '无法读取墙纸缩放设置。' if args.chinese else 'The wallpaper scaling preference could not be read.'
+    save_error = '无法保存墙纸缩放设置。' if args.chinese else 'The wallpaper scaling preference could not be saved.'
     flags = ('--with-virtual-dual-output',)
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
@@ -192,7 +196,7 @@ def main():
         result['sources'].update({path: digest(ROOT/path) for path in harness_sources})
 
         run = base/'edit'
-        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags, extra_env=locale) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if args.installed_bundle:
                 release_checks['verify_compositor'](session, product, bundle)
@@ -206,7 +210,11 @@ def main():
                     overview = overview_pixels(desk, 'workspace-overview-wallpaper', values)
                     record('the empty workspace overview dims the actual wallpaper on each display', pixels=overview)
 
-                    set_fit(desk, PRIMARY, 'fit')
+                    page = set_fit(desk, PRIMARY, 'fit')
+                    if args.chinese:
+                        assert page['output_labels'] == ['主显示器', '副显示器'], page
+                        assert page['fit_labels'] == ['填充屏幕', '适合屏幕', '拉伸铺满屏幕'], page
+                        record('Chinese output and scaling labels preserve independent display keys')
                     if args.installed_bundle:
                         release_checks['verify_qt'](desk.window(WALLPAPER.SETTINGS)['pid'], product, 'settings/main.py')
                     painted = preview(desk, 'primary-fit-preview', PRIMARY, COLORS, 'fit')
@@ -240,7 +248,7 @@ def main():
 
                     settings_page(desk, SECONDARY)
                     write_private_json(right_fit, {'version': 1, 'fit': ['invalid']})
-                    wait(lambda: 'scaling preference could not be read' in ui(desk).get('message', ''),
+                    wait(lambda: read_error == ui(desk).get('message', ''),
                          'malformed mode reports an error in the Wallpaper page')
                     assert ui(desk)['image_fit'] == 'stretch'
                     values = desktop_pixels(desk, 'invalid-setting-retains', expected(COLORS, 'fit'), expected(OTHER, 'stretch'))
@@ -256,7 +264,7 @@ def main():
                     config.chmod(0o500)
                     try:
                         choose_fit(desk, SECONDARY, 'fill')
-                        failed = wait(lambda: data if 'scaling preference could not be saved' in
+                        failed = wait(lambda: data if save_error ==
                                       (data := ui(desk)).get('message', '') else None,
                                       'unwritable profile reports a scaling save error')
                         assert failed['visible_fit'] == failed['image_fit'] == 'stretch', failed
@@ -279,7 +287,7 @@ def main():
                         remote.close(control)
 
         run = base/'reopened'
-        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags, extra_env=locale) as (_, session):
             if args.installed_bundle:
                 release_checks['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
@@ -298,7 +306,7 @@ def main():
                     wait(lambda: not right.exists() and not ui(desk)['fit_choice']['enabled'], 'real Use Default removes the selected image')
                     persist(right_fit, 'stretch')
                     pattern(home/'01-wallpaper.png', OTHER)
-                    WALLPAPER.choose_first_image(desk)
+                    WALLPAPER.choose_first_image(desk, '选取墙纸' if args.chinese else 'Choose Wallpaper')
                     wait(lambda: right.is_file(), 'real picker imports the replacement')
                     values = desktop_pixels(desk, 'restored-fit-after-import', expected(COLORS, 'fit'), expected(OTHER, 'stretch'))
                     record('Use Default removes the image and the saved scaling applies to the next image', pixels=values)
