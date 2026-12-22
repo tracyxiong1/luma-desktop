@@ -149,6 +149,21 @@ def exercise(run, runtime, page, proxy, results):
         scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'hd')
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
+    disconnects = results['disconnect_requests_s'] = []
+    responses = results['disconnect_status'] = []
+
+    def response_seen(response):
+        if urlsplit(response.url).path == '/disconnect':
+            responses.append(response.status)
+
+    def observe(request):
+        if urlsplit(request.url).path == '/disconnect':
+            disconnects.append(round(time.monotonic() - started, 3))
+
+    page.on('response', response_seen)
+    page.on('request', observe)
+    if results['disconnect_failure']:
+        page.route('**/disconnect', lambda route: route.fulfill(status=503, body='Unavailable'), times=1)
     if results['offline']:
         page.context.set_offline(True)
         page.wait_for_function('() => !navigator.onLine')
@@ -170,6 +185,7 @@ def exercise(run, runtime, page, proxy, results):
     first['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
+    results['detection_s'] = time.monotonic() - started
     if results['offline']:
         # Hold the outage past all three retry delays (1 + 2 + 4 seconds).
         page.wait_for_timeout(8500)
@@ -248,6 +264,14 @@ def exercise(run, runtime, page, proxy, results):
     if results['offline']:
         results['online_to_connected_s'] = time.monotonic() - restored
     results['recovery_s'] = time.monotonic() - started
+    page.remove_listener('response', response_seen)
+    page.remove_listener('request', observe)
+    if results['disconnect_failure']:
+        assert len(disconnects) == 2 and responses[0] == 503, (disconnects, responses)
+    elif not results['offline'] and not results['reject_socket']:
+        assert responses and responses[0] == 202, responses
+        assert len(disconnects) == 1, disconnects
+    results['after_detection_s'] = results['recovery_s'] - results['detection_s']
     assert page.locator('#reconnect').inner_text() == '重新连接'
     first['blocked'].clear()
     assert page.locator('#preview-hd').is_checked()
@@ -290,6 +314,7 @@ def main():
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
     fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
+    fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
     if min(args.soak_seconds, args.hd_soak_seconds, args.grid_seconds) < 0:
@@ -298,7 +323,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, offline=args.offline, outage=args.outage or args.exhaust or args.retry_now,
+    results = dict(passed=False, disconnect_failure=args.disconnect_failure, offline=args.offline, outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)

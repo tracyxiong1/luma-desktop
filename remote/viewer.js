@@ -1127,11 +1127,15 @@ function showContinuousUpdates(client) {
   continuousUpdates.disabled = !connected || continuousUpdatesControl.hidden || client.continuousStopPending;
 }
 
+// A 202 acknowledges only the stop request. The session check below
+// still waits for the input fence before opening another connection.
+let acknowledgedDisconnect;
 async function retireLease(connectionLease) {
   if (!connectionLease) return;
   try {
-    await fetch('/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const response = await fetch('/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease }), signal: AbortSignal.timeout(1500), keepalive: true });
+    if (response.status === 202 && lease === connectionLease) acknowledgedDisconnect = connectionLease;
   } catch { /* The transport's own deadline remains in force when HTTP also fails. */ }
 }
 
@@ -1157,9 +1161,9 @@ function focusReconnectOnReturn() {
 
 // Retry only a previously usable preview. The normal connect path fences
 // the old lease and refuses an occupied desktop before enabling input.
-// Probe once more at four seconds for brief service interruptions. Shift
-// the saved time to the following interval to keep the 121s retry window.
-const retryDelaysSeconds = [1, 2, 4, 4, 20, 30, 30, 30];
+// Check at half a second after confirmed loss, then at three seconds.
+// The full HTTP outage retry window remains 121 seconds.
+const retryDelaysSeconds = [0.5, 2.5, 4, 4, 20, 30, 30, 30];
 let recoveryTimer;
 let recoveryAttempts = 0;
 let sessionFailures = 0;
@@ -1267,7 +1271,9 @@ async function connect(recovering = false) {
   stopClient(previous);
   let sessionUnavailable = false;
   try {
-    await retireLease(previousLease);
+    const alreadyRequested = previousLease === acknowledgedDisconnect;
+    acknowledgedDisconnect = null;
+    if (!alreadyRequested) await retireLease(previousLease);
     if (!current()) return;
     const previousConnection = previousLease ? { previous_lease: previousLease } :
       lastConnection ? { previous_connection_digest: lastConnection } : null;
