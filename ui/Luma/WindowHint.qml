@@ -5,6 +5,7 @@ import QtQuick.Window
 ToolTip {
     id: hint
     required property var appearance
+    property int lineLimit: 3
     // Keep the hint inside the client and below the hovered title control.
     popupType: Popup.Item
     margins: 6
@@ -19,7 +20,7 @@ ToolTip {
         textFormat: Text.PlainText
         font.pixelSize: hint.appearance.tokens.font.small
         wrapMode: Text.Wrap
-        maximumLineCount: 3
+        maximumLineCount: hint.lineLimit
         elide: Text.ElideRight
         color: hint.appearance.tokens.colors.text
         Accessible.ignored: true

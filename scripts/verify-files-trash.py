@@ -26,7 +26,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def fixture(home, trash, volume=None):
+def fixture(home, trash, volume=None, *, nested=False):
     (trash/'files').mkdir(mode=0o700, parents=True)
     trash.chmod(0o700)
     (trash/'info').mkdir(mode=0o700)
@@ -47,7 +47,8 @@ def fixture(home, trash, volume=None):
     add('second', raw, '2026-12-07T11:59:00', b'raw pathname')
     add('third', stale, '2026-12-07T11:58:00', b'keep the changed metadata')
     for number in range(63):
-        add(f'older-{number:02d}', destination/f'Older {number:02d}.txt', '2026-12-01T08:00:00', b'older item')
+        folder = destination/'Archive'/'Reference material' if nested and number == 1 else destination
+        add(f'older-{number:02d}', folder/f'Older {number:02d}.txt', '2026-12-01T08:00:00', b'older item')
     (trash/'files'/'Unpaired.bin').write_bytes(b'recoverable emergency data')
     return report, raw, stale
 
@@ -647,7 +648,7 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
              restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None,
              resize_actions=False, name_filter=False, delete_selection=False, *, menu_clicks):
-    report, raw, stale = fixture(home, trash, volume)
+    report, raw, stale = fixture(home, trash, volume, nested=name_filter)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
     original_report_info = (trash/'info/first.trashinfo').read_bytes()
@@ -915,6 +916,20 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         if screenshot and not desk.remote:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-filter-compact.png',
                     desk.session['host_window'])
+        if 'locationBox' in match:
+            window = desk.window(FILES)
+            desk.send('mousemove', *desk.hit_point(window, match['locationBox']))
+            hint = wait(lambda: entry('Older 01.txt')['locationHint'], 'hover reveals the original location')
+            if screenshot and not desk.remote:
+                capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-location-hint.png',
+                        desk.session['host_window'])
+            assert hint['text'] == match['location'] and not hint['truncated'], hint
+            box = hint['geometry']
+            assert 0 <= box['x'] and box['x'] + box['width'] <= window['width'], box
+            assert 0 <= box['y'] and box['y'] + box['height'] <= match['locationBox']['y'], box
+            desk.send('mousemove', 1, 1)
+            wait(lambda: not entry('Older 01.txt')['locationHint'], 'leaving the path dismisses the hint')
+            record('compact Trash shows the complete original location above the path until pointer exit')
         viewport = ui()['trashViewport']
         assert viewport['y'] <= select['y'] and select['y'] + select['height'] <= viewport['y'] + viewport['height']
         key('Escape')

@@ -4092,6 +4092,8 @@ ApplicationWindow {
                     objectName: "trash-item-" + modelData.id
                     width: ListView.view.width
                     readonly property bool nameTruncated: trashItemTitle.truncated
+                    readonly property alias locationLabel: trashLocation
+                    readonly property alias locationHint: trashLocationHint
                     columns: trashBrowser.inlineActions ? 2 : 1
                     onRowFocusedChanged: if (rowFocused) {
                         const list = trashContents.view
@@ -4166,6 +4168,7 @@ ApplicationWindow {
                         }
                     }
                     Label {
+                        id: trashLocation
                         Layout.row: trashBrowser.stackedActions ? 2 : 1
                         Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
                         Layout.fillWidth: true
@@ -4176,9 +4179,22 @@ ApplicationWindow {
                         Layout.minimumWidth: 0
                         wrapMode: trashBrowser.stackedActions ? Text.NoWrap : Text.WrapAnywhere
                         elide: trashBrowser.stackedActions ? Text.ElideMiddle : Text.ElideNone
-                        ToolTip.visible: truncated && locationHover.hovered
-                        ToolTip.text: text
                         HoverHandler { id: locationHover }
+                        Luma.WindowHint {
+                            id: trashLocationHint
+                            verticalPadding: 4
+                            appearance: theme
+                            // Leave room above the path for the margin, padding and pointer.
+                            lineLimit: locationHover.hovered ? Math.max(1, Math.floor(
+                                (trashLocation.mapToItem(null, 0, 0).y - margins - 2 * verticalPadding - 5)
+                                / Math.ceil(pathMetrics.height))) : 3
+                            FontMetrics { id: pathMetrics; font: trashLocationHint.contentItem.font }
+                            y: -height - 5
+                            visible: locationHover.hovered && trashLocation.truncated && trashBrowser.opened
+                                && !trashContents.view.moving && !trashBrowser.waiting
+                                && !trashDelete.visible && !trashRestoreTo.visible
+                            text: trashLocation.text
+                        }
                     }
                     Label {
                         Layout.row: trashBrowser.stackedActions ? 3 : 2
@@ -8379,6 +8395,10 @@ ApplicationWindow {
                     const nameRow = row.children.find(item => item.objectName === "trash-item-name");
                     const select = nameRow && nameRow.children.find(item => item.objectName === "select-trash-" + row.modelData.id);
                     trashRows.push({name: row.modelData.name, truncated: row.nameTruncated, location: row.modelData.location,
+                        locationBox: box(row.locationLabel),
+                        locationHint: row.locationHint.opened ? {text: row.locationHint.text,
+                            truncated: row.locationHint.contentItem.truncated,
+                            geometry: box(row.locationHint.contentItem)} : null,
                         deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({}),
                         restoreTo: restoreTo && restoreTo.visible ? box(restoreTo) : ({}),
                         select: select && select.visible ? box(select) : ({}), selected: !!select && select.checked,
