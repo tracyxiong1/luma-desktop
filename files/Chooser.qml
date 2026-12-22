@@ -372,6 +372,32 @@ ApplicationWindow {
             if (chooser.creatingFolder) newFolder.open(); else newFolder.close();
         }
     }
+    component ChoiceCheck: CheckBox {
+        id: check
+        hoverEnabled: true
+        indicator: Rectangle {
+            implicitWidth: 16
+            implicitHeight: 16
+            x: !check.text ? Math.round((check.width - width) / 2)
+                : check.mirrored ? check.width - width - check.rightPadding : check.leftPadding
+            y: Math.round((check.height - height) / 2)
+            radius: 4
+            color: check.checked ? (check.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+                : check.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: check.visualFocus ? 2 : check.checked ? 0 : 1
+            border.color: check.visualFocus ? theme.tokens.colors.focus
+                : check.hovered ? theme.tokens.colors.accent : theme.tokens.colors.muted
+            Label {
+                anchors.centerIn: parent
+                visible: check.checked
+                text: "✓"
+                font.pixelSize: 13
+                font.bold: true
+                color: theme.tokens.colors.onAccent
+            }
+        }
+    }
+
     component ChoiceField: ComboBox {
         id: field
         hoverEnabled: true
@@ -766,7 +792,7 @@ ApplicationWindow {
             parent: root.compact ? popupOptions : inlineOptions
             anchors.fill: parent
             spacing: 8
-            CheckBox {
+            ChoiceCheck {
                 id: allowEditing
                 visible: chooser.canAllowEditing
                 enabled: !chooser.busy
@@ -797,7 +823,7 @@ ApplicationWindow {
                             property alias comboControl: choiceCombo
                             Layout.fillWidth: true
                             Label { text: modelData.label; textFormat: Text.PlainText; color: theme.tokens.colors.text; Layout.fillWidth: true; elide: Text.ElideRight }
-                            CheckBox { id: choiceCheck; visible: modelData.options.length === 0; checked: modelData.selected === "true"; onToggled: chooser.setChoice(modelData.id, checked ? "true" : "false"); Accessible.name: modelData.label }
+                            ChoiceCheck { id: choiceCheck; visible: modelData.options.length === 0; checked: modelData.selected === "true"; onToggled: chooser.setChoice(modelData.id, checked ? "true" : "false"); Accessible.name: modelData.label }
                             ChoiceField {
                                 id: choiceCombo; visible: modelData.options.length > 0; model: modelData.options; textRole: "label"; valueRole: "id"; Component.onCompleted: currentIndex = indexOfValue(modelData.selected); onActivated: chooser.setChoice(modelData.id, currentValue); Accessible.name: modelData.label
                                 delegate: ItemDelegate { required property var modelData; width: choiceCombo.width; contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight } }

@@ -1705,9 +1705,17 @@ asyncio.run(probe())
                         bx = round((w['x'] - w['geometry_offset']['x'] + button['x'] + 8) * scale)
                         by = round((w['y'] - w['geometry_offset']['y'] + button['y'] + button['height']/2) * scale)
                         fill = list(image.getpixel((bx, by))[:3])
+                        flag = ui()['ui']['choiceControls']['flag']
+                        cx = round((w['x'] - w['geometry_offset']['x'] + flag['x'] + flag['width']/2) * scale)
+                        cy = round((w['y'] - w['geometry_offset']['y'] + flag['y'] + flag['height']/2) * scale)
+                        radius = round(10 * scale)
+                        scan = [image.getpixel((px, cy))[:3] for px in range(cx-radius, cx+radius)]
+                        if not args.installed_bundle and (scan.count(tuple(bytes.fromhex(palette['muted'][1:]))) < 2
+                                                          or scan[radius] != tuple(bytes.fromhex(palette['surface'][1:]))):
+                            return False
                         if actual == expected and (args.installed_bundle or fill == list(bytes.fromhex(palette['accent'][1:]))):
                             return dict(accent=variant, scheme=scheme, point=[x,y], expected=expected,
-                                        actual=actual, primary_fill=fill)
+                                        actual=actual, primary_fill=fill, checkbox_scan=scan)
 
                     observations.append(wait(row_color, 'real chooser paints the selected row with the current accent'))
                     assert window()['id'] == request_window and ui()['selected'] == selection
