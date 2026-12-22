@@ -108,6 +108,7 @@ class PanelTranslator(QTranslator):
             'System Settings': '系统设置', 'Luma Notes': '备忘录',
         },
         'GtkApplicationMenu': {
+            'Desktop': '桌面',
             'Open Trash…': '打开废纸篓…', 'Loading menu…': '正在载入菜单…',
             'Application actions': '应用操作', '%1, submenu': '%1，子菜单',
         },

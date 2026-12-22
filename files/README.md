@@ -18,7 +18,8 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - 文件列表有焦点时，Page Up／Page Down 按当前可见行数翻页，Home／End 跳到首末行。按住 Shift 连选，按住 Ctrl 移动焦点时保留选区。Ctrl+Space 增减焦点所在行，Ctrl+单击增减点击的项目，Ctrl+A 全选，Escape 清除选择。[分页与选区验证](../docs/verification/2026-11-16-m2-files-browser.md#文件列表翻页和选区)
 - 每个标签保留自己的选择。目录刷新时保留名称和文件身份均匹配的项目，原文件就地修改后仍可保持选中，同名替换的项目需重新选择。
 - 外部更换当前目录链接的目标，或删除并重建当前目录后，原标签会自动更新列表。转到不同目录时清除原选区。[路径更换验证](../docs/verification/2026-12-04-m2-files-path-replacement.md)
-- Alt+Left/Right/Up 为后退、前进和父目录；Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
+- Alt+Left/Right/Up 为后退、前进和父目录，Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
+- 在 **前往** 菜单中可直接打开个人、桌面、文稿和下载目录。按 `Ctrl+Shift+H` 回到个人目录，`Ctrl+Shift+O` 打开文稿，`Ctrl+Alt+L` 打开下载。使用系统配置的目录，侧栏中不可用的标准位置会在菜单中置灰。
 - 后退和前进恢复该次访问的选区与键盘焦点。每个标签在内存中保留最近 16 个历史位置的选区和名称筛选。文件身份变化后需重新选择，焦点在视口外时列表会自动滚动。[导航选区验证](../docs/verification/2026-11-16-m2-files-browser.md#前进和后退恢复选区)
 - **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
 - 文件夹行菜单中的 **Open in New Tab** 会在新标签打开该文件夹，原标签保留目录和该行选区。文件夹链接也支持此操作。标签达到上限时，可继续用 **Open Folder** 在当前标签打开。[新标签验证](../docs/verification/2026-11-24-m2-files-tabs.md#从文件夹菜单打开新标签)

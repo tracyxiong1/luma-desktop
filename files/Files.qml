@@ -4873,6 +4873,24 @@ ApplicationWindow {
         onTriggered: if (enabled && command) command.trigger()
     }
 
+    component PlaceCommand: FileCommand {
+        id: destination
+        required property string placeName
+        readonly property int placeIndex: browser.places.findIndex(item =>
+            item.standard && item.available && item.label === placeName)
+        available: placeIndex >= 0 && !browser.busy && !browser.addressPending
+        onTriggered: if (enabled) {
+            browser.place(placeIndex)
+            root.returnFromPlaces()
+        }
+        property Shortcut binding: Shortcut {
+            sequence: destination.hint
+            enabled: root.active && destination.enabled && destination.hint.length > 0
+            autoRepeat: false
+            onActivated: destination.triggered()
+        }
+    }
+
     component ViewCommand: FileCommand {
         required property bool icons
         readonly property bool chosen: fileWindows.iconView === icons
@@ -4945,6 +4963,11 @@ ApplicationWindow {
             FileCommand { label: qsTr("Back"); hint: "Alt+Left"; available: browser.canBack; onTriggered: browser.back() }
             FileCommand { label: qsTr("Forward"); hint: "Alt+Right"; available: browser.canForward; onTriggered: browser.forward() }
             FileCommand { label: qsTr("Parent Folder"); hint: "Alt+Up"; onTriggered: browser.up() }
+            Platform.MenuSeparator {}
+            PlaceCommand { placeName: "Home"; label: qsTr("Home"); hint: "Ctrl+Shift+H" }
+            PlaceCommand { placeName: "Desktop"; label: qsTr("Desktop"); hint: "" }
+            PlaceCommand { placeName: "Documents"; label: qsTr("Documents"); hint: "Ctrl+Shift+O" }
+            PlaceCommand { placeName: "Downloads"; label: qsTr("Downloads"); hint: "Ctrl+Alt+L" }
             Platform.MenuSeparator {}
             FileCommand { label: qsTr("Go to Folder…"); hint: "Ctrl+L"; onTriggered: root.locate() }
             FileCommand { command: browseTrashAction }

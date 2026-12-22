@@ -447,6 +447,10 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
         choose('编辑', '按名称查找')
         wait(lambda: ui()['nameFilterOpen'], 'name filter is visible')
         desk.send('key', 'Escape')
+        choose('前往', '文稿')
+        expect(home, home/'Documents', active=1)
+        choose('前往', '个人')
+        expect(home, home, active=1)
         choose('前往', '上层文件夹')
         expect(home, home.parent, active=1)
         choose('文件', '关闭标签页')
@@ -567,10 +571,10 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             return view
 
     if not desk.remote:
-        resize_panel(528, 480, [])
+        resize_panel(528, 480, groups[:3])
         wait(lambda: ui()['resizeFrame']['width'] == 528 and ui()['tabs']['y'] >= 44,
              'narrow layout retains its separate tab strip')
-        resize_panel(560, 480, [])
+        resize_panel(560, 480, groups)
         compact = wait(lambda: header_tabs(560, 1), 'folder title and controls share the title bar')
         desk.click(desk.window(FILES), compact['newTab'])
         expect(home, home, active=1)
@@ -754,7 +758,13 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
          'second tab has an inline path and a settled Home count')
     toggle_path(True, True)
     folder = home/'Documents'
-    APP['navigate'](desk, folder)
+    assert not row('Go', 'Downloads')['enabled'] and not row('Go', 'Desktop')['enabled']
+    assert row('Go', 'Downloads')['shortcut'] == 'Ctrl+Alt+L'
+    choose('Go', 'Documents')
+    expect(home, folder, active=1)
+    desk.send('key', 'ctrl+shift+h')
+    expect(home, home, active=1)
+    desk.send('key', 'ctrl+shift+o')
     expect(home, folder, active=1)
     wait(lambda: ui()['listingStatus'] == '1 of 3 selected', 'Documents count is presented')
     toggle_path(False, True)

@@ -64,6 +64,11 @@ def exercise(desk, home, report):
     desk.click(desk.window(fixture['recovery'].FILES), place)
     wait(lambda: state().get('path') == str(downloads) and visible('visibleRows', 'name', NAME),
          'Files lists the original download')
+    desk.send('key', 'ctrl+shift+h')
+    fixture['recovery'].expect_tabs(desk.run, [home], 0)
+    desk.send('key', 'ctrl+alt+l')
+    fixture['recovery'].expect_tabs(desk.run, [downloads], 0)
+    report['steps'].append('Home and Downloads shortcuts navigate the existing tab')
     activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
     focused('Alpha | a')
     desk.send('key', 'Tab', 'key', 'Return')

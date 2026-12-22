@@ -100,7 +100,12 @@ Popup {
         case "Alt+Right": return "disclosure"
         case "Alt+Up": return "up"
         case "Ctrl+L": return "folder"
-        default: return entry.label === qsTr("Open Trash…") ? "trash" : ""
+        case "Ctrl+Shift+H": return "Home"
+        case "Ctrl+Shift+O": return "OpenDocuments"
+        case "Ctrl+Alt+L": return "OpenDownloads"
+        default:
+            if (entry.label === qsTr("Desktop")) return "OpenDesktop"
+            return entry.label === qsTr("Open Trash…") ? "trash" : ""
         }
     }
     readonly property int rowHeight: (settingsMenu || filesMenu || notesMenu) && !theme.highContrast ? 28 : 32
@@ -545,11 +550,25 @@ Popup {
                 readonly property string symbol: menu.commandSymbol(row.entry)
                 active: symbol.length > 0
                 visible: menu.symbolColumn
-                sourceComponent: Item {
-                    PanelSymbol {
-                        anchors.centerIn: parent
-                        glyph: commandGlyph.symbol
-                        ink: row.ink
+                sourceComponent: symbol === "Home" || symbol.startsWith("Open") ? locationIcon : panelIcon
+                Component {
+                    id: locationIcon
+                    Item {
+                        SystemMenuSymbol {
+                            anchors.centerIn: parent
+                            action: commandGlyph.symbol
+                            ink: row.ink
+                        }
+                    }
+                }
+                Component {
+                    id: panelIcon
+                    Item {
+                        PanelSymbol {
+                            anchors.centerIn: parent
+                            glyph: commandGlyph.symbol
+                            ink: row.ink
+                        }
                     }
                 }
             }
