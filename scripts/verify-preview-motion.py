@@ -19,6 +19,7 @@ launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
 
 
 def measure(page, proxy, control, base, action):
+    redraws = control.request('metrics')['remote_pointer_redraw_requests']
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     ws = proxy.latest()
     start = ws['sent_down']
@@ -87,7 +88,9 @@ def measure(page, proxy, control, base, action):
         tick();
     })""", action)
     result['bytes'] = ws['sent_down'] - start
-    trace = control.request('metrics')['frame_trace']
+    metrics = control.request('metrics')
+    result['early_pointer_redraws'] = metrics['remote_pointer_redraw_requests'] - redraws
+    trace = metrics['frame_trace']
     control.request('trace_frames', enabled=False)
     (base/f'{action}-frames.json').write_text(json.dumps(trace, indent=2)+'\n')
     samples = result.pop('samples')
@@ -114,7 +117,10 @@ def measure(page, proxy, control, base, action):
     assert exports, 'expected a traced headless export during motion'
     result['exports'] = len(exports)
     ends = [frame['start_us'] + frame['total_us'] for frame in exports]
-    result['sampled_export_gap_max_us'] = max(intervals(ends), default=None)
+    gaps = sorted(intervals(ends))
+    result['sampled_export_gap_max_us'] = gaps[-1] if gaps else None
+    result['sampled_export_gap_p95_us'] = gaps[int(len(gaps) * .95)] if gaps else None
+    result['non_export_frames'] = len(frames) - len(exports)
     areas = [frame['headless_export']['pixels'] for frame in exports]
     full = [frame['physical_size'][0] * frame['physical_size'][1] for frame in exports]
     assert all(0 < area <= limit for area, limit in zip(areas, full))
@@ -323,6 +329,7 @@ def main():
     results['transport'] = {key: transport[key] for key in ('peak_output_bytes', 'peak_unconfirmed_bytes')}
     assert transport['peak_output_bytes'] <= 256 * 1024, results
     assert 0 < transport['peak_unconfirmed_bytes'] <= 512 * 1024, results
+    (base/'summary.json').write_text(json.dumps(results, indent=2) + '\n')
     print(results)
     (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
 
