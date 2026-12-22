@@ -359,6 +359,10 @@ static void check_damage(rfbScreenInfoPtr screen) {
     static uint32_t shifted[LARGE * WIDE];
     const struct { int width, sidebar, waiting, rows; } panes[] = {
         {W, 0, 0, 819}, // floor(512 Ki / 640)
+        {638, 0, 0, LARGE - 36}, // 589512 pixels fit the whole-scroll allowance
+        {639, 0, 0, 820}, // 590436 pixels fall back to floor(512 Ki / 639)
+        {638, 0, 1, LARGE - 36},
+        {639, 0, 1, 820},
         {W, 128, 0, LARGE - 36},
         {WIDE, 0, 0, 0}, // pipelined pane above the normal search limit
         {WIDE, 0, 1, LARGE - 36},
@@ -437,6 +441,27 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(!resume_capture(channel[0], client) && !awaiting_pull);
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
     assert(!resume_capture(channel[0], client));
+    // A pending copy can outlast a request for a disjoint health pixel.
+    // Resume immediately once the copy drains, even without a fresh pull.
+    awaiting_copy = 1;
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRegion *pending = sraRgnCreateRect(64, 64, 256, 128);
+    sraRgnOr(client->copyRegion, pending);
+    sraRgnDestroy(pending);
+    assert(!resume_capture(channel[0], client) && awaiting_copy);
+    sraRegion *probe = sraRgnCreateRect(0, 0, 1, 1);
+    sraRgnOr(client->requestedRegion, probe);
+    sraRgnDestroy(probe);
+    assert(!resume_capture(channel[0], client) && awaiting_copy);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->copyRegion);
+    assert(!resume_capture(channel[0], client) && !awaiting_copy);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+    assert(!resume_capture(channel[0], client));
+    awaiting_copy = 1;
+    disconnected(client);
+    assert(!awaiting_copy);
     awaiting_pull = 1;
     disconnected(client);
     assert(!pipeline_update(1, 900) && !fast_intervals);

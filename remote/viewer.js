@@ -552,7 +552,7 @@ class ClearRFB extends RFB {
       if (!dx && !dy) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
-      // Sustained 1x scrolling needs frequent pulls to reuse small shifted strips.
+      // Sustained scrolling needs frequent pulls to reuse small shifted strips.
       // Once movement leaves the initial slop, keep them through reversals.
       if (!carry.scrolling) {
         carry.travelX += dx;
@@ -570,9 +570,10 @@ class ClearRFB extends RFB {
         this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, sx >> 8, sx, sy >> 8, sy]));
       }
       this.lastPointer = [x, y];
-      // Avoid queuing obsolete frames behind a slow transfer.
-      // The normal RFB loop requests the next update as soon as one decodes.
-      if (now >= this.slowFrameUntil || (!hd.checked && carry.scrolling)) this.followPointerMotion();
+      // A slow transfer should not stall the next small CopyRect. During
+      // sustained motion keep the pull timer active at either resolution.
+      // Isolated deltas still wait for decoding when the link is slow.
+      if (now >= this.slowFrameUntil || carry.scrolling) this.followPointerMotion();
       return;
     }
     this.pixelCarry = null;

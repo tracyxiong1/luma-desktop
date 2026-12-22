@@ -465,9 +465,6 @@ def main():
                 marker = 'if (lowBandwidthPreview()) available.push'
                 assert original.count(marker) == 1
                 modified = original.replace(marker, 'if (lowBandwidthPreview() || window.motionJPEG) available.push')
-                assert original.count('!hd.checked && carry.scrolling') == 1
-                modified = modified.replace('!hd.checked && carry.scrolling',
-                                            '(!hd.checked || window.motionJPEG) && carry.scrolling')
                 modified += """
 window.setMotionJPEG = (enabled, box) => {
     window.motionJPEG = enabled;

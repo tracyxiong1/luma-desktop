@@ -20,6 +20,7 @@
 
 static int viewer = -1;
 static int awaiting_pull = 0;
+static int awaiting_copy = 0;
 static int pull_count, fast_intervals;
 static int64_t last_pull_ms, pipeline_until_ms;
 
@@ -42,6 +43,7 @@ static int pipeline_update(int requests, int64_t now) {
 static void disconnected(rfbClientPtr client) {
     (void) client;
     viewer = -1;
+    awaiting_copy = 0;
     awaiting_pull = 0;
     pull_count = fast_intervals = 0;
     pipeline_until_ms = 0;
@@ -148,7 +150,10 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // On a pull-paced large pane the network cost of repainting the
     // remaining strip dominates the extra canvas copy.
     const int large = awaiting_pull && width * height > 768 * 1024;
-    const int max_rows = (large ? 1024 : 512) * 1024 / (right - left);
+    // If a whole scroll just exceeds the normal budget, avoid encoding
+    // an additional strip of stationary artwork beside the newly exposed row.
+    const int fits = length * (right - left) <= 576 * 1024;
+    const int max_rows = (large ? 1024 : fits ? 576 : 512) * 1024 / (right - left);
     if (length > max_rows) {
         // Leave the excess beside the newly exposed rows so that the
         // normal damage pass can send both in a single contiguous strip.
@@ -433,12 +438,18 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         // Require sustained demand before switching a large pane back.
         awaiting_pull = !fast || (width * height > 768 * 1024 && fast_intervals < 3);
     }
-    if (*waiting < 0 && !awaiting_pull && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
+    // A second grid scroll can invalidate an unsent CopyRect. If no
+    // request is available, keep the next frame in the compositor until
+    // the pending copy drains, coalescing input before the next readback.
+    int defer = *waiting < 0 && !awaiting_pull && grid_update(partial, width * height) &&
+        screen->clientHead && sraRgnEmpty(screen->clientHead->requestedRegion);
+    if (*waiting < 0 && !awaiting_pull && !defer && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);
         return -1;
     }
     refresh(screen, pixels, width, height, x, y, partial);
     munmap(pixels, bytes);
+    if (defer) awaiting_copy = 1;
 
     if (*waiting >= 0) {
         int peer = *waiting;
@@ -463,6 +474,11 @@ static int copy_request_ready(rfbClientPtr client, int peer, short events) {
 }
 
 static int resume_capture(int channel, rfbClientPtr client) {
+    if (awaiting_copy && client) {
+        if (!sraRgnEmpty(client->copyRegion)) return 0;
+        awaiting_copy = 0;
+        return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+    }
     // Process the current update first. An unchanged frame leaves the
     // request outstanding, so keep sampling even without new socket data.
     if (!awaiting_pull || !client || sraRgnEmpty(client->requestedRegion)) return 0;
