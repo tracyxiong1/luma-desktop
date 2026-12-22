@@ -126,7 +126,15 @@ def summarize_timeline(timeline):
     return summary
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control):
+def pointer_events(log, start_byte):
+    with log.open('rb') as wire:
+        wire.seek(start_byte)
+        events = [line for line in wire if b'wl_pointer' in line]
+    return {key: sum(b'.' + key.encode() + b'(' in line for line in events)
+            for key in ('motion', 'axis')}
+
+
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -188,6 +196,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     if chrome:
         ws['packet_times'] = []
         ws['delivery_trace'] = []
+    if pointer_log:
+        start_byte = pointer_log.stat().st_size
     start = ws['sent_down']
     result = canvas.evaluate("""(c,[x,y,sidebar]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
@@ -235,6 +245,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         }
         tick();
     })""", [*point, sidebar])
+    if pointer_log:
+        counts = pointer_events(pointer_log, start_byte)
+        result['wheel_pointer_events'] = counts
+        assert counts == dict(motion=120, axis=120), counts
     timeline = result.pop('timeline')
     if control:
         trace = control.request('metrics')['frame_trace']
@@ -467,7 +481,7 @@ def main():
                         help='add a fixed navigation column alongside the browser list')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
-    parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome pixel bursts')
+    parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
     if args.mbps <= 0:
@@ -538,7 +552,8 @@ def main():
                     from control_client import ControlClient
                     control = stack.enter_context(ControlClient(session['runtime']))
                 results[name], canvas, point = measure(
-                    page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control)
+                    page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
+                    base/'process.log' if args.trace_pointer and name == 'luma' else None)
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['sidebar_px'] = args.sidebar
                 if use_browser:
@@ -602,11 +617,7 @@ def main():
                         current = (base/'luma-scroll.txt').read_text().splitlines()
                         fast.append(int(current[-1]) - positions[-1])
                         if args.trace_pointer:
-                            with (base/'process.log').open('rb') as wire:
-                                wire.seek(start_byte)
-                                events = [line for line in wire if b'wl_pointer' in line]
-                            counts = {key: sum(b'.' + key.encode() + b'(' in line for line in events)
-                                      for key in ('motion', 'axis')}
+                            counts = pointer_events(base/'process.log', start_byte)
                             results[name].setdefault('fast_pointer_events', []).append(counts)
                             assert counts == dict(motion=1, axis=5), counts
                     print('fast scroll offsets', fast, flush=True)

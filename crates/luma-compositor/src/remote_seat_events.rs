@@ -8,6 +8,7 @@ use smithay::{
         PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent, UnusedEvent,
     },
     input::keyboard::{keysyms, xkb, Keycode, Keysym},
+    utils::{Logical, Point},
 };
 use std::path::PathBuf;
 
@@ -373,15 +374,8 @@ impl Luma {
                     // Start every gesture with a hit test: a popup may have
                     // opened under an unmoved cursor. During delivery, avoid
                     // synthesizing hover traffic for every scroll sample.
-                    let stationary = self.cursor.inside
-                        && self.scrolling.continuing_remote_scroll()
-                        && self.pressed_pointer_buttons.is_empty()
-                        && self.seat.get_pointer().is_some_and(|pointer| {
-                            pointer.current_location() == position
-                                && self.surface_under(position).is_some_and(|(focus, _)| {
-                                    pointer.current_focus().as_ref() == Some(&focus)
-                                })
-                        });
+                    let stationary = self.scrolling.continuing_remote_scroll()
+                        && self.scroll_pointer_unchanged(position);
                     if !stationary {
                         self.process_input_event::<RemoteBackend>(
                             InputEvent::PointerMotionAbsolute {
@@ -487,6 +481,17 @@ impl Luma {
         }
     }
 
+    fn scroll_pointer_unchanged(&self, position: Point<f64, Logical>) -> bool {
+        self.cursor.inside
+            && self.pressed_pointer_buttons.is_empty()
+            && self.seat.get_pointer().is_some_and(|pointer| {
+                pointer.current_location() == position
+                    && self
+                        .surface_under(position)
+                        .is_some_and(|(focus, _)| pointer.current_focus().as_ref() == Some(&focus))
+            })
+    }
+
     fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64) {
         self.finish_remote_scroll();
         let previous = self.remote_input.set_control_pointer_mask(mask);
@@ -502,7 +507,14 @@ impl Luma {
                 .seat
                 .get_pointer()
                 .is_some_and(|p| Some(p.current_location()) == position);
-        if !stationary_release {
+        // Wheel releases carry no Wayland axis or button event. Each press
+        // still refreshes focus, including when a menu opened under the cursor.
+        const WHEEL_BITS: u8 = 8 | 16 | 32 | 64;
+        let stationary_wheel_release = mask == 0
+            && previous != 0
+            && previous & !WHEEL_BITS == 0
+            && position.is_some_and(|point| self.scroll_pointer_unchanged(point));
+        if !stationary_release && !stationary_wheel_release {
             self.process_input_event::<RemoteBackend>(
                 InputEvent::PointerMotionAbsolute {
                     event: Timed { at, data: (x, y) },
