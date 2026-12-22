@@ -230,6 +230,19 @@ def main():
                 page.wait_for_timeout(100)
                 assert masks == expected, (deltas, masks, expected)
 
+            # One movement below the old notch threshold must visibly
+            # scroll the Qt page, including when starting near its lower edge.
+            wheel([[0, -12]], [], ctrl=False)
+            page.wait_for_timeout(500)
+            after = settings_ready('appearance')['content_y']
+            assert abs(offset - after - 12) <= 1, (offset, after)
+            results['appearance']['small_scroll_delta'] = after - offset
+            wheel([[2, 12]], [], ctrl=False)
+            page.wait_for_timeout(500)
+            returned = settings_ready('appearance')['content_y']
+            assert abs(returned - offset) <= 1, (offset, returned)
+            results['appearance']['diagonal_scroll_delta'] = returned - after
+            pixels.clear()
             wheel([[0, 18], [1.5, -2.25]], [], ctrl=False)
             assert pixels == [(620, 740, 0, 288), (620, 740, 24, -36)], pixels
             # Ctrl+wheel stays on the discrete path for zoom.
@@ -243,6 +256,15 @@ def main():
             wheel([[0, 20]], [])
             page.wait_for_timeout(300)
             wheel([[0, 20]], [])
+            page.wait_for_timeout(500)
+            before_notch = settings_ready('appearance')['content_y']
+            masks.clear()
+            page.mouse.wheel(0, -120)
+            page.wait_for_timeout(800)
+            after_notch = settings_ready('appearance')['content_y']
+            assert masks == [8, 0], masks
+            assert abs(before_notch - after_notch - 48) <= 1, (before_notch, after_notch)
+            results['appearance']['wheel_notch_delta'] = after_notch - before_notch
             assert not errors, errors
             results['wheel_steps_verified'] = True
             browser.close()

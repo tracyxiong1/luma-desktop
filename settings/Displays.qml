@@ -622,7 +622,7 @@ ApplicationWindow {
     Timer { id: scrollSample; interval: 100 }
     onFrameSwapped: {
         defaultApplicationsPage.finishResultReveal()
-        if (activePage().contentItem.moving) {
+        if (activePage().contentItem.moving || (appearancePage.visible && appearanceScroll.active)) {
             if (scrollSample.running) return
             scrollSample.start()
         } else {
@@ -1092,6 +1092,11 @@ ApplicationWindow {
         }
         ScrollView {
             id: appearancePage
+            Luma.PixelScroll {
+                id: appearanceScroll
+                view: appearancePage.contentItem
+                onActiveChanged: if (!active) Qt.callLater(window.record)
+            }
             visible: !finder.searching && window.section === "appearance"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true

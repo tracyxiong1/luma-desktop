@@ -3565,6 +3565,7 @@ ApplicationWindow {
                         }
                         GridView {
                             id: appGrid
+                            Luma.PixelScroll { view: appGrid }
                             reuseItems: true
                             Layout.row: 3
                             Layout.columnSpan: 2
