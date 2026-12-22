@@ -465,11 +465,12 @@ ApplicationWindow {
         // Keep the initial delay shared across entries, but only present a
         // name after the pointer has rested on its current target.
         readonly property Timer settleDelay: Timer { interval: 160 }
-        property bool quickCrossing: false
         property int sweepCount: 0
         onSweepingChanged: if (sweeping) ++sweepCount
+        // Start with the first HD hover. Waiting for a second target sends
+        // the full neighboring wave before the pointer can cross the gap.
         readonly property bool sweeping: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
-            && !theme.reduceMotion && quickCrossing && settleDelay.running
+            && !theme.reduceMotion && settleDelay.running
         readonly property bool pointerSettled: pointerReady && !settleDelay.running
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
             && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
@@ -503,7 +504,6 @@ ApplicationWindow {
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
-                quickCrossing = settleDelay.running
                 if (shellWindow.iconStrip && theme.dockMagnification) settleDelay.restart()
                 else settleDelay.stop()
                 if (!pointerReady && !pointerDelay.running) pointerDelay.start()

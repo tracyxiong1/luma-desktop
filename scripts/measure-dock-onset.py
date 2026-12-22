@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Measure isolated pointer entry into a resting Dock on the delayed HD viewer."""
+import argparse
 from contextlib import closing
 import json
 from pathlib import Path
@@ -19,7 +20,8 @@ launch = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))['launch
 
 def sample(page, canvas, connection, control, x, y):
     page.mouse.move(310, 300)
-    page.wait_for_timeout(600)
+    # Allow the previous exit animation and hint removal to drain on slow links.
+    page.wait_for_timeout(1500)
     canvas.evaluate("""(canvas, [x,y]) => {
         const ctx = canvas.getContext('2d');
         const read = () => ctx.getImageData(2*x-34,2*y-36,68,72).data;
@@ -78,6 +80,11 @@ def sample(page, canvas, connection, control, x, y):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mbps", type=int, default=30, help="downlink cap in Mbps")
+    args = parser.parse_args()
+    if args.mbps <= 0:
+        parser.error("--mbps must be positive")
     base = Path(tempfile.mkdtemp(prefix='dock-onset-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'live', base / 'home'
@@ -86,7 +93,7 @@ def main():
                 extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), \
             ControlClient(session['runtime']) as control:
         url = (run / 'remote-url').read_text().strip()
-        with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=30000000,
+        with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=args.mbps * 1000000,
                                 path='/websocket')) as proxy, sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
@@ -106,7 +113,7 @@ def main():
                         for k, extent in [('x', 'width'), ('y', 'height')])
                 row = sample(page, canvas, connection, control, x, y)
                 assert proxy.latest() is connection
-                rows.append(dict(name=name, x=x, y=y, **row))
+                rows.append(dict(name=name, x=x, y=y, mbps=args.mbps, **row))
                 (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')
             print({k: round(median(r[k] for r in rows), 2) for k in ('up', 'commit_wait', 'render', 'down', 'delivery', 'visible', 'early')})
             browser.close()
