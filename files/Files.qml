@@ -670,6 +670,8 @@ ApplicationWindow {
         }
     }
     component HistoryButton: ToolbarSymbol {
+        BackTap { enabled: chrome.unified && navigationBack.enabled }
+        ForwardTap { enabled: chrome.unified && navigationForward.enabled }
         glyph: backwards ? "back" : "forward"
         id: button
         required property bool backwards
@@ -1393,6 +1395,32 @@ ApplicationWindow {
         autoRepeat: false
         onActivated: tabPicker.openTabs(true)
     }
+    Shortcut {
+        id: navigationBack
+        sequence: "Back"
+        enabled: root.canChangeView && !browser.busy && browser.canBack
+        autoRepeat: false
+        onActivated: { browser.back(); root.focusFiles() }
+    }
+    component BackTap: TapHandler {
+        acceptedButtons: Qt.BackButton | Qt.ExtraButton4
+        enabled: navigationBack.enabled
+        onTapped: navigationBack.activated()
+    }
+    BackTap { parent: root.contentItem }
+    Shortcut {
+        id: navigationForward
+        sequence: "Forward"
+        enabled: root.canChangeView && !browser.busy && browser.canForward
+        autoRepeat: false
+        onActivated: { browser.forward(); root.focusFiles() }
+    }
+    component ForwardTap: TapHandler {
+        acceptedButtons: Qt.ForwardButton | Qt.ExtraButton3
+        enabled: navigationForward.enabled
+        onTapped: navigationForward.activated()
+    }
+    ForwardTap { parent: root.contentItem }
     Shortcut {
         sequence: "Alt+Left"
         onActivated: {

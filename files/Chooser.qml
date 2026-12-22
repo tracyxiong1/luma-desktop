@@ -74,6 +74,32 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen; onActivated: browser.up() }
+    Shortcut {
+        id: navigationBack
+        sequence: "Back"
+        enabled: root.active && back.enabled
+        autoRepeat: false
+        onActivated: back.click()
+    }
+    TapHandler {
+        parent: root.contentItem.parent
+        acceptedButtons: Qt.BackButton | Qt.ExtraButton4
+        enabled: navigationBack.enabled
+        onTapped: navigationBack.activated()
+    }
+    Shortcut {
+        id: navigationForward
+        sequence: "Forward"
+        enabled: root.active && forward.enabled
+        autoRepeat: false
+        onActivated: forward.click()
+    }
+    TapHandler {
+        parent: root.contentItem.parent
+        acceptedButtons: Qt.ForwardButton | Qt.ExtraButton3
+        enabled: navigationForward.enabled
+        onTapped: navigationForward.activated()
+    }
     Shortcut { sequence: "Alt+Left"; enabled: back.enabled; onActivated: back.click() }
     Shortcut { sequence: "Alt+Right"; enabled: forward.enabled; onActivated: forward.click() }
     Shortcut { sequence: "Ctrl+H"; enabled: !root.modalOpen; onActivated: browser.setHidden(!browser.showHidden) }
@@ -640,6 +666,10 @@ ApplicationWindow {
                 Layout.fillWidth: true; Layout.fillHeight: true; color: theme.tokens.colors.panel
                 ListView {
                     id: listing
+                    TapHandler {
+                        enabled: listing.interactionAllowed
+                        onTapped: listing.forceActiveFocus(Qt.MouseFocusReason)
+                    }
                     Luma.PixelScroll {
                         view: listing
                         enabled: !root.modalOpen && bottom > listing.originY

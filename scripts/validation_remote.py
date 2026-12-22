@@ -104,7 +104,7 @@ class RemoteInput:
     @staticmethod
     def symbol(name):
         names = {'ctrl':0xffe3, 'Control_L':0xffe3, 'shift':0xffe1, 'Shift_L':0xffe1,
-                 'alt':0xffe9, 'Super_L':0xffeb, 'Return':0xff0d, 'KP_Enter':0xff8d, 'Escape':0xff1b,
+                 'XF86Forward':0x1008ff27, 'alt':0xffe9, 'Super_L':0xffeb, 'Return':0xff0d, 'KP_Enter':0xff8d, 'Escape':0xff1b,
                  'BackSpace':0xff08, 'Tab':0xff09, 'Menu':0xff67, 'Right':0xff53, 'Left':0xff51,
                  'Down':0xff54, 'Up':0xff52, 'Home':0xff50, 'End':0xff57, 'Insert':0xff63, 'Delete':0xffff,
                  'KP_Home':0xff95, 'KP_End':0xff9c,
@@ -145,7 +145,7 @@ class RemoteInput:
                     self.send(_transport.pointer(self.buttons|bit,*self.position),'actual RFB wheel step')
                     self.send(_transport.pointer(self.buttons,*self.position),'actual RFB wheel release')
                     continue
-                assert 1<=button<=3
+                assert 1<=button<=3 or button==8
                 bit = 1<<(button-1)
                 if command!='mouseup':
                     self.buttons |= bit

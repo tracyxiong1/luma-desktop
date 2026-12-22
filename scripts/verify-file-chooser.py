@@ -248,7 +248,7 @@ def main():
                     if identity:readers[pid]=identity
                 return value
             def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.FileChooser'and w['mapped']and w['pid']==current['pid']),None)
-            def click(name, *, rfb_prefix=b''):
+            def click(name, *, rfb_prefix=b'', button=1):
                 def target():
                     value=ui().get('ui',{})
                     w=window()
@@ -280,7 +280,7 @@ def main():
                     pointer = b''.join(_transport.pointer(mask, x, y) for mask in (0, 1, 0))
                     remote.send(rfb_prefix + pointer, 'ordered keyboard and pointer in one RFB message')
                 else:
-                    ev('mousemove',x,y,'click',1)
+                    ev('mousemove',x,y,'click',button)
             def settled(path):
                 return wait(lambda:ui()if ui().get('path')==str(path)and not ui().get('browser_busy',True)and ui().get('ui',{}).get('generation')==ui().get('generation')and not ui()['ui'].get('busy',True)else None,'real chooser path '+str(path))
             def navigate(path):
@@ -321,6 +321,8 @@ def main():
                 # The list's genuine Home/Down path also reaches virtualized rows.
                 if focus_listing:
                     click('listing')
+                    if not args.installed_bundle:
+                        wait(lambda: ui()['ui']['listingFocused'], 'clicking the list gives it keyboard focus')
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
@@ -795,6 +797,8 @@ def main():
                     request(method, current_folder=start_folder, **options)
                     settled(directory)
                     click('listing')
+                    if not args.installed_bundle:
+                        wait(lambda: ui()['ui']['listingFocused'], 'clicking the list gives it keyboard focus')
                     ev('key', 'Home')
 
                 def expect_list(index, selected, *, file_name=None):
@@ -1151,6 +1155,17 @@ def main():
             observations['forward_key'] = history_view(settled(child))
             assert observations['forward_key'] == child_view and not ui()['ui']['forward']['enabled']
             record('chooser keyboard history restores the selection and focus of each visit, scrolling to the focused row')
+
+            if not args.installed_bundle:
+                click('back', button=8)
+                assert history_view(settled(history)) == parent_view
+                wait(lambda: focus_visible(second), 'side Back restores selection and scroll position')
+                if remote:
+                    ev('key', 'XF86Forward')
+                else:
+                    ev('click', 9)
+                assert history_view(settled(child)) == child_view and ui()['ui']['listingFocused']
+                record('chooser side buttons restore both visits and list focus')
 
             ev('key', 'alt+Left')
             settled(history)

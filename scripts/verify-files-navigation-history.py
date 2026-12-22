@@ -20,7 +20,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, record):
+def exercise(desk, home, record, *, side_buttons):
     first, second = (home/name/'Shared' for name in ('Source', 'Target'))
     for path in (first, second):
         path.mkdir(parents=True)
@@ -91,6 +91,19 @@ def exercise(desk, home, record):
     desk.click(desk.window(FILES), row)
     wait(lambda: state()['selected_rows'] == [0], 'the file is selected before navigation')
     go(second)
+    if side_buttons:
+        for target in ('listing', 'back'):
+            move_to(ui()[target])
+            desk.send('click', 8)
+            expect(first)
+            wait(lambda: ui()['listingFocused'] and state()['selected_rows'] == [0], 'Back restores selection and focus')
+            if desk.remote:
+                desk.send('key', 'XF86Forward')
+            else:
+                desk.send('click', 9)
+            expect(second)
+            wait(lambda: ui()['listingFocused'], 'Forward restores list focus')
+        record('side buttons navigate both ways and restore selection and focus')
     go(latest)
     back_menu(3)
     path_entry(second)
@@ -244,7 +257,8 @@ def main():
                     product/'target'/bundle['profile']/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record,
+                         side_buttons=not bundle)
             finally:
                 if remote:
                     remote.close(control)
