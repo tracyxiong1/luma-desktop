@@ -310,6 +310,9 @@ def main():
                 columns = [x for x in range(14, 40)
                            if any(sidebar_blue(initial, x, y) > 80 for y in range(99, 117))]
                 assert abs(columns[0] + columns[-1] - files_ui()['chrome']['height']) <= 2, columns
+                search = files_ui()['nameFilterButton']
+                right_inset = window['width'] - (search['x'] + search['width']/2)
+                assert right_inset == files_ui()['chrome']['height']/2, (right_inset, search)
                 check_column_join(initial, 940, 52)
                 # The path bar fades from the list into the status area.
                 trail = files_ui()['trailBox']

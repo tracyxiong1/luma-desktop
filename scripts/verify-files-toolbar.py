@@ -482,6 +482,8 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                          'Hide Sidebar expands the listing')
         assert collapsed['listing']['width'] == wide['listing']['width'] + wide['listing']['x']
         assert collapsed['back']['x'] == wide['back']['x'] and not collapsed['visiblePlaces']
+        if wide.get('singleToolbar'):
+            assert collapsed['nameFilterButton']['x'] == wide['nameFilterButton']['x']
         assert collapsed['listingFocused'] and state()['selected_rows'] == selected
         if screenshot:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'sidebar-hidden.png',

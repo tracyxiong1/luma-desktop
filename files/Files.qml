@@ -170,11 +170,15 @@ ApplicationWindow {
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
         // Keep the right gap fixed too, so the view switch stays under the pointer.
         readonly property int spareWidth: extraWidth - taskCount * (taskWidth - 28)
-        readonly property int taskGap: Math.min(4, spareWidth)
-        readonly property bool separateFilter: single && spareWidth - taskGap >= 8
+        readonly property bool separateFilter: single && spareWidth >= 12
+        // Mirror the close control's inset with the standalone Search disc.
+        // Borrow from the inter-group gap before shrinking any click targets.
+        readonly property int searchInset: separateFilter ? Math.max(0, controlBandHeight / 2 - taskWidth / 2 - 8) : 0
+        readonly property int groupSpace: spareWidth - searchInset - (separateFilter ? 8 : 0)
+        readonly property int taskGap: Math.min(4, groupSpace)
         // List view releases the 28px size picker and has one fewer expanding control.
         readonly property int commandSpace: packed ? Math.min(6, Math.floor(
-            (spareWidth - taskGap - (separateFilter ? 8 : 0) + (fileWindows.iconView ? 0 : 28)) / (fileWindows.iconView ? 8 : 7))) : 0
+            (groupSpace - taskGap + (fileWindows.iconView ? 0 : 28)) / (fileWindows.iconView ? 8 : 7))) : 0
         readonly property int commandWidth: 28 + commandSpace
         onToggleAddressChanged: if (toggleAddress && (address.activeFocus || address.edited)) pathOpen = true
         HeaderGroup {
@@ -5137,7 +5141,7 @@ ApplicationWindow {
                 anchors.bottomMargin: anchors.topMargin
                 anchors.leftMargin: chrome.splitNavigation ? historyPair.x + historyPair.width + 6
                     : chrome.unified ? chrome.leadingWidth + 8 : chrome.headerTabs ? 88 : 8
-                anchors.rightMargin: 8
+                anchors.rightMargin: 8 + chrome.searchInset
                 Flickable {
                     id: tabs
                     // Delegate widths are clipped to this viewport, so its size must
