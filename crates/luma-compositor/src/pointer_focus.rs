@@ -152,6 +152,20 @@ impl From<PopupKind> for PointerFocus {
 impl PointerTarget<Luma> for PointerFocus {
     fn enter(&self, seat: &Seat<Luma>, data: &mut Luma, event: &MotionEvent) {
         PointerTarget::<Luma>::enter(&self.surface, seat, data, &self.local_motion(event));
+        // Arm only the first Dock commit on entry, never the motion stream.
+        // This callback runs under the pointer lock; recheck focus at dispatch.
+        if data.remote_pointer_redraw.enabled
+            && seat == &data.seat
+            && data.space.elements().any(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == &self.surface)
+                    && data.is_dock(window)
+            })
+        {
+            data.remote_pointer_redraw
+                .pressed(&self.surface, data.remote_input.input_source());
+        }
     }
 
     fn motion(&self, seat: &Seat<Luma>, data: &mut Luma, event: &MotionEvent) {

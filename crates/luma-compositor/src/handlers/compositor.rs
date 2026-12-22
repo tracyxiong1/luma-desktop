@@ -138,10 +138,12 @@ impl CompositorHandler for Luma {
                 }
                 if (self.remote_key_redraw.waiting() || self.remote_pointer_redraw.waiting())
                     && window.toplevel().is_some()
-                    && !self.is_shell(&window)
                 {
-                    self.remote_key_redraw.committed(&root);
-                    if root_contents_committed {
+                    let shell = self.is_shell(&window);
+                    if !shell {
+                        self.remote_key_redraw.committed(&root);
+                    }
+                    if root_contents_committed && (!shell || self.is_dock(&window)) {
                         self.remote_pointer_redraw.committed(&root);
                     }
                 }

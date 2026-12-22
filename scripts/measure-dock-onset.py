@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Measure isolated pointer entry into a resting Dock on the delayed HD viewer."""
+from contextlib import closing
+import json
+from pathlib import Path
+import runpy
+from statistics import median
+import tempfile
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright
+
+from control_client import ControlClient
+from network_fault import FaultProxy
+
+ROOT = Path(__file__).resolve().parents[1]
+launch = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))['launch']
+
+
+def sample(page, canvas, connection, control, x, y):
+    page.mouse.move(310, 300)
+    page.wait_for_timeout(600)
+    canvas.evaluate("""(canvas, [x,y]) => {
+        const ctx = canvas.getContext('2d');
+        const read = () => ctx.getImageData(2*x-34,2*y-36,68,72).data;
+        const before = read();
+        window.dockSample = new Promise(resolve => {
+            const timeout = setTimeout(() => resolve(null), 3000);
+            canvas.addEventListener('mousemove', () => {
+                const start = performance.now(), epoch = Date.now();
+                function tick() {
+                    const pixels = read();
+                    let changed = 0;
+                    for (let i=0; i<pixels.length; i+=4)
+                        if (Math.abs(pixels[i]-before[i]) + Math.abs(pixels[i+1]-before[i+1])
+                            + Math.abs(pixels[i+2]-before[i+2]) > 12) changed++;
+                    const visible = performance.now() - start;
+                    if (changed >= 40 || visible >= 2000) {
+                        clearTimeout(timeout);
+                        resolve({epoch, visible, changed});
+                    }
+                    else requestAnimationFrame(tick);
+                }
+                requestAnimationFrame(tick);
+            }, {once:true});
+        });
+    }""", [x, y])
+    box = canvas.bounding_box()
+    assert box['width'] == 640 and 0 < x < box['width'] and 0 < y < box['height']
+    previous = control.request('metrics')['remote_pointer_redraw_requests']
+    assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+    connection['packet_times'] = []
+    connection['delivery_trace'] = []
+    page.mouse.move(box['x'] + x, box['y'] + y)
+    row = page.evaluate('window.dockSample')
+    assert row, 'missing browser mousemove or animation frame'
+    epoch = row.pop('epoch')
+    packets = connection.pop('packet_times')
+    writes = connection.pop('delivery_trace')
+    metrics = control.request('metrics')
+    control.request('trace_frames', enabled=False)
+    row['early'] = metrics['remote_pointer_redraw_requests'] - previous
+    trace = metrics['frame_trace']
+    row['frames'] = [frame for frame in trace['samples'] if frame['surface_commits'].get('dock')]
+    assert row['changed'] >= 40 and row['frames'], row
+    assert 0 <= row['early'] <= 1, row['early']
+    first = row['frames'][0]
+    row['render'] = round((trace['session_epoch_us'] + first['start_us']) / 1000 - epoch, 2)
+    row['commit_wait'] = first['oldest_commit_wait_us'] / 1000
+    row['packets'] = [(t - epoch, direction, size) for t, direction, size in packets]
+    row['writes'] = [(round(t / 1000 - epoch, 2), size) for t, size in writes]
+    # Relay packets are transport observations, not decoded RFB boundaries.
+    # Ignore small heartbeat messages when estimating the first image traffic.
+    row['up'] = next(t for t, direction, _ in row['packets'] if direction == 'up')
+    row['down'] = next(t for t, direction, size in row['packets'] if direction == 'down' and size >= 512)
+    row['delivery'] = next(t for t, size in row['writes'] if size >= 512)
+    return row
+
+
+def main():
+    base = Path(tempfile.mkdtemp(prefix='dock-onset-', dir=ROOT / '.local/verification'))
+    print(base, flush=True)
+    run, home = base / 'live', base / 'home'
+    home.mkdir(mode=0o700)
+    with launch(run, home, None, demo=False, remote=True,
+                extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), \
+            ControlClient(session['runtime']) as control:
+        url = (run / 'remote-url').read_text().strip()
+        with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=30000000,
+                                path='/websocket')) as proxy, sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+            page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
+            page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#'))
+            page.locator('body[data-state=connected]').wait_for(timeout=25000)
+            page.wait_for_timeout(1000)
+            canvas = page.locator('#desktop canvas').first
+            assert canvas.evaluate('c => c.width === 1280 && c.height === 2 * c.getBoundingClientRect().height')
+            data = json.loads((run / 'shell-state.json').read_text())
+            panel = next(w for w in data['state']['windows'] if w.get('shell_panel') == 'dock')
+            tools = {c['key']: c['geometry'] for c in data['switcher_ui']['dock_controls']}
+            connection = proxy.latest()
+            rows = []
+            for name in ('launcher', 'trash', 'windows', 'apps') * 4:
+                box = tools[name]
+                x, y = (round(panel[k] - panel['geometry_offset'][k] + box[k] + box[extent] / 2)
+                        for k, extent in [('x', 'width'), ('y', 'height')])
+                row = sample(page, canvas, connection, control, x, y)
+                assert proxy.latest() is connection
+                rows.append(dict(name=name, x=x, y=y, **row))
+                (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')
+            print({k: round(median(r[k] for r in rows), 2) for k in ('up', 'commit_wait', 'render', 'down', 'delivery', 'visible', 'early')})
+            browser.close()
+
+
+if __name__ == '__main__':
+    main()

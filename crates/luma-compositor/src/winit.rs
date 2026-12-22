@@ -1805,7 +1805,21 @@ pub fn init_output(
             })
         };
         let key = focused(key);
-        let pointer = focused(pointer);
+        // The Dock does not take keyboard focus on hover.
+        let dock_hover = pointer.as_ref().is_some_and(|surface| {
+            state
+                .seat
+                .get_pointer()
+                .and_then(|p| p.current_focus())
+                .is_some_and(|target| &target.surface == surface)
+                && state.space.elements().any(|window| {
+                    window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == surface)
+                        && state.is_dock(window)
+                })
+        });
+        let pointer = dock_hover || focused(pointer);
         if (key || pointer)
             && state.needs_redraw
             && !state.session_locked()
