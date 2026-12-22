@@ -668,7 +668,9 @@ ApplicationWindow {
         background: Rectangle {
             radius: height / 2
             color: entry.current ? chrome.sidebarHighlight(entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
-                : entry.hovered || entry.down ? theme.tokens.colors.selection : "transparent"
+                : entry.down || (theme.highContrast && entry.hovered) ? theme.tokens.colors.selection
+                : entry.hovered && !sidebarScroll.active && !sidebar.moving
+                    ? Qt.alpha(theme.tokens.colors.text, 0.09) : "transparent"
             border.color: entry.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
             border.width: window.active && entry.visualFocus ? 2 : theme.highContrast && entry.current ? 1 : 0
         }
@@ -776,7 +778,7 @@ ApplicationWindow {
                 id: sidebar
                 onHeightChanged: Qt.callLater(window.revealSidebarAfterResize)
                 onContentHeightChanged: Qt.callLater(window.revealSidebarAfterResize)
-                PageScroll { view: sidebar }
+                PageScroll { id: sidebarScroll; view: sidebar }
                 anchors.fill: parent
                 anchors.topMargin: window.compactNavigation ? 0 : sidebarSearch.height
                 clip: true

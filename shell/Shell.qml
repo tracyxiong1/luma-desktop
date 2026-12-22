@@ -3659,6 +3659,7 @@ ApplicationWindow {
                         ListView {
                             id: resultList
                             Luma.PixelScroll {
+                                id: listScroll
                                 view: resultList
                                 enabled: resultList.visible && resultList.interactive && !applicationDirectory.barMenu
                                     && bottom > resultList.originY
@@ -4114,10 +4115,12 @@ ApplicationWindow {
                                         : applicationDirectory.systemMenu ? "transparent"
                                         : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : !applicationResult.hovered ? "transparent"
-                                        : !applicationResult.tile || theme.highContrast ? theme.tokens.colors.surface
-                                        // Keep the accent on the keyboard target. Tiles passing
-                                        // under a resting pointer should not flash as they scroll.
-                                        : gridScroll.active || appGrid.moving ? "transparent"
+                                        : theme.highContrast || (!applicationResult.tile && !applicationDirectory.wideSearch)
+                                            ? theme.tokens.colors.surface
+                                        // Keep the accent on the keyboard target and avoid
+                                        // flashing rows under a resting pointer during motion.
+                                        : (applicationResult.tile ? gridScroll.active || appGrid.moving
+                                            : listScroll.active || resultList.moving) ? "transparent"
                                         : Qt.alpha(theme.tokens.colors.text, 0.09)
                                     // A single filled menu row marks focus. Keep search result outlines separate.
                                     border.width: applicationDirectory.systemMenu ? 0

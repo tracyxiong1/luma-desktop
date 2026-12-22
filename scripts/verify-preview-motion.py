@@ -439,6 +439,30 @@ def main():
             page.keyboard.press('Control+g')
             page.wait_for_timeout(800)
 
+            def check_scroll_hover(name, x, y, delta):
+                # Stay in the clear inset of one unselected row. Opposite
+                # steps cancel, so the previous selection stays in view.
+                bounds = canvas.bounding_box()
+                page.mouse.move(bounds['x'] + x, bounds['y'] + y)
+                page.wait_for_timeout(450)
+                hover = canvas.evaluate("""async (c, [x, y, delta]) => {
+                    const box = c.getBoundingClientRect(), ctx = c.getContext('2d');
+                    const green = () => ctx.getImageData(Math.round(x*c.width/box.width),
+                        Math.round(y*c.height/box.height), 1, 1).data[1];
+                    const before = green(), samples = [];
+                    for (let i = 0; i < 16; ++i) {
+                        c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                            clientX:box.x+x, clientY:box.y+y, deltaY:i%2 ? -delta : delta}));
+                        await new Promise(resolve => setTimeout(resolve, 40));
+                        samples.push(green());
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 800));
+                    return {before, samples, after:green()};
+                }""", [x, y, delta])
+                assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, (name, hover)
+                assert abs(hover['after'] - hover['before']) <= 3, (name, hover)
+                return hover
+
             def check_list_scroll(query):
                 listing = catalog(query)
                 assert listing['search_focused']
@@ -451,6 +475,12 @@ def main():
                     assert abs(offsets[-1] - offsets[-2] - delta) <= 1, offsets
                 return offsets
 
+            first = catalog()['result_popup_geometry']
+            popup = control.request('metrics')['shell_popup_geometry']
+            results['list_hover'] = check_scroll_hover(
+                'list', popup['x'] + first['x'] + 5,
+                popup['y'] + first['y'] + first['height'] * 1.5 + 4, 4)
+            page.mouse.move(310, box['y'] + 370)
             results['launcher_list_offsets'] = check_list_scroll('')
             page.keyboard.press('a')
             page.wait_for_timeout(800)
@@ -465,24 +495,7 @@ def main():
             png = canvas.screenshot(path=base/'launcher-grid.png')
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
-            # Keep the pointer over the clear left inset of the same tile.
-            # Small opposite steps leave the list at its original position.
-            hover = canvas.evaluate("""async c => {
-                const box = c.getBoundingClientRect(), ctx = c.getContext('2d');
-                const green = () => ctx.getImageData(620, 740, 1, 1).data[1];
-                const before = green(), samples = [];
-                for (let i = 0; i < 16; ++i) {
-                    c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
-                        clientX:box.x+310, clientY:box.y+370, deltaY:i%2 ? -6 : 6}));
-                    await new Promise(resolve => setTimeout(resolve, 40));
-                    samples.push(green());
-                }
-                await new Promise(resolve => setTimeout(resolve, 800));
-                return {before, samples, after:green()};
-            }""")
-            results['grid_hover'] = hover
-            assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, hover
-            assert abs(hover['after'] - hover['before']) <= 3, hover
+            results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
             results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser)
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
@@ -642,6 +655,13 @@ def main():
             moved = settings_ready('battery')
             assert abs(moved['sidebar_y'] - start + 12) <= 1, (start, moved['sidebar_y'])
             assert moved['content_y'] == ui['content_y']
+            window = next(w for w in control.state()['state']['windows']
+                          if w['app_id'] == 'org.luma.Settings' and w['visible'])
+            row = moved['appearance']
+            results['sidebar_hover'] = check_scroll_hover(
+                'sidebar', window['x'] - window['geometry_offset']['x'] + row['x'] + 5,
+                window['y'] - window['geometry_offset']['y'] + row['y'] + row['height']/2, 4)
+            assert abs(settings_ready('battery')['sidebar_y'] - moved['sidebar_y']) <= 1
             results['sidebar'] = [start, moved['sidebar_y']]
             assert not errors, errors
             results['wheel_steps_verified'] = True
