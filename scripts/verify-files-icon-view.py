@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 import traceback
 
 from capture import capture
@@ -75,11 +76,38 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         return (round((current['x'] - offset['x'] + box['x'] + box['width']/2) * scale),
                 round((current['y'] - offset['y'] + box['y'] + box['height']/2) * scale))
 
+    def hover_scroll(box, name):
+        # Sample clear space near the left edge, away from the icon and label.
+        x, y = point(dict(box, width=14))
+        selected, focused = selection(), focus()
+        desk.send('mousemove', 1, 1)
+
+        def pixel():
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return image.getpixel((x, y))
+
+        time.sleep(.2)
+        rest = pixel()
+        desk.send('mousemove', x, y)
+        hover = wait(lambda: rgb if (rgb := pixel()) != rest else None, name+' hover')
+        samples = []
+        for delta in (3, -3) * 4:
+            desk.remote.scroll_pixels(delta)
+            time.sleep(.035)
+            samples.append(pixel())
+        (desk.run/f'{name}-hover.json').write_text(json.dumps(dict(
+            point=[x, y], rest=rest, hover=hover, scrolling=samples))+'\n')
+        assert samples.count(rest) >= 3, (name, rest, hover, samples)
+        wait(lambda: pixel() == hover, name+' hover returns when scrolling stops')
+        assert selection() == selected and focus() == focused
+        record(f'hover in {name} clears during scrolling and returns without changing selection')
+
     def pixel_scroll():
         if not desk.remote or not worktree:
             return
         layout = ui()
         start, selected = layout['contentY'], selection()
+        hover_scroll(tile(inbox.name)['geometry'], 'icons' if layout['iconView'] else 'list')
         x, y = point(layout['listing'])
         desk.send('mousemove', x, y)
         for delta in (12, -12):
@@ -230,6 +258,11 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
                        'pinning a folder leaves a scrollable Locations list')
         start = sidebar['placesOffset']
         assert sidebar['placesLimit'] - start >= 12, (sidebar['placesLimit'], start)
+        viewport = sidebar['places']
+        place = next(row['geometry'] for row in sidebar['visiblePlaces']
+                     if viewport['y'] <= row['geometry']['y'] and row['geometry']['y'] +
+                     row['geometry']['height'] <= viewport['y'] + viewport['height'])
+        hover_scroll(place, 'Places')
         desk.send('mousemove', *point(sidebar['places']))
         for delta in (12, -12):
             desk.remote.scroll_pixels(delta)

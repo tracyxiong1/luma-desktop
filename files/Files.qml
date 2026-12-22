@@ -6810,6 +6810,7 @@ ApplicationWindow {
                     ListView {
                         id: places
                         Luma.PixelScroll {
+                            id: placesScroll
                             view: places
                             enabled: places.visible && places.interactive && bottom > places.originY
                             reduceMotion: theme.reduceMotion
@@ -6969,7 +6970,9 @@ ApplicationWindow {
                             }
                             background: Rectangle {
                                 radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
-                                color: placeRow.highlighted ? root.sidebarSelection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                                color: placeRow.highlighted ? root.sidebarSelection
+                                    : placeRow.hovered && !placesScroll.active && !places.moving
+                                        ? theme.tokens.colors.panel : theme.tokens.colors.transparent
                                 border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
                                 border.color: theme.tokens.colors.focus
                             }
@@ -7180,6 +7183,7 @@ ApplicationWindow {
                     id: listing
                     objectName: "files-list"
                     Luma.PixelScroll {
+                        id: listingScroll
                         view: listing
                         enabled: listing.interactive && bottom > listing.originY
                         reduceMotion: theme.reduceMotion
@@ -7645,7 +7649,7 @@ ApplicationWindow {
                             anchors.rightMargin: anchors.leftMargin
                             color: row.iconSelection ? "transparent"
                                 : row.accented ? theme.tokens.colors.accent : row.highlighted ? root.passiveSelection
-                                : row.hovered ? theme.tokens.colors.sidebar
+                                : row.hovered && !listingScroll.active && !listing.moving ? theme.tokens.colors.sidebar
                                 : !listing.detailedColumns || theme.highContrast ? "transparent"
                                 : row.index % 2 ? listing.alternateRow : listing.listBase
                             border.width: row.dropTarget || (!row.accented && (row.visualFocus

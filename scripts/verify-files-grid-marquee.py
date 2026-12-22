@@ -25,7 +25,6 @@ def exercise(desk, home, record, *, screenshot=False):
         (home/f'File {index:02d}.txt').touch()
     window = desk.open_app('Files', FILES)
     APP['expect_tabs'](desk.run, [home], 0)
-    desk.send('key', 'ctrl+1')
 
     def state():
         return APP['files_state'](desk.run)
@@ -78,7 +77,12 @@ def exercise(desk, home, record, *, screenshot=False):
                 desk.send('keyup', modifier)
         wait(lambda: not ui().get('marqueeActive'), 'releasing the mouse closes the rectangle')
 
+    before = wait(lambda: view if (view := ui()).get('listingFocused') else None, 'initial listing is focused')
+    desk.send('key', 'ctrl+1')
     wait(lambda: ui().get('iconView') and ui()['columns'] >= 4 and ui()['listingFocused'], 'a wide grid is ready')
+    if before['sortColumns']:
+        # Icon mode can be reported one layout pass before the header space is reclaimed.
+        wait(lambda: ui()['listing']['y'] < before['listing']['y'], 'grid occupies the former column header')
     first, second, third, fourth = [row['name'] for row in state()['rows'][:4]]
     initial = selection()
     try:
