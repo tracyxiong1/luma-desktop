@@ -125,6 +125,16 @@ def summarize_timeline(timeline):
     summary['gaps_at_least_50ms'] = len(long_gaps)
     summary['gaps_with_writes'] = sum(any(a < t <= b for t, _ in timeline['writes'])
                                       for a, b in long_gaps)
+    # Include gaps that start during the first second even if they end
+    # later. Keep the initial response separate from ongoing motion.
+    onset = [(a, b) for a, b in zip(changes, changes[1:]) if a < 1000]
+    if onset:
+        start, end = max(onset, key=lambda pair: pair[1] - pair[0])
+        writes = [(t, size) for t, size in timeline['writes'] if start < t <= end]
+        edges = [start, *(t for t, _ in writes), end]
+        summary['early_pause'] = dict(start_ms=round(start, 2), duration_ms=round(end - start, 2),
+                                      bytes=sum(size for _, size in writes),
+                                      max_without_write_ms=round(max(b-a for a, b in zip(edges, edges[1:])), 2))
     return summary
 
 
