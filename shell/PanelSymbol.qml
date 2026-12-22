@@ -23,6 +23,7 @@ SymbolShape {
         case "list_view": return "M2 4.5H3M6 4.5H16M2 9.5H3M6 9.5H16M2 14.5H3M6 14.5H16"
         case "show_hidden": return "M1 9C5 2 13 2 17 9C13 16 5 16 1 9Z" + circle(2.5)
         case "sidebar": return box(1.5, 3, 15, 12, 2.5) + "M7 3V15M4 6.5H4.5M4 9H4.5"
+        case "path_bar": return box(1.5, 3, 15, 12, 2.5) + "M4 7L6 9L4 11M9 9H13"
         case "status_bar": return box(1.5, 3, 15, 12, 2.5) + "M2 10.5H16M7 13H11"
         case "refresh": return "M13.81 4.78A6.4 6.4 0 1 1 8.28 2.64M6.5 0.9L9 2.7L7 5"
         case "new_tab": return box(2, 2, 14, 14, 3) + "M5 9H13M9 5V13"

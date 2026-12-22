@@ -80,6 +80,7 @@ Popup {
         case "Ctrl+2": return "list_view"
         case "Ctrl+H": return "show_hidden"
         case "Ctrl+Alt+S": return "sidebar"
+        case "Ctrl+Alt+P": return "path_bar"
         case "Ctrl+/": return "status_bar"
         case "Ctrl+R": return "refresh"
         case "Ctrl+N": return "activate"

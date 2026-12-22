@@ -239,6 +239,24 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
     view_group = groups[2]
     hide_status, show_status = ('隐藏状态栏', '显示状态栏') if chinese else ('Hide Status Bar', 'Show Status Bar')
     before = wait(lambda: state if (state := ui()).get('listingStatus') else None, 'visible status bar')
+    hide_path, show_path = ('隐藏路径栏', '显示路径栏') if chinese else ('Hide Path Bar', 'Show Path Bar')
+    def toggle_path(hidden, inline, via_menu=False):
+        original = ui()
+        if via_menu:
+            choose(view_group, hide_path if hidden else show_path)
+        else:
+            desk.send('key', 'ctrl+alt+p')
+        def changed():
+            state = ui()
+            delta = state['listing']['height'] - original['listing']['height']
+            return (state['pathBarVisible'] is not hidden
+                    and delta == (0 if inline else 30 if hidden else -30)
+                    and state['listingStatus'] == original['listingStatus']
+                    and row(view_group, show_path if hidden else hide_path).get('enabled'))
+        wait(changed, 'path bar visibility and list height agree without changing the status bar')
+    for hidden in (True, False):
+        toggle_path(hidden, False, via_menu=True)
+
     def status_changed(hidden):
         state = ui()
         height = state['listing']['height']
@@ -629,6 +647,9 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                     and tools[-1]['x'] + tools[-1]['width'] <= width - 6):
                 return view
         resting = wait(navigation_row, 'navigation and view controls share one row')
+        for hidden in (True, False):
+            toggle_path(hidden, width == 800)
+            assert ui()['changeView']['x'] == resting['changeView']['x']
         if width == 640:
             assert resting['listing']['y'] <= 110
             desk.send('key', 'ctrl+1')
@@ -716,9 +737,17 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
     wait(lambda: row('Edit', 'Copy Files').get('enabled') is selected, 'Copy reflects selection')
     choose('File', 'New Tab')
     expect(home, home, active=1)
+    # The tab model can finish loading before the toolbar and count are presented.
+    wait(lambda: not (v := ui())['singleToolbar'] and v['pathBarVisible']
+         and v['trailBox']['y'] < v['listing']['y'] and v['listingStatus'] == '1 of 1 selected',
+         'second tab has an inline path and a settled Home count')
+    toggle_path(True, True)
     folder = home/'Documents'
     APP['navigate'](desk, folder)
     expect(home, folder, active=1)
+    wait(lambda: ui()['listingStatus'] == '1 of 3 selected', 'Documents count is presented')
+    toggle_path(False, True)
+    assert ui()['crumbs'][-1]['label'] == 'Documents'
     choose('Go', 'Back')
     expect(home, home, active=1)
     choose('Go', 'Forward')

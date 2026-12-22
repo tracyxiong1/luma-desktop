@@ -4670,6 +4670,19 @@ ApplicationWindow {
         }
     }
 
+    property bool showPathBar: true
+    Action {
+        id: togglePathBar
+        text: root.showPathBar ? qsTr("Hide Path Bar") : qsTr("Show Path Bar")
+        shortcut: "Ctrl+Alt+P"
+        enabled: root.menuAvailable && !root.shortBrowser
+        onTriggered: {
+            if (root.showPathBar && root.activeFocusItem?.parent === trail)
+                root.focusFiles()
+            root.showPathBar = !root.showPathBar
+        }
+    }
+
     property bool showStatusBar: true
     Action {
         id: toggleStatusBar
@@ -4689,6 +4702,7 @@ ApplicationWindow {
         if (command === pasteFilesAction) return "Ctrl+V"
         if (command === duplicateAction) return "Ctrl+Shift+D"
         if (command === renameAction) return "F2"
+        if (command === togglePathBar) return "Ctrl+Alt+P"
         if (command === toggleStatusBar) return "Ctrl+/"
         if (command === toggleSidebar) return "Ctrl+Alt+S"
         return ""
@@ -4762,6 +4776,7 @@ ApplicationWindow {
                 onTriggered: browser.setHidden(!browser.showHidden)
             }
             FileCommand { command: toggleSidebar }
+            FileCommand { command: togglePathBar }
             FileCommand { command: toggleStatusBar }
             FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
         }
@@ -7675,12 +7690,18 @@ ApplicationWindow {
                         }
                     }
                     Layout.fillWidth: true
-                    visible: !root.shortBrowser && !chrome.tabbedNavigation
+                    visible: root.showPathBar && !root.shortBrowser && !chrome.tabbedNavigation
                     implicitHeight: 30
                 }
                 Flickable {
                     id: breadcrumbs
                     parent: chrome.tabbedNavigation ? inlineTrail : bottomTrail
+                    // Keep the inline spacer so the navigation tools stay under the pointer.
+                    visible: root.showPathBar
+                    onVisibleChanged: {
+                        if (visible) Qt.callLater(updateViewport)
+                        else cancelFlick()
+                    }
                     anchors.fill: parent
                     Rectangle {
                         parent: breadcrumbs
@@ -8310,6 +8331,7 @@ ApplicationWindow {
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
             up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), closeTabHint: closeTab.hintText, hidden: hidden.visible ? box(hidden) : {},
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
+            pathBarVisible: breadcrumbs.visible,
             trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
