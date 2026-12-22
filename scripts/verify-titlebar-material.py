@@ -182,11 +182,21 @@ def main():
 
         x, y, width, height = bounds(SETTINGS)
         before = shot('settings-before-wallpaper')
-        # Settings reserves 160 logical pixels for the inset sidebar.
-        seam = [before.getpixel((x+160+dx, y+8))[1] for dx in (-1, 0, 6, 13, 18)]
-        assert abs(seam[0]-seam[1]) <= 3 and seam[1] > seam[2] > seam[3], seam
-        assert abs(seam[3]-seam[4]) <= 3, seam
-        record('the sidebar rim fades into the translucent toolbar before the title', green=seam)
+        def sidebar_seam(image, scale, origin):
+            # Settings reserves 160 logical pixels for the inset sidebar.
+            left, top = origin
+            row = top + round(8 * scale)
+            return [image.getpixel((left + round((160 + dx) * scale), row))
+                    for dx in (-1, 0, 6, 13, 18)]
+
+        def check_seam(pixels, scale):
+            green = [rgb[1] for rgb in pixels]
+            assert abs(green[0]-green[1]) <= (3 if scale == 1 else 5) and green[1] > green[2] > green[3], green
+            assert abs(green[3]-green[4]) <= 3 and green[0]-green[4] > 15, green
+            record('the sidebar rim fades into the translucent toolbar before the title',
+                   green=green, scale=scale)
+
+        check_seam(sidebar_seam(before, 1, (x, y)), 1)
         # On both halves of the test wallpaper green is 65 before shading.
         # A 20px arc crosses the diagonal between the 4px and 7px probes.
         corners = []
@@ -557,7 +567,8 @@ def main():
         if remote:
             # Negotiate DesktopSize before the mode change. The requested
             # strip extends beyond the original 1280px framebuffer.
-            display = runpy.run_path(str(ROOT/'scripts/verify-output-churn.py'))['FramebufferSample'](remote)
+            framebuffer_sample = runpy.run_path(str(ROOT/'scripts/verify-output-churn.py'))['FramebufferSample']
+            display = framebuffer_sample(remote)
             remote.configure_output(1440, 960, 1.5)
             wait(lambda: output()['scale'] == 1.5, 'actual 1.5× output')
             wallpaper(NOTES)
@@ -588,6 +599,8 @@ def main():
         samples('notes-new-surface', NOTES, gradient)
         assert window(NOTES)['pid'] != first_pid
         close(NOTES)
+        wait(lambda: not helpers.read(run/'shell-state.json')['dock_applications'],
+             'the replacement Notes leaves the Dock before launching Settings')
         record('closing the original Qt window and opening a new process binds a fresh region')
 
         desk.open_app('System Settings', SETTINGS)
@@ -595,6 +608,32 @@ def main():
         wait(settings_ready, 'actual Appearance page after reopening')
         wallpaper(SETTINGS)
         samples('before-disable', SETTINGS, gradient)
+        if remote:
+            for factor in (1.5, 1.25, 2, 1.5):
+                if output()['scale'] != factor:
+                    # remote_strip requests Raw alone. Restore DesktopSize before resizing.
+                    display = framebuffer_sample(remote)
+                    remote.configure_output(1440, 960, factor)
+                    wait(lambda: output()['scale'] == factor, 'Settings output scale')
+                    wallpaper(SETTINGS)
+                name = f'settings-seam-{factor}'
+                samples(name, SETTINGS, gradient)
+                left, top, _, _ = bounds(SETTINGS)
+                frame = shot(name)
+                expected = sidebar_seam(frame, factor, (left, top))
+                check_seam(expected, factor)
+                info = output()
+                physical = [info['physical_width'], info['physical_height']]
+                wait(lambda: display.read(left+round(159*factor), top+round(8*factor)) == expected[0]
+                     and display.size == physical, 'Settings framebuffer reaches requested mode', 8)
+
+                def matching_seam():
+                    strip = menu['remote_strip'](remote, left, round(190*factor), round(16*factor), y=top)
+                    strip.save(run/(name+'-rfb.png'))
+                    return sidebar_seam(strip, factor, (0, 0)) == expected
+
+                wait(matching_seam, 'remote Settings sidebar and toolbar pixels match the compositor', 8)
+                record('Settings sidebar transition survives RFB transport', scale=factor, pixels=expected)
         setting('application_blur_control')
         samples('after-disable', SETTINGS, lambda p: p == [header]*4)
         solid_sidebar('settings-unified-restored', SETTINGS)

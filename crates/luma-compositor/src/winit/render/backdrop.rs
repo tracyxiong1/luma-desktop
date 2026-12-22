@@ -15,7 +15,18 @@ use super::*;
 use crate::frame_trace::BackdropFilters;
 
 const BLUR_RADIUS: f64 = 12.0;
-const MAX_APPLICATION_SAMPLE_PIXELS: i64 = 512 * 1024;
+const BASE_APPLICATION_PIXELS: i64 = 512 * 1024;
+
+fn application_budget(scale: f64, split: bool) -> i64 {
+    // Allow for a second padded band on dense outputs. Keep single surfaces
+    // at the original limit and cap the extra pair of RGBA textures at 2 MiB.
+    let extra = if split {
+        (scale - 1.5).clamp(0.0, 0.5)
+    } else {
+        0.0
+    };
+    BASE_APPLICATION_PIXELS + (extra * BASE_APPLICATION_PIXELS as f64) as i64
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum BackdropKind {
@@ -161,19 +172,25 @@ impl Backdrop {
             .as_deref()
             .unwrap_or_else(|| std::slice::from_ref(shape));
         let margin = Point::from((radius, radius));
-        let mut remaining = MAX_APPLICATION_SAMPLE_PIXELS;
-        let mut layers = Vec::new();
-        for (band, shape) in shapes.iter().enumerate() {
+        let sample_bounds = |shape: &BackdropShape| {
             let visible = shape.bounds.intersection(region)?;
-            let expanded =
-                Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2);
-            let sample = expanded.intersection(region)?;
-            if matches!(shape.kind, BackdropKind::Application(_)) {
-                remaining -= i64::from(sample.size.w) * i64::from(sample.size.h);
+            Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2)
+                .intersection(region)
+        };
+        // Reject an oversized pair before allocating or drawing either band.
+        if matches!(shape.kind, BackdropKind::Application(_)) {
+            let mut remaining = application_budget(scale, bands.is_some());
+            for part in shapes {
+                let size = sample_bounds(part)?.size;
+                remaining -= i64::from(size.w) * i64::from(size.h);
                 if remaining < 0 {
                     return None;
                 }
             }
+        }
+        let mut layers = Vec::new();
+        for (band, shape) in shapes.iter().enumerate() {
+            let sample = sample_bounds(shape)?;
             match self.compose(renderer, above, below, (output, sample, band), shape, scale) {
                 Ok(part) => layers.extend(part),
                 Err(error) => {
@@ -432,6 +449,15 @@ impl FilteredBackdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_split_budget_is_bounded() {
+        assert_eq!(application_budget(1.5, true), 524_288);
+        assert_eq!(application_budget(2.0, false), 524_288);
+        assert_eq!(application_budget(1.75, true), 655_360);
+        assert_eq!(application_budget(2.0, true), 786_432);
+        assert_eq!(application_budget(4.0, true), 786_432);
+    }
 
     #[test]
     fn title_and_sidebar_share_one_slot_without_sampling_the_document() {
