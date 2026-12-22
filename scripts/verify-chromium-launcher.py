@@ -128,6 +128,11 @@ def browser_zoom(desk, pid, expected=None):
     return wait(sample, 'the original browser window reports the expected site zoom')
 
 
+def browser_executable(binary):
+    return (Path('/opt/google/chrome/chrome').resolve(strict=True)
+            if binary == Path('/opt/google/chrome/google-chrome').resolve() else binary)
+
+
 def exercise(portal, desk, profile, binary, url, record, *, zoom=None):
     assert not (profile/'data/applications'/DESKTOP_ID).exists()
     desk.request_app(DESKTOP_ID)
@@ -141,9 +146,7 @@ def exercise(portal, desk, profile, binary, url, record, *, zoom=None):
 
     window = wait(owned_window, 'the normal Launcher maps its owned Wayland browser')
     process = Path('/proc', str(window['pid']))
-    expected = (Path('/opt/google/chrome/chrome').resolve(strict=True)
-                if binary == Path('/opt/google/chrome/google-chrome').resolve() else binary)
-    assert (process/'exe').resolve(strict=True) == expected
+    assert (process/'exe').resolve(strict=True) == browser_executable(binary)
     profile_lock = profile/'config/luma-chromium/SingletonLock'
     assert profile_lock.is_symlink(), profile_lock
     assert profile_lock.readlink().name.rsplit('-', 1)[-1] == str(window['pid'])
@@ -210,7 +213,7 @@ def verify_reopened_zoom(desk, profile, binary, url, zoom):
         diagnostics = zoom['restart_failure'] = {'error': str(error)}
         record_restart_failure(desk, lock, diagnostics)
         raise
-    assert pid != zoom['first_pid'] and Path(f'/proc/{pid}/exe').resolve(strict=True) == binary
+    assert pid != zoom['first_pid'] and Path(f'/proc/{pid}/exe').resolve(strict=True) == browser_executable(binary)
     zoom['restarted_pid'] = pid
     desk.send('key', 'ctrl+l')
     desk.send('type', '--clearmodifiers', '--', url)
@@ -229,6 +232,8 @@ def main():
                         help='exercise the bundled browser without a session executable override')
     parser.add_argument('--use-active-bundle', action='store_true',
                         help='launch the active selection and verify it matches --installed-bundle')
+    parser.add_argument('--reopen-browser', action='store_true',
+                        help='pass the same external browser on relogin and verify saved site zoom')
     parser.add_argument('--report', type=Path, help='new directory for the structured result')
     args = parser.parse_args()
     if args.headless and not args.remote_input:
@@ -245,7 +250,7 @@ def main():
     launch = helpers['launch']
     result = {'passed': False, 'remote_input': args.remote_input, 'checks': [],
               'browser': subprocess.check_output([binary, '--version'], text=True).strip()}
-    zoom = result.setdefault('zoom_persistence', {}) if args.bundled_browser else None
+    zoom = result.setdefault('zoom_persistence', {}) if args.bundled_browser or args.reopen_browser else None
     with binary.open('rb') as stream:
         result['browser_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
     if args.installed_bundle:
@@ -328,17 +333,19 @@ def main():
                 if args.bundled_browser:
                     chosen_lock = install_explicit_default(profile, binary)
                     reopen_flags += ('--with-portal',)
+                elif args.reopen_browser:
+                    reopen_flags += ('--chromium-executable', binary)
                 with launch(reopened, home, profile, demo=False, remote=args.remote_input,
                             extra_args=reopen_flags) as (_, session):
                     verify_active_core(session)
                     wait(lambda: any(entry['desktop_id'] == 'org.luma.Notes.desktop' for entry in catalog(reopened)),
                          'the reopened directory has populated')
-                    assert any(entry['desktop_id'] == DESKTOP_ID for entry in catalog(reopened)) == args.bundled_browser
+                    assert any(entry['desktop_id'] == DESKTOP_ID for entry in catalog(reopened)) == (zoom is not None)
                     if zoom is None:
                         assert (profile/'config/luma-chromium/Default/Preferences').is_file()
                         record('reopening without the option retains browser data and removes the session entry')
                     else:
-                        record('reopening the same bundle keeps its browser entry')
+                        record('reopening with the same browser keeps its entry')
                         with ControlClient(session['runtime']) as control:
                             remote = RemoteInput(session, reopened, control) if args.remote_input else None
                             try:
