@@ -147,9 +147,9 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     }
     // A large update can include a static sidebar or header. Cap the
     // verified moving region to avoid expensive overlapping canvas copies.
-    // On a pull-paced large pane the network cost of repainting the
+    // On a large pane the network cost of repainting the
     // remaining strip dominates the extra canvas copy.
-    const int large = awaiting_pull && width * height > 768 * 1024;
+    const int large = width * height > 768 * 1024;
     // If a whole scroll just exceeds the normal budget, avoid encoding
     // an additional strip of stationary artwork beside the newly exposed row.
     const int fits = length * (right - left) <= 576 * 1024;
@@ -227,7 +227,7 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
     if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
         return;
     // Bound the search separately from the browser copy budget.
-    if (width * height > (awaiting_pull ? 1024 : 768) * 1024) return;
+    if (width * height > 1024 * 1024) return;
     if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32, copied) || width < 512)
         return;
 
@@ -427,8 +427,9 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     close(fd);
     if (pixels == MAP_FAILED) return -1;
     // Merge large grid and pane updates while waiting for the viewer.
-    // A fast stream keeps its regular copy budget and capture pipeline.
-    awaiting_pull = partial && width * height > 512 * 1024 && width * height <= 1024 * 1024;
+    // Fast streams can pipeline the same verified copies as slow ones.
+    const int paced_area = partial && width * height > 512 * 1024 && width * height <= 1024 * 1024;
+    awaiting_pull = paced_area;
     if (awaiting_pull && screen->clientHead) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -438,10 +439,10 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         // Require sustained demand before switching a large pane back.
         awaiting_pull = !fast || (width * height > 768 * 1024 && fast_intervals < 3);
     }
-    // A second grid scroll can invalidate an unsent CopyRect. If no
+    // A second scroll can invalidate an unsent CopyRect. If no
     // request is available, keep the next frame in the compositor until
     // the pending copy drains, coalescing input before the next readback.
-    int defer = *waiting < 0 && !awaiting_pull && grid_update(partial, width * height) &&
+    int defer = *waiting < 0 && !awaiting_pull && paced_area &&
         screen->clientHead && sraRgnEmpty(screen->clientHead->requestedRegion);
     if (*waiting < 0 && !awaiting_pull && !defer && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);
