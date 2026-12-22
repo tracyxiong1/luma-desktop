@@ -357,7 +357,9 @@ ApplicationWindow {
     function popupAlongDockButton(button, popupWidth, popupHeight, center = false) {
         const dock = desktop.dockGeometry
         // Observe layout moves even when the Dock surface keeps its size.
-        const point = button.parent.mapToItem(shellWindow.contentItem, button.x, button.y)
+        const point = button.parent === dockLayout
+            ? Qt.point(dockLayout.x + button.x, dockLayout.y + button.y)
+            : button.parent.mapToItem(shellWindow.contentItem, button.x, button.y)
         const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y,
             desktop.outputHeight - popupHeight - theme.tokens.space.md))
             : dock.y - popupHeight - theme.tokens.space.md
@@ -2687,6 +2689,13 @@ ApplicationWindow {
                         ? searchPosition()
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
+                    // A scale or contrast change can move the Dock layout
+                    // while Qt reuses the last native popup window.
+                    function fitLauncher() {
+                        if (opened && !fromPanel)
+                            desktop.repositionPopup(applicationDirectory, width, height)
+                    }
+                    onParentPositionChanged: if (opened && !fromPanel) Qt.callLater(fitLauncher)
                     function fitMenuFrame() {
                         const target = workspacePage ? workspaceHeight : catalogHeight
                         if (!barMenu || !opened || nativeMenuWindow?.height !== target) return
@@ -3038,6 +3047,7 @@ ApplicationWindow {
                     onOpened: {
                         if (workspacePage) Qt.callLater(fitWorkspacePage)
                         else startDirectory()
+                        if (!fromPanel) Qt.callLater(fitLauncher)
                     }
                     function startDirectory() {
                         pendingAction = ""

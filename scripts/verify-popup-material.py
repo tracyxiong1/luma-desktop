@@ -144,9 +144,9 @@ def main():
                  and not shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
                  'native popup grab and launcher focus retired')
 
-        def samples(name, bounds, check):
+        def samples(name, bounds, check, *, inset=7):
             x, y, width, _ = bounds
-            row = y+round(7*layout()['scale'])
+            row = y+round(inset*layout()['scale'])
             def read():
                 image = shot(name)
                 colors = [image.getpixel((x+width//2+dx, row)) for dx in (-65, -3, 3, 65)]
@@ -233,7 +233,10 @@ def main():
             bounds = desktop_menu(button, model)
             x, _, width, _ = bounds
             wallpaper(x+width//2)
-            samples(label+'-blurred', bounds, lambda c: gradient(c) and corners(c))
+            # The workspace menu highlights its first row from y=6. Sample
+            # the exposed glass between that row and the reflected rim.
+            samples(label+'-blurred', bounds, lambda c: gradient(c) and corners(c),
+                    inset=4 if label == 'desktops' else 7)
             close_popup()
             record('the real '+label+' popup samples the scene at its own bounds')
 
