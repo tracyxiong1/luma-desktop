@@ -96,6 +96,60 @@ pub(super) struct Backdrop {
     unavailable: bool,
 }
 
+fn sample_bounds(
+    shape: &BackdropShape,
+    region: Rectangle<i32, Physical>,
+    radius: i32,
+) -> Option<Rectangle<i32, Physical>> {
+    let visible = shape.bounds.intersection(region)?;
+    let margin = Point::from((radius, radius));
+    Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2).intersection(region)
+}
+
+// Shrink the filter and its texture padding together. Both bands must use the
+// same kernel at the join, and neither may allocate before the pair fits.
+fn fit_application_radius(
+    shapes: &[BackdropShape],
+    region: Rectangle<i32, Physical>,
+    radius: i32,
+    scale: f64,
+) -> Option<i32> {
+    let split = shapes.len() == 2;
+    let budget = application_budget(scale, split);
+    let fits = |r| {
+        let mut remaining = budget;
+        for part in shapes {
+            let Some(sample) = sample_bounds(part, region, r) else {
+                return false;
+            };
+            remaining -= i64::from(sample.size.w) * i64::from(sample.size.h);
+            if remaining < 0 {
+                return false;
+            }
+        }
+        true
+    };
+    if fits(radius) {
+        return Some(radius);
+    }
+    // Keep at least half the normal blur. Larger surfaces still fall back
+    // to client translucency rather than revealing unfiltered fine detail.
+    let mut low = (radius + 1) / 2;
+    if !split || !fits(low) {
+        return None;
+    }
+    let mut high = radius;
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Some(low)
+}
+
 fn application_bands(shape: &BackdropShape, radius: i32) -> Option<Vec<BackdropShape>> {
     if !matches!(shape.kind, BackdropKind::Application(_)) || shape.clips.len() < 2 {
         return None;
@@ -171,27 +225,22 @@ impl Backdrop {
         let shapes = bands
             .as_deref()
             .unwrap_or_else(|| std::slice::from_ref(shape));
-        let margin = Point::from((radius, radius));
-        let sample_bounds = |shape: &BackdropShape| {
-            let visible = shape.bounds.intersection(region)?;
-            Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2)
-                .intersection(region)
+        let radius = if matches!(shape.kind, BackdropKind::Application(_)) {
+            fit_application_radius(shapes, region, radius, scale)?
+        } else {
+            radius
         };
-        // Reject an oversized pair before allocating or drawing either band.
-        if matches!(shape.kind, BackdropKind::Application(_)) {
-            let mut remaining = application_budget(scale, bands.is_some());
-            for part in shapes {
-                let size = sample_bounds(part)?.size;
-                remaining -= i64::from(size.w) * i64::from(size.h);
-                if remaining < 0 {
-                    return None;
-                }
-            }
-        }
         let mut layers = Vec::new();
         for (band, shape) in shapes.iter().enumerate() {
-            let sample = sample_bounds(shape)?;
-            match self.compose(renderer, above, below, (output, sample, band), shape, scale) {
+            let sample = sample_bounds(shape, region, radius)?;
+            match self.compose(
+                renderer,
+                above,
+                below,
+                (output, sample, band, radius),
+                shape,
+                scale,
+            ) {
                 Ok(part) => layers.extend(part),
                 Err(error) => {
                     self.unavailable = true;
@@ -208,7 +257,7 @@ impl Backdrop {
         renderer: &mut GlesRenderer,
         above: &[CropRenderElement<DesktopElement>],
         below: &[CropRenderElement<DesktopElement>],
-        (output, sample, band): (&Output, Rectangle<i32, Physical>, usize),
+        (output, sample, band, radius): (&Output, Rectangle<i32, Physical>, usize, i32),
         shape: &BackdropShape,
         scale: f64,
     ) -> Result<Vec<CropRenderElement<DesktopElement>>, String> {
@@ -296,7 +345,7 @@ impl Backdrop {
         };
         let filter = FilterShape {
             bounds,
-            radius: (BLUR_RADIUS * scale).ceil() as f32,
+            radius: radius as f32,
             corner_radius: (shape.corner_radius as f64 * scale) as f32,
             application: matches!(shape.kind, BackdropKind::Application(_)),
             menu_bar: matches!(shape.kind, BackdropKind::MenuBar),
@@ -449,6 +498,24 @@ impl FilteredBackdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enlarged_split_uses_largest_fitting_kernel() {
+        let region = Rectangle::from_size((2880, 1920).into());
+        let part = |bounds| BackdropShape {
+            kind: BackdropKind::Application(0),
+            bounds,
+            clips: vec![bounds],
+            corner_radius: 0,
+        };
+        let title = part(Rectangle::new((100, 100).into(), (2200, 104).into()));
+        let side = part(Rectangle::new((100, 204).into(), (340, 1296).into()));
+        let bands = [title, side];
+        let r = fit_application_radius(&bands, region, 24, 2.0).unwrap();
+        let cost = |pad| (2200 + 2 * pad) * (104 + 2 * pad) + (340 + 2 * pad) * (1296 + 2 * pad);
+        assert!(r >= 12 && cost(r) <= 786432 && cost(r + 1) > 786432);
+        assert_eq!(fit_application_radius(&bands, region, 24, 1.0), None);
+    }
 
     #[test]
     fn dense_split_budget_is_bounded() {

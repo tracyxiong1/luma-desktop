@@ -647,19 +647,31 @@ def main():
                         return [image.getpixel((170+dx, 0)) for dx in offsets]
 
                     def dense_sidebar():
-                        frame = shot('files-sidebar-2x')
+                        frame = shot(f'files-sidebar-2x-{fw}')
                         values = files_ramp(frame.crop((fx, fy+fh-160, fx+240, fy+fh-159)))
                         return values if gradient(values) else None
 
                     expected_sidebar = wait(dense_sidebar, 'Files sidebar keeps a soft edge at 2×')
                     def remote_sidebar():
                         strip = menu['remote_strip'](remote, fx, 240, 1, y=fy+fh-160)
-                        strip.save(run/'files-sidebar-2x-rfb.png')
+                        strip.save(run/f'files-sidebar-2x-{fw}-rfb.png')
                         return files_ramp(strip) == expected_sidebar
 
                     wait(remote_sidebar, 'Files sidebar matches the 2× remote framebuffer', 8)
                     record('Files keeps both filtered bands at 2×', size=[fw, fh],
                            header=files_header, sidebar=expected_sidebar)
+                    original = window(FILES)
+                    grip = dict(x=original['width']-12, y=original['height']-12, width=6, height=6)
+                    placement['drag'](desk, grip, 160, 80, window=original)
+                    wait(lambda: bounds(FILES)[2:] == (fw+320, fh+160), 'resize Files at double scale')
+                    fx, fy, fw, fh = bounds(FILES)
+                    wallpaper(FILES)
+                    large_header = samples('files-large-title-2x', FILES, list_header)
+                    wallpaper(FILES, split=170)
+                    expected_sidebar = wait(dense_sidebar, 'enlarged Files sidebar keeps a soft edge')
+                    wait(remote_sidebar, 'enlarged Files sidebar matches remote pixels', 8)
+                    record('both bands stay filtered after dragging the Files corner at 2×',
+                           size=[fw, fh], header=large_header, sidebar=expected_sidebar)
                     close(FILES)
                     desk.open_app('System Settings', SETTINGS)
                     setting('appearance')
