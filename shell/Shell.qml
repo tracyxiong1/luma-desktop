@@ -190,14 +190,15 @@ ApplicationWindow {
         const thickness = verticalDock ? width : (widthTrimmed ? bottomHeight : height) + 2 * insetReduction
         return Math.round(value * Math.min(thickness, 104) / 88)
     }
-    // Flat center for fractional-scale rounding, zero slope at the outer edge.
+    // At rest use a flat center for fractional-scale rounding.
     function stripWeight(distance) {
-        // On a fast HD sweep keep both icons at the shared peak but
-        // taper the outer neighbors until the pointer settles.
-        if (dockHint.sweeping && distance > 0.5) {
-            // Preserve the slope at the midpoint and reach zero at 0.9 cells.
-            const outer = distance - 0.5
-            distance += 3.75 * outer * outer
+        // On fast HD sweeps keep the center moving, but only involve
+        // both neighbors near their shared boundary. Match the slope
+        // of the two halves and ease to zero at two thirds of a cell.
+        if (dockHint.sweeping) {
+            if (distance <= 0.5) return 1 - 2 * distance * distance
+            const t = Math.max(0, 4 - 6 * distance)
+            return t * t * (7 - 4 * t) / 6
         }
         if (distance >= 1.5) return 0
         const t = Math.max(0, distance - 0.04) / 1.46
