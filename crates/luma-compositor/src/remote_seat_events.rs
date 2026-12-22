@@ -370,14 +370,26 @@ impl Luma {
                     else {
                         continue;
                     };
-                    // A popup can open under an unmoved cursor. Re-hit-test it
-                    // before dispatching the axis, as for an RFB wheel press.
-                    self.process_input_event::<RemoteBackend>(
-                        InputEvent::PointerMotionAbsolute {
-                            event: Timed { at, data: (x, y) },
-                        },
-                        1.0,
-                    );
+                    // Start every gesture with a hit test: a popup may have
+                    // opened under an unmoved cursor. During delivery, avoid
+                    // synthesizing hover traffic for every scroll sample.
+                    let stationary = self.cursor.inside
+                        && self.scrolling.has_finger_delivery()
+                        && self.pressed_pointer_buttons.is_empty()
+                        && self.seat.get_pointer().is_some_and(|pointer| {
+                            pointer.current_location() == position
+                                && self.surface_under(position).is_some_and(|(focus, _)| {
+                                    pointer.current_focus().as_ref() == Some(&focus)
+                                })
+                        });
+                    if !stationary {
+                        self.process_input_event::<RemoteBackend>(
+                            InputEvent::PointerMotionAbsolute {
+                                event: Timed { at, data: (x, y) },
+                            },
+                            1.0,
+                        );
+                    }
                     let scale = self
                         .output_at(position)
                         .map_or(1.0, |output| output.current_scale().fractional_scale());

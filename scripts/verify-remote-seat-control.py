@@ -32,6 +32,7 @@ def verify(run, session, record):
     enter = dict(
         key=r'wl_keyboard[@#]\d+\.key\(\d+, \d+, (\d+), (\d+)\)',
         button=r'wl_pointer[@#]\d+\.button\(\d+, \d+, (\d+), (\d+)\)',
+        motion=r'wl_pointer[@#]\d+\.motion\(\d+, ([\d.]+), ([\d.]+)\)',
         stop=r'wl_pointer[@#]\d+\.axis_stop\(\d+, (\d+)\)',
         axis=r'wl_pointer[@#]\d+\.axis\(\d+, (\d+), (-?[\d.]+)\)',
     )
@@ -126,6 +127,14 @@ def verify(run, session, record):
         assert axes == {0: -2.25, 1: 1.5} and len(observed('axis', offset)) == 2, axes
         assert sorted(observed('stop', offset)) == ['0', '1']
         record('fractional finger axes reach GTK and stop once each', axes=axes)
+        offset = len(wire.read_text())
+        moved = dict(scroll, x=point[0]+4)
+        send(owner, lease, [scroll, scroll, scroll, moved, moved])
+        wait(lambda: len(observed('stop', offset)) == 2, 'stationary gesture stops')
+        motions = observed('motion', offset)
+        assert len(motions) == 2 and float(motions[1][0])-float(motions[0][0]) == 4, motions
+        assert len(observed('axis', offset)) == 10, observed('axis', offset)
+        record('five scroll samples preserve both axes and only two pointer positions', motions=motions)
         send(owner, lease, [key(50, True), pointer(point, 1)])
         held = observer.request('metrics')
         assert held['keyboard_pressed_count'] == 1 and held['pointer_internal_pressed_count'] == 1, held
