@@ -175,10 +175,14 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     pixels += inset * 4;
     // On a 2x browser pane a few coalesced wheel steps can move more
     // than 256 physical rows. Keep the smaller search on compact views.
-    enum { max_shift = 512 };
+    enum { max_shift = 768 };
     int votes[2 * max_shift + 1] = {0}, best = 0;
-    const int cap = width * height > 1024 * 1024 ? max_shift : 256;
-    int limit = height / 2 < cap ? height / 2 : cap;
+    // A verified run must cover at least a third of the pane below.
+    // On large panes search up to that boundary in either direction.
+    const int large_pane = width * height > 1024 * 1024;
+    const int cap = large_pane ? max_shift : 256;
+    const int range = large_pane ? height - height / 3 : height / 2;
+    const int limit = range < cap ? range : cap;
     // Bound the search even on a large output with no reusable lines.
     const int step = height > 416 ? height / 32 : 13;
     // Vary the offset to avoid repeatedly sampling whitespace between

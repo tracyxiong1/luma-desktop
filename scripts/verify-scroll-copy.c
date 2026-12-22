@@ -445,11 +445,11 @@ static void check_damage(rfbScreenInfoPtr screen) {
     for (size_t i = 0; i < sizeof(panes) / sizeof(*panes); ++i) {
         int width = panes[i].width, sidebar = panes[i].sidebar;
         awaiting_pull = panes[i].waiting;
-        const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481};
+        const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481, -640, 640, -641, 641};
         const size_t count = width == 2144 ? sizeof(shifts) / sizeof(*shifts) : 2;
         for (size_t j = 0; j < count; ++j) {
             int dy = shifts[j];
-            int rows = j < 2 ? panes[i].rows : abs(dy) <= LARGE / 2 ? LARGE - abs(dy) : 0;
+            int rows = j < 2 ? panes[i].rows : abs(dy) <= LARGE - LARGE / 3 ? LARGE - abs(dy) : 0;
             sraRgnMakeEmpty(client->modifiedRegion);
             sraRgnMakeEmpty(client->copyRegion);
             for (int row = 0; row < ROWS; ++row)
