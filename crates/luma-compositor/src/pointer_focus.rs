@@ -221,14 +221,27 @@ impl PointerTarget<Luma> for PointerFocus {
         if Scrolling::uses_surface_units(&frame) {
             frame.axis = self.local_delta(frame.axis.into()).into();
         }
-        if data.remote_input.uses_control_events() && frame.source == Some(AxisSource::Finger) {
+        let remote = data.remote_input.uses_control_events();
+        let finger = remote && frame.source == Some(AxisSource::Finger);
+        let onset = remote
+            && data.remote_pointer_redraw.enabled
+            && seat == &data.seat
+            && frame.axis != (0.0, 0.0)
+            && data
+                .scrolling
+                .remote_scroll_started(std::time::Instant::now());
+        if finger || onset {
             let mut root = self.surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
+            if onset {
+                data.remote_pointer_redraw
+                    .pressed(&root, data.remote_input.input_source());
+            }
             // Chromium maps a continuous Wayland unit to twelve CSS pixels.
             // DOM wheel events already include momentum. Avoid a second fling.
-            if crate::ime_gate::chromium_window(&KeyboardFocus::Wayland(root)) {
+            if finger && crate::ime_gate::chromium_window(&KeyboardFocus::Wayland(root)) {
                 frame.source = Some(AxisSource::Continuous);
                 frame.axis = (frame.axis.0 / 12.0, frame.axis.1 / 12.0);
             }

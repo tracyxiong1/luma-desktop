@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithay::{
@@ -14,8 +15,11 @@ use crate::{
     Luma,
 };
 
+const REMOTE_SCROLL_IDLE: Duration = Duration::from_millis(120);
+
 #[derive(Default)]
 pub(crate) struct Scrolling {
+    last_remote_axis: Option<Instant>,
     remote_stop: Option<smithay::reexports::calloop::RegistrationToken>,
     reversed: bool,
     finger_direction: [Option<bool>; 2],
@@ -126,6 +130,14 @@ impl Scrolling {
         self.finger_axes.0 || self.finger_axes.1
     }
 
+    // Only the first nonzero axis after idle may expedite a client commit.
+    // Wheel releases terminate finger delivery, but not a series of notches.
+    pub(crate) fn remote_scroll_started(&mut self, now: Instant) -> bool {
+        self.last_remote_axis
+            .replace(now)
+            .is_none_or(|last| now.duration_since(last) >= REMOTE_SCROLL_IDLE)
+    }
+
     pub(crate) fn continuing_remote_scroll(&self) -> bool {
         // Chromium receives Continuous axes and needs no synthetic finger
         // stop. Track the incoming gesture independently of stop delivery.
@@ -219,7 +231,6 @@ impl Luma {
 
     pub(crate) fn schedule_remote_scroll_stop(&mut self) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-        use std::time::Duration;
         // DOM wheel streams have no end event. Stop the original recipient
         // even if the cursor leaves or the viewer disconnects.
         if let Some(token) = self.scrolling.remote_stop.take() {
@@ -227,15 +238,12 @@ impl Luma {
         }
         self.scrolling.remote_stop = self
             .loop_handle
-            .insert_source(
-                Timer::from_duration(Duration::from_millis(120)),
-                |_, _, state| {
-                    state.scrolling.remote_stop = None;
-                    state.end_finger_scroll_delivery();
-                    state.scrolling.cancel_sequence();
-                    TimeoutAction::Drop
-                },
-            )
+            .insert_source(Timer::from_duration(REMOTE_SCROLL_IDLE), |_, _, state| {
+                state.scrolling.remote_stop = None;
+                state.end_finger_scroll_delivery();
+                state.scrolling.cancel_sequence();
+                TimeoutAction::Drop
+            })
             .ok();
         if self.scrolling.remote_stop.is_none() {
             self.end_finger_scroll_delivery();
@@ -276,6 +284,17 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_scroll_only_expedites_after_idle() {
+        let mut scrolling = Scrolling::default();
+        let start = Instant::now();
+        assert!(scrolling.remote_scroll_started(start));
+        for ms in [0, 40, 80, 120, 239] {
+            assert!(!scrolling.remote_scroll_started(start + Duration::from_millis(ms)));
+        }
+        assert!(scrolling.remote_scroll_started(start + Duration::from_millis(359)));
+    }
 
     #[test]
     fn finger_axes_latch_independently_until_their_stop() {

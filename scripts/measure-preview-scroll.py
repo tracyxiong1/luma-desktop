@@ -291,9 +291,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     return result, canvas, point
 
 
-def idle_scroll(canvas, point, log, start_y, connection):
+def idle_scroll(canvas, point, log, start_y, connection, control):
     # Keep isolated wheel notches out of the continuous-motion statistics.
     samples = []
+    if control:
+        previous = control.request('metrics')['remote_pointer_redraw_requests']
     for delta in (60, -60) * 8:
         connection["packet_times"] = []
         epoch, sample = canvas.evaluate("""async (c, [x, y, deltaY]) => {
@@ -319,6 +321,10 @@ def idle_scroll(canvas, point, log, start_y, connection):
         app = int(log.with_suffix('.time').read_text()) - epoch
         packets = [(t-epoch, direction, size) for t, direction, size in connection.pop("packet_times")]
         samples.append(dict(epoch_ms=epoch, first_ms=sample, offset=offset, app_ms=app, packets=packets))
+        if control:
+            current = control.request('metrics')['remote_pointer_redraw_requests']
+            samples[-1]['early_redraws'] = current - previous
+            previous = current
     return samples
 
 
@@ -575,7 +581,8 @@ def main():
                     connection = proxy.latest()
                     if name == "luma":
                         results[name]["pull_only"] = page.locator("#continuous-updates-control").evaluate("c => c.hidden")
-                    results[name]['idle'] = idle_scroll(canvas, point, base/f'{name}-scroll.txt', positions[-1], connection)
+                    results[name]['idle'] = idle_scroll(
+                        canvas, point, base/f'{name}-scroll.txt', positions[-1], connection, control)
                     assert proxy.latest() is connection
                 if use_browser and name == 'luma':
                     # A single sub-notch movement must reach an unmodified
