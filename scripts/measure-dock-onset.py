@@ -74,6 +74,10 @@ def sample(page, canvas, connection, control, x, y):
                  if frame['start_us'] >= trace['dock_enter_us'] + trace['dock_enter_to_commit_us'])
     row['render'] = round((trace['session_epoch_us'] + first['start_us']) / 1000 - epoch, 2)
     row['commit_wait'] = first['oldest_commit_wait_us'] / 1000
+    # A commit may precede a viewer pull. Report the first exported Dock
+    # area separately from both the commit and encoded network bytes.
+    row['export_pixels'] = next((f['headless_export']['pixels'] for f in row['frames']
+                                 if f['start_us'] >= first['start_us'] and f.get('headless_export')), None)
     row['packets'] = [(t - epoch, direction, size) for t, direction, size in packets]
     row['writes'] = [(round(t / 1000 - epoch, 2), size) for t, size in writes]
     # Relay packets are transport observations, not decoded RFB boundaries.
@@ -134,7 +138,8 @@ def main():
             assert not disabled['enabled'] and 'dock_enter_us' not in disabled
             assert 'dock_enter_to_commit_us' not in disabled
             for label, group in [('first', rows[:4]), ('repeat', rows[4:]), ('all', rows)]:
-                print(label, {k: round(median(r[k] for r in group), 2) for k in
+                areas = [r['export_pixels'] for r in group if r['export_pixels'] is not None]
+                print(label, 'export_pixels', median(areas) if areas else None, {k: round(median(r[k] for r in group), 2) for k in
                               ('up', 'enter', 'enter_to_commit', 'commit_wait', 'render', 'visible', 'delivered_bytes', 'early')})
             browser.close()
 

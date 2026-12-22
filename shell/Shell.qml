@@ -213,7 +213,7 @@ ApplicationWindow {
     // A shrinking wave can otherwise queue behind the disappearing hint.
     readonly property bool directStripExit: iconStrip && desktop.headlessPreview
         && desktop.panelDisplays[0]?.scale === 2 && stripPointer.exiting
-    readonly property int stripMotionDuration: dockHint.sweeping || directStripExit ? 0 : theme.tokens.motion.control
+    readonly property int stripMotionDuration: dockHint.followSweep || directStripExit ? 0 : theme.tokens.motion.control
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: DockHoverMotion {
         required property real distance
@@ -470,7 +470,18 @@ ApplicationWindow {
         // name after the pointer has rested on its current target.
         readonly property Timer settleDelay: Timer { interval: 160 }
         property int sweepCount: 0
-        onSweepingChanged: if (sweeping) ++sweepCount
+        // Let stripWeight propagate the narrow wave to every icon before
+        // zero duration snaps any pending animation to its target.
+        property bool followSweep: false
+        function beginSweep() { followSweep = sweeping }
+        onSweepingChanged: {
+            if (sweeping) {
+                ++sweepCount
+                Qt.callLater(beginSweep)
+            } else {
+                followSweep = false
+            }
+        }
         // Start with the first HD hover. Waiting for a second target sends
         // the full neighboring wave before the pointer can cross the gap.
         readonly property bool sweeping: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
