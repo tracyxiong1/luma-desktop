@@ -551,13 +551,13 @@ class ClearRFB extends RFB {
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !continuing || this.scrollTravel < 180)) return;
     this.previewMotion(this.hdScrollQuality);
   }
-  previewMotion(quality) {
+  previewMotion(quality, hold = 240) {
     if (!this.scrollPreviewQuality) {
       this.scrollPreviewQuality = quality;
       this._sendEncodings();
     }
     clearTimeout(this.scrollEnd);
-    this.scrollEnd = setTimeout(() => this.endHDScroll(), 240);
+    this.scrollEnd = setTimeout(() => this.endHDScroll(), hold);
   }
   endHDScroll() {
     if (!this.scrollPreviewQuality) return;
@@ -669,15 +669,23 @@ class ClearRFB extends RFB {
     super._sendMouse(x, y, mask);
     if (this.inputConnected()) {
       const point = [this._display.absX(x), this._display.absY(y)];
-      // Limit temporary compression to fast horizontal sweeps along the
-      // bottom edge. A click, drag or a single move must not start it.
-      if (!mask && hd.checked && this.fullFrameReady && !this.waitingForOutputBoundary &&
-          this.hdScrollQuality === SLOW_SCROLL_QUALITY && point[1] >= this._fbHeight - 160) {
+      // On a slow link the first lossless icon can fill the downlink
+      // before a sweep is detected. Arm on edge entry, then extend only
+      // during fast horizontal motion. Skip held buttons and touch.
+      const bottom = this._fbHeight - 160;
+      if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
+          !this.waitingForOutputBoundary && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
+          point[1] >= bottom) {
         const now = performance.now();
         const dx = this.lastPointer ? Math.abs(point[0] - this.lastPointer[0]) : 0;
         this.bottomTravel = now - this.bottomMoveAt < 90 && dx >= 8 &&
           dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;
-        if (this.bottomTravel >= 32) this.previewMotion(MEDIUM_SCROLL_QUALITY);
+        if (this.bottomTravel >= 32) {
+          this.previewMotion(MEDIUM_SCROLL_QUALITY);
+        } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom)) {
+          // Cover the first icon update without shortening an active scroll.
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
+        }
         this.bottomMoveAt = now;
       } else {
         this.bottomMoveAt = -Infinity;

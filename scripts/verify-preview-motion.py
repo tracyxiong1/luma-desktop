@@ -542,6 +542,14 @@ window.motionReady = () => {
                 page.mouse.move(310, box['y'] + 370)
                 check_strip()
                 results['dock']['exact_return'] = True
+                # One vertical entry, with no horizontal sweep to extend the timer.
+                log = run/'remote-exporter-1.log'
+                quality = 'Using image quality level 6 '
+                count = log.read_text().count(quality)
+                page.mouse.move(310, box['y'] + box['height'] - 42)
+                check_strip()
+                assert log.read_text().count(quality) == count + 1
+                results['dock']['exact_entry'] = True
             if args.dock_only:
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()

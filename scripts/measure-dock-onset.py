@@ -87,6 +87,8 @@ def sample(page, canvas, connection, control, x, y):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mbps", type=int, default=30, help="downlink cap in Mbps")
+    parser.add_argument('--check-entry-quality', action='store_true',
+                        help='require one temporary quality 6 interval per entry on slow HD links')
     args = parser.parse_args()
     if args.mbps <= 0:
         parser.error("--mbps must be positive")
@@ -120,6 +122,11 @@ def main():
                 assert proxy.latest() is connection
                 rows.append(dict(name=name, x=x, y=y, mbps=args.mbps, **row))
                 (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')
+            if args.check_entry_quality:
+                log = (run / 'remote-exporter-1.log').read_text()
+                levels = [line.split('Using image quality level ')[1].split()[0]
+                          for line in log.splitlines() if 'Using image quality level ' in line]
+                assert levels == ['6'] * len(rows), levels
             disabled = control.request('metrics')['frame_trace']
             assert not disabled['enabled'] and 'dock_enter_us' not in disabled
             assert 'dock_enter_to_commit_us' not in disabled
