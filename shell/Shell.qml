@@ -212,7 +212,7 @@ ApplicationWindow {
     // Leaving the HD strip should send the resting artwork in one update.
     // A shrinking wave can otherwise queue behind the disappearing hint.
     readonly property bool directStripExit: iconStrip && desktop.headlessPreview
-        && desktop.panelDisplays[0]?.scale === 2 && !stripPointer.hovered
+        && desktop.panelDisplays[0]?.scale === 2 && stripPointer.exiting
     readonly property int stripMotionDuration: dockHint.sweeping || directStripExit ? 0 : theme.tokens.motion.control
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: DockHoverMotion {
@@ -2287,6 +2287,14 @@ ApplicationWindow {
             // Keep tracking through gaps without extending click or hint targets.
             HoverHandler {
                 id: stripPointer
+                // Keep direct reset local to the leave event. Leaving it on
+                // while idle also snaps transient targets during re-entry.
+                property bool exiting: false
+                function finishExit() { exiting = false }
+                onHoveredChanged: {
+                    exiting = !hovered
+                    if (exiting) Qt.callLater(finishExit)
+                }
                 property bool motionReady: true
                 readonly property bool tracking: hovered && motionReady
                 enabled: shellWindow.iconStrip && theme.dockMagnification

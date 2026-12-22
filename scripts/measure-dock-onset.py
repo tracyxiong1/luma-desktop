@@ -79,8 +79,11 @@ def sample(page, canvas, connection, control, x, y):
     # Relay packets are transport observations, not decoded RFB boundaries.
     # Ignore small heartbeat messages when estimating the first image traffic.
     row['up'] = next(t for t, direction, _ in row['packets'] if direction == 'up')
-    row['down'] = next(t for t, direction, size in row['packets'] if direction == 'down' and size >= 512)
-    row['delivery'] = next(t for t, size in row['writes'] if size >= 512)
+    # A cached image may consist entirely of short references. Do not
+    # mistake the absence of a large packet for a missing canvas update.
+    row['down'] = next((t for t, direction, size in row['packets'] if direction == 'down' and size >= 512), None)
+    row['delivery'] = next((t for t, size in row['writes'] if size >= 512), None)
+    row['delivered_bytes'] = sum(size for t, size in row['writes'] if 0 <= t <= row['visible'])
     return row
 
 
@@ -130,7 +133,9 @@ def main():
             disabled = control.request('metrics')['frame_trace']
             assert not disabled['enabled'] and 'dock_enter_us' not in disabled
             assert 'dock_enter_to_commit_us' not in disabled
-            print({k: round(median(r[k] for r in rows), 2) for k in ('up', 'enter', 'enter_to_commit', 'commit_wait', 'render', 'down', 'delivery', 'visible', 'early')})
+            for label, group in [('first', rows[:4]), ('repeat', rows[4:]), ('all', rows)]:
+                print(label, {k: round(median(r[k] for r in group), 2) for k in
+                              ('up', 'enter', 'enter_to_commit', 'commit_wait', 'render', 'visible', 'delivered_bytes', 'early')})
             browser.close()
 
 
