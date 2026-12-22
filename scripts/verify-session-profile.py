@@ -78,6 +78,8 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
         args.append('--restore-documents')
     environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
     environment.update(extra_env or {})
+    if launcher is None:
+        environment["LUMA_VERIFIER_PID"] = str(os.getpid())
     launch_command = launcher or [str(session_root/'scripts/run-session.sh')]
     process = subprocess.Popen([*launch_command, *args, *extra_args],
                                cwd=session_root, env=environment,

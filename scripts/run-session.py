@@ -458,7 +458,10 @@ def check_profile_location(parser, args, run):
 
 
 def main():
+    # Direct verification runs use exec through run-session.sh. A verifier
+    # killed before its finally block leaves the session reparented.
     parser, args = session_options()
+    args.verifier_pid = int(os.environ.pop("LUMA_VERIFIER_PID", "0"))
     if args.desktop_preview and args.session_profile:
         parser.error("--desktop-preview cannot be combined with --session-profile")
     if args.chromium_executable is not None:
@@ -869,6 +872,10 @@ def launch_generation(parser, args, core_recovery=None):
             print(f'Cannot update session shutdown status: {error}', file=sys.stderr)
 
     def check_stop():
+        if args.verifier_pid and os.getppid() != args.verifier_pid and not operator_stop:
+            if manifest is not None:
+                manifest["session_stop_reason"] = "verifier_exited"
+            stop(None, None)
         if operator_stop or (core_recovery and core_recovery.stopping):
             raise KeyboardInterrupt
 
