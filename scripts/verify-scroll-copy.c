@@ -282,6 +282,36 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(copy_request_ready(client, sockets[0], POLLHUP));
     sraRgnMakeEmpty(client->copyRegion);
     assert(!copy_request_ready(client, sockets[0], POLLIN));
+    // A deferred grid readback must resume exactly once, even if no
+    // pixels changed and the viewer keeps its existing request open.
+    int channel[2];
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel) == 0);
+    assert(!grid_update(0, 892 * 632) && grid_update(1, 892 * 632));
+    assert(!grid_update(1, 512 * 1024) && !grid_update(1, 768 * 1024 + 1));
+    assert(!pipeline_grid(1, 100));
+    assert(!pipeline_grid(2, 300));
+    assert(pipeline_grid(3, 332));
+    assert(pipeline_grid(3, 427));
+    assert(!pipeline_grid(3, 428));
+    assert(!pipeline_grid(4, 700));
+    assert(pipeline_grid(5, 764));
+    sraRgnMakeEmpty(client->requestedRegion);
+    awaiting_pull = 1;
+    assert(!resume_capture(channel[0], client) && awaiting_pull);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    sraRegion *request = sraRgnCreateRect(0, 0, W, H);
+    sraRgnOr(client->requestedRegion, request);
+    sraRgnDestroy(request);
+    assert(!resume_capture(channel[0], client) && !awaiting_pull);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+    assert(!resume_capture(channel[0], client));
+    awaiting_pull = 1;
+    disconnected(client);
+    assert(!pipeline_grid(1, 780));
+    assert(!resume_capture(channel[0], client) && !awaiting_pull);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    close(channel[0]);
+    close(channel[1]);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);

@@ -15,13 +15,31 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static int viewer = -1;
+static int awaiting_pull = 0;
+static int pull_count;
+static int64_t last_pull_ms, pipeline_until_ms;
+
+// Two closely spaced requests indicate that capture can overlap delivery.
+// Expire the fast path when the viewer falls behind or becomes idle.
+static int pipeline_grid(int requests, int64_t now) {
+    if (requests != pull_count) {
+        if (pull_count && now - last_pull_ms <= 64) pipeline_until_ms = now + 96;
+        pull_count = requests;
+        last_pull_ms = now;
+    }
+    return now < pipeline_until_ms;
+}
 
 static void disconnected(rfbClientPtr client) {
     (void) client;
     viewer = -1;
+    awaiting_pull = 0;
+    pull_count = 0;
+    pipeline_until_ms = 0;
 }
 
 static int listen_local(const char *path) {
@@ -179,6 +197,10 @@ static int same_row(const char *base, const char *pixels, size_t pitch, size_t s
            (end == stride || !memcmp(base + end, pixels + end, stride - end));
 }
 
+static int grid_update(int partial, int area) {
+    return partial && area > 512 * 1024 && area <= 768 * 1024;
+}
+
 // Compare small tiles so a caret blink does not encode a whole desktop.
 // LibVNCServer owns the update regions. We own the writable backing pixels.
 static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int height,
@@ -200,7 +222,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // to reduce work in the browser's RFB decoder.
     const int area = width * height;
     const int small = partial && area <= 128 * 1024;
-    const int grid = partial && area > 512 * 1024 && area <= 768 * 1024;
+    const int grid = grid_update(partial, area);
     const int tile = small ? 16 : 32;
     const int tile_width = small || grid ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
@@ -309,9 +331,16 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     void *pixels = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (pixels == MAP_FAILED) return -1;
-    // One request per validated frame. Let the compositor prepare the next
-    // update while we compare tiles, but only for an established viewer.
-    if (*waiting < 0 && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
+    // Pipeline ordinary updates. For expensive fine-grained grid updates,
+    // let the compositor merge damage until the viewer wants another frame.
+    awaiting_pull = grid_update(partial, width * height);
+    if (awaiting_pull && screen->clientHead) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int requests = rfbStatGetMessageCountRcvd(screen->clientHead, rfbFramebufferUpdateRequest);
+        awaiting_pull = !pipeline_grid(requests, (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+    }
+    if (*waiting < 0 && !awaiting_pull && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);
         return -1;
     }
@@ -338,6 +367,14 @@ static int copy_request_ready(rfbClientPtr client, int peer, short events) {
     if (peer < 0 || !client || sraRgnEmpty(client->copyRegion)) return 0;
     struct pollfd request = {peer, POLLIN, 0};
     return events || poll(&request, 1, 16) > 0;
+}
+
+static int resume_capture(int channel, rfbClientPtr client) {
+    // Process the current update first. An unchanged frame leaves the
+    // request outstanding, so keep sampling even without new socket data.
+    if (!awaiting_pull || !client || sraRgnEmpty(client->requestedRegion)) return 0;
+    awaiting_pull = 0;
+    return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
 }
 
 int main(int argc, char **argv) {
@@ -404,5 +441,6 @@ int main(int argc, char **argv) {
             rfbProcessEvents(screen, 0);
         if (pollset[1].revents && frame(channel, screen, &waiting)) return 1;
         if (viewer >= 0) rfbProcessEvents(screen, 0);
+        if (resume_capture(channel, screen->clientHead)) return 1;
     }
 }
