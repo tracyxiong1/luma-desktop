@@ -270,10 +270,24 @@ def main():
             settings_ready('appearance')
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(900)
-            results['appearance'] = measure(page, proxy, control, base, 'appearance')
-            page.wait_for_timeout(1100)
+            initial_offset = settings_ready('appearance')['content_y']
+            try:
+                results['appearance'] = measure(page, proxy, control, base, 'appearance')
+            except AssertionError:
+                # Preserve app-side movement even when the canvas stayed still.
+                page.wait_for_timeout(1100)
+                page.locator('#desktop canvas').first.screenshot(path=base/'appearance-stall.png')
+                raise
+            else:
+                page.wait_for_timeout(1100)
+            finally:
+                state = json.loads((run/'display-settings.json').read_text()).get('ui', {})
+                (base/'appearance-offsets.json').write_text(json.dumps({
+                    'initial': initial_offset, 'settled': state.get('content_y'),
+                    'section': state.get('section'),
+                })+'\n')
             offset = settings_ready('appearance')['content_y']
-            assert offset > 0, offset
+            assert offset - initial_offset >= 12, (initial_offset, offset)
             results['appearance']['final_offset'] = offset
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
             # Observe the real wire after motion measurements so the event
