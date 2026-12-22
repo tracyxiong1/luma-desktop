@@ -279,15 +279,32 @@ def exercise(run, runtime, page, proxy, results):
     box = canvas.bounding_box()
     second = proxy.latest()
     assert second is not first
-    # A click after recovery must affect the actual desktop.
-    page.mouse.click(box['x']+26, box['y']+14)
-    page.wait_for_function("""() => {
-        const c = document.querySelector('#desktop canvas');
-        return c.getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135;
-    }""", timeout=5000)
-    page.keyboard.press('Escape')
-    if results['grid_seconds']:
-        scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_hd')
+    results['additional_recoveries_s'] = []
+    for cycle in range(4 if results['repeated'] else 1):
+        if cycle:
+            second['blocked'].add('down')
+            started = time.monotonic()
+            retry = page.locator('body[data-state=retrying]')
+            retry.wait_for(timeout=9000)
+            connected.wait_for(timeout=16000)
+            second['blocked'].clear()
+            previous, second = second, proxy.latest()
+            assert second is not previous
+            assert page.locator('#preview-hd').is_checked()
+            assert canvas.evaluate('c=>c.width') == results['hd_width']
+            box = canvas.bounding_box()
+            results['additional_recoveries_s'].append(time.monotonic() - started)
+        # A click after recovery must affect the actual desktop.
+        page.mouse.click(box['x']+26, box['y']+14)
+        page.wait_for_function("""() => {
+            const c = document.querySelector('#desktop canvas');
+            return c.getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135;
+        }""", timeout=5000)
+        page.keyboard.press('Escape')
+        if results['repeated']:
+            page.wait_for_timeout(6500)
+        if results['grid_seconds']:
+            scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_hd')
     second['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     if results['offline']:
@@ -299,7 +316,7 @@ def exercise(run, runtime, page, proxy, results):
     second['blocked'].clear()
     page.wait_for_timeout(2500)
     assert page.locator('body[data-state=disconnected]').is_visible()
-    assert len([c for c in proxy.connections if c['websocket']]) == 2 + results.get('rejected_sockets', 0)
+    assert len([c for c in proxy.connections if c['websocket']]) == 2 + len(results.get('additional_recoveries_s', [])) + results.get('rejected_sockets', 0)
     assert not errors, errors
     results['cancelled'] = True
 
@@ -310,6 +327,7 @@ def main():
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
+    fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
@@ -323,7 +341,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, disconnect_failure=args.disconnect_failure, offline=args.offline, outage=args.outage or args.exhaust or args.retry_now,
+    results = dict(passed=False, repeated=args.repeated, disconnect_failure=args.disconnect_failure, offline=args.offline, outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)

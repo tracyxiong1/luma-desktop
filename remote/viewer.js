@@ -772,6 +772,9 @@ class ClearRFB extends RFB {
   }
   reconcileInput(event) {
     if (!event.isTrusted || !this.inputConnected()) return;
+    if (recoveryAttempts && event.type !== 'pointermove' && this._screen.contains(event.target)) {
+      this.firstRecoveryInput ??= performance.now();
+    }
     const pointer = event instanceof PointerEvent;
     if (pointer && (event.pointerType !== 'mouse' ||
         (event.type === 'pointermove' && event.button !== -1))) return;
@@ -1374,6 +1377,13 @@ async function connect(recovering = false) {
     const health = new ConnectionHealth(socket, session.transport.browser,
       (reason, details) => connectionLost(client, connectionLease, reason, details),
       roundTripMs => {
+        // Count a usable session separately from consecutive handshake failures.
+        // Require a fresh gateway echo after real input, not just an open socket.
+        if (rfb === client && recoveryAttempts && client.inputConnected() && !document.hidden &&
+            client.firstRecoveryInput !== undefined && performance.now() >= client.recoveryReadyAt + 5000 &&
+            performance.now() - roundTripMs > client.firstRecoveryInput) {
+          recoveryAttempts = 0;
+        }
         if (rfb === client && client.observeBandwidthRoundTrip(roundTripMs)) {
           client._sendEncodings();
           showBandwidthSelection(client);
@@ -1648,7 +1658,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
         recoverable = true;
-        if (recoveryAttempts) {
+        if (recoveryAttempts && client.recoveryReadyAt === undefined) {
+          client.recoveryReadyAt = performance.now();
           clearTimeout(recoveryTimer);
           recoveryTimer = setTimeout(() => {
             if (rfb === client && client.transportConnected) recoveryAttempts = 0;
