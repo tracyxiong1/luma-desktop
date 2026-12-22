@@ -97,6 +97,17 @@ def exercise(run, page, proxy, results):
     if results['offline']:
         page.context.set_offline(True)
         page.wait_for_function('() => !navigator.onLine')
+    if results['outage']:
+        # Keep navigator.onLine true while the desktop endpoint is unreachable.
+        failures = results['session_failures'] = []
+        def outage(route):
+            if len(failures) < 2:
+                failures.append('connectionrefused')
+                route.abort('connectionrefused')
+            else:
+                failures.append(503)
+                route.fulfill(status=503, body='Service unavailable')
+        page.route('**/session?*', outage)
     first['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
@@ -109,7 +120,18 @@ def exercise(run, page, proxy, results):
         assert len([c for c in proxy.connections if c['websocket']]) == 1
         restored = time.monotonic()
         page.context.set_offline(False)
-    connected.wait_for(timeout=12000)
+    if results['outage']:
+        page.wait_for_timeout(9000)
+        assert page.evaluate('navigator.onLine') and len(failures) == 3, failures
+        results['outage_state'] = page.locator('body').get_attribute('data-state')
+        assert results['outage_state'] == 'retrying', results['outage_state']
+        assert page.locator('#desktop').evaluate('el=>el.inert')
+        assert len([c for c in proxy.connections if c['websocket']]) == 1
+        page.unroute('**/session?*', outage)
+        restored = time.monotonic()
+    connected.wait_for(timeout=20000 if results['outage'] else 12000)
+    if results['outage']:
+        results['available_to_connected_s'] = time.monotonic() - restored
     if results['offline']:
         results['online_to_connected_s'] = time.monotonic() - restored
     results['recovery_s'] = time.monotonic() - started
@@ -146,7 +168,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
-    parser.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
+    fault = parser.add_mutually_exclusive_group()
+    fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
+    fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
     if min(args.soak_seconds, args.hd_soak_seconds) < 0:
         parser.error('soak durations must be nonnegative')
@@ -154,7 +178,8 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, offline=args.offline, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
+    results = dict(passed=False, offline=args.offline, outage=args.outage,
+                   soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    rtt_ms=90, bits_per_second=4000000)
     try:
         with launch(run, home, None, demo=False, remote=True,

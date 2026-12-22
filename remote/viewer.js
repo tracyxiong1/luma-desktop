@@ -999,6 +999,7 @@ function focusReconnectOnReturn() {
 // the old lease and refuses an occupied desktop before enabling input.
 let recoveryTimer;
 let recoveryAttempts = 0;
+let sessionFailures = 0;
 let recoverable = false;
 
 // Spend a retry only when starting a connection. An offline or hidden
@@ -1011,14 +1012,14 @@ function resumePreview() {
 }
 
 function retryPreview() {
-  if (!interactive || !recoverable || recoveryAttempts >= 3) return;
+  if (!interactive || !recoverable || recoveryAttempts >= 3 || sessionFailures >= 8) return;
   clearTimeout(recoveryTimer);
   if (!navigator.onLine || document.hidden) {
     state('retrying', !navigator.onLine ? '网络已断开，恢复后自动重连…' : '连接中断，返回后重连…', true);
     return;
   }
   const generation = connectGeneration;
-  const delay = 1000 * 2 ** recoveryAttempts;
+  const delay = 1000 * Math.min(30, 2 ** (recoveryAttempts + sessionFailures));
   state('retrying', `连接中断，${delay / 1000} 秒后重连…`, true);
   recoveryTimer = setTimeout(() => {
     if (generation === connectGeneration) resumePreview();
@@ -1059,6 +1060,7 @@ async function connect(recovering = false) {
   clearTimeout(recoveryTimer);
   if (!recovering) {
     recoveryAttempts = 0;
+    sessionFailures = 0;
     recoverable = false;
   }
   cancelLinkValidation();
@@ -1083,6 +1085,7 @@ async function connect(recovering = false) {
   lease = null;
   previous?.releaseInput();
   stopClient(previous);
+  let sessionUnavailable = false;
   try {
     await retireLease(previousLease);
     if (!current()) return;
@@ -1092,7 +1095,13 @@ async function connect(recovering = false) {
     let session;
     let busyElsewhere;
     for (let attempt = 0; attempt < 50; attempt++) {
-      session = await request(sessionPath).then(r => r.json());
+      // A transient HTTP outage can outlast the socket retry budget while
+      // the browser still reports online. No desktop connection exists yet.
+      sessionUnavailable = true;
+      const response = await request(sessionPath);
+      if ([502, 503, 504].includes(response.status)) throw new Error('Session temporarily unavailable');
+      sessionUnavailable = false;
+      session = await response.json();
       if (!current()) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
       document.body.dataset.inputReady = String(session.input_ready === true);
@@ -1167,6 +1176,7 @@ async function connect(recovering = false) {
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
+    sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
@@ -1258,7 +1268,14 @@ async function connect(recovering = false) {
     if (!current()) return;
     state('failed', '无法连接，请检查会话是否仍在运行。');
     offerReconnect();
-    if (recovering) retryPreview();
+    if (recovering) {
+      if (sessionUnavailable) {
+        // Charge this attempt to the endpoint outage, not the WebSocket.
+        recoveryAttempts--;
+        sessionFailures++;
+      }
+      retryPreview();
+    }
   }
 }
 
