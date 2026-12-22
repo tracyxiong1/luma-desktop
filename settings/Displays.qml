@@ -627,6 +627,8 @@ ApplicationWindow {
     // Avoid rebuilding the entire diagnostics map on every scrolling frame.
     // Sample motion, but always publish its first and final positions.
     property var scrollingPage: null
+    readonly property bool pageInMotion: (scrollingPage !== null && scrollingPage !== sidebar)
+        || !!activePage()?.contentItem?.moving
     component PageScroll: Luma.PixelScroll {
         reduceMotion: theme.reduceMotion
         enabled: view.visible && bottom > view.originY
@@ -655,6 +657,7 @@ ApplicationWindow {
         required property string sectionKey
         required property color tint
         required property string symbol
+        readonly property bool showHover: hovered && !sidebarScroll.active && !sidebar.moving
         readonly property bool current: window.sidebarSection === sectionKey
         readonly property bool accented: current && (chrome.emphasis >= 0.5 || theme.highContrast)
         Layout.fillWidth: true
@@ -669,8 +672,8 @@ ApplicationWindow {
         background: Rectangle {
             radius: height / 2
             color: entry.current ? chrome.sidebarHighlight(entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
-                : entry.down || (theme.highContrast && entry.hovered) ? theme.tokens.colors.selection
-                : entry.hovered && !sidebarScroll.active && !sidebar.moving
+                : entry.down || (theme.highContrast && entry.showHover) ? theme.tokens.colors.selection
+                : entry.showHover
                     ? Qt.alpha(theme.tokens.colors.text, 0.09) : "transparent"
             border.color: entry.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
             border.width: window.active && entry.visualFocus ? 2 : theme.highContrast && entry.current ? 1 : 0
@@ -1291,7 +1294,7 @@ ApplicationWindow {
                                 Accessible.name: text
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.checked: selected
-                                ToolTip.visible: hovered && !window.scrollingPage
+                                ToolTip.visible: hovered && !window.pageInMotion
                                 ToolTip.delay: 500
                                 ToolTip.text: text
                                 onClicked: {
@@ -1302,7 +1305,7 @@ ApplicationWindow {
                                     radius: width / 2
                                     color: "transparent"
                                     border.color: swatch.selected ? theme.tokens.colors.text : theme.tokens.colors.muted
-                                    border.width: swatch.selected ? 2 : swatch.hovered && !window.scrollingPage ? 1 : 0
+                                    border.width: swatch.selected ? 2 : swatch.hovered && !window.pageInMotion ? 1 : 0
                                 }
                                 contentItem: Item {
                                     Rectangle {

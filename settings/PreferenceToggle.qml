@@ -40,7 +40,7 @@ CheckBox {
         x: toggle.width - width - 14
         anchors.verticalCenter: parent.verticalCenter
         color: toggle.checked ? theme.tokens.colors.accent
-            : Qt.alpha(theme.tokens.colors.text, toggle.hovered ? 0.32 : 0.23)
+            : Qt.alpha(theme.tokens.colors.text, toggle.hovered && !toggle.Window.window?.pageInMotion ? 0.32 : 0.23)
         border.width: theme.highContrast ? 2 : 0
         border.color: theme.tokens.colors.text
         Luma.MotionValue {
