@@ -548,9 +548,12 @@ class ClearRFB extends RFB {
     const continuing = now - this.lastWheelAt < 120;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     this.lastWheelAt = now;
+    if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !continuing || this.scrollTravel < 180)) return;
+    this.previewMotion(this.hdScrollQuality);
+  }
+  previewMotion(quality) {
     if (!this.scrollPreviewQuality) {
-      if (!this.hdScrollQuality || !continuing || this.scrollTravel < 180) return;
-      this.scrollPreviewQuality = this.hdScrollQuality;
+      this.scrollPreviewQuality = quality;
       this._sendEncodings();
     }
     clearTimeout(this.scrollEnd);
@@ -665,8 +668,22 @@ class ClearRFB extends RFB {
     }
     super._sendMouse(x, y, mask);
     if (this.inputConnected()) {
+      const point = [this._display.absX(x), this._display.absY(y)];
+      // Limit temporary compression to fast horizontal sweeps along the
+      // bottom edge. A click, drag or a single move must not start it.
+      if (!mask && hd.checked && this.fullFrameReady && !this.waitingForOutputBoundary &&
+          this.hdScrollQuality === SLOW_SCROLL_QUALITY && point[1] >= this._fbHeight - 160) {
+        const now = performance.now();
+        const dx = this.lastPointer ? Math.abs(point[0] - this.lastPointer[0]) : 0;
+        this.bottomTravel = now - this.bottomMoveAt < 90 && dx >= 8 &&
+          dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;
+        if (this.bottomTravel >= 32) this.previewMotion(MEDIUM_SCROLL_QUALITY);
+        this.bottomMoveAt = now;
+      } else {
+        this.bottomMoveAt = -Infinity;
+      }
       this.followPointerMotion();
-      this.lastPointer = [this._display.absX(x), this._display.absY(y)];
+      this.lastPointer = point;
       this.resumeViewportResize();
     }
   }

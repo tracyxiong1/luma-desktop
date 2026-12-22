@@ -44,7 +44,7 @@ static int pipeline_update(int requests, int64_t now) {
     return now < pipeline_until_ms;
 }
 
-// The HD viewer negotiates quality 3 or 6 only while scrolling. Keep a bounded
+// The HD viewer negotiates quality 3 or 6 during scrolls or Dock sweeps. Keep a bounded
 // region of possible JPEG pixels, including destinations of later copies.
 // Repaint it after SetEncodings returns to lossless, even on a static desktop.
 static int scroll_quality(rfbClientPtr client) {

@@ -424,6 +424,8 @@ def main():
     parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
     parser.add_argument('--profile-cpu', action='store_true', help='sample browser JavaScript leaf frames')
     parser.add_argument('--standard', action='store_true', help='use the default 1x preview on the same HiDPI client')
+    parser.add_argument('--check-dock-refinement', action='store_true',
+                        help='verify temporary quality 6 and exact settled Dock pixels on slow HD links')
     parser.add_argument("--dock-only", action="store_true", help="stop after the Dock sweep and settled hint checks")
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
@@ -463,12 +465,13 @@ def main():
             page.on('websocket', lambda socket: sockets.append(socket)
                     if urlsplit(socket.url).path == '/websocket' else None)
             scale = 1 if args.standard else 2
-            if args.motion_jpeg:
+            if args.motion_jpeg or args.check_dock_refinement:
                 original = (ROOT/'remote/viewer.js').read_text()
                 marker = 'if (lowBandwidthPreview()) available.push'
                 assert original.count(marker) == 1
                 modified = original.replace(marker, 'if (lowBandwidthPreview() || window.motionJPEG) available.push')
                 modified += """
+window.motionQuality = () => rfb.scrollPreviewQuality;
 window.setMotionJPEG = (enabled, box) => {
     window.motionJPEG = enabled;
     rfb._sendEncodings();
@@ -490,6 +493,29 @@ window.motionReady = () => {
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 640 * scale
             box = canvas.bounding_box()
+            if args.check_dock_refinement:
+                snapshot = '''c => {
+                    const strip = document.createElement('canvas');
+                    strip.width = c.width;
+                    strip.height = 240;
+                    strip.getContext('2d').drawImage(c, 0, 240-c.height);
+                    return strip.toDataURL();
+                }'''
+                def check_strip():
+                    page.wait_for_timeout(2000)
+                    settled = canvas.evaluate(snapshot)
+                    page.evaluate("""() => {
+                        if (window.motionQuality()) throw Error('temporary quality still active');
+                        const c = document.querySelector('#desktop canvas');
+                        window.setMotionJPEG(false, [0,c.height-240,c.width,240]);
+                    }""")
+                    for _ in range(100):
+                        page.wait_for_timeout(100)
+                        if page.evaluate('window.motionReady()'):
+                            break
+                    else:
+                        raise AssertionError('lossless Dock refresh timed out')
+                    assert canvas.evaluate(snapshot) == settled, 'lossless refresh changed settled Dock pixels'
             results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
@@ -509,6 +535,13 @@ window.motionReady = () => {
             results['dock']['sweeps'] = ui['dock_sweeps']
             assert not ui['dock_sweeping'] and bool(ui['dock_sweeps']) == (scale == 2), ui['dock_sweeps']
             results['dock']['settled_hint'] = hint['text']
+            if args.check_dock_refinement:
+                check_strip()
+                results['dock']['exact_hover'] = True
+                assert 'Using image quality level 6 ' in (run/'remote-exporter-1.log').read_text()
+                page.mouse.move(310, box['y'] + 370)
+                check_strip()
+                results['dock']['exact_return'] = True
             if args.dock_only:
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()
