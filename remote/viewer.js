@@ -1037,6 +1037,9 @@ function focusReconnectOnReturn() {
 
 // Retry only a previously usable preview. The normal connect path fences
 // the old lease and refuses an occupied desktop before enabling input.
+// Probe once more at four seconds for brief service interruptions. Shift
+// the saved time to the following interval to keep the 121s retry window.
+const retryDelaysSeconds = [1, 2, 4, 4, 20, 30, 30, 30];
 let recoveryTimer;
 let recoveryAttempts = 0;
 let sessionFailures = 0;
@@ -1054,7 +1057,7 @@ function resumePreview() {
 function retryPreview() {
   if (!interactive || !recoverable) return;
   clearTimeout(recoveryTimer);
-  if (recoveryAttempts >= 3 || sessionFailures >= 8) {
+  if (recoveryAttempts >= 3 || sessionFailures >= retryDelaysSeconds.length) {
     recoverable = false;
     state('failed', '自动重连已停止。网络恢复后，请点击“重新连接”。');
     offerReconnect();
@@ -1065,7 +1068,8 @@ function retryPreview() {
     return;
   }
   const generation = connectGeneration;
-  const delay = 1000 * Math.min(30, 2 ** (recoveryAttempts + sessionFailures));
+  const index = Math.min(recoveryAttempts + sessionFailures, retryDelaysSeconds.length - 1);
+  const delay = 1000 * retryDelaysSeconds[index];
   state('retrying', `连接中断，${delay / 1000} 秒后重连…`, true);
   recoveryTimer = setTimeout(() => {
     if (generation === connectGeneration) resumePreview();

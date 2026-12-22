@@ -208,10 +208,19 @@ def exercise(run, runtime, page, proxy, results):
             assert results['rejected_sockets'] == 3
             proxy.reject_websocket = False
     if results['outage']:
-        page.unroute('**/session?*', outage)
-    if manual or results['outage']:
-        restored = time.monotonic()
+        if manual:
+            # The fourth check should follow the third promptly, without
+            # bringing the final automatic check forward.
+            assert 3.9 <= checks[3] - checks[2] < 6, checks
+            assert checks[-1] - checks[0] >= 119, checks
+            page.unroute('**/session?*', outage)
+        else:
+            with page.expect_request('**/session?*', timeout=5000):
+                page.unroute('**/session?*', outage)
+                restored = time.monotonic()
+            results['next_check_s'] = time.monotonic() - restored
     if manual:
+        restored = time.monotonic()
         page.locator('#reconnect').click()
     connected.wait_for(timeout=20000 if results['outage'] else 12000)
     if manual or results['outage']:
