@@ -125,7 +125,7 @@ def task_coverage(tasks, start, end):
     return {key: round(value, 2) for key, value in coverage.items()}
 
 
-def measure(page, proxy, control, base, action, trace_browser=False):
+def measure(page, proxy, control, base, action, trace_browser=False, frame_input=False):
     browser = page.context.browser
     if trace_browser:
         browser.start_tracing(page=page, categories=[
@@ -137,7 +137,7 @@ def measure(page, proxy, control, base, action, trace_browser=False):
     clock_offset_ms = (time.time_ns() - time.monotonic_ns()) / 1e6
     ws['downlink_trace'] = []
     ws['delivery_trace'] = []
-    result = page.locator('#desktop canvas').first.evaluate("""(canvas, action) => new Promise(resolve => {
+    result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput}) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect();
         performance.mark('luma-motion-start');
@@ -145,7 +145,7 @@ def measure(page, proxy, control, base, action, trace_browser=False):
         let previous, last = 0, next = 0, inputs = 0;
         const gaps = [], samples = [], costs = [];
         const epoch = Date.now() - (performance.now() - start);
-        let priorColumns;
+        let priorColumns, priorTarget = 0;
         function tick() {
             const elapsed = performance.now() - start;
             if (elapsed >= 4000) {
@@ -164,7 +164,7 @@ def measure(page, proxy, control, base, action, trace_browser=False):
                 return;
             }
             if (elapsed >= next) {
-                next = elapsed + 22;
+                next = elapsed + (frameInput ? 0 : 22);
                 inputs++;
                 const options = {bubbles:true, clientX:box.x+310, clientY:box.y+370};
                 if (dock) {
@@ -172,7 +172,12 @@ def measure(page, proxy, control, base, action, trace_browser=False):
                     options.clientY = box.bottom - 35;
                     canvas.dispatchEvent(new MouseEvent('mousemove', options));
                 } else {
-                    options.deltaY = elapsed%1600 < 800 ? 18 : -18;
+                    // Keep the trajectory independent of the browser refresh rate.
+                    // The historical 18px at ~30 inputs/s travels 432px per leg.
+                    const target = (800 - Math.abs(elapsed%1600 - 800)) * 0.54;
+                    options.deltaY = frameInput ? Math.round(target) - priorTarget
+                                                : (elapsed%1600 < 800 ? 18 : -18);
+                    priorTarget = Math.round(target);
                     canvas.dispatchEvent(new WheelEvent('wheel', options));
                 }
             }
@@ -207,7 +212,7 @@ def measure(page, proxy, control, base, action, trace_browser=False):
             requestAnimationFrame(tick);
         }
         tick();
-    })""", action)
+    })""", dict(action=action, frameInput=frame_input))
     deliveries = ws.pop('delivery_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
@@ -345,6 +350,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rtt-ms', type=int, default=90, help='added round-trip delay')
     parser.add_argument('--mbps', type=int, default=30, help='link cap, 0 for unlimited')
+    parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     args = parser.parse_args()
     if min(args.rtt_ms, args.mbps) < 0:
@@ -373,7 +379,7 @@ def main():
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 1280
             box = canvas.bounding_box()
-            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args.trace_browser)}
+            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args.trace_browser, args.frame_input)}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
             page.mouse.move(232, box['y'] + box['height'] - 42)
@@ -509,7 +515,7 @@ def main():
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
             results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
-            results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser)
+            results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser, args.frame_input)
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
             page.mouse.click(232, box['y'] + box['height'] - 42)
@@ -531,7 +537,7 @@ def main():
             page.wait_for_timeout(900)
             initial_offset = settings_ready('appearance')['content_y']
             try:
-                results['appearance'] = measure(page, proxy, control, base, 'appearance', args.trace_browser)
+                results['appearance'] = measure(page, proxy, control, base, 'appearance', args.trace_browser, args.frame_input)
             except AssertionError:
                 # Preserve app-side movement even when the canvas stayed still.
                 page.wait_for_timeout(1100)
