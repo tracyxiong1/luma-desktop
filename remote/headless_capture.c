@@ -133,7 +133,7 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             second = count;
         }
     }
-    if (second < height / 5 || length + second < height * 3 / 4) return 0;
+    if (second < height / 5) return 0;
     // Do not make either destination a source for the other rectangle.
     // Widen a narrow gap on the side that would be overwritten first.
     if (top > other) {
@@ -144,7 +144,44 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
         length = second;
         second = swap;
     }
-    int overlap = abs(dy) - (other - top - length);
+    // Removing a hover fill can interrupt matching rows for a whole
+    // tile. Verify the columns beside it and exclude the changed box.
+    const int gap = other - top - length;
+    if (gap >= height / 5 && abs(dy) <= 16 && length + second >= height / 2) {
+        int left = width, right = 0;
+        for (int row = top + length; row < other; ++row) {
+            const char *line = pixels + row * stride;
+            const char *source = old + (row - dy) * pitch;
+            int col = 0;
+            while (col < left && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
+            left = col;
+            col = width;
+            while (col > right && !memcmp(line + (col - 1) * 4, source + (col - 1) * 4, 4)) --col;
+            right = col;
+            if (right - left > width / 2) break;
+        }
+        if (right > left && right - left <= width / 2) {
+            // Keep source and destination bands disjoint across the
+            // change in width, regardless of rectangle traversal order.
+            int above = dy < 0 ? -dy : 0, below = dy > 0 ? dy : 0;
+            sraRegion *region = sraRgnCreateRect(x, y + top, x + width, y + top + length - above);
+            sraRegion *lower = sraRgnCreateRect(x, y + other + below, x + width, y + other + second);
+            sraRgnOr(region, lower);
+            sraRgnDestroy(lower);
+            int a = y + top + length + below, b = y + other - above;
+            sraRegion *middle = sraRgnCreateRect(x, a, x + width, b);
+            sraRegion *hole = sraRgnCreateRect(x + left, a, x + right, b);
+            sraRgnSubtract(middle, hole);
+            sraRgnOr(region, middle);
+            sraRgnDestroy(middle);
+            rfbDoCopyRegion(screen, region, 0, dy);
+            sraRgnDestroy(hole);
+            sraRgnDestroy(region);
+            return 1;
+        }
+    }
+    if (length + second < height * 3 / 4) return 0;
+    int overlap = abs(dy) - gap;
     if (overlap > 0) {
         if (length + second - overlap < height * 3 / 4) return 0;
         if (dy > 0) {
@@ -236,7 +273,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     }
     // A stationary overlay can split a grid scroll into two long runs.
     // Keep copied empty in this case so the damage pass checks all rows.
-    if (length >= height / 3 && length < height * 2 / 3 &&
+    if (length >= height / 4 && length < height * 2 / 3 &&
         width * height > 512 * 1024 && width * height <= 576 * 1024 &&
         copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best))
         return 1;

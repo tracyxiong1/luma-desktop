@@ -212,6 +212,67 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
     sraRgnMakeEmpty(client->copyRegion);
 }
 
+// The hover box disappears as the first wheel step moves the tiles.
+static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 892, HEIGHT = 604, TOP = 208, END = 410, LEFT = 449, RIGHT = 663 };
+    static uint32_t frame[HEIGHT][WIDTH];
+    const struct { int dy, waiting; } cases[] = {
+        {-2, 0}, {2, 0}, {-12, 0}, {12, 0}, {-2, 1}, {2, 1}
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {
+        int dy = cases[i].dy;
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                backing[Y + y][X + x] = y * WIDTH + x;
+        for (int y = 0; y < HEIGHT; ++y) {
+            int inset = y == TOP || y == END - 1 ? 7 : 0;
+            for (int x = 0; x < WIDTH; ++x) {
+                int hover = y >= TOP && y < END && x >= LEFT + inset && x < RIGHT - inset;
+                frame[y][x] = y - dy < 0 || y - dy >= HEIGHT || hover
+                    ? UINT32_MAX : backing[Y + y - dy][X + x];
+            }
+        }
+        awaiting_pull = cases[i].waiting;
+        int tile = awaiting_pull ? 8 : 32;
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
+        awaiting_pull = 0;
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(!memcmp(frame[y], &backing[Y + y][X], sizeof(frame[y])));
+        assert(client->copyDY == dy);
+        sraRegion *copy = sraRgnCreateRect(X, Y + (dy > 0 ? dy : 0),
+                                           X + WIDTH, Y + HEIGHT + (dy < 0 ? dy : 0));
+        sraRegion *hole = sraRgnCreateRect(X + LEFT, Y + TOP, X + RIGHT, Y + END);
+        sraRgnSubtract(copy, hole);
+        for (int boundary = TOP; boundary <= END; boundary += END - TOP) {
+            sraRegion *strip = sraRgnCreateRect(X, Y + boundary + (dy < 0 ? dy : 0),
+                                               X + WIDTH, Y + boundary + (dy > 0 ? dy : 0));
+            sraRgnSubtract(copy, strip);
+            sraRgnDestroy(strip);
+        }
+        check_region(client->copyRegion, copy);
+        sraRegion *damage = sraRgnCreateRect(X, Y, X + WIDTH, Y + HEIGHT);
+        sraRgnSubtract(damage, copy);
+        // A dirty strip and the hole share a damage tile at
+        // each boundary. The damage pass sends that tile at full width.
+        int up = dy < 0 ? dy : 0, down = dy > 0 ? dy : 0;
+        int upper_end = (TOP + down + tile - 1) / tile * tile;
+        int lower_start = (END + up) / tile * tile;
+        sraRegion *upper = sraRgnCreateRect(X, Y + TOP + up, X + WIDTH, Y + upper_end);
+        sraRegion *lower = sraRgnCreateRect(X, Y + lower_start, X + WIDTH, Y + END + down);
+        sraRgnOr(damage, upper);
+        sraRgnOr(damage, lower);
+        sraRgnDestroy(upper);
+        sraRgnDestroy(lower);
+        check_damage_and_clear(client, damage);
+        sraRgnDestroy(damage);
+        sraRgnDestroy(hole);
+        sraRgnDestroy(copy);
+    }
+    sraRgnMakeEmpty(client->copyRegion);
+}
+
 static void check_sparse_grid(rfbScreenInfoPtr screen, rfbClientPtr client) {
     static uint32_t frame[832][W];
     frame[7][4] = 1;
@@ -478,6 +539,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     }
     awaiting_pull = 0;
     check_split_scroll(screen, client);
+    check_grid_hover(screen, client);
     check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
