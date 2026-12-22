@@ -96,9 +96,37 @@ def exercise(desk, result):
         result['files_'+scheme] = [cheek, eye]
         return eye - cheek > 100 if scheme == 'dark' else cheek - eye > 100
 
+    def check_hover(scheme):
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        box = selected(0)['result_popup_geometry']
+        x = round(popup['x'] + box['x'])
+        y = round(popup['y'] + box['y'] + box['height']/2)
+        second = x + round(box['width']) + 4
+
+        def sample(label):
+            path = desk.run/f'grid-{scheme}-{label}.png'
+            frame = capture(desk.session['display'], desk.session['xauthority'], path, desk.session['host_window'])
+            return [frame.getpixel((left + 10, y))[:3] for left in (x, second)]
+
+        before = sample('rest')
+        desk.send('mousemove', second + 20, y)
+
+        def hovered():
+            after = sample('hover')
+            delta = after[1][1] - before[1][1]
+            if 8 <= (delta if scheme == 'dark' else -delta) <= 32:
+                return after
+
+        after = wait(hovered, 'subtle grid hover in '+scheme)
+        assert before[0] == after[0] and selected(0)['search_focused']
+        result['hover_'+scheme] = dict(before=before, after=after)
+        desk.send('mousemove', x + 20, y)
+        wait(lambda: sample('leave') == before, 'moving to the selection clears hover')
+
     for scheme in ('dark', 'light'):
         write_private_json(preference, dict(appearance, scheme=scheme))
         wait(lambda: files_face(scheme), 'Files in the open grid follows '+scheme+' appearance')
+        check_hover(scheme)
     desk.send('key', 'Down')
     wait(lambda: actions()['result_focused'], 'keyboard enters first tile')
     for key, index in [('Right', 1), ('Down', 5), ('Left', 4), ('Up', 0),

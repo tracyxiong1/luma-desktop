@@ -194,12 +194,15 @@ def measure(page, proxy, control, base, action, trace_browser=False):
                 priorColumns && priorColumns[i] !== v ? bits | (1<<i) : bits, 0);
             samples.push([Math.round(elapsed), mask]);
             priorColumns = columns;
-            if (previous !== undefined && previous !== hash) {
+            // At x=600 the grid shows only the margin of a hovered tile.
+            // Measure moving artwork at x=730 while preserving all mask bits.
+            const primary = action === 'launcher' ? columns[2] : hash;
+            if (previous !== undefined && previous !== primary) {
                 gaps.push(Math.round(elapsed-last));
                 last = elapsed;
             }
             costs.push(performance.now() - start - elapsed);
-            previous = hash;
+            previous = primary;
             requestAnimationFrame(tick);
         }
         tick();
@@ -462,6 +465,24 @@ def main():
             png = canvas.screenshot(path=base/'launcher-grid.png')
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
+            # Keep the pointer over the clear left inset of the same tile.
+            # Small opposite steps leave the list at its original position.
+            hover = canvas.evaluate("""async c => {
+                const box = c.getBoundingClientRect(), ctx = c.getContext('2d');
+                const green = () => ctx.getImageData(620, 740, 1, 1).data[1];
+                const before = green(), samples = [];
+                for (let i = 0; i < 16; ++i) {
+                    c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                        clientX:box.x+310, clientY:box.y+370, deltaY:i%2 ? -6 : 6}));
+                    await new Promise(resolve => setTimeout(resolve, 40));
+                    samples.push(green());
+                }
+                await new Promise(resolve => setTimeout(resolve, 800));
+                return {before, samples, after:green()};
+            }""")
+            results['grid_hover'] = hover
+            assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, hover
+            assert abs(hover['after'] - hover['before']) <= 3, hover
             results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser)
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)

@@ -3612,7 +3612,7 @@ ApplicationWindow {
                         }
                         GridView {
                             id: appGrid
-                            Luma.PixelScroll { view: appGrid; reduceMotion: theme.reduceMotion }
+                            Luma.PixelScroll { id: gridScroll; view: appGrid; reduceMotion: theme.reduceMotion }
                             reuseItems: true
                             Layout.row: 3
                             Layout.columnSpan: 2
@@ -4113,7 +4113,12 @@ ApplicationWindow {
                                     color: applicationResult.solidHighlight ? theme.menuSelection.fill
                                         : applicationDirectory.systemMenu ? "transparent"
                                         : applicationResult.highlighted ? theme.tokens.colors.selection
-                                        : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
+                                        : !applicationResult.hovered ? "transparent"
+                                        : !applicationResult.tile || theme.highContrast ? theme.tokens.colors.surface
+                                        // Keep the accent on the keyboard target. Tiles passing
+                                        // under a resting pointer should not flash as they scroll.
+                                        : gridScroll.active || appGrid.moving ? "transparent"
+                                        : Qt.alpha(theme.tokens.colors.text, 0.09)
                                     // A single filled menu row marks focus. Keep search result outlines separate.
                                     border.width: applicationDirectory.systemMenu ? 0
                                         : applicationResult.activeFocus ? (theme.highContrast ? 2 : 1)
