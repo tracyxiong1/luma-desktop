@@ -200,7 +200,7 @@ ApplicationWindow {
         return (1 - t*t) * (1 - t*t) * (1 + 0.6 * shoulder*shoulder * (3 - 2*shoulder))
     }
     // Spread only the artwork. Fitted cells need their full width for zoom.
-    component StripSpread: Luma.MotionValue {
+    component StripSpread: DockHoverMotion {
         required property real distance
         required property real weight
         duration: theme.tokens.motion.control
@@ -1511,7 +1511,7 @@ ApplicationWindow {
             y: parent.height - height / 2 - 1
         }
         opacity: button.down ? 0.72 : 1
-        Luma.MotionValue {
+        DockHoverMotion {
             id: hoverMotion
             duration: theme.tokens.motion.control
             animated: theme.dockMagnification && !theme.reduceMotion
@@ -5345,7 +5345,7 @@ ApplicationWindow {
                                         // Qt Quick applies the window DPR to provider requests.
                                         sourceSize: Qt.size(Math.max(1, Math.ceil(width * maximumScale)),
                                                             Math.max(1, Math.ceil(height * maximumScale)))
-                                        Luma.MotionValue {
+                                        DockHoverMotion {
                                             id: dockIconMotion
                                             value: 1
                                             duration: theme.tokens.motion.control
