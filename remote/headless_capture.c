@@ -143,12 +143,13 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
     size_t pitch = (size_t)screen->width * 4;
     char *base = screen->frameBuffer + y0 * pitch + x * 4;
-    // Finer tiles save bandwidth between HiDPI icons beyond the CopyRect
-    // search limit. Bound the fine grid to 6144 tiles worth of pixel area
-    // so larger windows and full refreshes keep the coarse update path.
+    // Use finer tiles around moving Dock artwork and between HiDPI icons.
+    // Keep the coarser grid for typical scrolling windows and full refreshes.
     const int area = width * height;
-    const int tile = partial && area > 512 * 1024 && area <= 768 * 1024 ? 16 : 32;
-    const int tile_width = tile == 16 ? 8 : tile;
+    const int fine = partial && (area <= 128 * 1024 ||
+                                 (area > 512 * 1024 && area <= 768 * 1024));
+    const int tile = fine ? 16 : 32;
+    const int tile_width = fine ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
         int bottom = top + tile < height ? top + tile : height;
         int row = top;
