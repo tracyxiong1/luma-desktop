@@ -1701,7 +1701,13 @@ asyncio.run(probe())
                         y = round((w['y'] - w['geometry_offset']['y'] + row['y'] + row['height']/2) * scale)
                         image = capture(session['display'], session['xauthority'], shot, session['host_window'])
                         actual = list(image.getpixel((x, y))[:3])
-                        return dict(accent=variant, scheme=scheme, point=[x,y], expected=expected, actual=actual) if actual == expected else None
+                        button = ui()['ui']['accept']
+                        bx = round((w['x'] - w['geometry_offset']['x'] + button['x'] + 8) * scale)
+                        by = round((w['y'] - w['geometry_offset']['y'] + button['y'] + button['height']/2) * scale)
+                        fill = list(image.getpixel((bx, by))[:3])
+                        if actual == expected and (args.installed_bundle or fill == list(bytes.fromhex(palette['accent'][1:]))):
+                            return dict(accent=variant, scheme=scheme, point=[x,y], expected=expected,
+                                        actual=actual, primary_fill=fill)
 
                     observations.append(wait(row_color, 'real chooser paints the selected row with the current accent'))
                     assert window()['id'] == request_window and ui()['selected'] == selection

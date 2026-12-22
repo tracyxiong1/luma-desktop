@@ -394,7 +394,6 @@ ApplicationWindow {
         anchors.margins: root.shortLayout ? 3 : root.compact ? 6 : 12
         spacing: root.shortLayout ? 2 : root.compact ? 4 : 8
         enabled: !chooser.creatingFolder
-        Label { visible: !root.compact; Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
         Label { id: requester; Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
         Label {
             Layout.fillWidth: true; visible: chooser.modeName === "save-files"
@@ -433,6 +432,15 @@ ApplicationWindow {
                     anchors.fill: parent
                     visible: !root.compactFilter
                     fileBrowser: browser
+                    leftPadding: 9
+                    rightPadding: 9
+                    background: Rectangle {
+                        implicitHeight: root.compact ? 24 : 28
+                        radius: 8
+                        color: theme.tokens.colors.surface
+                        border.width: address.activeFocus ? 2 : 1
+                        border.color: address.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                    }
                     onSubmitted: listing.forceActiveFocus()
                 }
             }
@@ -505,10 +513,37 @@ ApplicationWindow {
                 id: places; visible: !root.compact; Layout.preferredWidth: root.width < 650 ? 120 : 160; Layout.fillHeight: true; clip: true
                 model: browser.places
                 delegate: ItemDelegate {
-                    required property int index; required property var modelData
-                    width: ListView.view.width; enabled: modelData.available
+                    id: place
+                    required property int index
+                    required property var modelData
+                    width: ListView.view.width
+                    height: listing.rowHeight
+                    enabled: modelData.available
+                    hoverEnabled: true
+                    highlighted: browser.path === modelData.path
+                    Accessible.name: modelData.label
                     onClicked: { browser.place(index); listing.forceActiveFocus(); }
-                    contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
+                    background: Rectangle {
+                        radius: 6
+                        color: place.highlighted ? theme.tokens.colors.selection
+                            : place.hovered ? theme.tokens.colors.sidebar : "transparent"
+                        border.width: place.visualFocus ? 2 : 0
+                        border.color: theme.tokens.colors.focus
+                    }
+                    contentItem: Label {
+                        leftPadding: 23
+                        verticalAlignment: Text.AlignVCenter
+                        text: place.modelData.label
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: place.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                        PlaceSymbol {
+                            anchors.verticalCenter: parent.verticalCenter
+                            location: place.modelData.mount ? "Filesystem"
+                                : place.modelData.standard ? place.modelData.label : "Folder"
+                            ink: place.enabled ? theme.tokens.colors.accent : theme.tokens.colors.disabled
+                        }
+                    }
                 }
             }
             Rectangle {
@@ -526,7 +561,7 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
-                    readonly property int rowHeight: root.shortLayout ? 20 : root.compact ? 28 : 36
+                    readonly property int rowHeight: root.shortLayout ? 20 : root.compact ? 28 : 30
                     function navigateRows(distance, modifiers) {
                         const before = browser.selectedRow
                         chooser.stepSelection(distance, modifiers)
@@ -589,7 +624,30 @@ ApplicationWindow {
                         width: ListView.view.width; height: listing.rowHeight
                         color: entryInfo.selected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.width: listing.activeFocus && listing.currentIndex === index ? 2 : 0; border.color: theme.tokens.colors.focus
-                        Label { anchors.fill: parent; anchors.leftMargin: 8; verticalAlignment: Text.AlignVCenter; text: (entryInfo.directory ? "▸ " : "") + entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text; Accessible.ignored: true }
+                        radius: theme.highContrast ? 0 : 6
+                        Image {
+                            id: fileSymbol
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: root.shortLayout ? 16 : 20
+                            height: width
+                            source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                            mipmap: true
+                            Accessible.ignored: true
+                        }
+                        Label {
+                            anchors.left: fileSymbol.right
+                            anchors.leftMargin: 6
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: row.entryInfo.name
+                            textFormat: Text.PlainText
+                            elide: Text.ElideMiddle
+                            color: theme.tokens.colors.text
+                            Accessible.ignored: true
+                        }
                         MouseArea {
                             anchors.fill: parent
                             onClicked: mouse => { nameJump.clear(); listing.forceActiveFocus(); chooser.pick(row.index, mouse.modifiers); }
@@ -614,7 +672,11 @@ ApplicationWindow {
                     }
                     ScrollBar.vertical: ScrollBar {}
                 }
-                BusyIndicator { anchors.centerIn: parent; running: browser.busy }
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: browser.busy
+                    visible: running
+                }
                 Label {
                     id: noNameMatches
                     anchors.centerIn: parent
@@ -683,12 +745,28 @@ ApplicationWindow {
                 }
             }
         }
-        Label { visible: !root.compact || text.length > 0; Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : chooser.message) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+        Label { visible: text.length > 0; Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : chooser.message) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
         RowLayout {
             Layout.fillWidth: true
             spacing: root.compact ? 4 : 5
             component FooterButton: Button {
-                horizontalPadding: root.compact ? 6 : padding + 2
+                id: action
+                property bool primary: false
+                hoverEnabled: true
+                horizontalPadding: root.compact ? (currentFolder.visible ? 5 : 6) : 14
+                background: Rectangle {
+                    implicitWidth: root.compact ? 0 : 80
+                    implicitHeight: 28
+                    radius: height / 2
+                    color: action.primary && action.enabled
+                        ? (action.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+                        : action.down ? theme.tokens.colors.selection
+                        : action.hovered ? theme.tokens.colors.header : theme.tokens.colors.surface
+                    border.width: action.visualFocus ? 2 : action.primary && action.enabled && !theme.highContrast ? 0 : 1
+                    border.color: action.visualFocus
+                        ? (action.primary ? theme.tokens.colors.focusContrast : theme.tokens.colors.focus)
+                        : theme.tokens.colors.border
+                }
                 Layout.preferredWidth: root.compact ? contentItem.implicitWidth + leftPadding + rightPadding : implicitWidth
                 Layout.preferredHeight: root.shortLayout ? 24 : root.compact ? 28 : implicitHeight
             }
@@ -706,6 +784,7 @@ ApplicationWindow {
             FooterButton { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
             FooterButton {
                 id: accept
+                primary: true
                 Layout.maximumWidth: root.compact ? 120 : Infinity
                 enabled: !root.modalOpen && !chooser.busy && !browser.busy
                 Accessible.name: chooser.acceptLabel
@@ -714,7 +793,7 @@ ApplicationWindow {
                     text: chooser.acceptStyledLabel
                     textFormat: Text.StyledText
                     font: accept.font
-                    color: accept.palette.buttonText
+                    color: accept.enabled ? theme.tokens.colors.onAccent : theme.tokens.colors.disabled
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
