@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, Property, QProcess, Qt, QTimer, QUrl,
     Signal, Slot,
 )
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QFont, QFontMetricsF, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from standard_folders import LOCATIONS, SIDEBAR_LOCATIONS, standard_folders
@@ -384,6 +384,16 @@ class Browser(QAbstractListModel):
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.current.rows)
+
+    @Slot(QFont, int, result=int)
+    def fittedNameWidth(self, font, limit):
+        metrics = QFontMetricsF(font)
+        widest = 0
+        for row in self.current.rows:
+            widest = max(widest, metrics.horizontalAdvance(row['name']))
+            if widest >= limit:
+                return limit
+        return min(limit, int(widest + 1))
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.current.rows):

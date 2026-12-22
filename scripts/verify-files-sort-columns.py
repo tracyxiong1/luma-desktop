@@ -28,6 +28,9 @@ def exercise(desk, home, record, screenshot):
     directory.mkdir()
     folder, alpha, beta, gamma = 'Project Files', 'Alpha notes.txt', 'Beta artwork.png', 'Gamma brief.pdf'
     (directory/folder).mkdir()
+    names = [f'item-{i:02}.txt' for i in range(40)] + ['z-' + 'W'*29 + '.txt']
+    for name in names:
+        (directory/folder/name).touch()
     (directory/'.hidden.txt').write_text('hidden')
     for name, size, seconds in ((alpha, 10, 300), (beta, 3, 200), (gamma, 32, 100)):
         path = directory/name
@@ -174,6 +177,24 @@ def exercise(desk, home, record, screenshot):
     key('ctrl+t')
     APP['expect_tabs'](desk.run, [directory, directory], 1)
     ready(0, False, name_order)
+    APP['navigate'](desk, directory/folder)
+    ready(0, False, tuple(names))
+    first = wait(lambda: next((r for r in view()['visibleRows'] if r['name'] == names[0]), None),
+                 'first file in the nested folder')
+    click(first['geometry'])
+    wait(lambda: selected(state()) == [names[0]], 'first file selected')
+    assert names[-1] not in [r['name'] for r in view()['visibleRows']]
+    right = column(3)['geometry']
+    x, y = desk.hit_point(desk.window(FILES), dict(right, x=right['x']-5, width=0))
+    desk.send('mousemove', x, y, 'click', 1, 'sleep', .06, 'click', 1)
+    wait(lambda: column(3)['geometry']['x'] > right['x'], 'offscreen filename expands Name')
+    assert selected(ready(0, False, tuple(names))) == [names[0]]
+    key('ctrl+End')
+    wait(lambda: any(r['name'] == names[-1] and not r['nameTruncated'] for r in view()['visibleRows']),
+         'last filename fits without elision')
+    record('double-click fits the offscreen filename without changing selection or sorting')
+    key('alt+Left')
+    APP['expect_tabs'](desk.run, [directory, directory], 1)
     key('ctrl+shift+Tab')
     APP['expect_tabs'](desk.run, [directory, directory], 0)
     assert selected(ready(3, False, kind_order)) == [beta] and column(3)['mark'] == '↑'

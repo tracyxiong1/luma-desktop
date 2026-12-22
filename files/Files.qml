@@ -7190,6 +7190,26 @@ ApplicationWindow {
                                 startWidths = [sortNameColumn.width, sortKindColumn.width,
                                                sortModifiedColumn.width, sortSizeColumn.width]
                             }
+                            onDoubleClicked: mouse => {
+                                if (index !== 0 || !startWidths) return
+                                const first = listing.itemAtIndex(listing.indexAt(1, listing.contentY + 1))
+                                if (!first) return
+                                const widths = startWidths.slice()
+                                startWidths = null
+                                const minimum = listing.minimumWidths
+                                const limit = widths.reduce((a, b) => a + b, 0)
+                                    - minimum[1] - minimum[2] - minimum[3]
+                                const inset = listing.listIconWidth + listing.columnGap
+                                const target = Math.max(minimum[0], inset +
+                                    browser.fittedNameWidth(first.nameLabel.font, limit - inset))
+                                let needed = target - widths[0]
+                                for (let i = 1; i < widths.length && needed !== 0; ++i) {
+                                    const take = Math.min(needed, widths[i] - minimum[i])
+                                    widths[i] -= take
+                                    needed -= take
+                                }
+                                listing.metadataWidths = widths.slice(1)
+                            }
                             onPositionChanged: mouse => {
                                 if (!pressed || !startWidths) return
                                 const dx = Math.round(mapToItem(sortHeadings, mouse.x, mouse.y).x - startX)
@@ -8418,6 +8438,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
+                        nameTruncated: item.nameLabel.truncated,
                         modifiedLabel: item.detailCells[2].text, modifiedTruncated: item.detailCells[2].truncated,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
