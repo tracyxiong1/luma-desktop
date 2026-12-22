@@ -5,7 +5,7 @@ import test from 'node:test';
 const source = readFileSync(new URL('../remote/connection-health.js', import.meta.url));
 const { ConnectionHealth } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 const limits = { connect_timeout_s: 8, send_bytes: 64 * 1024, send_age_s: 1,
-  probe_timeout_s: 3, graphics_timeout_s: 3, graphics_progress_limit_s: 12 };
+  probe_interval_s: 1, probe_timeout_s: 3, graphics_timeout_s: 3, graphics_progress_limit_s: 12 };
 
 function withSocket(run) {
   const realPerformance = globalThis.performance;
@@ -302,4 +302,62 @@ test('regular checks still enforce the ordinary probe and graphics deadlines', (
       assert.equal(rechecks.size, 0);
     });
   }
+});
+
+test('decoded motion keeps the graphics watchdog live without interrupting scroll copies', () => {
+  withSocket(({ socket, health, lost, at }) => {
+    let requests = 0;
+    health.start(() => requests++);
+    assert.equal(requests, 1);
+    for (let second = 1; second <= 4; second++) {
+      socket.bufferedAmount = 0;
+      socket.receive(health.pending.nonce);
+      at(second * 1000 - 20);
+      health.frameDecoded();
+      at(second * 1000);
+      health.tick();
+      assert.ok(health.pending, 'WebSocket probe must still run');
+      assert.equal(requests, 1);
+    }
+    socket.bufferedAmount = 0;
+    socket.receive(health.pending.nonce);
+    at(4980);
+    health.tick();
+    assert.equal(requests, 2);
+    assert.equal(health.framePending, 4980);
+    for (const time of [5000, 6000, 7000]) {
+      at(time);
+      health.tick();
+      socket.bufferedAmount = 0;
+      socket.receive(health.pending.nonce);
+    }
+    assert.equal(requests, 2);
+    at(7980);
+    assert.equal(health.check(), false);
+    assert.deepEqual(lost, ['graphics_timeout']);
+  });
+});
+
+test('partial updates cannot suppress a due graphics check or extend the layout deadline', () => {
+  withSocket(({ socket, health, at }) => {
+    let requests = 0;
+    health.start(() => requests++);
+    socket.bufferedAmount = 0;
+    socket.receive(health.pending.nonce);
+    const deadline = health.startLayoutFrame(0);
+    at(100);
+    health.frameDecoded(false);
+    at(1000);
+    health.tick();
+    assert.equal(requests, 1);
+    at(1090);
+    socket.receive(new Uint8Array(128));
+    health.frameFragment();
+    at(1100);
+    health.tick();
+    assert.equal(requests, 2);
+    assert.equal(health.layoutFrameDeadline, deadline);
+    health.frameDecoded(true);
+    assert.equal(health.layoutFrameDeadline, null);
+  });
 });

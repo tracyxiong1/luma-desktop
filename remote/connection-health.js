@@ -22,6 +22,7 @@ export class ConnectionHealth {
     this.sendAgeRecheck = null;
     this.responseRecheck = null;
     this.nextProbe = 0;
+    this.nextFrameProbe = 0;
     this.connectStarted = performance.now();
     this.lastCheck = this.connectStarted;
     this.timer = setInterval(() => this.tick(), CHECK_INTERVAL_MS);
@@ -88,6 +89,9 @@ export class ConnectionHealth {
     if (!this.check(null, 'response')) return;
     this.framePending = null;
     this.frameProgressAt = null;
+    // A decoded update proves graphics progress. A forced one-pixel
+    // request during motion can invalidate the exporter's pending CopyRect.
+    this.nextFrameProbe = performance.now() + this.limits.probe_interval_s * 1000;
     if (fullFrame) this.layoutFrameDeadline = null;
   }
 
@@ -192,14 +196,14 @@ export class ConnectionHealth {
     this.acknowledgeReceived();
     if (!this.requestFrame) return;
     const now = performance.now();
-    if (this.pending || now < this.nextProbe || this.socket.readyState !== WebSocket.OPEN) return;
-    this.nextProbe = now + this.limits.probe_interval_s * 1000;
-    if (this.framePending === null) {
+    if (this.socket.readyState !== WebSocket.OPEN) return;
+    if (this.framePending === null && now >= this.nextFrameProbe) {
       this.framePending = now;
       this.frameProgressBytes = this.receivedBytes;
       this.requestFrame();
     }
-    if (this.stopped) return;
+    if (this.stopped || this.pending || now < this.nextProbe) return;
+    this.nextProbe = now + this.limits.probe_interval_s * 1000;
     // The echo acknowledges every write before the probe, including the
     // framebuffer request if the browser still reports it as buffered.
     this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''), started: performance.now() };
