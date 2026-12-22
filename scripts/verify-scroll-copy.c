@@ -237,7 +237,8 @@ static void check_tight_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
     static uint32_t frame[385][512];
     const int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     frame[2][5] = 1;
-    frame[46][8] = 2;
+    frame[95][8] = 2;
+    frame[96][16] = 3;
     const int heights[] = {256, 257, 316, 384, 385};
     for (int mode = 0; mode < 3; ++mode) {
         client->preferredEncoding = mode == 2 ? rfbEncodingRaw : rfbEncodingTight;
@@ -250,13 +251,17 @@ static void check_tight_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
                 assert(!memcmp(frame[row], &backing[Y + row][X], sizeof(frame[row])));
             sraRegion *bounds;
             if (mode == 0 && height > 256 && height <= 384) {
-                bounds = sraRgnCreateRect(X + 5, Y + 2, X + 9, Y + 47);
+                bounds = sraRgnCreateRect(X + 5, Y + 2, X + 9, Y + 96);
             } else {
                 bounds = sraRgnCreateRect(X + 5, Y + 2, X + 6, Y + 3);
-                sraRegion *other = sraRgnCreateRect(X + 8, Y + 46, X + 9, Y + 47);
+                sraRegion *other = sraRgnCreateRect(X + 8, Y + 95, X + 9, Y + 96);
                 sraRgnOr(bounds, other);
                 sraRgnDestroy(other);
             }
+            // Row 96 starts a fresh band in every encoding.
+            sraRegion *next = sraRgnCreateRect(X + 16, Y + 96, X + 17, Y + 97);
+            sraRgnOr(bounds, next);
+            sraRgnDestroy(next);
             check_damage_and_clear(client, bounds);
             sraRgnDestroy(bounds);
         }

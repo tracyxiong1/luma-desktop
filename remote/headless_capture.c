@@ -311,7 +311,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // rectangle. Keep lossless sessions and verified scroll margins narrow.
     const int compact_grid = partial && !small && area <= 192 * 1024 && !copied.right &&
         client && client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel >= 0;
-    const int tile = small || artwork ? 16 : compact_grid ? 64 : 32;
+    const int tile = small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = small || grid ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
         int bottom = top + tile < height ? top + tile : height;
