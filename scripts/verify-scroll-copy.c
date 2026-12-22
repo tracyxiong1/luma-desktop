@@ -41,9 +41,11 @@ static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase) {
     for (int row = 0; row < HEIGHT; ++row) {
         // A whole-row shift changes every blank line too, so the
         // half-stride retry for identical lines alone cannot help.
-        if (abs(dy) == 36 && (row / 36) % 2)
+        if (abs(dy) >= 36 && (row / 36) % 2)
             memset(&backing[Y + row][X], 0xee, sizeof(list[row]));
-        if ((row + phase) % 36 >= 6 && (row + phase) % 36 < 15)
+        // A large jump may leave just one distinctive scanline in the sample.
+        const int line = (row + phase) % 36;
+        if (abs(dy) == 155 ? row == 142 : line >= 6 && line < 15)
             backing[Y + row][X + 160] = row + 1;
     }
     memcpy(expected, backing, sizeof(backing));
@@ -55,6 +57,15 @@ static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase) {
         }
         memcpy(list[row], &backing[Y + src][X], sizeof(list[row]));
         memcpy(&expected[Y + row][X], list[row], sizeof(list[row]));
+    }
+    if (abs(dy) == 155) {
+        // The same unique line cannot justify a copy across unrelated rows.
+        for (int row = 100; row < HEIGHT; row += 100)
+            list[row][160] = UINT32_MAX;
+        assert(!try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
+                                &(struct copied_area){0}));
+        for (int row = 100; row < HEIGHT; row += 100)
+            list[row][160] = row < dy ? 0 : backing[Y + row - dy][X + 160];
     }
     assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
                            &(struct copied_area){0}));
@@ -291,6 +302,7 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
+    check_repeated_rows(screen, 155, 0);
     check_repeated_rows(screen, -2, 0);
     check_repeated_rows(screen, 2, 0);
     for (int phase = 0; phase < 36; ++phase) {

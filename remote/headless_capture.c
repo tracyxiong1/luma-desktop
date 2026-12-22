@@ -74,7 +74,9 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         if (match && ++votes[256 + match] > votes[256 + best]) best = match;
         if (votes[256 + best] >= 3) break;
     }
-    if (!best || votes[256 + best] < 3) return 0;
+    // Three votes end the search early. Even one unique match is worth
+    // checking on sparse lists: the full run is still verified below.
+    if (!best) return 0;
     int top = 0, length = 0, run = 0;
     for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
         if (memcmp(pixels + row * stride, old + (row - best) * pitch, bytes)) {
