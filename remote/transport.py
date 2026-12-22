@@ -247,20 +247,25 @@ class ImageCache:
             pos = end + 2
             if pos - left < 256:
                 continue
-            block = data[left:pos]
-            slot = self.index.get(block)
-            literals.extend(data[start:left])
-            if slot is None:
-                slot = self.cursor
-                self.index.pop(self.slots[slot], None)
-                self.slots[slot] = block
-                self.index[block] = slot
-                self.cursor = (slot + 1) % len(self.slots)
-                commands.extend(struct.pack('!HH', left - start, len(block)))
-                literals.extend(block)
-            else:
-                commands.extend(struct.pack('!HH', left - start, 0x8000 | slot))
-            start = pos
+            # Tight JPEGs often share tables even when all scan data changes.
+            # Split only when both blocks fit the existing wire format.
+            scan = data.find(b'\xff\xda', left + 3, pos)
+            split = len(commands) <= 120 and left + 256 <= scan <= pos - 256
+            for edge in ((scan, pos) if split else (pos,)):
+                block = data[left:edge]
+                slot = self.index.get(block)
+                literals.extend(data[start:left])
+                if slot is None:
+                    slot = self.cursor
+                    self.index.pop(self.slots[slot], None)
+                    self.slots[slot] = block
+                    self.index[block] = slot
+                    self.cursor = (slot + 1) % len(self.slots)
+                    commands.extend(struct.pack('!HH', left - start, len(block)))
+                    literals.extend(block)
+                else:
+                    commands.extend(struct.pack('!HH', left - start, 0x8000 | slot))
+                start = left = edge
         literals.extend(data[start:])
         encoded = bytes([len(commands) // 4]) + commands + literals
         self.saved += len(data) - len(encoded)

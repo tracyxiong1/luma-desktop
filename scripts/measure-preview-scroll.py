@@ -158,7 +158,7 @@ def summarize_timeline(timeline):
     return summary
 
 
-def pointer_events(log, start_byte, *, check_wheel=False, suffix=''):
+def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False):
     with log.open('rb') as wire:
         wire.seek(start_byte)
         events = [line for line in wire if b'wl_pointer' in line]
@@ -166,7 +166,7 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix=''):
         values = [int(match[1]) for line in events
                   if (match := re.search(rb'\.axis_value120\(0, (-?\d+)\)', line))]
         (log.parent/f'wheel-wayland{suffix}.json').write_text(json.dumps(values) + '\n')
-        assert values == ([120]*20 + [-120]*20)*3, values
+        assert values == ([120]*120 if feed else ([120]*20 + [-120]*20)*3), values
     return {key: sum(b'.' + key.encode() + b'(' in line for line in events)
             for key in ('motion', 'axis')}
 
@@ -185,7 +185,7 @@ def repeated_images(messages):
                 image_bytes=sum(map(len, images)), repeated_bytes=repeated)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False):
     stock = password is not None
     messages = []
     recording = False
@@ -216,6 +216,17 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     bytes: rfb?.health?.receivedBytes ?? null
                 });
             """
+            if feed:
+                source += """
+                window.repaintFeed = (x,y,w,h) => {
+                    if (rfb.scrollPreviewQuality || rfb.frameStart || rfb._display.pending())
+                        throw Error('feed did not settle');
+                    rfb.fullFrameReady = false;
+                    rfb.unpaintedFrame = [[x,y,x+w,y+h]];
+                    RFB.messages.fbUpdateRequest(rfb._sock, false, x,y,w,h);
+                };
+                window.feedReady = () => rfb.fullFrameReady && !rfb._display.pending();
+                """
             page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
         page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#' if scale == 2 else '/?lite=1#'))
         page.locator('body[data-state=connected]').wait_for(timeout=25000)
@@ -285,7 +296,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     start = ws['sent_down']
     recording = True
-    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock]) => new Promise(resolve => {
+    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -304,7 +315,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             ticks.push(t);
             if (next < 120 && t >= next*40) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
-                    clientY:rect.top+y, deltaY: next%40<20 ? 60 : -60}));
+                    clientY:rect.top+y, deltaY: feed || next%40<20 ? 60 : -60}));
                 inputs.push(t);
                 next++;
             }
@@ -334,7 +345,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
                     const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer},inputs:next,gaps,changed,railChanges,epoch};
-                    if (!fromDock || !rgbDiff) return resolve(report);
+                    if (feed || !fromDock || !rgbDiff) return resolve(report);
                     const check = () => {
                         const current = snapshot();
                         report.elapsedAfterInput = Math.round(performance.now()-start-inputs.at(-1));
@@ -347,13 +358,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock])
+    })""", [*point, sidebar, from_dock, feed])
     recording = False
     if trace_images:
         result['reuse'] = repeated_images(messages)
         messages.clear()
     if pointer_log:
-        counts = pointer_events(pointer_log, start_byte, check_wheel=True)
+        counts = pointer_events(pointer_log, start_byte, check_wheel=True, feed=feed)
         result['wheel_pointer_events'] = counts
         assert counts == dict(motion=120, axis=120), counts
     timeline = result.pop('timeline')
@@ -399,6 +410,21 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                    if 0 <= t - epoch <= first],
             writes=[((t - epoch * 1000) / 1000, size) for t, size in ws.pop('delivery_trace')
                     if 0 <= t - epoch * 1000 <= first * 1000])
+    if feed and control:
+        region = [(point[0]-sidebar-80)*scale, (point[1]-110)*scale, 520*scale, 260*scale]
+        canvas.evaluate("""(c,rect) => {
+            const read = () => new Uint32Array(c.getContext('2d').getImageData(...rect).data.buffer);
+            const before = read();
+            window.feedDiff = () => read().reduce((n,v,i) => n + (v !== before[i]), 0);
+            window.repaintFeed(...rect);
+        }""", region)
+        for _ in range(240):
+            page.wait_for_timeout(50)
+            if page.evaluate('window.feedReady()'):
+                break
+        else:
+            raise AssertionError('feed repaint timed out')
+        result['feed_repaint_diff'] = page.evaluate('window.feedDiff()')
     return result, canvas, point
 
 
@@ -478,7 +504,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -527,6 +553,10 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             </style>""")
         details = b"""'<p>Review the notes and share edits with the team.<br>Updated '+(i%59+1)+
             ' minutes ago'+(i%3 ? '' : '<br>Includes attachments')+'</p>'"""
+    if feed:
+        # Use different crops of the bundled wallpapers for successive cards.
+        html = html.replace(b'<article>Document', b"""<article style="--crop:'+(i*37%101)+'% '+(i*53%97)+'%">Document""")
+        html = html.replace(b'center/cover', b'var(--crop)/320px 192px')
     html = html.replace(b'DETAILS', details)
     if sidebar:
         rail = f"""<aside style="position:fixed;top:28px;bottom:0;width:{sidebar}px;
@@ -678,12 +708,17 @@ def main():
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
+    if args.feed:
+        if not args.cards or args.trace_reversals or not args.check_refinement:
+            parser.error('--feed requires --cards --check-refinement and excludes --trace-reversals')
+        args.trace_pointer = args.trace_frames = True
     if args.trace_reversals:
         args.trace_pointer = True
     if args.mbps <= 0:
@@ -742,7 +777,7 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -765,7 +800,7 @@ def main():
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
-                    trace_images=args.trace_images and name == 'luma')
+                    trace_images=args.trace_images and name == 'luma', feed=args.feed)
                 if args.from_dock:
                     results[name]['from_dock'] = True
                     if name == 'luma':
@@ -880,10 +915,13 @@ def main():
         if use_browser:
             # Native smooth scrolling interpolates different numbers of steps.
             # Both lists must cover comparable distances and return to the start.
-            assert all(abs(row['offset']) <= 1 for row in results.values()), results
+            if args.feed:
+                assert all(abs(row['offset'] - 14400) <= 1 for row in results.values()), results
+            else:
+                assert all(abs(row['offset']) <= 1 for row in results.values()), results
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
         if args.trace_pointer:
-            assert not results['luma']['page_wheel']['total'], results['luma']['page_wheel']
+            assert results['luma']['page_wheel']['total'] == (14400 if args.feed else 0), results['luma']['page_wheel']
         if args.trace_reversals:
             assert all(not row['total'] for row in results['luma']['reversals']), results['luma']['reversals']
             assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
@@ -893,6 +931,10 @@ def main():
                 # Renegotiation can repeat the current quality during a gesture.
                 levels = results['luma']['quality_levels']
                 assert [level for level, _ in groupby(levels)] == ['6', '3'], levels
+            if args.feed:
+                assert all(row['rgbDiff'] > 10000 for row in results.values())
+                assert not results['luma']['feed_repaint_diff'], results['luma']
+                return
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
         assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 

@@ -24,9 +24,17 @@ def main():
                 b'\xff\xd8\xff' + b'a' * 16379 + b'\xff\xd9']
     for i in range(1100):
         messages.append(rng.randbytes(i % 47) + block(i) + block(i) + block(max(0, i-512)))
+    header = b'\xff\xd8\xff' + b't' * 600
+    first = header + b'\xff\xda' + b'a' * 300 + b'\xff\xd9'
+    second = header + b'\xff\xda' + b'b' * 300 + b'\xff\xd9'
+    pair = len(messages)
+    messages.extend([first, second, first, block(7) * 31 + first, block(8) * 30 + second])
     messages.extend([block(0), block(0), rng.randbytes(16384)])
     frames = [cache.encode(m) for m in messages]
     assert len(frames[2]) == 5 and len(frames[-3]) > 256 and len(frames[-2]) == 5
+    assert len(frames[pair+1]) == 9 + len(second) - len(header)
+    assert len(frames[pair+2]) == 9
+    assert frames[pair+3][0] == frames[pair+4][0] == 32
     assert cache.saved == sum(map(len, messages)) - sum(map(len, frames)) > 0
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')
