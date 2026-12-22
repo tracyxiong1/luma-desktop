@@ -80,12 +80,11 @@ Popup {
         bridge.repositionPopup(controls, fittedWidth, Math.round(fittedHeight))
         fitFrame()
     }
-    property bool powerOpen: false
-    property bool fromWifi: false
+    property string panelShortcut: ""
+    readonly property bool powerOpen: panelShortcut === "power"
     function openPair(press, release, shortcut = "") {
         if (!bridge.beginPopupInput(controls, 0, press, release)) return
-        fromWifi = shortcut === "wifi"
-        powerOpen = shortcut === "power"
+        panelShortcut = shortcut
         open()
     }
     function openKey() {
@@ -93,8 +92,7 @@ Popup {
     }
     function openAccessible(shortcut = "") {
         if (!bridge.beginPopupAccessible(controls)) return
-        fromWifi = shortcut === "wifi"
-        powerOpen = shortcut === "power"
+        panelShortcut = shortcut
         open()
     }
     function revealFocusedControl() {
@@ -204,11 +202,10 @@ Popup {
         network.watch(true)
         power.watchPanel(true)
         profiles.watch(true)
-        if (fromWifi) showNetworks()
+        if (panelShortcut === "wifi") showNetworks()
     }
     onClosed: {
-        powerOpen = false
-        fromWifi = false
+        panelShortcut = ""
         closeClipboard()
         closeSavedNetworks()
         closeNetworks()
@@ -626,7 +623,7 @@ Popup {
                 if (!event.isAutoRepeat) powerBack.click()
             }
             onSubmit: {
-                controls.powerOpen = false
+                controls.panelShortcut = ""
                 controls.contentItem.forceActiveFocus()
             }
         }
@@ -663,7 +660,7 @@ Popup {
                 text: qsTr("Back")
                 Accessible.name: qsTr("Back to Control Center")
                 onSubmit: {
-                    controls.fromWifi = false
+                    controls.panelShortcut = ""
                     controls.closeNetworks()
                     if (networksEntry.visible) networksEntry.forceActiveFocus(Qt.TabFocusReason)
                     else controls.contentItem.forceActiveFocus()

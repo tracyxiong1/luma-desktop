@@ -245,7 +245,24 @@ def exercise(desk, a11y, network, record):
     activate_status(desk, panel, 'network', 'Ethernet connected')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'link opens Controls')
     show('Internet available', PROFILE_A)
-    record('the active Ethernet link survives closing Controls and opens it on click')
+    def highlighted_owner(link):
+        state = panel()
+        if state['network']['visible'] != link:
+            return None
+        image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        scale = desk.state()['outputs'][0]['scale']
+
+        def selected(button):
+            # The clear strip above the symbol is inside the selected pill.
+            x = round((button['x'] + button['width']/2)*scale)
+            return image.getpixel((x, round(4*scale)))[0] - image.getpixel((x, 0))[0] > 45
+
+        if selected(state['control_button']) == link or (link and not selected(state['network'])):
+            return None
+        return image
+
+    wait(lambda: highlighted_owner(True), 'only the Ethernet shortcut is highlighted').save(run/'link-owner.png')
+    record('the active Ethernet link opens Controls and retains the menu bar highlight')
 
     assert network.property('RadioFlags') == 0
     assert not a11y.find('Wi-Fi', 'check box')
@@ -293,6 +310,7 @@ def exercise(desk, a11y, network, record):
     network.call('networking', 'off')
     assert network.property('NetworkingEnabled') is False
     show('Networking off')
+    wait(lambda: highlighted_owner(False), 'Controls takes over when the link vanishes').save(run/'controls-owner.png')
     network.call('networking', 'on')
     show('Disconnected')
     record('disabling and re-enabling networking distinguishes disabled from disconnected')

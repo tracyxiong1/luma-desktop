@@ -465,8 +465,10 @@ def exercise_networks(desk, a11y, radio, record, read_only, baseline):
     record('a new NetworkManager owner replaces the old cache without replaying the request')
 
     send('key', 'Escape')
-    wait(lambda: not helpers.read(desk.run/'shell-state.json').get('top_panel', {})
-         .get('control_center', {}).get('visible'), 'Controls closes')
+    # The popup's last frame can disappear before focus returns to the bar.
+    wait(lambda: (panel := helpers.read(desk.run/'shell-state.json').get('top_panel', {}))
+         .get('native_focused') and not panel.get('control_center', {}).get('visible'),
+         'Controls closes and the menu bar receives focus')
     send('key', 'Escape')
     wait(lambda: helpers.read(desk.run/'qt-ime.json').get('focused'), 'Notes editing focus returns')
     record('Escape returns focus to the original Notes window')

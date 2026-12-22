@@ -1082,6 +1082,8 @@ Window {
         }
         ToolButton {
             id: networkButton
+            readonly property bool ownsPopup: visible && panel.controlCenter?.visible === true
+                && panel.controlCenter.panelShortcut === kind
             readonly property bool unavailable: panel.controlCenter?.visible === true
                 && panel.controlCenter.connection.status === "unavailable"
             readonly property string kind: unavailable ? "" : panel.bridge.panelNetwork.view.kind ?? ""
@@ -1112,7 +1114,7 @@ Window {
                 Qt.callLater(panel.record)
             }
             background: HeaderHighlight {
-                color: networkButton.down || panel.controlCenter?.fromWifi ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
+                color: networkButton.down || networkButton.ownsPopup ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
             }
             NetworkSymbol {
                 visible: panel.glass
@@ -1283,7 +1285,8 @@ Window {
             onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
             background: HeaderHighlight {
-                color: controlButton.down || controlButton.visualFocus || (panel.controlCenter?.visible && !panel.controlCenter.fromWifi && !panel.controlCenter.powerOpen)
+                color: controlButton.down || controlButton.visualFocus || (panel.controlCenter?.visible && !networkButton.ownsPopup
+                    && !(batteryButton.visible && panel.controlCenter.powerOpen))
                     ? panel.selectedTint : controlButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
             Loader {
