@@ -20,14 +20,19 @@
 
 static int viewer = -1;
 static int awaiting_pull = 0;
-static int pull_count;
+static int pull_count, fast_intervals;
 static int64_t last_pull_ms, pipeline_until_ms;
 
 // Two closely spaced requests indicate that capture can overlap delivery.
 // Expire the fast path when the viewer falls behind or becomes idle.
-static int pipeline_grid(int requests, int64_t now) {
+static int pipeline_update(int requests, int64_t now) {
     if (requests != pull_count) {
-        if (pull_count && now - last_pull_ms <= 64) pipeline_until_ms = now + 96;
+        if (pull_count && now - last_pull_ms <= 64) {
+            if (fast_intervals < 3) ++fast_intervals;
+            pipeline_until_ms = now + 96;
+        } else {
+            fast_intervals = 0;
+        }
         pull_count = requests;
         last_pull_ms = now;
     }
@@ -38,7 +43,7 @@ static void disconnected(rfbClientPtr client) {
     (void) client;
     viewer = -1;
     awaiting_pull = 0;
-    pull_count = 0;
+    pull_count = fast_intervals = 0;
     pipeline_until_ms = 0;
 }
 
@@ -127,7 +132,10 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     }
     // A large update can include a static sidebar or header. Cap the
     // verified moving region to avoid expensive overlapping canvas copies.
-    const int max_rows = (512 * 1024) / (right - left);
+    // On a pull-paced large pane the network cost of repainting the
+    // remaining strip dominates the extra canvas copy.
+    const int large = awaiting_pull && width * height > 768 * 1024;
+    const int max_rows = (large ? 1024 : 512) * 1024 / (right - left);
     if (length > max_rows) {
         // Leave the excess beside the newly exposed rows so that the
         // normal damage pass can send both in a single contiguous strip.
@@ -201,7 +209,7 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
     if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
         return;
     // Bound the search separately from the browser copy budget.
-    if (width * height > 768 * 1024) return;
+    if (width * height > (awaiting_pull ? 1024 : 768) * 1024) return;
     if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32, copied) || width < 512)
         return;
 
@@ -394,14 +402,17 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     void *pixels = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (pixels == MAP_FAILED) return -1;
-    // Pipeline ordinary updates. For expensive fine-grained grid updates,
-    // let the compositor merge damage until the viewer wants another frame.
-    awaiting_pull = grid_update(partial, width * height);
+    // Merge large grid and pane updates while waiting for the viewer.
+    // A fast stream keeps its regular copy budget and capture pipeline.
+    awaiting_pull = partial && width * height > 512 * 1024 && width * height <= 1024 * 1024;
     if (awaiting_pull && screen->clientHead) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         int requests = rfbStatGetMessageCountRcvd(screen->clientHead, rfbFramebufferUpdateRequest);
-        awaiting_pull = !pipeline_grid(requests, (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+        int fast = pipeline_update(requests, (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+        // A single cheap copy can elicit another request on a slow link.
+        // Require sustained demand before switching a large pane back.
+        awaiting_pull = !fast || (width * height > 768 * 1024 && fast_intervals < 3);
     }
     if (*waiting < 0 && !awaiting_pull && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);

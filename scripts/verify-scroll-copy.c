@@ -293,10 +293,18 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRgnDestroy(bottom);
     // A large update may contain a smaller scrolling pane. Test both sides
     // of the browser copy budget, including partial reuse without a sidebar.
-    enum { LARGE = 960 };
-    static uint32_t shifted[LARGE][W];
+    enum { LARGE = 960, WIDE = 824 };
+    static uint32_t shifted[LARGE * WIDE];
+    const struct { int width, sidebar, waiting, rows; } panes[] = {
+        {W, 0, 0, 819}, // floor(512 Ki / 640)
+        {W, 128, 0, LARGE - 36},
+        {WIDE, 0, 0, 0}, // pipelined pane above the normal search limit
+        {WIDE, 0, 1, LARGE - 36},
+    };
     client->useCopyRect = TRUE;
-    for (int sidebar = 0; sidebar <= 128; sidebar += 128) {
+    for (size_t i = 0; i < sizeof(panes) / sizeof(*panes); ++i) {
+        int width = panes[i].width, sidebar = panes[i].sidebar, rows = panes[i].rows;
+        awaiting_pull = panes[i].waiting;
         for (int dy = -36; dy <= 36; dy += 72) {
             sraRgnMakeEmpty(client->modifiedRegion);
             sraRgnMakeEmpty(client->copyRegion);
@@ -306,25 +314,25 @@ static void check_damage(rfbScreenInfoPtr screen) {
             memcpy(expected, backing, sizeof(backing));
             for (int row = 0; row < LARGE; ++row) {
                 int source = row - dy;
-                for (int col = 0; col < W; ++col)
-                    shifted[row][col] = expected[Y + row][X + col] =
+                for (int col = 0; col < width; ++col)
+                    shifted[row * width + col] = expected[Y + row][X + col] =
                         col < sidebar ? backing[Y + row][X + col] :
                         source < 0 || source >= LARGE ? UINT32_MAX : backing[Y + source][X + col];
             }
-            refresh(screen, (const char *)shifted, W, LARGE, X, Y, 1);
+            refresh(screen, (const char *)shifted, width, LARGE, X, Y, 1);
             assert(!memcmp(expected, backing, sizeof(backing)));
-            assert(client->copyDY == dy && !sraRgnEmpty(client->copyRegion));
-            int rows = sidebar ? LARGE - abs(dy) : 819; // floor(512 Ki / 640)
+            if (rows) assert(client->copyDY == dy);
             int top = Y + (dy > 0 ? LARGE - rows : 0);
-            sraRegion *copied = sraRgnCreateRect(X + sidebar, top, X + W, top + rows);
+            sraRegion *copied = rows ? sraRgnCreateRect(X + sidebar, top, X + width, top + rows) : sraRgnCreate();
             check_region(client->copyRegion, copied);
-            sraRegion *remaining = sraRgnCreateRect(X + sidebar, Y, X + W, Y + LARGE);
+            sraRegion *remaining = sraRgnCreateRect(X + sidebar, Y, X + width, Y + LARGE);
             sraRgnSubtract(remaining, client->copyRegion);
             check_damage_and_clear(client, remaining);
             sraRgnDestroy(remaining);
             sraRgnDestroy(copied);
         }
     }
+    awaiting_pull = 0;
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
     check_scroll_edges(screen, client);
@@ -345,13 +353,17 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel) == 0);
     assert(!grid_update(0, 892 * 632) && grid_update(1, 892 * 632));
     assert(!grid_update(1, 512 * 1024) && !grid_update(1, 768 * 1024 + 1));
-    assert(!pipeline_grid(1, 100));
-    assert(!pipeline_grid(2, 300));
-    assert(pipeline_grid(3, 332));
-    assert(pipeline_grid(3, 427));
-    assert(!pipeline_grid(3, 428));
-    assert(!pipeline_grid(4, 700));
-    assert(pipeline_grid(5, 764));
+    assert(!pipeline_update(1, 100));
+    assert(!pipeline_update(2, 300));
+    assert(pipeline_update(3, 332));
+    assert(pipeline_update(3, 427));
+    assert(!pipeline_update(3, 428));
+    assert(!pipeline_update(4, 700));
+    assert(pipeline_update(5, 764) && fast_intervals == 1);
+    assert(pipeline_update(6, 804) && fast_intervals == 2);
+    assert(pipeline_update(6, 812) && fast_intervals == 2);
+    assert(pipeline_update(7, 844) && fast_intervals == 3);
+    assert(pipeline_update(8, 884) && fast_intervals == 3);
     sraRgnMakeEmpty(client->requestedRegion);
     awaiting_pull = 1;
     assert(!resume_capture(channel[0], client) && awaiting_pull);
@@ -364,7 +376,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(!resume_capture(channel[0], client));
     awaiting_pull = 1;
     disconnected(client);
-    assert(!pipeline_grid(1, 780));
+    assert(!pipeline_update(1, 900) && !fast_intervals);
     assert(!resume_capture(channel[0], client) && !awaiting_pull);
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     close(channel[0]);
