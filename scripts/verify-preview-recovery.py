@@ -94,10 +94,24 @@ def exercise(run, page, proxy, results):
         page.wait_for_timeout(1500)
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
+    if results['offline']:
+        page.context.set_offline(True)
+        page.wait_for_function('() => !navigator.onLine')
     first['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
+    if results['offline']:
+        # Hold the outage past all three retry delays (1 + 2 + 4 seconds).
+        page.wait_for_timeout(8500)
+        results['offline_state'] = page.locator('body').get_attribute('data-state')
+        assert results['offline_state'] == 'retrying', results['offline_state']
+        assert page.locator('#desktop').evaluate('el=>el.inert')
+        assert len([c for c in proxy.connections if c['websocket']]) == 1
+        restored = time.monotonic()
+        page.context.set_offline(False)
     connected.wait_for(timeout=12000)
+    if results['offline']:
+        results['online_to_connected_s'] = time.monotonic() - restored
     results['recovery_s'] = time.monotonic() - started
     first['blocked'].clear()
     assert page.locator('#preview-hd').is_checked()
@@ -114,7 +128,12 @@ def exercise(run, page, proxy, results):
     page.keyboard.press('Escape')
     second['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
+    if results['offline']:
+        page.context.set_offline(True)
+        page.wait_for_function('() => !navigator.onLine')
     page.locator('#disconnect').click()
+    if results['offline']:
+        page.context.set_offline(False)
     second['blocked'].clear()
     page.wait_for_timeout(2500)
     assert page.locator('body[data-state=disconnected]').is_visible()
@@ -127,6 +146,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
+    parser.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
     if min(args.soak_seconds, args.hd_soak_seconds) < 0:
         parser.error('soak durations must be nonnegative')
@@ -134,7 +154,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
+    results = dict(passed=False, offline=args.offline, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    rtt_ms=90, bits_per_second=4000000)
     try:
         with launch(run, home, None, demo=False, remote=True,

@@ -1001,20 +1001,34 @@ let recoveryTimer;
 let recoveryAttempts = 0;
 let recoverable = false;
 
+// Spend a retry only when starting a connection. An offline or hidden
+// viewer can outlast the entire backoff without a usable network.
+function resumePreview() {
+  if (!interactive || !recoverable || document.hidden || !navigator.onLine ||
+      document.body.dataset.state !== 'retrying' || recoveryAttempts >= 3) return;
+  recoveryAttempts++;
+  void connect(true);
+}
+
 function retryPreview() {
   if (!interactive || !recoverable || recoveryAttempts >= 3) return;
-  if (document.hidden) {
-    state('retrying', '连接中断，返回后重连…', true);
+  clearTimeout(recoveryTimer);
+  if (!navigator.onLine || document.hidden) {
+    state('retrying', !navigator.onLine ? '网络已断开，恢复后自动重连…' : '连接中断，返回后重连…', true);
     return;
   }
   const generation = connectGeneration;
-  const delay = 1000 * 2 ** recoveryAttempts++;
-  clearTimeout(recoveryTimer);
+  const delay = 1000 * 2 ** recoveryAttempts;
   state('retrying', `连接中断，${delay / 1000} 秒后重连…`, true);
   recoveryTimer = setTimeout(() => {
-    if (generation === connectGeneration && !document.hidden && interactive) void connect(true);
+    if (generation === connectGeneration) resumePreview();
   }, delay);
 }
+
+window.addEventListener('offline', () => {
+  if (document.body.dataset.state === 'retrying') retryPreview();
+});
+window.addEventListener('online', resumePreview);
 
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
@@ -1904,7 +1918,7 @@ document.addEventListener('visibilitychange', () => {
   else focusReconnectOnReturn();
   const client = rfb;
   if (!client) {
-    if (!hidden && interactive && document.body.dataset.state === 'retrying') void connect(true);
+    if (!hidden) resumePreview();
     return;
   }
   // A short background stay may end before the stream responds or while a
