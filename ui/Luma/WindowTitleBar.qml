@@ -656,7 +656,11 @@ Rectangle {
         }
         property int choices: 0
         // Reserve the lower rim when the menu sits inside a short tiled window.
-        readonly property real roomBelowControls: chrome.targetWindow.height - controls.y - controls.height - 4
+        readonly property real heightBelowButtons: chrome.targetWindow.height - controls.y - controls.height - 4
+        readonly property real fullMenuHeight: 2 * padding + 22 + 2 * 36 + tileGrid.rowSpacing + 7 + 3 * 32
+        // Clear the toolbar without sacrificing any commands in short windows.
+        readonly property real toolbarGap: Math.min(5, Math.max(0, heightBelowButtons - fullMenuHeight))
+        readonly property real roomBelowControls: heightBelowButtons - toolbarGap
         readonly property int actionCount: (fillRow.visible ? 2 : 1) + (centerRow.visible ? 1 : 0)
         readonly property int separatorHeight: tileGrid.compact ? 5 : 7
         function apply(choice) {
@@ -665,7 +669,7 @@ Rectangle {
         }
         parent: chrome
         x: 12
-        y: controls.y + controls.height
+        y: controls.y + controls.height + toolbarGap
         width: Math.min(200, chrome.width - 24)
         padding: 5
         focus: false
@@ -831,8 +835,7 @@ Rectangle {
                 id: centerRow
                 // Keep the original compact menu when a third row would
                 // displace the tile heading or clip a fullscreen command.
-                visible: (layoutPopup.choices & 512) !== 0 && layoutPopup.roomBelowControls >=
-                    2 * layoutPopup.padding + 22 + 2 * 36 + tileGrid.rowSpacing + 7 + 3 * 32
+                visible: (layoutPopup.choices & 512) !== 0 && layoutPopup.roomBelowControls >= layoutPopup.fullMenuHeight
                 expand: false
                 text: qsTr("Center")
                 onClicked: layoutPopup.apply(512)
