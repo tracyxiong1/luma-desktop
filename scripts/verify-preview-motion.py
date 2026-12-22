@@ -76,6 +76,11 @@ def measure(page, proxy, control, base, action):
     exports = [frame for frame in frames if 'headless_export' in frame]
     assert exports, 'expected a traced headless export during motion'
     result['exports'] = len(exports)
+    areas = [frame['headless_export']['pixels'] for frame in exports]
+    full = [frame['physical_size'][0] * frame['physical_size'][1] for frame in exports]
+    assert all(0 < area <= limit for area, limit in zip(areas, full))
+    result['partial_exports'] = sum(area < limit for area, limit in zip(areas, full))
+    result['readback_fraction'] = sum(areas) / sum(full)
     for key in ('readback_us', 'publish_us', 'other_bind_render_us'):
         values = []
         for frame in exports:
@@ -144,6 +149,7 @@ def main():
             offset = settings_ready('appearance')['content_y']
             assert offset > 0, offset
             results['appearance']['final_offset'] = offset
+            assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
             print(results)
             (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
             browser.close()

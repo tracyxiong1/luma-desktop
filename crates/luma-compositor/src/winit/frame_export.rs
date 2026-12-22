@@ -42,7 +42,8 @@ type Error = Box<dyn std::error::Error>;
 pub(super) struct FrameExport {
     socket: Rc<OwnedFd>,
     request: Rc<Cell<Option<u8>>>,
-    dirty: Rc<Cell<bool>>,
+    pending_damage: Rc<Cell<Option<Rectangle<i32, Physical>>>>,
+    last_size: Cell<Option<Size<i32, Physical>>>,
 }
 
 impl FrameExport {
@@ -67,9 +68,9 @@ impl FrameExport {
         rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
         let socket = Rc::new(socket);
         let pending = Rc::new(Cell::new(None));
-        let dirty = Rc::new(Cell::new(false));
+        let pending_damage = Rc::new(Cell::new(None));
         let request = pending.clone();
-        let changed = dirty.clone();
+        let changed = pending_damage.clone();
         handle.insert_source(
             Generic::new(socket.clone(), Interest::READ, Mode::Level),
             move |_, channel, state: &mut Luma| {
@@ -79,7 +80,7 @@ impl FrameExport {
                         // F requests a fresh frame on connect. N waits for a change.
                         // Coalesce any updates while the exporter was busy.
                         request.set(Some(cmd[0]));
-                        state.needs_redraw |= cmd[0] == b'F' || changed.get();
+                        state.needs_redraw |= cmd[0] == b'F' || changed.get().is_some();
                     }
                     Err(rustix::io::Errno::AGAIN) => {}
                     _ => {
@@ -94,7 +95,8 @@ impl FrameExport {
         Ok(Some(Self {
             socket,
             request: pending,
-            dirty,
+            pending_damage,
+            last_size: Cell::new(None),
         }))
     }
 
@@ -103,14 +105,29 @@ impl FrameExport {
         renderer: &mut GlesRenderer,
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
+        damage: Option<Rectangle<i32, Physical>>,
         trace: bool,
     ) -> Option<ExportTiming> {
+        let full = Rectangle::from_size(size);
+        // Damage is relative to the last draw, not the last delivered frame.
+        // Never reuse a baseline across a resize or a new viewer.
+        let region = if self.request.get() == Some(b'F') || self.last_size.get() != Some(size) {
+            full
+        } else {
+            self.pending_damage
+                .take()
+                .into_iter()
+                .chain(damage)
+                .reduce(|a, b| a.merge(b))?
+                .intersection(full)?
+        };
         let Some(request) = self.request.take() else {
-            self.dirty.set(true);
+            self.pending_damage.set(Some(region));
             return None;
         };
-        self.dirty.set(false);
-        self.send_frame(renderer, target, size, request, trace)
+        self.pending_damage.set(None);
+        self.last_size.set(Some(size));
+        self.send_frame(renderer, target, size, region, request, trace)
             .unwrap_or_else(|error| {
                 tracing::error!(%error, "Cannot deliver headless frame");
                 let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
@@ -123,13 +140,17 @@ impl FrameExport {
         renderer: &mut GlesRenderer,
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
+        region: Rectangle<i32, Physical>,
         request: u8,
         trace: bool,
     ) -> Result<Option<ExportTiming>, Error> {
         let start = trace.then(Instant::now);
         let mapping = renderer.copy_framebuffer(
             target,
-            Rectangle::from_size((size.w, size.h).into()),
+            Rectangle::new(
+                (region.loc.x, size.h - region.loc.y - region.size.h).into(),
+                (region.size.w, region.size.h).into(),
+            ),
             Fourcc::Abgr8888,
         )?;
         let bytes = renderer.map_texture(&mapping)?;
@@ -138,10 +159,17 @@ impl FrameExport {
             "luma-output",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?);
-        crate::screenshot::write_frame(bytes, size, mapping.flipped(), &mut pixels)?;
+        crate::screenshot::write_frame(bytes, region.size, mapping.flipped(), &mut pixels)?;
         let mut header = [request; 9];
         header[1..5].copy_from_slice(&size.w.to_le_bytes());
         header[5..].copy_from_slice(&size.h.to_le_bytes());
+        if region != Rectangle::from_size(size) {
+            header[0] = b'P';
+            let bounds = [region.loc.x, region.loc.y, region.size.w, region.size.h];
+            for (dst, value) in header[1..].chunks_exact_mut(2).zip(bounds) {
+                dst.copy_from_slice(&u16::try_from(value)?.to_le_bytes());
+            }
+        }
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut ancillary = SendAncillaryBuffer::new(&mut space);
         let fds = [pixels.as_fd()];
@@ -158,6 +186,7 @@ impl FrameExport {
             readback_us,
             publish_us: micros(published.elapsed()),
             reversed: mapping.flipped(),
+            pixels: region.size.w as u64 * region.size.h as u64,
         }))
     }
 }

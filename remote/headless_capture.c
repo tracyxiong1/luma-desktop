@@ -35,20 +35,23 @@ static int listen_local(const char *path) {
 
 // Compare small tiles so a caret blink does not encode a whole desktop.
 // LibVNCServer owns the update regions. We own the writable backing pixels.
-static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int height) {
+static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int height,
+                    int x, int y0, int partial) {
     size_t stride = (size_t)width * 4;
-    if (width != screen->width || height != screen->height) {
+    if (!partial && (width != screen->width || height != screen->height)) {
         memcpy(screen->frameBuffer, pixels, stride * height);
         rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
         return;
     }
     // Most input updates leave entire scanlines alone. Skip them in one
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
+    size_t pitch = (size_t)screen->width * 4;
+    char *base = screen->frameBuffer + y0 * pitch + x * 4;
     enum { TILE = 32 };
     for (int top = 0; top < height; top += TILE) {
         int bottom = top + TILE < height ? top + TILE : height;
         int row = top;
-        while (row < bottom && !memcmp(screen->frameBuffer + row * stride,
+        while (row < bottom && !memcmp(base + row * pitch,
                                        pixels + row * stride, stride))
             ++row;
         if (row == bottom) continue;
@@ -59,18 +62,18 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             int changed = 0;
             for (int y = row; y < bottom; ++y) {
                 size_t pos = y * stride + left * 4;
-                if (memcmp(screen->frameBuffer + pos, pixels + pos, bytes)) {
-                    memcpy(screen->frameBuffer + pos, pixels + pos, bytes);
+                if (memcmp(base + y * pitch + left * 4, pixels + pos, bytes)) {
+                    memcpy(base + y * pitch + left * 4, pixels + pos, bytes);
                     changed = 1;
                 }
             }
             if (changed && start < 0) start = left;
             if (!changed && start >= 0) {
-                rfbMarkRectAsModified(screen, start, top, left, bottom);
+                rfbMarkRectAsModified(screen, x + start, y0 + top, x + left, y0 + bottom);
                 start = -1;
             }
         }
-        if (start >= 0) rfbMarkRectAsModified(screen, start, top, width, bottom);
+        if (start >= 0) rfbMarkRectAsModified(screen, x + start, y0 + top, x + width, y0 + bottom);
     }
 }
 
@@ -102,6 +105,16 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     uint32_t size[2];
     memcpy(size, header + 1, sizeof(size));
     uint32_t width = le32toh(size[0]), height = le32toh(size[1]);
+    int x = 0, y = 0, partial = header[0] == 'P';
+    if (partial) {
+        uint16_t rect[4];
+        memcpy(rect, header + 1, sizeof(rect));
+        x = le16toh(rect[0]);
+        y = le16toh(rect[1]);
+        width = le16toh(rect[2]);
+        height = le16toh(rect[3]);
+        if (x + (int)width > screen->width || y + (int)height > screen->height) return -1;
+    } else if (header[0] != 'F' && header[0] != 'N') return -1;
     if (!width || !height || width > 3200 || height > 2400) return -1;
     size_t bytes = (size_t)width * height * 4;
     struct stat st;
@@ -112,7 +125,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     void *pixels = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (pixels == MAP_FAILED) return -1;
-    refresh(screen, pixels, width, height);
+    refresh(screen, pixels, width, height, x, y, partial);
     munmap(pixels, bytes);
 
     if (*waiting >= 0) {

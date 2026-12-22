@@ -326,6 +326,7 @@ impl Canvas {
             match self.render_retained_host(renderer, framebuffer, &elements, size, host, split) {
                 Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
+                        output_damage: Some(host_region),
                         headless_export: None,
                         rotated_damage,
                         retained_host_damage,
@@ -350,13 +351,20 @@ impl Canvas {
                 OutputDamageTracker::new(size, 1.0, Transform::Flipped180),
             ));
         }
-        self.host
+        let result = self
+            .host
             .as_mut()
             .unwrap()
             .1
             .render_output(renderer, framebuffer, usize::from(reuse), &elements, clear)
             .unwrap();
+        let output_damage = if reuse {
+            result.damage.into_iter().flatten().copied().reduce(|a, b| a.merge(b))
+        } else {
+            Some(host_region)
+        };
         FrameRender {
+            output_damage,
             headless_export: None,
             rotated_damage,
             retained_host_damage: None,

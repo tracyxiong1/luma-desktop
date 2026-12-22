@@ -57,6 +57,8 @@ impl SurfaceCommits {
 
 #[derive(Serialize)]
 pub(crate) struct FrameRender {
+    #[serde(skip)]
+    pub output_damage: Option<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headless_export: Option<ExportTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +109,7 @@ pub(crate) struct ExportTiming {
     pub readback_us: u64,
     pub publish_us: u64,
     pub reversed: bool,
+    pub pixels: u64,
 }
 
 pub(crate) fn micros(duration: std::time::Duration) -> u64 {
