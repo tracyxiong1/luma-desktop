@@ -158,7 +158,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab):
     return result
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -199,7 +199,6 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab):
     server = stack.enter_context(HTTPServer(('127.0.0.1', 0), Handler))
     Thread(target=server.serve_forever, daemon=True).start()
     stack.callback(server.shutdown)
-    chrome = '/usr/bin/google-chrome-stable'
     version = subprocess.check_output([chrome, '--version'], text=True).strip()
     (base/'browser.txt').write_text(version+'\n')
     print(version, flush=True)
@@ -213,13 +212,44 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab):
                ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}'], **env)
 
 
+def check_tabs(page, run, desktop_id):
+    def active(original):
+        for _ in range(60):
+            state = json.loads((run/'shell-state.json').read_text())
+            panel = state['top_panel']
+            for window in state['state']['windows']:
+                if not window['active'] or str(window['id']) != panel['window']:
+                    continue
+                if ('Scroll comparison' in window['title']) != original:
+                    continue
+                row = next((r for r in state['dock_applications'] if window['id'] in r['window_ids']), None)
+                if not row or not row.get('external_browser'):
+                    continue
+                entry = next(r for r in state['application_catalog'] if r['desktop_id'] == desktop_id)
+                assert row['name'] == panel['name'] == entry['name'] and not panel['truncated']
+                assert row['has_icon'] and row['icon_url'] and not row['desktop_id']
+                assert not row['desktop_actions'] and not row['file_drop_capability']
+                return window['id'], row['id'], row['name'], row['icon_url']
+            page.wait_for_timeout(100)
+        raise AssertionError(('active browser tab missing', original, panel['name']))
+
+    initial = active(True)
+    page.keyboard.press('Control+t')
+    assert active(False) == initial
+    page.keyboard.press('Control+w')
+    assert active(True) == initial
+    return initial[2]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--chrome', action='store_true', help='compare the installed Google Chrome')
+    browsers = parser.add_mutually_exclusive_group()
+    browsers.add_argument('--chrome', action='store_true', help='compare the installed Google Chrome')
+    browsers.add_argument('--chromium', action='store_true', help='compare Debian Chromium')
     parser.add_argument("--tab", action="store_true", help="open the webpage in a normal Chrome tab")
     args = parser.parse_args()
-    if args.tab:
-        args.chrome = True
+    use_browser = args.chrome or args.chromium or args.tab
+    executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
 
@@ -257,8 +287,8 @@ def main():
         bridge = start(['/usr/bin/websockify', '--web=/usr/share/novnc', f'127.0.0.1:{web}', f'127.0.0.1:{vnc}'])
         time.sleep(1)
         assert server.poll() is None and bridge.poll() is None
-        if args.chrome:
-            chrome_lists(stack, start, private, base, session, display, auth, args.tab)
+        if use_browser:
+            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable)
         else:
             app = [sys.executable, __file__, '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -273,20 +303,23 @@ def main():
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
             with closing(FaultProxy(target, delay=.045, bits_per_second=4000000, path=path)) as proxy:
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
-                results[name] = measure(page, proxy, url, pw, base/f'{name}.png', args.chrome, args.tab)
+                results[name] = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab)
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
-                if args.chrome:
+                if use_browser:
                     results[name]['offset'] = positions[-1] - positions[0]
                 elif name == 'tiger':
                     reference = positions
                 else:
                     assert positions == reference, 'the lists did not receive identical scroll steps'
                 results[name].update(scroll_events=len(positions), span=max(positions)-min(positions))
+                if args.tab and name == 'luma':
+                    desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
+                    results[name]['tab_switch'] = check_tabs(page, run, desktop_id)
                 page.close()
                 print(name, {k: v for k, v in results[name].items() if k != 'gaps'}, flush=True)
                 (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
-        if args.chrome:
+        if use_browser:
             # Native smooth scrolling interpolates different numbers of steps.
             # Both lists must cover comparable distances and return to the start.
             assert all(abs(row['offset']) <= 1 for row in results.values()), results
