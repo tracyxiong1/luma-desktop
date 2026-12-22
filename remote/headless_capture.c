@@ -222,11 +222,11 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // than 256 physical rows. Keep the smaller search on compact views.
     enum { max_shift = 768 };
     int votes[2 * max_shift + 1] = {0}, best = 0;
-    // A verified run must cover at least a third of the pane below.
-    // On large panes search up to that boundary in either direction.
+    // Fast HD scrolls can leave only the outer fifth of the pane.
     const int large_pane = width * height > 1024 * 1024;
     const int cap = large_pane ? max_shift : 256;
-    const int range = large_pane ? height - height / 3 : height / 2;
+    const int min_rows = height / (large_pane ? 5 : 3);
+    const int range = large_pane ? height - min_rows : height / 2;
     const int limit = range < cap ? range : cap;
     // Bound the search even on a large output with no reusable lines.
     const int step = height > 416 ? height / 32 : 13;
@@ -235,7 +235,10 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // Keep the usual probe spacing odd. A 17-row band plus one row
     // otherwise samples just two positions in every 36-row list item.
     int offset = 0;
-    for (int band = height / 4; band < height * 3 / 4; band += step) {
+    const int wide_search = large_pane && limit >= height * 3 / 4;
+    const int margin = wide_search ? height / 6 : height / 4;
+    const int stop = wide_search ? height - margin : height * 3 / 4;
+    for (int band = margin; band < stop; band += step) {
         int row = band + offset;
         offset = (offset + (step % 2 ? 2 : 1)) % step;
         const char *line = pixels + row * stride;
@@ -258,7 +261,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             // Repeated blank rows can match at several offsets. Vary the
             // second probe across bands so it doesn't repeat the same phase.
             if (!ambiguous || probe) break;
-            int index = (band - height / 4) / step;
+            int index = (band - margin) / step;
             row += 1 + (index * 3) % step;
             if (row >= height) break;
             line = pixels + row * stride;
@@ -285,7 +288,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         width * height > 512 * 1024 && width * height <= 576 * 1024 &&
         copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best))
         return 1;
-    if (length < height / 3) return 0;
+    if (length < min_rows) return 0;
 
     // A static sidebar and scrolling text can share a boundary tile.
     // Intersect matching margins across rows, dropping only through the
