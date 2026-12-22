@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import struct
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 from PIL import Image
@@ -52,17 +53,42 @@ def long_export_gaps(frames):
     return counts
 
 
+def motion_timeline(samples, costs, epoch, trace, deliveries):
+    """Align observations in milliseconds. Socket writes do not identify decoded frames."""
+    origin = trace['session_epoch_us'] / 1000 - epoch
+    exports = [[round(origin + (frame['start_us'] + frame['total_us']) / 1000, 2), frame['index']]
+               for frame in trace['samples'] if 'headless_export' in frame]
+    writes = [[round(us / 1000 - epoch, 2), size] for us, size in deliveries]
+    changes = [i for i, (_, mask) in enumerate(samples) if mask]
+    gaps = []
+    for a, b in zip(changes, changes[1:]):
+        start, end = samples[a][0], samples[b][0]
+        if end - start < 50:
+            continue
+        # Include the callback that sampled the old image, exclude the one
+        # that detected the new image. Both the clock and samples are rounded.
+        gaps.append(dict(start_ms=start, end_ms=end, callbacks=b-a,
+                         max_tick_ms=max(samples[i+1][0]-samples[i][0] for i in range(a, b)),
+                         max_probe_ms=round(max(costs[a:b]), 2),
+                         socket_bytes=sum(size for t, size in writes if start < t <= end)))
+    return dict(epoch_ms=epoch, exports=exports, socket_writes=writes, gaps=gaps,
+                probe_ms=[round(v, 2) for v in costs])
+
+
 def measure(page, proxy, control, base, action):
     redraws = control.request('metrics')['remote_pointer_redraw_requests']
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     ws = proxy.latest()
     start = ws['sent_down']
+    clock_offset_ms = (time.time_ns() - time.monotonic_ns()) / 1e6
     ws['downlink_trace'] = []
+    ws['delivery_trace'] = []
     result = page.locator('#desktop canvas').first.evaluate("""(canvas, action) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect(), start = performance.now();
         let previous, last = 0, next = 0, inputs = 0;
-        const gaps = [], samples = [];
+        const gaps = [], samples = [], costs = [];
+        const epoch = Date.now() - (performance.now() - start);
         let priorColumns;
         function tick() {
             const elapsed = performance.now() - start;
@@ -74,7 +100,7 @@ def measure(page, proxy, control, base, action):
                 const tail_ms = Math.round(elapsed - last);
                 gaps.push(tail_ms);
                 gaps.sort((a,b) => a-b);
-                resolve({samples, inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
+                resolve({samples, costs, epoch, inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
                          max_ms:gaps.at(-1), first_ms, tail_ms,
                          motion_p95_ms:motion[Math.floor(motion.length*.95)],
                          motion_max_ms:motion.at(-1),
@@ -117,11 +143,13 @@ def measure(page, proxy, control, base, action):
                 gaps.push(Math.round(elapsed-last));
                 last = elapsed;
             }
+            costs.push(performance.now() - start - elapsed);
             previous = hash;
             requestAnimationFrame(tick);
         }
         tick();
     })""", action)
+    deliveries = ws.pop('delivery_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
     # time and scheduled last-byte delay. Neither delay includes propagation.
@@ -157,6 +185,20 @@ def measure(page, proxy, control, base, action):
     result['any_probe_pauses_over_100_ms'] = sum(gap > 100 for gap in visible)
     frames = trace['samples']
     assert trace['enabled'] and frames
+    costs, epoch = result.pop('costs'), result.pop('epoch')
+    if 'session_epoch_us' in trace:
+        assert len(costs) == len(samples) and deliveries
+        timeline = motion_timeline(samples, costs, epoch, trace, deliveries)
+        # Relay arrivals use monotonic seconds, unlike socket writes.
+        timeline['downlink_origin_ms'] = clock_offset_ms - epoch
+        timeline['clock_drift_ms'] = round((time.time_ns() - time.monotonic_ns()) / 1e6 - clock_offset_ms, 3)
+        assert len(timeline['gaps']) == sum(gap >= 50 for gap in visible)
+        assert any(0 <= t <= samples[-1][0] for t, _ in timeline['exports'])
+        (base/f'{action}-timeline.json').write_text(json.dumps(timeline)+'\n')
+        result['probe_p95_ms'] = round(sorted(costs)[int(.95*len(costs))], 2)
+        result['long_gaps'] = dict(total=len(timeline['gaps']),
+                                   with_writes=sum(g['socket_bytes'] > 0 for g in timeline['gaps']),
+                                   late_tick=sum(g['max_tick_ms'] >= 50 for g in timeline['gaps']))
     result['frames'] = trace['total']
     result['sampled'] = len(frames)
     for key in ('interval_us', 'total_us', 'bind_render_us', 'oldest_commit_wait_us'):

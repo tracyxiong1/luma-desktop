@@ -1225,7 +1225,7 @@ impl Control {
                             reply["clipboard_snapshot_formats"] = json!(state.clipboard_snapshot_formats());
                             reply["primary_generation"] = json!(state.primary_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
-                            reply["frame_trace"] = state.frame_trace.snapshot();
+                            reply["frame_trace"] = state.frame_trace.snapshot(state.start_time);
                             reply["ime_gate"] = state.ime_gate.snapshot();
                             reply["system_keys"] = state.system_keys.snapshot();
                             reply["overview"] = state.overview_snapshot();

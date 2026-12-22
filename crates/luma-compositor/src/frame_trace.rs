@@ -209,9 +209,17 @@ impl FrameTrace {
         });
     }
 
-    pub fn snapshot(&self) -> serde_json::Value {
-        serde_json::json!({"enabled":self.enabled, "generation":self.generation,
+    pub fn snapshot(&self, session_start: Instant) -> serde_json::Value {
+        let mut snapshot = serde_json::json!({"enabled":self.enabled, "generation":self.generation,
             "capacity":CAPACITY, "total":self.total,
-            "overwritten":self.total - self.samples.len() as u64, "samples":self.samples})
+            "overwritten":self.total - self.samples.len() as u64, "samples":self.samples});
+        // Map session-relative samples to an external clock only on request.
+        if self.enabled {
+            if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                snapshot["session_epoch_us"] =
+                    micros(now.saturating_sub(session_start.elapsed())).into();
+            }
+        }
+        snapshot
     }
 }

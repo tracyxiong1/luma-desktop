@@ -241,6 +241,8 @@ class FaultProxy:
                     if remaining <= 0:
                         continue
                     sent = destination.send(data[:remaining])
+                    if direction == 'down' and (writes_log := state.get('delivery_trace')) is not None:
+                        writes_log.append((time.time_ns() // 1000, sent))
                     state['queued_' + direction] -= sent
                     state['sent_' + direction] += sent
                     if direction == 'down' and stream_offset is not None:
