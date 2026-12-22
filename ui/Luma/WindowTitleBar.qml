@@ -499,9 +499,19 @@ Rectangle {
             }
         }
     }
+    // Keep the open menu reachable during a slow crossing. Only observe
+    // hover here so the green button's click target stays unchanged.
+    Item {
+        visible: layoutPopup.visible
+        x: controls.x + fullscreenControl.x
+        y: controls.y + controls.height
+        width: fullscreenControl.width
+        height: layoutPopup.toolbarGap
+        HoverHandler { id: layoutGapHover }
+    }
     Timer {
         interval: 220
-        running: layoutPopup.visible && !greenHovered && !layoutHover.hovered
+        running: layoutPopup.visible && !greenHovered && !layoutGapHover.hovered && !layoutHover.hovered
         onTriggered: layoutPopup.close()
     }
     Shortcut {

@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import runpy
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
@@ -61,9 +62,16 @@ def check_magnified_pin(image, pin, x, cy):
 
 def check_layout_menu(desk, files_ui, screenshot, base, scale):
     window = desk.window('org.luma.Files')
-    desk.send('mousemove', *desk.hit_point(window, files_ui()['chrome']['fullscreen']))
+    green = files_ui()['chrome']['fullscreen']
+    desk.send('mousemove', *desk.hit_point(window, green))
     tiles = wait(lambda: files_ui()['chrome']['tileActions'], 'green button opens window layouts')
     assert len(tiles) == 8 and tiles[0]['enabled']
+    # Pause in the toolbar clearance for longer than the 220ms dismissal timer.
+    gap = dict(green, y=green['y'] + green['height'] + 2, height=0)
+    desk.send('mousemove', *desk.hit_point(window, gap))
+    wait(lambda: not files_ui()['chrome']['fullscreen']['hovered'], 'pointer leaves green')
+    time.sleep(0.4)
+    assert files_ui()['chrome']['tileActions'], 'layout menu closed in the gap below green'
     desk.send('mousemove', *desk.hit_point(window, tiles[0]))
 
     def highlighted_layout():

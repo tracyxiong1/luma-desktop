@@ -268,14 +268,29 @@ def main():
                     return False
                 image = capture(session['display'], session['xauthority'],
                                 run/('hover-group.png' if hover else 'inactive-group.png'), session['host_window'])
-                for key, color in active_colors.items():
+                # Optical centers differ from the 21px click targets. Use
+                # the painted centers measured above for the current theme.
+                marks = {'close': [(-2,-2), (1,-2), (-2,1), (1,1)],
+                         'minimize': [(-2,-1), (1,-1), (-2,0), (1,0)],
+                         'fullscreen': [(-2,-2), (1,1)]}
+                for index, (key, color) in enumerate(active_colors.items()):
                     x, y = position(title[key])
+                    if not args.installed_bundle:
+                        x = centers[index]
                     pixels = [image.getpixel((i, j)) for i in range(x-5, x+5) for j in range(y-5, y+5)]
-                    expected = color if hover else light['chromeInactive']
-                    if pixels.count(tuple(bytes.fromhex(expected[1:]))) < 25:
+                    expected = tuple(bytes.fromhex((color if hover else light['chromeInactive'])[1:]))
+                    # A composited fill can round a channel by one level.
+                    if sum(all(abs(a-b) <= 1 for a, b in zip(rgb, expected)) for rgb in pixels) < 25:
                         return False
-                    if hover and not any(max(rgb) < 125 for rgb in pixels):
-                        return False
+                    if hover and args.installed_bundle:
+                        if not any(max(rgb) < 125 for rgb in pixels):
+                            return False
+                    elif hover:
+                        # At 1x the 1.45px minus straddles two rows. Check
+                        # contrast against the disc at each expected stroke.
+                        if any(max(image.getpixel((x+dx, y+dy))) > max(expected)-70
+                               for dx, dy in marks[key]):
+                            return False
                 return True
             wait(lambda: inactive_group(False), 'three inactive neutral controls')
             ev('mousemove', *position(chrome()['chrome']['minimize']))
@@ -306,7 +321,7 @@ def main():
                         def red(dx, dy):
                             return frame.getpixel((x + dx, y + dy))[0]
                         if (min(red(-2, -3), red(2, 2)) > 210 and
-                                max(red(-5, -5), red(5, 5), red(0, 0)) < 70 and
+                                max(red(-6, -6), red(6, 6), red(0, 0)) < 70 and
                                 frame.getpixel((x, y))[2] > 180):
                             return frame
 
