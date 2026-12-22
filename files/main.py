@@ -296,13 +296,14 @@ class Browser(QAbstractListModel):
     EntryRole = int(Qt.UserRole) + 1
 
     def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
-                 favorites=None, initial_tab=None, extra_folders=()):
+                 favorites=None, initial_tab=None, extra_folders=(), folder_sorts=None):
         super().__init__()
         self._announcement_listeners = announcement_listeners(QGuiApplication.instance())
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
         self.window = None
         self._tab_session = tab_session
+        self._folder_sorts = folder_sorts
         self.placement_warning = ''
         saved = tab_session.windows.get(window_slot) if tab_session else None
         if initial_tab is not None:
@@ -313,7 +314,7 @@ class Browser(QAbstractListModel):
             self._tabs = [Tab.from_state(identity, state) for identity, state in enumerate(tabs, 1)]
         else:
             folders = [self.initial, *(os.path.abspath(os.path.expanduser(path)) for path in extra_folders)]
-            self._tabs = [Tab(identity, [path]) for identity, path in enumerate(folders, 1)]
+            self._tabs = [self.fresh_tab(identity, path) for identity, path in enumerate(folders, 1)]
             self._active = len(self._tabs) - 1
             if reveal is not None:
                 self.current.hidden = reveal[0].startswith('.')
@@ -1327,6 +1328,12 @@ class Browser(QAbstractListModel):
     def scanOptions(self):
         return {'describe_types': True}
 
+    def fresh_tab(self, identity, path):
+        tab = Tab(identity, [path])
+        if self._folder_sorts is not None:
+            self._folder_sorts.restore(tab)
+        return tab
+
     def navigate(self, path, *, history_position=None, parent_reveal=None, reveal_entry=None):
         if self._closing: return
         tab = self.current
@@ -1346,6 +1353,8 @@ class Browser(QAbstractListModel):
             tab.position = len(tab.history)-1
         else:
             tab.position = history_position
+        if self._folder_sorts is not None:
+            self._folder_sorts.restore(tab)
         view = tab.history_views.pop(tab.position, VisitView())
         if len(tab.history_views) > MAX_HISTORY_VIEWS:
             del tab.history_views[next(iter(tab.history_views))]
@@ -1671,7 +1680,7 @@ class Browser(QAbstractListModel):
         count = self.background_folder_count(rows)
         if not count or len(self._tabs) + count > MAX_TABS:
             return
-        tabs = [Tab(self._next_id + offset, [row['_path']]) for offset, row in enumerate(rows)]
+        tabs = [self.fresh_tab(self._next_id + offset, row['_path']) for offset, row in enumerate(rows)]
         self.append_background_tabs(tabs)
 
     def append_background_tabs(self, tabs, *, save=True):
@@ -1807,6 +1816,8 @@ class Browser(QAbstractListModel):
     def setSort(self, index):
         if 0 <= index < 4:
             self.current.sort = index
+            if self._folder_sorts is not None:
+                self._folder_sorts.remember(self.current)
             self.save_tab_state()
             self.refresh()
 
@@ -1826,6 +1837,8 @@ class Browser(QAbstractListModel):
         if self._closing or tab.descending == value:
             return
         tab.descending = value
+        if self._folder_sorts is not None:
+            self._folder_sorts.remember(tab)
         self.save_tab_state()
         if (tab.loading or tab.error or not tab.watching or self._process is None
                 or self._process.state() != QProcess.Running):
@@ -1856,7 +1869,7 @@ class Browser(QAbstractListModel):
             self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
             return False
-        tabs = [Tab(identity, [path]) for identity, path in enumerate(paths, self._next_id)]
+        tabs = [self.fresh_tab(identity, path) for identity, path in enumerate(paths, self._next_id)]
         self.insert_tabs(len(self._tabs), tabs)
         return True
 
@@ -2043,6 +2056,68 @@ class Browser(QAbstractListModel):
         temporary.replace(path)
 
 
+class FolderSorts(QObject):
+    changed = Signal()
+    LIMIT = 256
+
+    def __init__(self, path, parent):
+        super().__init__(parent)
+        self.path = path
+        self.records = {}
+        self.warning = ''
+        try:
+            records = read_private_json(path, 32768)
+            if not isinstance(records, dict) or len(records) > self.LIMIT:
+                raise ValueError
+            for key, order in records.items():
+                if (len(key) != 64 or any(c not in '0123456789abcdef' for c in key)
+                        or not isinstance(order, list) or len(order) != 2
+                        or type(order[0]) is not int or not 0 <= order[0] < 4
+                        or type(order[1]) is not bool):
+                    raise ValueError
+            self.records = records
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError, RecursionError):
+            self.warning = 'Could not read folder sort preferences.'
+        self.timer = QTimer(self, singleShot=True, interval=250)
+        self.timer.timeout.connect(self.flush)
+        QGuiApplication.instance().aboutToQuit.connect(self.finish)
+
+    @staticmethod
+    def key(tab):
+        return sha256(os.fsencode(os.path.normpath(tab.path))).hexdigest()
+
+    def restore(self, tab):
+        tab.sort, tab.descending = self.records.get(self.key(tab), (0, False))
+
+    def remember(self, tab):
+        key = self.key(tab)
+        self.records.pop(key, None)
+        if tab.sort or tab.descending:
+            self.records[key] = [tab.sort, tab.descending]
+        if len(self.records) > self.LIMIT:
+            del self.records[next(iter(self.records))]
+        self.timer.start()
+
+    def finish(self):
+        if self.timer.isActive():
+            self.timer.stop()
+            self.flush()
+
+    def flush(self):
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_json(self.path, self.records)
+        except OSError:
+            warning = 'Could not save folder sort preferences.'
+        else:
+            warning = ''
+        if warning != self.warning:
+            self.warning = warning
+            self.changed.emit()
+
+
 class FilesWindows(QObject):
     viewChanged = Signal()
     iconSizeChanging = Signal()
@@ -2063,6 +2138,8 @@ class FilesWindows(QObject):
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
         self.favorites = Favorites(state/'luma/files-favorites.json', self)
         config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
+        self.folder_sorts = FolderSorts(config/'luma/files-sort.json', self)
+        self.folder_sorts.changed.connect(self.viewChanged)
         self._view_path = config/'luma/files-view.json'
         self._icon_size_path = config/'luma/files-icon-size.json'
         self._columns_path = config/'luma/files-columns.json'
@@ -2126,7 +2203,8 @@ class FilesWindows(QObject):
 
     @Property(str, notify=viewChanged)
     def viewWarning(self):
-        return '\n'.join(filter(None, (self._view_warning, self._icon_size_warning, self._columns_warning)))
+        return '\n'.join(filter(None, (self._view_warning, self._icon_size_warning, self._columns_warning,
+                                        self.folder_sorts.warning)))
 
     @Property('QVariantList', constant=True)
     def columnMinimums(self):
@@ -2199,7 +2277,8 @@ class FilesWindows(QObject):
     def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None, start_in_trash=False,
              before_show=None, extra_folders=(), review_empty_trash=False):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
-                          reveal=reveal, favorites=self.favorites, initial_tab=initial_tab, extra_folders=extra_folders)
+                          reveal=reveal, favorites=self.favorites, folder_sorts=self.folder_sorts,
+                          initial_tab=initial_tab, extra_folders=extra_folders)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
         engine.addImageProvider('file-thumbnails', ThumbnailImages(self.thumbnails))

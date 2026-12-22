@@ -188,7 +188,7 @@ def exercise(desk, home, profile, record, screenshot):
     assert [item['geometry']['width'] for item in columns()] == resized
     key('ctrl+t')
     APP['expect_tabs'](desk.run, [directory, directory], 1)
-    ready(0, False, name_order)
+    ready(3, False, kind_order)
     APP['navigate'](desk, directory/folder)
     ready(0, False, tuple(names))
     first = wait(lambda: next((r for r in view()['visibleRows'] if r['name'] == names[0]), None),
@@ -207,6 +207,7 @@ def exercise(desk, home, profile, record, screenshot):
     record('double-click fits the offscreen filename without changing selection or sorting')
     key('alt+Left')
     APP['expect_tabs'](desk.run, [directory, directory], 1)
+    ready(3, False, kind_order)
     key('ctrl+shift+Tab')
     APP['expect_tabs'](desk.run, [directory, directory], 0)
     assert selected(ready(3, False, kind_order)) == [beta] and column(3)['mark'] == '↑'
@@ -291,6 +292,14 @@ def exercise(desk, home, profile, record, screenshot):
     assert reopened['pid'] != window['pid']
     wait(lambda: widths(columns()) == changed,
          'fresh process restores the last widths')
+    APP['navigate'](desk, directory)
+    ready(0, True, (folder, gamma, beta, alpha))
+    orders = saved.with_name('files-sort.json')
+    assert orders.stat().st_mode & 0o777 == 0o600
+    assert json.loads(orders.read_text()) == {hashlib.sha256(os.fsencode(directory)).hexdigest(): [0, True]}
+    APP['navigate'](desk, directory/folder)
+    ready(0, False, tuple(names))
+    record('new tabs, history and a fresh process restore folder-specific sort without storing raw paths')
     record('narrow layout preserves the stored widths across a clean Files restart')
 
 
