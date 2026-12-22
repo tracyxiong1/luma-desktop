@@ -536,7 +536,7 @@ def main():
     content.add_argument('--cards', action='store_true', help='scroll thumbnails and variable-height browser cards')
     content.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
                         help='browser list line height in CSS pixels (default 36)')
-    parser.add_argument('--check-refinement', action='store_true',
+    parser.add_argument('--check-refinement', type=int, choices=(3, 6), nargs='?', const=3,
                         help='require temporary HD compression and exact RGB recovery on the Chrome cards')
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
@@ -726,7 +726,7 @@ def main():
             assert all(abs(row['offset']) <= 1 for row in results.values()), results
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
         if args.check_refinement:
-            assert 'Using image quality level 3' in (run/'remote-exporter-1.log').read_text()
+            assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
         assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 

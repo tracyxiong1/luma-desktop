@@ -44,6 +44,10 @@ const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
 // An update still being received after several display frames can
 // build a queue faster than it drains. Re-evaluate on the next large update.
 const SLOW_FRAME_BITS_PER_MS = 7000;
+// At 50 Mbps a 400 KiB HD repaint still occupies the link for 66 ms.
+const HD_SCROLL_BITS_PER_MS = 50_000;
+const SLOW_SCROLL_QUALITY = 3;
+const MEDIUM_SCROLL_QUALITY = 6;
 // Compressed 1x scroll updates can finish before a lossless 2x sample qualifies.
 const STANDARD_SAMPLE = { bytes: 12 * 1024, ms: 32 };
 const HD_SAMPLE = { bytes: 32 * 1024, ms: 80 };
@@ -140,6 +144,8 @@ class ClearRFB extends RFB {
     this.previewRegions = {};
     this.slowRoundTrips = 0;
     this.slowFrameUntil = 0;
+    this.hdScrollQuality = 0;
+    this.scrollPreviewQuality = 0;
     this.recoveredRoundTrips = 0;
     this.previewFrame = document.createElement('div');
     this.previewFrame.className = 'preview-frame';
@@ -295,7 +301,12 @@ class ClearRFB extends RFB {
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
-          if (hd.checked && bytes >= 96 * 1024) this.slowHD = slow;
+          if (hd.checked && bytes >= 96 * 1024 && !this.scrollPreviewQuality) {
+            // Keep the selected level stable for the gesture. Compressed
+            // frames are poor predictors of lossless repaint time.
+            this.hdScrollQuality = slow ? SLOW_SCROLL_QUALITY
+              : bytes * 8 < elapsed * HD_SCROLL_BITS_PER_MS ? MEDIUM_SCROLL_QUALITY : 0;
+          }
           // Require a previous large slow sample in this gesture. Small
           // CopyRect scrolls benefit from waiting for the completed frame.
           if (this.pixelCarry) this.pixelCarry.largeFrame = slow && hd.checked && bytes >= 96 * 1024;
@@ -336,7 +347,7 @@ class ClearRFB extends RFB {
           !this.continuousUpdatesSupported) {
         const bytes = this.health.receivedBytes - frame.bytes;
         const now = performance.now();
-        const overlap = this.scrollPreview
+        const overlap = this.scrollPreviewQuality === SLOW_SCROLL_QUALITY
           ? bytes >= 16 * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
@@ -489,15 +500,15 @@ class ClearRFB extends RFB {
   followPointerMotion() {
     // Keep pull-only servers supplied during short hover and scroll animations.
     // Coalesce input bursts and leave idle refreshes to the normal RFB loop.
-    // During JPEG motion the decoder overlaps at most one pull per frame.
+    // On slow links the decoder overlaps at most one pull per JPEG frame.
     // Timer pulls would queue stale frames ahead of the lossless repaint.
-    if (!interactive || this.continuousUpdatesSupported || this.scrollPreview) return;
+    if (!interactive || this.continuousUpdatesSupported || this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) return;
     this.motionUntil = performance.now() + 220;
     if (this.motionTimer) return;
     const pull = () => {
       this.motionTimer = null;
       if (rfb !== this || document.hidden || !this.inputConnected() ||
-          this.scrollPreview || this.continuousUpdatesSupported || this.initialPullDeferred ||
+          this.scrollPreviewQuality === SLOW_SCROLL_QUALITY || this.continuousUpdatesSupported || this.initialPullDeferred ||
           performance.now() >= this.motionUntil || !this.health?.check()) return;
       if (!this._display.pending()) this.requestInputFrame();
       this.motionTimer = setTimeout(pull, 32);
@@ -529,7 +540,7 @@ class ClearRFB extends RFB {
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
-  // Reserve temporary JPEG for sustained motion on a large, slow HD
+  // Reserve temporary JPEG for sustained motion on a bandwidth-limited HD
   // connection. The exporter repaints affected pixels once quality is unset.
   trackHDScroll(now, magnitude) {
     if (!hd.checked || !this.fullFrameReady || this.waitingForOutputBoundary ||
@@ -537,18 +548,18 @@ class ClearRFB extends RFB {
     const continuing = now - this.lastWheelAt < 120;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     this.lastWheelAt = now;
-    if (!this.scrollPreview) {
-      if (!this.slowHD || !continuing || this.scrollTravel < 180) return;
-      this.scrollPreview = true;
+    if (!this.scrollPreviewQuality) {
+      if (!this.hdScrollQuality || !continuing || this.scrollTravel < 180) return;
+      this.scrollPreviewQuality = this.hdScrollQuality;
       this._sendEncodings();
     }
     clearTimeout(this.scrollEnd);
     this.scrollEnd = setTimeout(() => this.endHDScroll(), 240);
   }
   endHDScroll() {
-    if (!this.scrollPreview) return;
+    if (!this.scrollPreviewQuality) return;
     clearTimeout(this.scrollEnd);
-    this.scrollPreview = false;
+    this.scrollPreviewQuality = 0;
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
     if (rfb !== this || !this.transportConnected) return;
@@ -797,7 +808,7 @@ class ClearRFB extends RFB {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Let Tight use JPEG for photos and gradients, retaining lossless text tiles.
       if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
-      else if (this.scrollPreview) available.push(encodings.pseudoEncodingQualityLevel0 + 3);
+      else if (this.scrollPreviewQuality) available.push(encodings.pseudoEncodingQualityLevel0 + this.scrollPreviewQuality);
     }
     RFB.messages.clientEncodings(this._sock, [
       ...available, encodings.encodingHextile, encodings.encodingRRE,
@@ -835,7 +846,7 @@ hd.addEventListener('change', () => {
   history.replaceState(history.state, '', url.pathname + url.search);
   if (rfb?.transportConnected) {
     clearTimeout(rfb.scrollEnd);
-    rfb.scrollPreview = false;
+    rfb.scrollPreviewQuality = 0;
     rfb._sendEncodings();
     // A HiDPI viewport may also stay at 1× when the output hits its size cap.
     // Wait for the negotiated geometry before asking for another full frame.

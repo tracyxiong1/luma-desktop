@@ -292,7 +292,7 @@ static void check_tight_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
-static void check_scroll_refinement(rfbClientPtr client) {
+static void check_scroll_refinement(rfbClientPtr client, int scroll_level) {
     int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     client->preferredEncoding = rfbEncodingTight;
     sraRegion *first = sraRgnCreateRect(8, 8, 250, 60);
@@ -301,7 +301,7 @@ static void check_scroll_refinement(rfbClientPtr client) {
     client->tightQualityLevel = 7;
     track_scroll_damage(client);
     assert(!refine);
-    client->tightQualityLevel = 3;
+    client->tightQualityLevel = scroll_level;
     track_scroll_damage(client);
     sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnOr(client->copyRegion, second);
@@ -328,7 +328,8 @@ static void check_damage(rfbScreenInfoPtr screen) {
     rfbClientPtr client = rfbNewClient(screen, sockets[0]);
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
-    check_scroll_refinement(client);
+    check_scroll_refinement(client, 3);
+    check_scroll_refinement(client, 6);
     check_tight_bands(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));

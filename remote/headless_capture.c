@@ -44,10 +44,13 @@ static int pipeline_update(int requests, int64_t now) {
     return now < pipeline_until_ms;
 }
 
-// The HD viewer negotiates quality 3 only while scrolling. Keep a bounded
+// The HD viewer negotiates quality 3 or 6 only while scrolling. Keep a bounded
 // region of possible JPEG pixels, including destinations of later copies.
 // Repaint it after SetEncodings returns to lossless, even on a static desktop.
-enum { SCROLL_QUALITY = 3 };
+static int scroll_quality(rfbClientPtr client) {
+    return client->tightQualityLevel == 3 || client->tightQualityLevel == 6;
+}
+
 static sraRegion *refine;
 
 static void clear_refinement(void) {
@@ -56,7 +59,7 @@ static void clear_refinement(void) {
 }
 
 static void track_scroll_damage(rfbClientPtr client) {
-    if (client->preferredEncoding != rfbEncodingTight || client->tightQualityLevel != SCROLL_QUALITY) {
+    if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A copy can be sent in the same dispatch as the lossless switch.
         if (refine) sraRgnOr(refine, client->copyRegion);
         return;
@@ -78,7 +81,7 @@ static void track_scroll_damage(rfbClientPtr client) {
 }
 
 static void refine_after_scroll(rfbClientPtr client) {
-    if (!refine || !client || client->tightQualityLevel == SCROLL_QUALITY) return;
+    if (!refine || !client || scroll_quality(client)) return;
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
         rfbMarkRegionAsModified(client->screen, refine);
@@ -367,7 +370,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // On pull-paced HD grids, skip more unchanged background between icons.
     const int sparse_grid = grid && awaiting_pull && !artwork && !copied.right;
     const int jpeg_pane = area > 1024 * 1024 && partial && client &&
-        client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel == SCROLL_QUALITY;
+        client->preferredEncoding == rfbEncodingTight && scroll_quality(client);
     const int tile = jpeg_pane ? 192 : sparse_grid ? 8 : small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
