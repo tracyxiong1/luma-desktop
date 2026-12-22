@@ -5,6 +5,7 @@ from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -126,10 +127,15 @@ def summarize_timeline(timeline):
     return summary
 
 
-def pointer_events(log, start_byte):
+def pointer_events(log, start_byte, *, check_wheel=False, suffix=''):
     with log.open('rb') as wire:
         wire.seek(start_byte)
         events = [line for line in wire if b'wl_pointer' in line]
+    if check_wheel:
+        values = [int(match[1]) for line in events
+                  if (match := re.search(rb'\.axis_value120\(0, (-?\d+)\)', line))]
+        (log.parent/f'wheel-wayland{suffix}.json').write_text(json.dumps(values) + '\n')
+        assert values == ([120]*20 + [-120]*20)*3, values
     return {key: sum(b'.' + key.encode() + b'(' in line for line in events)
             for key in ('motion', 'axis')}
 
@@ -263,7 +269,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         tick();
     })""", [*point, sidebar])
     if pointer_log:
-        counts = pointer_events(pointer_log, start_byte)
+        counts = pointer_events(pointer_log, start_byte, check_wheel=True)
         result['wheel_pointer_events'] = counts
         assert counts == dict(motion=120, axis=120), counts
     timeline = result.pop('timeline')
@@ -310,6 +316,44 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     return result, canvas, point
 
 
+def trace_reversals(canvas, point, base):
+    """Repeat the measured wheel path without changing Chrome's scroll position."""
+    wire = base/'process.log'
+    log = base/'luma-scroll.txt'
+    rows = []
+    for index, interval in enumerate((40, 32, 24, 20, 16)):
+        start_byte = wire.stat().st_size
+        before = float(log.read_text().splitlines()[-1])
+        wheel_start = len(json.loads(log.with_suffix('.wheel').read_bytes()))
+        inputs = canvas.evaluate("""async (c, [x,y,interval]) => {
+            const rect = c.getBoundingClientRect();
+            const start = performance.now(), inputs = [];
+            while (inputs.length < 120) {
+                const t = performance.now() - start;
+                if (t >= inputs.length * interval) {
+                    const deltaY = inputs.length % 40 < 20 ? 60 : -60;
+                    c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
+                        clientY:rect.top+y, deltaY}));
+                    inputs.push([t, deltaY]);
+                }
+                await new Promise(requestAnimationFrame);
+            }
+            return inputs;
+        }""", [*point, interval])
+        canvas.page.wait_for_timeout(1000)
+        wheel = json.loads(log.with_suffix('.wheel').read_bytes())[wheel_start:]
+        after = float(log.read_text().splitlines()[-1])
+        row = dict(interval_ms=interval, inputs=inputs, wheel=wheel, before=before, after=after, offset=after-before,
+                   total=sum(v for _, _, v in wheel), distance=sum(abs(v) for _, _, v in wheel))
+        rows.append(row)
+        (base/'reversals.json').write_text(json.dumps(rows) + '\n')
+        counts = pointer_events(wire, start_byte, check_wheel=True, suffix=f'-{index+1}')
+        assert counts == dict(motion=120, axis=120), counts
+        assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
+        print('wheel return', interval, len(wheel), row['distance'], row['total'], row['offset'], flush=True)
+    return [{k: v for k, v in row.items() if k not in ('inputs', 'wheel')} for row in rows]
+
+
 def idle_scroll(canvas, point, log, start_y, connection, control):
     # Keep isolated wheel notches out of the continuous-motion statistics.
     samples = []
@@ -348,7 +392,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -362,6 +406,10 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         history.pushState('second', '');
         addEventListener('popstate', e => navigator.sendBeacon('/history', e.state));
     }
+    const wheel = [];
+    if (TRACE_WHEEL) addEventListener('wheel', event => {
+        wheel.push([Date.now(), event.deltaMode, event.deltaY]);
+    }, {passive:true});
     const positions = [scrollY], events = [Date.now()];
     let timer, first = 0;
     addEventListener('scroll', () => {
@@ -371,11 +419,12 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         clearTimeout(timer);
         timer=setTimeout(()=>{
             timer = null;
-            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, events.join(','), ...positions].join('\\n'));
+            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, JSON.stringify(wheel), events.join(','), ...positions].join('\\n'));
         },150);
     });
     </script>"""
 
+    html = html.replace(b"TRACE_WHEEL", b"true" if trace_pointer else b"false")
     html = html.replace(b"ROW_HEIGHT", str(row_height).encode())
     details = b"''"
     images = {}
@@ -431,10 +480,12 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             size = int(self.headers['Content-Length'])
             if not 0 < size < 65536:
                 return self.send_error(400)
-            first, ratio, events, positions = self.rfile.read(size).split(b'\n', 3)
+            first, ratio, wheel, events, positions = self.rfile.read(size).split(b'\n', 4)
             log = base/f'{self.path[1:]}-scroll.txt'
             with log.with_suffix('.starts').open('ab') as starts:
                 starts.write(first + b'\n')
+            if trace_pointer:
+                log.with_suffix('.wheel').write_bytes(wheel)
             log.with_suffix('.ratio').write_bytes(ratio)
             log.with_suffix('.time').write_bytes(first)
             log.with_suffix('.events').write_bytes(events.replace(b',', b'\n'))
@@ -541,9 +592,12 @@ def main():
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
+    if args.trace_reversals:
+        args.trace_pointer = True
     if args.mbps <= 0:
         parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
@@ -600,7 +654,7 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -642,6 +696,12 @@ def main():
                     results[name]['grid'] = True
                 if use_browser:
                     results[name]['offset'] = positions[-1] - positions[0]
+                    if args.trace_pointer:
+                        wheel = json.loads((base/f'{name}-scroll.wheel').read_bytes())
+                        (base/f'{name}-wheel.json').write_text(json.dumps(wheel) + '\n')
+                        assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
+                        results[name]['page_wheel'] = dict(count=len(wheel), total=sum(row[2] for row in wheel),
+                            distance=sum(abs(row[2]) for row in wheel))
                 elif name == 'tiger':
                     reference = positions
                 else:
@@ -711,6 +771,8 @@ def main():
                     print('fast scroll offsets', fast, flush=True)
                     assert abs(fast[0] - 148) <= 1 and abs(fast[1]) <= 1, fast
                     results[name]['fast_scroll_offsets'] = fast
+                    if args.trace_reversals:
+                        results[name]['reversals'] = trace_reversals(canvas, point, base)
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     connection = proxy.latest()
@@ -725,6 +787,11 @@ def main():
             # Both lists must cover comparable distances and return to the start.
             assert all(abs(row['offset']) <= 1 for row in results.values()), results
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
+        if args.trace_pointer:
+            assert not results['luma']['page_wheel']['total'], results['luma']['page_wheel']
+        if args.trace_reversals:
+            assert all(not row['total'] for row in results['luma']['reversals']), results['luma']['reversals']
+            assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
         if args.check_refinement:
             assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
