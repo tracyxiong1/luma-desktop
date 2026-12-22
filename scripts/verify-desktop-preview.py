@@ -16,24 +16,47 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def check_dock_corners(image, dock, scale, trash):
+def check_dock_corners(image, dock, scale, first, trash):
     # Read inward from each edge. The upper-left reflection is the
     # brightest, while the lower-left corner faces away from the light.
-    bin_center = trash['x'] + trash['width']/2
+    # Stop at the artwork bounds so a tile or metal rim isn't read as glass.
+    bounds = {1: (first['x'] + first['width']/2, 48),
+              -1: (dock['width'] - trash['x'] - trash['width']/2, 53)}
     for sx, sy, contrast in ((1, 1, 130), (-1, 1, 80), (1, -1, 45), (-1, -1, 75)):
         x = int((dock['x'] + (dock['width'] if sx < 0 else 0)) * scale + .5) - (sx < 0)
         y = int((dock['y'] + (dock['height'] if sy < 0 else 0)) * scale + .5) - (sy < 0)
+        center, size = bounds[sx]
         for dx in range(round(4 * scale), round(20 * scale)):
-            # The 53px bin reaches into the right corners. Stop at its
-            # bounding box so the bright metal rim isn't read as glass.
-            depth = 20
-            if sx < 0 and dx >= round((dock['width'] - bin_center - 53/2) * scale):
-                depth = (dock['height'] - 53) / 2
+            depth = (dock['height'] - size)/2 if dx >= round((center - size/2) * scale) else 20
             levels = [image.getpixel((x + sx * dx, y + sy * dy))[1]
                       for dy in range(-1, round(depth * scale))]
             sample = (scale, sx, sy, dx, levels)
             assert max(levels) - min(levels) >= contrast, sample
             assert max(b - a for a, b in zip(levels, levels[1:])) <= 139, sample
+
+
+def check_magnified_pin(image, pin, x, cy):
+    # The 120px artwork grows up from the resting tile's bottom edge.
+    y = cy - 12
+    if pin == 'org.luma.Files.desktop':
+        # Left eye against the white face.
+        levels = [image.getpixel((x+i, y-18))[1] for i in range(-35, -18)]
+        threshold = 140
+    elif pin == 'org.luma.Terminal.desktop':
+        # Cursor above the lower metallic rim.
+        levels = [image.getpixel((x+15, y+i))[1] for i in range(7, 26)]
+        threshold = 125
+    elif pin == 'org.luma.Notes.desktop':
+        # White stitch against the amber binding.
+        levels = [image.getpixel((x+5, y+i))[1] for i in range(-37, -22)]
+        threshold = 60
+    elif pin == 'org.luma.Settings.desktop':
+        # Top spoke against the recessed gear.
+        levels = [image.getpixel((x+i, y-21))[1] for i in range(-14, 15)]
+        threshold = 120
+    else:
+        raise AssertionError(pin)
+    assert max(b-a for a, b in zip(levels, levels[1:])) >= threshold, (pin, levels)
 
 
 def check_layout_menu(desk, files_ui, screenshot, base, scale):
@@ -157,6 +180,9 @@ def main():
                 pins_by_id = {r['pin_id']: 'application:'+str(r['id']) for r in state['dock_applications']}
                 buttons = {b['key']: b['geometry'] for b in state['switcher_ui']['dock_controls']}
 
+                # The click target can exclude the chooser. Artwork centers
+                # on the whole button even when that target is narrower.
+                pin_boxes = {b['key']: b['geometry'] for b in state['switcher_ui']['dock_buttons']}
                 previous_strip = None
 
                 def dividers(hover=None):
@@ -197,7 +223,7 @@ def main():
                                 return None
                     # State updates can precede presentation. Compare the painted
                     # artwork across polls before measuring magnified edges.
-                    if scale == 2 and hover in ('launcher', 'top-menus', 'trash'):
+                    if scale == 2 and hover:
                         strip = (hover, image.crop(tuple(round(v * scale) for v in (
                             dock['x'], dock['y'], dock['x'] + dock['width'],
                             dock['y'] + dock['height']))).tobytes())
@@ -205,8 +231,12 @@ def main():
                         previous_strip = strip
                         if not settled:
                             return None
-                        tool = buttons[hover]
+                        tool = pin_boxes.get(hover, buttons[hover])
                         center = round((dock['x'] + tool['x'] + tool['width']/2) * scale)
+                        if hover in pins_by_id.values():
+                            pin = next(pin for pin, key in pins_by_id.items() if key == hover)
+                            check_magnified_pin(image, pin, center, cy)
+                            return image
                         if hover == 'trash':
                             # The silver lip drops sharply into the dark interior.
                             levels = [image.getpixel((center, y))[1] for y in range(cy-70, cy-58)]
@@ -252,7 +282,7 @@ def main():
                         levels = [desktop_image.getpixel((x + dx + i*sx, y + dy + i*sy))[1]
                                   for i in range(5)]
                         assert all(b <= a + 3 for a, b in zip(levels, levels[1:])), levels
-                check_dock_corners(desktop_image, dock, scale, buttons['trash'])
+                check_dock_corners(desktop_image, dock, scale, pin_boxes[pins_by_id[pins[0]]], buttons['trash'])
 
                 # A vertical slice through the lower Control Center thumb
                 # should show two distinct gaps between the thumb and rim.
@@ -277,6 +307,11 @@ def main():
                 assert all(edge.getpixel((x, 1)) - edge.getpixel((x, 0)) >= 150
                            for x in range(edge.width)), (scale, list(edge.get_flattened_data()))
 
+                if scale == 2:
+                    for pin, name in zip(pins[1:3], ('terminal', 'notes')):
+                        key = pins_by_id[pin]
+                        desk.send('mousemove', *desk.hit_point(dock, buttons[key]))
+                        wait(lambda: dividers(key), 'settled artwork at '+name).save(base/(name+'.png'))
                 for key, name in ((pins_by_id[pins[-1]], 'settings'), ('launcher', 'launcher'),
                                   ('top-menus', 'top-menus'), ('trash', 'trash'),
                                   (pins_by_id[pins[0]], 'files-pin')):

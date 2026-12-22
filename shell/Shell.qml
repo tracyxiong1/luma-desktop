@@ -1183,6 +1183,7 @@ ApplicationWindow {
     }
     component ApplicationIcon: Luma.PlatformIcon {
         id: appImage
+        property real artworkSamples: 2
         required property var info
         property bool useArtwork: shellWindow.toolArtworkEnabled
         readonly property string glyph: useArtwork ? info.artwork || "" : ""
@@ -1199,6 +1200,7 @@ ApplicationWindow {
             active: appImage.visible && appImage.glyph.length > 0
             sourceComponent: DockArtwork {
                 glyph: appImage.glyph
+                samplesPerPixel: appImage.artworkSamples
                 dark: theme.scheme === "dark"
             }
         }
@@ -5119,6 +5121,7 @@ ApplicationWindow {
                                     }
                                     ApplicationIcon {
                                         id: dockIcon
+                                        artworkSamples: Math.max(2, maximumScale * outputDpr)
                                         info: applicationInfo
                                         // Keep the context menu owner distinct after the pointer leaves.
                                         opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.windowMenu?.visible
