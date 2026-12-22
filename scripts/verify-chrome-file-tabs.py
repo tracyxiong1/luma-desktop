@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Files hands local HTML to the running system Chrome on Wayland."""
+"""Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
 import json
 from pathlib import Path
@@ -9,11 +9,16 @@ import tempfile
 
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 fixture = runpy.run_path(str(Path(__file__).with_name('verify-chromium-document-recovery.py')))
 helpers = fixture['helpers']
 chrome = Path('/usr/bin/google-chrome')
+DOWNLOADS = 'Received files'
+NAME = 'Luma 下载 #1.txt'
+TEXT = 'Official Chrome · 下载内容'
+ORIGINAL = 'Existing file · 保留'
 
 
 def exercise(desk, home, report):
@@ -43,6 +48,41 @@ def exercise(desk, home, report):
         desk.send('key', key)
         focused(title)
 
+    # Keep the destination open before the transfer, so success depends on
+    # Files observing Chrome's rename without navigating or reloading.
+    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    downloads = home/DOWNLOADS
+
+    def state():
+        return fixture['recovery'].files_state(desk.run)
+
+    def visible(group, key, value):
+        return next((row['geometry'] for row in state().get('ui', {}).get(group, [])
+                     if row[key] == value), None)
+
+    place = wait(lambda: visible('visiblePlaces', 'path', str(downloads)), 'configured Downloads location')
+    desk.click(desk.window(fixture['recovery'].FILES), place)
+    wait(lambda: state().get('path') == str(downloads) and visible('visibleRows', 'name', NAME),
+         'Files lists the original download')
+    activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+    focused('Alpha | a')
+    desk.send('key', 'Tab', 'key', 'Return')
+    focused('Alpha | downloaded')
+    target = downloads/'Luma 下载 #1 (1).txt'
+    wait(lambda: target.is_file() and target.read_bytes() == TEXT.encode(), 'Chrome saves a distinct download', 15)
+    assert (downloads/NAME).read_bytes() == ORIGINAL.encode()
+    wait(lambda: {p.name for p in downloads.iterdir()} == {NAME, target.name}, 'no partial download remains')
+    wait(lambda: {r['name'] for r in state().get('rows', [])} == {NAME, target.name},
+         'background Files lists both final names without temporary rows')
+    report['download'] = dict(directory=downloads.name, original=NAME, saved=target.name, bytes=target.stat().st_size)
+    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    row = wait(lambda: visible('visibleRows', 'name', target.name), 'Files shows the renamed download')
+    desk.click(desk.window(fixture['recovery'].FILES), row)
+    desk.send('key', 'space')
+    wait(lambda: (s := state()).get('preview', {}).get('name') == target.name
+         and s['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT, 'Quick Look shows the new text')
+    report['steps'].append('Downloads collision preserved original and Files previewed ' + target.name)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -55,14 +95,25 @@ def main():
     report = dict(passed=False, remote=args.remote_input, steps=[],
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 100%.html', 'Beta', 'b')])
+    (home/DOWNLOADS).mkdir()
+    (home/DOWNLOADS/NAME).write_text(ORIGINAL, encoding='utf-8')
     originals = {}
     for name, title, _ in report['pages']:
         fixture['local_page'](home/name, title)
+        if title == 'Alpha':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write(f"""<a download="{NAME}" href="data:text/plain;charset=utf-8,{TEXT}">Download</a>
+<script>
+document.querySelector('a').addEventListener('click', e => {{
+    if (e.isTrusted) document.title = 'Alpha | downloaded';
+}});
+</script>""")
         originals[name] = (home/name).read_bytes()
     try:
         options = ('--profile', 'release', '--chromium-executable', str(chrome))
         with helpers.launch(run, home, profile, remote=args.remote_input, demo=False,
                             extra_args=options) as (_, session), ControlClient(session['runtime']) as control:
+            (profile/'config/user-dirs.dirs').write_text(f'XDG_DOWNLOAD_DIR="$HOME/{DOWNLOADS}"\n')
             (profile/'config/mimeapps.list').write_text(
                 '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n')
             remote = RemoteInput(session, run, control) if args.remote_input else None
