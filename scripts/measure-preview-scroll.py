@@ -152,23 +152,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     canvas = page.locator('canvas' if stock else '#desktop canvas').first
     canvas.wait_for()
     page.wait_for_timeout(2500)
-    if tab:
-        # Focus the document away from the browser's update bubble.
-        page.mouse.click(canvas.bounding_box()['x'] + 450, canvas.bounding_box()['y'] + 380)
+    if tab or (chrome and not stock):
+        # Focus the inert test document below Chrome's update bubble.
+        # Its close button can move with the window size and theme.
+        box = canvas.bounding_box()
+        page.mouse.click(box['x'] + 450, box['y'] + 380)
         page.wait_for_timeout(800)
-    elif chrome and not stock:
-        # Chrome 151 may open its update notice over the top-left of the
-        # isolated window. Only click its close control on the known layout.
-        if canvas.evaluate("""c => {
-            const g = c.getContext('2d');
-            const white = (x,y) => g.getImageData(x,y,1,1).data[0]>225;
-            return white(95,90) && white(525,95) && white(95,230) &&
-                !white(550,90) && !white(80,90) && !white(507,107);
-        }"""):
-            canvas.screenshot(path=screenshot.with_name('notice.png'))
-            box = canvas.bounding_box()
-            page.mouse.click(box['x'] + 507, box['y'] + 107)
-            page.wait_for_timeout(800)
     canvas.screenshot(path=screenshot)
     point = canvas.evaluate("""c => {
         const g = c.getContext('2d');

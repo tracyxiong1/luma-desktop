@@ -109,7 +109,13 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     }
     // A large update can include a static sidebar or header. Cap the
     // verified moving region to avoid expensive overlapping canvas copies.
-    if ((right - left) * length > 512 * 1024) return 0;
+    const int max_rows = (512 * 1024) / (right - left);
+    if (length > max_rows) {
+        // Leave the excess beside the newly exposed rows so that the
+        // normal damage pass can send both in a single contiguous strip.
+        if (best > 0) top += length - max_rows;
+        length = max_rows;
+    }
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
     *copied = (struct copied_area){left, top, right, top + length};
     return 1;

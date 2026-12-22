@@ -235,8 +235,8 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRgnDestroy(left);
     sraRgnDestroy(right);
     sraRgnDestroy(bottom);
-    // A large update may contain a smaller scrolling pane. Only the
-    // pane with a fixed sidebar fits the browser copy budget.
+    // A large update may contain a smaller scrolling pane. Test both sides
+    // of the browser copy budget, including partial reuse without a sidebar.
     enum { LARGE = 960 };
     static uint32_t shifted[LARGE][W];
     client->useCopyRect = TRUE;
@@ -257,16 +257,10 @@ static void check_damage(rfbScreenInfoPtr screen) {
             }
             refresh(screen, (const char *)shifted, W, LARGE, X, Y, 1);
             assert(!memcmp(expected, backing, sizeof(backing)));
-            if (!sidebar) {
-                assert(sraRgnEmpty(client->copyRegion));
-                sraRegion *full = sraRgnCreateRect(X, Y, X + W, Y + LARGE);
-                check_damage_and_clear(client, full);
-                sraRgnDestroy(full);
-                continue;
-            }
             assert(client->copyDY == dy && !sraRgnEmpty(client->copyRegion));
-            int top = Y + (dy > 0 ? dy : 0);
-            sraRegion *copied = sraRgnCreateRect(X + sidebar, top, X + W, top + LARGE - abs(dy));
+            int rows = sidebar ? LARGE - abs(dy) : 819; // floor(512 Ki / 640)
+            int top = Y + (dy > 0 ? LARGE - rows : 0);
+            sraRegion *copied = sraRgnCreateRect(X + sidebar, top, X + W, top + rows);
             check_region(client->copyRegion, copied);
             sraRegion *remaining = sraRgnCreateRect(X + sidebar, Y, X + W, Y + LARGE);
             sraRgnSubtract(remaining, client->copyRegion);
