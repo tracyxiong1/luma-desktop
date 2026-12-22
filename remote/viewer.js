@@ -252,8 +252,10 @@ class ClearRFB extends RFB {
   _normalMsg() {
     const continuingFrame = this._FBU.rects > 0;
     const type = continuingFrame ? FRAMEBUFFER_UPDATE : this._sock.rQpeek8();
-    if (type === FRAMEBUFFER_UPDATE && (this.suspendDesktopPulls || this.initialPullDeferred)) {
-      // Decode probes without asking for the whole desktop before layout or in a hidden tab.
+    if (type === FRAMEBUFFER_UPDATE &&
+        (this.suspendDesktopPulls || this.initialPullDeferred || this.frameStart?.pulled)) {
+      // Skip the automatic pull before layout, in a hidden tab, or when
+      // this update has already requested its successor.
       if (!continuingFrame) this._sock.rQshift8();
       const complete = this._framebufferUpdate();
       if (complete && this.suspendDesktopPulls && !this._enabledContinuousUpdates) this.foregroundRefreshPending = true;
@@ -293,6 +295,9 @@ class ClearRFB extends RFB {
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
+          // Require a previous large slow sample in this gesture. Small
+          // CopyRect scrolls benefit from waiting for the completed frame.
+          if (this.pixelCarry) this.pixelCarry.largeFrame = slow && hd.checked && bytes >= 96 * 1024;
         }
         this.frameStart = null;
       }
@@ -322,6 +327,17 @@ class ClearRFB extends RFB {
     } else if (this._FBU.rects > 0) {
       if (interactive && this.health && !this.frameStart) {
         this.frameStart = { time: performance.now(), bytes: this.health.receivedBytes };
+      }
+      // During sustained HD scrolling overlap one request round trip with
+      // the tail of a large transfer. Suppress the normal pull on completion.
+      const frame = this.frameStart;
+      if (frame && !frame.pulled && hd.checked && this.pixelCarry?.largeFrame && this.pixelCarry.scrolling &&
+          this.health.receivedBytes - frame.bytes >= 64 * 1024) {
+        const now = performance.now();
+        if (now < this.slowFrameUntil && now - this.pixelCarry.time < 120 &&
+            !this.initialPullDeferred && !this.continuousUpdatesSupported) {
+          frame.pulled = this.requestInputFrame();
+        }
       }
       this.health?.frameFragment();
     }
@@ -463,7 +479,9 @@ class ClearRFB extends RFB {
     if (interactive && this.inputConnected() && !this.continuousUpdatesEnabled &&
         !this.waitingForOutputBoundary && !this.suspendDesktopPulls) {
       RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+      return true;
     }
+    return false;
   }
   followPointerMotion() {
     // Keep pull-only servers supplied during short hover and scroll animations.
