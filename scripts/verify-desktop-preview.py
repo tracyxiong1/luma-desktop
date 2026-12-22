@@ -16,15 +16,21 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def check_dock_corners(image, dock, scale):
+def check_dock_corners(image, dock, scale, trash):
     # Read inward from each edge. The upper-left reflection is the
     # brightest, while the lower-left corner faces away from the light.
+    bin_center = trash['x'] + trash['width']/2
     for sx, sy, contrast in ((1, 1, 130), (-1, 1, 80), (1, -1, 45), (-1, -1, 75)):
         x = int((dock['x'] + (dock['width'] if sx < 0 else 0)) * scale + .5) - (sx < 0)
         y = int((dock['y'] + (dock['height'] if sy < 0 else 0)) * scale + .5) - (sy < 0)
         for dx in range(round(4 * scale), round(20 * scale)):
+            # The 53px bin reaches into the right corners. Stop at its
+            # bounding box so the bright metal rim isn't read as glass.
+            depth = 20
+            if sx < 0 and dx >= round((dock['width'] - bin_center - 53/2) * scale):
+                depth = (dock['height'] - 53) / 2
             levels = [image.getpixel((x + sx * dx, y + sy * dy))[1]
-                      for dy in range(-1, round(20 * scale))]
+                      for dy in range(-1, round(depth * scale))]
             sample = (scale, sx, sy, dx, levels)
             assert max(levels) - min(levels) >= contrast, sample
             assert max(b - a for a, b in zip(levels, levels[1:])) <= 139, sample
@@ -191,7 +197,7 @@ def main():
                                 return None
                     # State updates can precede presentation. Compare the painted
                     # artwork across polls before measuring magnified edges.
-                    if hover == 'top-menus' and scale == 2:
+                    if scale == 2 and hover in ('launcher', 'top-menus', 'trash'):
                         strip = (hover, image.crop(tuple(round(v * scale) for v in (
                             dock['x'], dock['y'], dock['x'] + dock['width'],
                             dock['y'] + dock['height']))).tobytes())
@@ -199,11 +205,23 @@ def main():
                         previous_strip = strip
                         if not settled:
                             return None
+                        tool = buttons[hover]
+                        center = round((dock['x'] + tool['x'] + tool['width']/2) * scale)
+                        if hover == 'trash':
+                            # The silver lip drops sharply into the dark interior.
+                            levels = [image.getpixel((center, y))[1] for y in range(cy-70, cy-58)]
+                            assert max(a-b for a, b in zip(levels, levels[1:])) >= 125, levels
+                            return image
+                        if hover == 'launcher':
+                            # Two separate white strokes in the amber notes tile.
+                            levels = [image.getpixel((center, y))[1] for y in range(cy-48, cy-32)]
+                            assert min(max(levels[:7]), max(levels[9:])) >= 245, levels
+                            assert max(b-a for a, b in zip(levels[7:], levels[8:])) >= 65, levels
+                            return image
                         # Sample both edges of the first orange stroke. At peak
                         # scale its center is 12/64 of a 120px tile above center,
                         # with the tile lifted another 12px by bottom anchoring.
-                        tool = buttons[hover]
-                        x = round((dock['x'] + tool['x'] + tool['width']/2) * scale) - 6
+                        x = center - 6
                         levels = [image.getpixel((x, y))[1] for y in range(cy-41, cy-27)]
                         steps = [b-a for a, b in zip(levels, levels[1:])]
                         assert min(steps) <= -130 and max(steps) >= 130, (x, cy, levels)
@@ -234,7 +252,7 @@ def main():
                         levels = [desktop_image.getpixel((x + dx + i*sx, y + dy + i*sy))[1]
                                   for i in range(5)]
                         assert all(b <= a + 3 for a, b in zip(levels, levels[1:])), levels
-                check_dock_corners(desktop_image, dock, scale)
+                check_dock_corners(desktop_image, dock, scale, buttons['trash'])
 
                 # A vertical slice through the lower Control Center thumb
                 # should show two distinct gaps between the thumb and rim.
