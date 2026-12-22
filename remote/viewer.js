@@ -66,6 +66,8 @@ const isNarrowDownload = bitsPerSecond =>
 // always gets a fresh dictionary, and credit counts reconstructed bytes.
 function installImageCache(socket) {
   const slots = [];
+  const reuse = {until: 0};
+  let saved = 0, since = 0;
   let cursor = 0, decoding = false, failed = false;
   socket.binaryType = 'arraybuffer';
   socket.addEventListener('message', event => {
@@ -107,6 +109,13 @@ function installImageCache(socket) {
       if (pos > bytes.length) throw new Error();
       output.set(bytes.subarray(pos), offset);
       const length = offset + bytes.length - pos;
+      const now = performance.now();
+      if (now - since >= 200) {
+        saved = 0;
+        since = now;
+      }
+      saved += length - bytes.length;
+      if (saved >= 16384) reuse.until = now + 180;
       decoding = true;
       socket.dispatchEvent(new MessageEvent('message', {data: output.buffer.slice(0, length)}));
     } catch {
@@ -116,6 +125,7 @@ function installImageCache(socket) {
       decoding = false;
     }
   });
+  return reuse;
 }
 
 function startupDownloadRate() {
@@ -637,6 +647,13 @@ class ClearRFB extends RFB {
     // wheel gesture is sustained, switch large slow views to quality 3.
     const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality);
+    // When repeated images fit in a few packets, waiting for completion
+    // before each pull leaves the downlink idle for a full round trip.
+    if (sustained && quality === SLOW_SCROLL_QUALITY && now < this.imageReuse?.until &&
+        !this.continuousUpdatesSupported && !this.initialPullDeferred && !this.frameStart &&
+        now >= (this.nextReusePull || 0) && this.requestInputFrame()) {
+      this.nextReusePull = now + 32;
+    }
   }
   previewMotion(quality, hold = 240) {
     if (quality && (!this.scrollPreviewQuality || quality < this.scrollPreviewQuality)) {
@@ -1440,7 +1457,7 @@ async function connect(recovering = false) {
     socketUrl.search = parameters;
     sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
-    if (parameters.has('images')) installImageCache(socket);
+    const reuse = parameters.has('images') ? installImageCache(socket) : null;
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
     // Keep the WebSocket status before noVNC publishes its disconnect event.
@@ -1471,6 +1488,7 @@ async function connect(recovering = false) {
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
     client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;
     client.health = health;
+    client.imageReuse = reuse;
     rfb = client;
     client.viewOnly = true;
     client.scaleViewport = fit.checked;

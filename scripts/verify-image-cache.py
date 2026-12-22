@@ -31,13 +31,18 @@ def main():
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')
     decoder = viewer[start:viewer.index('\n}', start)+2]
+    start = viewer.index('  trackHDScroll(')
+    decoder += '\nconst wheel = {\n' + viewer[start:viewer.index('  previewMotion(', start)] + '};\n'
     test = """
+let now = 1000;
+const performance = {now: () => now};
+const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 function connect() {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;
-  installImageCache(socket);
+  socket.reuse = installImageCache(socket);
   socket.received = [];
   socket.addEventListener('message', e => socket.received.push(
     typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('base64')));
@@ -47,7 +52,30 @@ function receive(socket, encoded) {
   const data = Uint8Array.from(Buffer.from(encoded, 'base64')).buffer;
   socket.dispatchEvent(new MessageEvent('message', {data}));
 }
+const probe = connect();
+receive(probe, rows[1][1]);
+for (let i = 0; i < 62; i++) receive(probe, rows[2][1]);
+assert.equal(probe.reuse.until, 0);
+receive(probe, rows[2][1]);
+assert.equal(probe.reuse.until, 1180);
+let pulls = 0;
+Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
+  _fbWidth:2240, _fbHeight:1408, previewMotion() {}, requestInputFrame() {pulls++; return true;}});
+for (const t of [1000, 1020]) wheel.trackHDScroll(t, 60);
+assert.equal(pulls, 0);
+for (const t of [1040, 1050, 1071]) wheel.trackHDScroll(t, 60);
+assert.equal(pulls, 1);
+wheel.trackHDScroll(1072, 60);
+assert.equal(pulls, 2);
+for (const key of ['frameStart','initialPullDeferred','continuousUpdatesSupported','waitingForOutputBoundary']) {
+  wheel[key] = true;
+  wheel.trackHDScroll(1110, 60);
+  wheel[key] = false;
+}
+wheel.trackHDScroll(1180, 60);
+assert.equal(pulls, 2);
 const socket = connect();
+assert.equal(socket.reuse.until, 0);
 for (const [original, encoded] of rows) {
   receive(socket, encoded);
   assert.deepEqual(socket.received.splice(0), [original]);
