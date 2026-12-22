@@ -261,6 +261,17 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     bytes: rfb?.health?.receivedBytes ?? null
                 });
             """
+            if trace_images:
+                # Observe completed rectangles in Luma's handler, without
+                # consuming socket bytes or altering the upstream decoder.
+                hook = 'const complete = super._handleDataRect();'
+                assert source.count(hook) == 1
+                source = source.replace(hook, hook + """
+                    if (complete && window.copyTrace && this._FBU.encoding === encodings.encodingCopyRect) {
+                        const {x, y, width, height} = this._FBU;
+                        window.copyTrace.push([x, y, width, height]);
+                    }
+                """)
             if feed:
                 source += """
                 window.repaintFeed = (x,y,w,h) => {
@@ -339,6 +350,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             page.mouse.move(box['x'] + x, box['y'] + 668)
             page.wait_for_timeout(28)
         page.mouse.move(box['x'] + point[0], box['y'] + point[1])
+    if control and trace_images:
+        page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
     result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed]) => new Promise(resolve => {
@@ -415,6 +428,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert counts == dict(motion=120, axis=120), counts
     timeline = result.pop('timeline')
     if control:
+        if trace_images:
+            copies = page.evaluate('() => { const rects = window.copyTrace; delete window.copyTrace; return rects; }')
+            timeline['copy_rects'] = copies
+            result['copy_pixels'] = sum(w * h for _, _, w, h in copies)
         assert len(timeline['viewer']) == len(timeline['ticks'])
         assert all(sample['bytes'] is not None for sample in timeline['viewer'])
         trace = control.request('metrics')['frame_trace']
