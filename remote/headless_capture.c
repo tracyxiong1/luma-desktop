@@ -186,6 +186,12 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     void *pixels = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (pixels == MAP_FAILED) return -1;
+    // One request per validated frame. Let the compositor prepare the next
+    // update while we compare tiles, but only for an established viewer.
+    if (*waiting < 0 && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
+        munmap(pixels, bytes);
+        return -1;
+    }
     refresh(screen, pixels, width, height, x, y, partial);
     munmap(pixels, bytes);
 
@@ -197,8 +203,9 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         client->viewOnly = TRUE;
         client->clientGoneHook = disconnected;
         viewer = peer;
+        return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
     }
-    return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+    return 0;
 }
 
 int main(int argc, char **argv) {

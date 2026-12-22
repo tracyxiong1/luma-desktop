@@ -113,6 +113,12 @@ def measure(page, proxy, control, base, action):
         values = sorted(frame[key] for frame in frames if frame.get(key) is not None)
         if values:
             result[key + '_p95'] = values[int(len(values) * .95)]
+    # First observed surface commit per render cycle, not a client timestamp.
+    commits = [frame['start_us'] - frame['oldest_commit_wait_us'] for frame in frames
+               if frame.get('oldest_commit_wait_us') is not None]
+    commit_gaps = sorted(intervals(commits))
+    if commit_gaps:
+        result['observed_commit_gap_p95_us'] = commit_gaps[int(.95 * len(commit_gaps))]
     exports = [frame for frame in frames if 'headless_export' in frame]
     assert exports, 'expected a traced headless export during motion'
     result['exports'] = len(exports)

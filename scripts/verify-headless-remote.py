@@ -201,9 +201,12 @@ def check_recovery(process, run, commands, first, result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--recover-core', action='store_true', help='exercise Core loss instead of browser resizing')
     args = parser.parse_args()
+    if args.profile and args.installed_bundle:
+        parser.error('installed bundles select their own build profile')
     base = Path(tempfile.mkdtemp(prefix='headless-remote-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], resizes=[], gpu_validation=False)
@@ -222,6 +225,8 @@ def main():
     wrapper.chmod(0o700)
     try:
         flags = ['--headless', '--session-locker', str(wrapper)]
+        if args.profile:
+            flags.extend(['--profile', args.profile])
         if args.recover_core:
             flags.append('--recover-core')
         with launch(run, home, base/'profile' if args.recover_core else None, remote=True,

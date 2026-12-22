@@ -1489,6 +1489,16 @@ pub fn init_output(
                     let intermediate = screenshot
                         .take_if(|request| !request.omitted_clients().is_empty())
                         .or_else(|| screencast.take_if(|_| state.cursor.surface().is_some()));
+                    let mut sent_window_frames = false;
+                    let send_window_frames = |state: &Luma, elapsed: Duration| {
+                        for window in &presented {
+                            if let Some(output) = state.window_output(window) {
+                                window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| {
+                                    Some(output.clone())
+                                });
+                            }
+                        }
+                    };
                     let (capture, frame_render) = {
                         let previous_frame = backend.has_previous_frame();
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
@@ -1573,6 +1583,20 @@ pub fn init_output(
                             },
                         );
                         if let Some(exporter) = &exporter {
+                            // Frame callbacks let clients start drawing their next buffer.
+                            // The current scene is already rendered. Overlap client work
+                            // with the blocking readback without releasing buffers early.
+                            if !locked
+                                && state.overview.scene.is_none()
+                                && frame_render.output_damage.is_some()
+                                && screenshot.is_none()
+                                && window_screenshot.is_none()
+                                && capture.is_none()
+                            {
+                                send_window_frames(state, state.start_time.elapsed());
+                                sent_window_frames = true;
+                                let _ = display.flush_clients();
+                            }
                             match exporter.present(
                                 renderer,
                                 &framebuffer,
@@ -1724,10 +1748,8 @@ pub fn init_output(
                                 send_frame(&card.window, primary);
                             }
                         }
-                        for window in &presented {
-                            if let Some(output) = state.window_output(window) {
-                                send_frame(window, output);
-                            }
+                        if !sent_window_frames {
+                            send_window_frames(state, elapsed);
                         }
                         presented
                             .iter()
