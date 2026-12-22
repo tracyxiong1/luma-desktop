@@ -175,6 +175,62 @@ static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client)
     }
 }
 
+// Opaque artwork can move farther than half a viewport between updates.
+// The surrounding material changes independently, even within one tile.
+static void check_grid_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { HEIGHT = 832 };
+    static uint32_t frame[HEIGHT][W];
+    const struct { int dy, waiting, copy; } cases[] = {
+        {448, 1, 1}, {-448, 1, 1}, {65, 1, 0}, {-65, 1, 0},
+        {32, 1, 0}, {-32, 1, 0}, {448, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        int dy = cases[i].dy;
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+        for (int y = 0; y < ROWS; ++y)
+            for (int x = 0; x < PITCH; ++x)
+                backing[y][x] = y * PITCH + x;
+        memcpy(expected, backing, sizeof(backing));
+        int top = dy > 0 ? 512 : 64;
+        for (int y = 0; y < HEIGHT; ++y) {
+            for (int x = 0; x < W; ++x) {
+                int icon = y >= top && y < top + 96 &&
+                           ((x >= 80 && x < 176) || (x >= 368 && x < 464));
+                uint32_t value = backing[Y + y - (icon ? dy : 0)][X + x];
+                if (!icon || (x == 80 && y == top)) value ^= 0xff000000;
+                frame[y][x] = expected[Y + y][X + x] = value;
+            }
+        }
+        awaiting_pull = cases[i].waiting;
+        refresh(screen, (const char *)frame, W, HEIGHT, X, Y, 1);
+        awaiting_pull = 0;
+        assert(!memcmp(expected, backing, sizeof(backing)));
+        if (!cases[i].copy) {
+            // Small displacements and pipelined frames use ordinary damage.
+            assert(sraRgnEmpty(client->copyRegion));
+            sraRegion *full = sraRgnCreateRect(X, Y, X + W, Y + HEIGHT);
+            check_damage_and_clear(client, full);
+            sraRgnDestroy(full);
+            continue;
+        }
+        assert(client->copyDY == dy);
+        sraRegion *icons = sraRgnCreateRect(X + 80, Y + top, X + 176, Y + top + 96);
+        sraRegion *other = sraRgnCreateRect(X + 368, Y + top, X + 464, Y + top + 96);
+        sraRegion *edge = sraRgnCreateRect(X + 80, Y + top, X + 88, Y + top + 16);
+        sraRgnOr(icons, other);
+        sraRgnSubtract(icons, edge);
+        check_region(client->copyRegion, icons);
+        sraRegion *rest = sraRgnCreateRect(X, Y, X + W, Y + HEIGHT);
+        sraRgnSubtract(rest, icons);
+        check_damage_and_clear(client, rest);
+        sraRgnDestroy(icons);
+        sraRgnDestroy(other);
+        sraRgnDestroy(edge);
+        sraRgnDestroy(rest);
+    }
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -269,6 +325,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
             sraRgnDestroy(copied);
         }
     }
+    check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
     check_scroll_edges(screen, client);
     // A pending copy gets one bounded opportunity to service the viewer

@@ -139,6 +139,63 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     return 1;
 }
 
+// A translucent grid can move opaque artwork without moving its background.
+// Vote on distinctive short spans, then verify every byte of each copy tile.
+static int copy_grid(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
+                     int width, int height) {
+    const size_t pitch = screen->width * 4, stride = width * 4;
+    const char *old = screen->frameBuffer + y * pitch + x * 4;
+    int votes[1025] = {0}, best = 0;
+    for (int row = 8; row < height && votes[512 + best] < 6; row += 23) {
+        for (int col = 8; col + 8 <= width; col += 37) {
+            const char *line = pixels + row * stride + col * 4;
+            if (!memcmp(line, old + row * pitch + col * 4, 32)) continue;
+            int match = 0;
+            for (int src = row > 512 ? row - 512 : 0; src <= row + 512 && src < height; ++src) {
+                if (!memcmp(line, old + src * pitch + col * 4, 32)) {
+                    if (match) { match = 0; break; }
+                    match = row - src;
+                }
+            }
+            if (match && ++votes[512 + match] > votes[512 + best]) best = match;
+        }
+    }
+    // Keep the complete source and destination bands disjoint, including
+    // between rectangles with different widths on successive rows.
+    if (votes[512 + best] < 3 || abs(best) * 2 < height) return 0;
+    sraRegion *region = sraRgnCreate();
+    // Limit both the number of copy rectangles and total canvas work.
+    int runs = 0, remaining = 512 * 1024;
+    for (int row = 0; row + 16 <= height && runs < 64; row += 16) {
+        if (row - best < 0 || row - best + 16 > height) continue;
+        int start = -1;
+        for (int col = 0; col <= width && runs < 64; col += 8) {
+            int match = col + 8 <= width, changed = 0;
+            for (int r = row; match && r < row + 16; ++r) {
+                const char *line = pixels + r * stride + col * 4;
+                match = !memcmp(line, old + (r - best) * pitch + col * 4, 32);
+                changed = changed || memcmp(line, old + r * pitch + col * 4, 32);
+            }
+            if (match && changed) {
+                if (start < 0) start = col;
+            } else if (start >= 0) {
+                int area = (col - start) * 16;
+                if (col - start >= 16 && area <= remaining) {
+                    remaining -= area;
+                    sraRegion *rect = sraRgnCreateRect(x + start, y + row, x + col, y + row + 16);
+                    sraRgnOr(region, rect);
+                    sraRgnDestroy(rect);
+                    ++runs;
+                }
+                start = -1;
+            }
+        }
+    }
+    if (runs) rfbDoCopyRegion(screen, region, 0, best);
+    sraRgnDestroy(region);
+    return runs;
+}
+
 static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
                         int width, int height, struct copied_area *copied) {
     if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
@@ -223,7 +280,13 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     const int area = width * height;
     const int small = partial && area <= 128 * 1024;
     const int grid = grid_update(partial, area);
-    const int tile = small ? 16 : 32;
+    rfbClientPtr client = screen->clientHead;
+    // Restrict fragmented copies to pull-paced frames. Never stack
+    // another displacement on a copy that has not reached the viewer.
+    const int artwork = grid && awaiting_pull && !copied.right && width >= 512 && height >= 128 &&
+        client && client->useCopyRect && sraRgnEmpty(client->copyRegion) &&
+        copy_grid(screen, pixels, x, y0, width, height);
+    const int tile = small || artwork ? 16 : 32;
     const int tile_width = small || grid ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
         int bottom = top + tile < height ? top + tile : height;
