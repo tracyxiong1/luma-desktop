@@ -17,6 +17,7 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from network_fault import FaultProxy
+from profile_record import read_private_json, write_private_json
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
@@ -350,6 +351,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rtt-ms', type=int, default=90, help='added round-trip delay')
     parser.add_argument('--mbps', type=int, default=30, help='link cap, 0 for unlimited')
+    parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     args = parser.parse_args()
@@ -362,6 +364,10 @@ def main():
     with launch(run, home, None, demo=False, remote=True,
                 extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), \
             ControlClient(session['runtime']) as control:
+        if args.opaque_popups:
+            preference = run/"config/luma/appearance.json"
+            appearance = read_private_json(preference, 4096)
+            write_private_json(preference, dict(appearance, translucent_popups=False))
         url = (run/'remote-url').read_text().strip()
         with closing(FaultProxy(urlsplit(url).port, delay=args.rtt_ms / 2000,
                                 bits_per_second=args.mbps * 1000000 or None,
@@ -515,6 +521,8 @@ def main():
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
             results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
+            state = json.loads((run/"shell-state.json").read_text())
+            assert bool(state["popup_material_radius"]) == (not args.opaque_popups)
             results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser, args.frame_input)
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
