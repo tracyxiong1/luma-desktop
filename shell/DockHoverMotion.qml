@@ -20,6 +20,8 @@ QtObject {
     }
 
     onTargetValueChanged: retarget()
+    // An HD sweep can disable easing without changing a neighbor’s target.
+    onDurationChanged: if (duration <= 0) retarget()
     onAnimatedChanged: retarget()
     Component.onCompleted: {
         value = targetValue

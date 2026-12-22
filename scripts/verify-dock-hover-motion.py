@@ -23,6 +23,7 @@ Item {
     width: 100; height: 100
     property real goal: 0
     property alias output: motion.value
+    property alias duration: motion.duration
     property alias animated: motion.animated
     property bool active: motion.follow.running
     Shell.DockHoverMotion {
@@ -67,6 +68,17 @@ Item {
 
     for interval in (4, 8, 16, 32):
         sweep(interval)
+    root.setProperty('goal', 1)
+    assert root.property('active')
+    # An HD sweep can start while a neighbor is easing back. Its target
+    # may not change again when the strip switches to direct tracking.
+    duration = root.property('duration')
+    root.setProperty('duration', 0)
+    assert not root.property('active') and root.property('output') == 1
+    root.setProperty('goal', 0.5)
+    assert not root.property('active') and root.property('output') == 0.5
+    root.setProperty('duration', duration)
+    assert not root.property('active')
     root.setProperty('goal', 1)
     assert root.property('active')
     root.setProperty('animated', False)
