@@ -247,6 +247,18 @@ impl Luma {
     }
 
     pub fn cancel_ime_gate_for_pointer(&mut self) {
+        // A lone held Ctrl belongs to the pointer gesture. Recheck its
+        // original focus and IME generation before forwarding it. Never
+        // flush a queued shortcut or text into a different editable item.
+        if self.ime_gate.pending.as_ref().is_some_and(|pending| {
+            matches!(pending.keys.as_slice(), [key]
+                if key.state == KeyState::Pressed && matches!(key.code.raw(), 37 | 105))
+        }) {
+            self.refresh_ime_gate();
+            if self.ime_gate.pending.is_some() {
+                self.flush_ime_gate();
+            }
+        }
         if self.ime_gate.pending.is_some() {
             // A click can change the editable item without changing wl_surface.
             self.ime_gate.counters.pointer_canceled += 1;
