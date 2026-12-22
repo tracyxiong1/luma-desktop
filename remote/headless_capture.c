@@ -37,8 +37,8 @@ static int listen_local(const char *path) {
 // displacement on a few changed rows, then verify every byte before telling
 // the client to copy pixels. Leave edge controls to the normal tile pass.
 static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
-                           int width, int height, int inset) {
-    const size_t bytes = (width - 2 * inset) * 4;
+                           int width, int height, int inset, int trailing) {
+    const size_t bytes = (width - inset - trailing) * 4;
     const size_t stride = width * 4, pitch = screen->width * 4;
     const char *old = screen->frameBuffer + y * pitch + (x + inset) * 4;
     pixels += inset * 4;
@@ -81,8 +81,8 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         const char *source = old + (row - best) * pitch;
         if (!left && memcmp(line - inset * 4, source - inset * 4, inset * 4))
             left = inset;
-        if (right == width && memcmp(line + bytes, source + bytes, inset * 4))
-            right -= inset;
+        if (right == width && memcmp(line + bytes, source + bytes, trailing * 4))
+            right -= trailing;
     }
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
     return 1;
@@ -95,10 +95,37 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
     // Large overlapping canvas copies stalled the browser on HiDPI scrolls.
     // Keep those updates on the normal lossless tile path.
     if (width * height > 512 * 1024) return;
-    // Unrelated damage can include static edges outside the list. Retry
-    // with a narrower strip, still verifying every copied byte.
-    if (!try_copy_scroll(screen, pixels, x, y, width, height, 32) && width >= 512)
-        try_copy_scroll(screen, pixels, x, y, width, height, 96);
+    if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32) || width < 512)
+        return;
+
+    // A fixed sidebar may be on either side of the scrolling viewport.
+    // Estimate the changing columns on sparse rows. This only selects a
+    // candidate strip; try_copy_scroll still verifies every copied byte.
+    const size_t pitch = (size_t)screen->width * 4, stride = (size_t)width * 4;
+    const char *base = screen->frameBuffer + y * pitch + x * 4;
+    int left = width / 2, right = width / 2;
+    for (int row = height / 4; row < height * 3 / 4; row += 13) {
+        const char *line = pixels + row * stride;
+        const char *old = base + row * pitch;
+        if (!memcmp(line, old, stride)) continue;
+        for (int col = 32; col < left; col += 16) {
+            if (memcmp(line + col * 4, old + col * 4, 64)) {
+                left = col;
+                break;
+            }
+        }
+        for (int col = 32; col < right; col += 16) {
+            if (memcmp(line + stride - col * 4 - 64, old + stride - col * 4 - 64, 64)) {
+                right = col;
+                break;
+            }
+        }
+    }
+    // Skip the mixed boundary tile. Keep enough text for a unique match.
+    if (width - (left + 16) - (right + 16) >= 192 && (left > 80 || right > 80))
+        try_copy_scroll(screen, pixels, x, y, width, height, left + 16, right + 16);
+    else
+        try_copy_scroll(screen, pixels, x, y, width, height, 96, 96);
 }
 
 // Compare small tiles so a caret blink does not encode a whole desktop.

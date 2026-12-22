@@ -61,7 +61,7 @@ def stop(process):
         process.wait()
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -111,15 +111,19 @@ def measure(page, proxy, url, password, screenshot, chrome, tab):
         }
         throw Error('list not visible');
     }""")
+    point[0] += sidebar
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
     ws = proxy.latest()
     start = ws['sent_down']
-    result = canvas.evaluate("""(c,[x,y]) => new Promise(resolve => {
+    result = canvas.evaluate("""(c,[x,y,sidebar]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
-        const snapshot = () => ctx.getImageData(x-80,y-110,520,260).data;
+        const snapshot = () => ctx.getImageData(x-sidebar-80,y-110,520,260).data;
         const initial = snapshot();
+        const rail = () => ctx.getImageData(x-sidebar-110,y-110,sidebar-20,260).data;
+        const fixed = sidebar ? rail() : null;
+        let railChanges = 0;
         const gaps = [], start = performance.now();
         let next = 0, previous, last = 0;
         function tick() {
@@ -133,6 +137,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab):
             let hash = 0;
             for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
             if (previous !== undefined && hash !== previous) {
+                if (fixed) {
+                    const current = rail();
+                    for (let i=0; i<fixed.length; i++) {
+                        if (Math.abs(current[i]-fixed[i]) > 32) { railChanges++; break; }
+                    }
+                }
                 gaps.push(Math.round(t-last));
                 last=t;
             }
@@ -144,12 +154,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab):
                     let changed = 0;
                     for (let i=0;i<end.length;i+=4)
                         if (Math.abs(initial[i]-end[i]) > 32) changed++;
-                    resolve({inputs:next,gaps,changed});
+                    resolve({inputs:next,gaps,changed,railChanges});
                 }, 1400);
             }
         }
         tick();
-    })""", point)
+    })""", [*point, sidebar])
+    assert not result['railChanges'], result
     gaps = sorted(result['gaps'])
     assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) > 5, result
     result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=max(result['gaps'][1:]),
@@ -189,7 +200,7 @@ def idle_scroll(canvas, point, log, start_y, connection):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -210,6 +221,13 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         },150);
     });
     </script>"""
+
+    if sidebar:
+        rail = f"""<aside style="position:fixed;top:28px;bottom:0;width:{sidebar}px;
+            background:#eef0f4;line-height:34px;text-indent:16px">
+            {''.join(f'<div>Folder {i}</div>' for i in range(24))}</aside>
+            <main style="margin-left:{sidebar}px">"""
+        html = html.replace(b'<main>', rail.encode())
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -286,10 +304,12 @@ def main():
     browsers.add_argument('--chromium', action='store_true', help='compare Debian Chromium')
     parser.add_argument("--tab", action="store_true", help="open the webpage in a normal Chrome tab")
     parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
+    parser.add_argument('--sidebar', action='store_const', const=176, default=0,
+                        help='add a fixed navigation column alongside the browser list')
     args = parser.parse_args()
     use_browser = args.chrome or args.chromium or args.tab
-    if args.idle and not use_browser:
-        parser.error('--idle requires --tab, --chrome or --chromium')
+    if (args.idle or args.sidebar) and not use_browser:
+        parser.error('--idle and --sidebar require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
@@ -329,7 +349,7 @@ def main():
         time.sleep(1)
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
-            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable)
+            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable, args.sidebar)
         else:
             app = [sys.executable, __file__, '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -344,7 +364,8 @@ def main():
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
             with closing(FaultProxy(target, delay=.045, bits_per_second=4000000, path=path)) as proxy:
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
-                results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab)
+                results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar)
+                results[name]['sidebar_px'] = args.sidebar
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
                 if use_browser:
