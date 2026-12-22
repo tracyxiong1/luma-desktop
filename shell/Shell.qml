@@ -2652,22 +2652,25 @@ ApplicationWindow {
                     readonly property int catalogWidth: columnWidth * (cascading ? 2 : 1)
                     width: workspacePage ? workspaceWidth
                         : systemMenu ? catalogWidth
-                        : fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
+                        : searchWidth
+                    readonly property int searchWidth: fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
+                    readonly property int searchHeight: shellWindow.launcherPopupHeight
                     // Float Search slightly above the work area center. Keep
                     // the full search surface clear of a side or bottom Dock.
                     function searchPosition() {
                         const dock = desktop.dockGeometry
                         const left = desktop.dockPosition === "left" ? dock.x + dock.width + theme.tokens.space.md : 0
                         const right = desktop.dockPosition === "right" ? dock.x - theme.tokens.space.md : topPanel.width
-                        const gap = shellWindow.availableDockPopupHeight - height
-                        return Qt.point(Math.round((left + right - width) / 2),
+                        // The native popup can still report its previous size when reopened.
+                        const gap = shellWindow.availableDockPopupHeight - searchHeight
+                        return Qt.point(Math.round((left + right - searchWidth) / 2),
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
                     readonly property int catalogHeight: Math.min(shellWindow.launcherPopupHeight,
                         12 + Math.max(sectionStarts.length * separatorHeight + Math.max(1, mainCount) * menuRowHeight,
                             cascading ? orderTop + (desktop.directory.count - mainCount) * menuRowHeight : 0)
                         + (actionError.length ? 40 : 0))
-                    height: workspacePage ? workspaceHeight : systemMenu ? catalogHeight : shellWindow.launcherPopupHeight
+                    height: workspacePage ? workspaceHeight : systemMenu ? catalogHeight : searchHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
