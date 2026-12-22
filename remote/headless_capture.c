@@ -108,17 +108,21 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
     size_t pitch = (size_t)screen->width * 4;
     char *base = screen->frameBuffer + y0 * pitch + x * 4;
-    enum { TILE = 32 };
-    for (int top = 0; top < height; top += TILE) {
-        int bottom = top + TILE < height ? top + TILE : height;
+    // Finer tiles save bandwidth between HiDPI icons beyond the CopyRect
+    // search limit. Bound the fine grid to 3072 tiles worth of pixel area
+    // so larger windows and full refreshes keep the coarse update path.
+    const int area = width * height;
+    const int tile = partial && area > 512 * 1024 && area <= 768 * 1024 ? 16 : 32;
+    for (int top = 0; top < height; top += tile) {
+        int bottom = top + tile < height ? top + tile : height;
         int row = top;
         while (row < bottom && !memcmp(base + row * pitch,
                                        pixels + row * stride, stride))
             ++row;
         if (row == bottom) continue;
         int start = -1;
-        for (int left = 0; left < width; left += TILE) {
-            int right = left + TILE < width ? left + TILE : width;
+        for (int left = 0; left < width; left += tile) {
+            int right = left + tile < width ? left + tile : width;
             size_t bytes = (right - left) * 4;
             int changed = 0;
             for (int y = row; y < bottom; ++y) {

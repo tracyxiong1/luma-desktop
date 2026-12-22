@@ -101,7 +101,13 @@ def measure(page, proxy, control, base, action):
 
     assert result['changes'] > 5, result
     result['raf_max_ms'] = max(intervals([t for t, _ in samples]))
-    visible = sorted(intervals([t for t, mask in samples if mask]))
+    changes = [t for t, mask in samples if mask]
+    # Downstream bytes include protocol overhead. Count visible changes across
+    # all probes, since the original single column can fall between icons.
+    assert len(changes) > 5, result
+    result['any_probe_changes'] = len(changes)
+    result['bytes_per_visible_change'] = round(result['bytes'] / len(changes))
+    visible = sorted(intervals(changes))
     result['any_probe_max_ms'] = visible[-1]
     result['any_probe_p95_ms'] = visible[int(.95*len(visible))]
     result['any_probe_pauses_over_100_ms'] = sum(gap > 100 for gap in visible)
