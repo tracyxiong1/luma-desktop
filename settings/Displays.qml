@@ -617,7 +617,19 @@ ApplicationWindow {
             display_status: {text: displayStatus.text, geometry: box(displayStatus)},
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
-    onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
+    // Avoid rebuilding the entire diagnostics map on every scrolling frame.
+    // Sample motion, but always publish its first and final positions.
+    Timer { id: scrollSample; interval: 100 }
+    onFrameSwapped: {
+        defaultApplicationsPage.finishResultReveal()
+        if (activePage().contentItem.moving) {
+            if (scrollSample.running) return
+            scrollSample.start()
+        } else {
+            scrollSample.stop()
+        }
+        record()
+    }
     component SectionButton: ToolButton {
         id: entry
         required property string sectionKey

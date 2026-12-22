@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure visible changes during a Dock sweep and launcher scroll over delayed RFB."""
+"""Measure visible changes during Dock hover, launcher and settings scrolling over delayed RFB."""
 from contextlib import closing
 import json
 from pathlib import Path
@@ -87,6 +87,30 @@ def main():
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(1500)
             results['launcher'] = measure(page, proxy, 'launcher')
+            page.keyboard.press('Escape')
+            page.wait_for_timeout(800)
+            page.mouse.click(232, box['y'] + box['height'] - 42)
+
+            def settings_ready(section):
+                for _ in range(100):
+                    state = run/'display-settings.json'
+                    if state.exists():
+                        ui = json.loads(state.read_text()).get('ui', {})
+                        if ui.get('native_focused') and ui.get('section') == section:
+                            return ui
+                    page.wait_for_timeout(100)
+                raise AssertionError(f'Settings did not open {section}')
+
+            settings_ready('displays')
+            page.mouse.click(78, box['y'] + 167)
+            settings_ready('appearance')
+            page.mouse.move(310, box['y'] + 370)
+            page.wait_for_timeout(900)
+            results['appearance'] = measure(page, proxy, 'appearance')
+            page.wait_for_timeout(1100)
+            offset = settings_ready('appearance')['content_y']
+            assert offset > 0, offset
+            results['appearance']['final_offset'] = offset
             print(results)
             (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
             browser.close()
