@@ -58,6 +58,8 @@ impl SurfaceCommits {
 #[derive(Serialize)]
 pub(crate) struct FrameRender {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub headless_export: Option<ExportTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rotated_damage: Option<DamagePixels>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_host_damage: Option<DamagePixels>,
@@ -100,7 +102,14 @@ pub struct FrameTrace {
     redraw_request: Option<Instant>,
 }
 
-fn micros(duration: std::time::Duration) -> u64 {
+#[derive(Serialize)]
+pub(crate) struct ExportTiming {
+    pub readback_us: u64,
+    pub publish_us: u64,
+    pub reversed: bool,
+}
+
+pub(crate) fn micros(duration: std::time::Duration) -> u64 {
     duration.as_micros().min(u64::MAX as u128) as u64
 }
 

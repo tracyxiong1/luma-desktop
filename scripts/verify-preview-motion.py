@@ -73,6 +73,17 @@ def measure(page, proxy, control, base, action):
         values = sorted(frame[key] for frame in frames if frame.get(key) is not None)
         if values:
             result[key + '_p95'] = values[int(len(values) * .95)]
+    exports = [frame for frame in frames if 'headless_export' in frame]
+    assert exports, 'expected a traced headless export during motion'
+    result['exports'] = len(exports)
+    for key in ('readback_us', 'publish_us', 'other_bind_render_us'):
+        values = []
+        for frame in exports:
+            timing = frame['headless_export']
+            remainder = frame['bind_render_us'] - timing['readback_us'] - timing['publish_us']
+            assert remainder >= 0
+            values.append(timing.get(key, remainder))
+        result[key + '_p95'] = sorted(values)[int(len(values) * .95)]
     assert proxy.latest() is ws and result['changes'] > 5, result
     return result
 

@@ -31,7 +31,11 @@ use smithay::{
     utils::{Physical, Rectangle, Size},
 };
 
-use crate::Luma;
+use crate::{
+    frame_trace::{micros, ExportTiming},
+    Luma,
+};
+use std::time::Instant;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -99,16 +103,19 @@ impl FrameExport {
         renderer: &mut GlesRenderer,
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
-    ) {
+        trace: bool,
+    ) -> Option<ExportTiming> {
         let Some(request) = self.request.take() else {
             self.dirty.set(true);
-            return;
+            return None;
         };
-        if let Err(error) = self.send_frame(renderer, target, size, request) {
-            tracing::error!(%error, "Cannot deliver headless frame");
-            let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
-        }
         self.dirty.set(false);
+        self.send_frame(renderer, target, size, request, trace)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "Cannot deliver headless frame");
+                let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
+                None
+            })
     }
 
     fn send_frame(
@@ -117,17 +124,21 @@ impl FrameExport {
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
         request: u8,
-    ) -> Result<(), Error> {
+        trace: bool,
+    ) -> Result<Option<ExportTiming>, Error> {
+        let start = trace.then(Instant::now);
         let mapping = renderer.copy_framebuffer(
             target,
             Rectangle::from_size((size.w, size.h).into()),
             Fourcc::Abgr8888,
         )?;
+        let bytes = renderer.map_texture(&mapping)?;
+        let mapped = start.map(|start| (micros(start.elapsed()), Instant::now()));
         let mut pixels = File::from(memfd_create(
             "luma-output",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?);
-        crate::screenshot::read_frame(renderer, &mapping, size, mapping.flipped(), &mut pixels)?;
+        crate::screenshot::write_frame(bytes, size, mapping.flipped(), &mut pixels)?;
         let mut header = [request; 9];
         header[1..5].copy_from_slice(&size.w.to_le_bytes());
         header[5..].copy_from_slice(&size.h.to_le_bytes());
@@ -143,6 +154,10 @@ impl FrameExport {
             &mut ancillary,
             SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
         )?;
-        Ok(())
+        Ok(mapped.map(|(readback_us, published)| ExportTiming {
+            readback_us,
+            publish_us: micros(published.elapsed()),
+            reversed: mapping.flipped(),
+        }))
     }
 }

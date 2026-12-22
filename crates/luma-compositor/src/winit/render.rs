@@ -326,6 +326,7 @@ impl Canvas {
             match self.render_retained_host(renderer, framebuffer, &elements, size, host, split) {
                 Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
+                        headless_export: None,
                         rotated_damage,
                         retained_host_damage,
                         host_shm_pixels,
@@ -356,6 +357,7 @@ impl Canvas {
             .render_output(renderer, framebuffer, usize::from(reuse), &elements, clear)
             .unwrap();
         FrameRender {
+            headless_export: None,
             rotated_damage,
             retained_host_damage: None,
             host_shm_pixels: None,

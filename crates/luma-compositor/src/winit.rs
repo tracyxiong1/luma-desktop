@@ -1551,7 +1551,7 @@ pub fn init_output(
                             } else {
                                 &presented
                             };
-                        let frame_render = canvas.render(
+                        let mut frame_render = canvas.render(
                             state,
                             render::Scene {
                                 windows: drawn,
@@ -1567,11 +1567,14 @@ pub fn init_output(
                                 // without publishing any of those pixels to the host.
                                 force_upload: force_upload || capture.is_some(),
                                 draw_cursor: true,
-                                previous_frame: previous_frame && !force_upload && capture.is_none(),
+                                previous_frame: previous_frame
+                                    && !force_upload
+                                    && capture.is_none(),
                             },
                         );
                         if let Some(exporter) = &exporter {
-                            exporter.present(renderer, &framebuffer, size);
+                            frame_render.headless_export =
+                                exporter.present(renderer, &framebuffer, size, trace.is_some());
                         }
                         (
                             capture.or_else(|| {

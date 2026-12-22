@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{IoSliceMut, Write},
+    io::{IoSlice, IoSliceMut, Write},
     mem::MaybeUninit,
     os::fd::{FromRawFd, OwnedFd, RawFd},
     os::unix::fs::FileTypeExt,
@@ -541,13 +541,37 @@ pub(crate) fn read_frame(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // This wire format is tightly packed RGBA8888 with the top scanline first.
     let bytes = renderer.map_texture(mapping)?;
+    write_frame(bytes, size, reverse_rows, file)
+}
+
+pub(crate) fn write_frame(
+    bytes: &[u8],
+    size: Size<i32, Physical>,
+    reverse_rows: bool,
+    file: &mut File,
+) -> Result<(), Box<dyn std::error::Error>> {
     let stride = size.w as usize * 4;
     if bytes.len() != stride * size.h as usize {
         return Err("The framebuffer layout does not match RGBA8888".into());
     }
     if reverse_rows {
-        for row in bytes.chunks_exact(stride).rev() {
-            file.write_all(row)?;
+        // Preserve top-first output without a syscall per scanline or a second
+        // full-size pixel buffer. Short writes may split a row.
+        let mut batch = [IoSlice::new(&[]); 128];
+        for block in bytes.rchunks(stride * batch.len()) {
+            let rows = &mut batch[..block.len() / stride];
+            for (slot, row) in rows.iter_mut().zip(block.chunks_exact(stride).rev()) {
+                *slot = IoSlice::new(row);
+            }
+            let mut pending = rows;
+            while !pending.is_empty() {
+                match file.write_vectored(pending) {
+                    Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
+                    Ok(n) => IoSlice::advance_slices(&mut pending, n),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
         }
     } else {
         file.write_all(bytes)?;
@@ -836,4 +860,30 @@ pub(crate) fn install(
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::fs::{memfd_create, MemfdFlags};
+    use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn sealed_frame_preserves_scanlines_across_batch_boundaries() {
+        for height in [1, 127, 128, 129, 1424] {
+            let pixels: Vec<_> = (0..height * 3u32).flat_map(u32::to_le_bytes).collect();
+            for reverse in [false, true] {
+                let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+                let mut file = File::from(memfd_create("frame-test", flags).unwrap());
+                write_frame(&pixels, (3, height as i32).into(), reverse, &mut file).unwrap();
+                assert!(file.write_at(&[1], 0).is_err());
+                let mut output = vec![0; pixels.len()];
+                file.read_exact_at(&mut output, 0).unwrap();
+                for (y, row) in output.chunks_exact(12).enumerate() {
+                    let src = if reverse { height as usize - 1 - y } else { y };
+                    assert_eq!(row, &pixels[src * 12..][..12]);
+                }
+            }
+        }
+    }
 }
