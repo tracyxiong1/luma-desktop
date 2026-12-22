@@ -50,10 +50,12 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     int limit = height / 2 < 256 ? height / 2 : 256;
     // Bound the search even on a large output with no reusable lines.
     const int step = height > 416 ? height / 32 : 13;
+    // Vary the offset to avoid repeatedly sampling whitespace between
+    // labels. Alternating backgrounds can change even on blank lines.
+    int offset = 0;
     for (int band = height / 4; band < height * 3 / 4; band += step) {
-        // A fixed stride can repeatedly hit whitespace between list labels.
-        // Only search one changed line per band, keeping the same search bound.
-        int row = band;
+        int row = band + offset;
+        offset = (offset + 1) % step;
         const char *line = pixels + row * stride;
         if (!memcmp(line, old + row * pitch, bytes)) {
             row += step / 2;
@@ -144,10 +146,17 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
         }
     }
     // Skip the mixed boundary tile. Keep enough text for a unique match.
-    if (width - (left + 16) - (right + 16) >= 192 && (left > 80 || right > 80))
-        try_copy_scroll(screen, pixels, x, y, width, height, left + 16, right + 16, copied);
-    else
-        try_copy_scroll(screen, pixels, x, y, width, height, 96, 96, copied);
+    if (width - (left + 16) - (right + 16) >= 192 && (left > 80 || right > 80)) {
+        if (try_copy_scroll(screen, pixels, x, y, width, height, left + 16, right + 16, copied))
+            return;
+    } else if (try_copy_scroll(screen, pixels, x, y, width, height, 96, 96, copied)) {
+        return;
+    }
+    // Concurrent chrome or scrollbar changes can widen the sampled strip
+    // across a stationary sidebar. Retry inside the pane and verify both
+    // margins as usual before extending the copy.
+    if (width >= 800)
+        try_copy_scroll(screen, pixels, x, y, width, height, width / 4, width / 4, copied);
 }
 
 // rfbDoCopyRect already moved the verified pixels in the backing buffer.

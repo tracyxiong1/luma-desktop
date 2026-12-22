@@ -6,7 +6,7 @@
 #include <time.h>
 #include <rfb/rfbregion.h>
 
-enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 1024 };
+enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 832, ROWS = 1024 };
 static uint32_t backing[ROWS][PITCH], update[H][W], expected[ROWS][PITCH];
 
 static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
@@ -34,28 +34,31 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
 }
 
 // An 18-pixel probe stride can miss every 36-pixel list label.
-static void check_repeated_rows(rfbScreenInfoPtr screen) {
+static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase) {
     enum { HEIGHT = 583 };
     static uint32_t list[HEIGHT][W];
-    for (int dy = -2; dy <= 2; dy += 4) {
-        memset(backing, 0, sizeof(backing));
-        for (int row = 0; row < HEIGHT; ++row)
-            if (row % 36 >= 6 && row % 36 < 15)
-                backing[Y + row][X + 160] = row + 1;
-        memcpy(expected, backing, sizeof(backing));
-        for (int row = 0; row < HEIGHT; ++row) {
-            int src = row - dy;
-            if (src < 0 || src >= HEIGHT) {
-                memset(list[row], 0, sizeof(list[row]));
-                continue;  // Exposed rows are handled later by the tile pass.
-            }
-            memcpy(list[row], &backing[Y + src][X], sizeof(list[row]));
-            memcpy(&expected[Y + row][X], list[row], sizeof(list[row]));
-        }
-        assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
-                               &(struct copied_area){0}));
-        assert(!memcmp(expected, backing, sizeof(backing)));
+    memset(backing, 0, sizeof(backing));
+    for (int row = 0; row < HEIGHT; ++row) {
+        // A whole-row shift changes every blank line too, so the
+        // half-stride retry for identical lines alone cannot help.
+        if (abs(dy) == 36 && (row / 36) % 2)
+            memset(&backing[Y + row][X], 0xee, sizeof(list[row]));
+        if ((row + phase) % 36 >= 6 && (row + phase) % 36 < 15)
+            backing[Y + row][X + 160] = row + 1;
     }
+    memcpy(expected, backing, sizeof(backing));
+    for (int row = 0; row < HEIGHT; ++row) {
+        int src = row - dy;
+        if (src < 0 || src >= HEIGHT) {
+            memset(list[row], 0, sizeof(list[row]));
+            continue;  // Exposed rows are handled later by the tile pass.
+        }
+        memcpy(list[row], &backing[Y + src][X], sizeof(list[row]));
+        memcpy(&expected[Y + row][X], list[row], sizeof(list[row]));
+    }
+    assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
+                           &(struct copied_area){0}));
+    assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
 static void check_region(sraRegion *actual, sraRegion *expected_region) {
@@ -124,6 +127,41 @@ static void check_scroll_edges(rfbScreenInfoPtr screen, rfbClientPtr client) {
         }
     }
     if (rounds > 8) printf("mean refresh %.1f us (%d frames)\n", elapsed / (rounds * 1000.), rounds);
+}
+
+// Moving edge controls can make a fixed sidebar look like part of the
+// scroll. Both sides contain damage outside the reusable pane.
+static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 800, HEIGHT = 491 };
+    static uint32_t pixels[HEIGHT][WIDTH];
+    for (int dy = -17; dy <= 17; dy += 34) {
+        int left = dy > 0 ? 184 : 64;
+        int right = dy > 0 ? WIDTH - 64 : WIDTH - 184;
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+        for (int y = 0; y < ROWS; ++y)
+            for (int x = 0; x < PITCH; ++x)
+                backing[y][x] = y * PITCH + x;
+        memcpy(expected, backing, sizeof(backing));
+        for (int y = 0; y < HEIGHT; ++y) {
+            int src = y - dy;
+            for (int x = 0; x < WIDTH; ++x) {
+                uint32_t value = backing[Y + y][X + x];
+                if (x >= left && x < right)
+                    value = src < 0 || src >= HEIGHT ? UINT32_MAX : backing[Y + src][X + x];
+                else if (x == 40 || x == WIDTH - 41)
+                    value ^= 0xff000000;
+                pixels[y][x] = expected[Y + y][X + x] = value;
+            }
+        }
+        refresh(screen, (const char *)pixels, WIDTH, HEIGHT, X, Y, 1);
+        assert(!memcmp(expected, backing, sizeof(backing)));
+        int top = Y + (dy > 0 ? dy : 0);
+        sraRegion *pane = sraRgnCreateRect(X + left, top, X + right, top + HEIGHT - abs(dy));
+        assert(client->copyDY == dy);
+        check_region(client->copyRegion, pane);
+        sraRgnDestroy(pane);
+    }
 }
 
 static void check_damage(rfbScreenInfoPtr screen) {
@@ -226,6 +264,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
             sraRgnDestroy(copied);
         }
     }
+    check_sidebar_controls(screen, client);
     check_scroll_edges(screen, client);
     // A pending copy gets one bounded opportunity to service the viewer
     // before the next frame. The poll must leave all bytes for LibVNC.
@@ -252,7 +291,12 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
-    check_repeated_rows(screen);
+    check_repeated_rows(screen, -2, 0);
+    check_repeated_rows(screen, 2, 0);
+    for (int phase = 0; phase < 36; ++phase) {
+        check_repeated_rows(screen, -36, phase);
+        check_repeated_rows(screen, 36, phase);
+    }
     check_damage(screen);
     rfbScreenCleanup(screen);
     puts("scroll copy margins and damage bounds passed");
