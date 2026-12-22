@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 
 use smithay::{
-    backend::input::ButtonState,
+    backend::input::{AxisSource, ButtonState},
     desktop::PopupKind,
     input::{
         pointer::{
@@ -206,6 +206,18 @@ impl PointerTarget<Luma> for PointerFocus {
     fn axis(&self, seat: &Seat<Luma>, data: &mut Luma, mut frame: AxisFrame) {
         if Scrolling::uses_surface_units(&frame) {
             frame.axis = self.local_delta(frame.axis.into()).into();
+        }
+        if data.remote_input.uses_control_events() && frame.source == Some(AxisSource::Finger) {
+            let mut root = self.surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            // Chromium maps a continuous Wayland unit to twelve CSS pixels.
+            // DOM wheel events already include momentum. Avoid a second fling.
+            if crate::ime_gate::chromium_window(&KeyboardFocus::Wayland(root)) {
+                frame.source = Some(AxisSource::Continuous);
+                frame.axis = (frame.axis.0 / 12.0, frame.axis.1 / 12.0);
+            }
         }
         data.scrolling.record_finger_delivery(&self.surface, &frame);
         PointerTarget::<Luma>::axis(&self.surface, seat, data, frame);

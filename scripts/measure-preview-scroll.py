@@ -313,6 +313,18 @@ def main():
                 else:
                     assert positions == reference, 'the lists did not receive identical scroll steps'
                 results[name].update(scroll_events=len(positions), span=max(positions)-min(positions))
+                if use_browser and name == 'luma':
+                    # A single sub-notch movement must reach an unmodified
+                    # Wayland browser without accumulating a full wheel step.
+                    offsets = []
+                    for delta in (12, -12):
+                        page.mouse.wheel(0, delta)
+                        page.wait_for_timeout(900)
+                        current = (base/'luma-scroll.txt').read_text().splitlines()
+                        offsets.append(int(current[-1]) - positions[-1])
+                    print('small scroll offsets', offsets, flush=True)
+                    assert abs(offsets[0] - 12) <= 1 and abs(offsets[1]) <= 1, offsets
+                    results[name]['small_scroll_offsets'] = offsets
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     results[name]['tab_switch'] = check_tabs(page, run, desktop_id)

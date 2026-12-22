@@ -17,7 +17,7 @@ import threading
 import time
 
 from control_frames import ControlFrames
-from rfb_capture import KeyEvent
+from rfb_capture import KeyEvent, ScrollEvent
 
 
 CONTROL_TIMEOUT = 3.0
@@ -358,7 +358,9 @@ class InputOwner:
             raise OwnerError('remote_seat_batch_limit', 400)
         wire = [
             dict(kind='keysym', keysym=event.keysym, pressed=event.pressed)
-            if isinstance(event, KeyEvent) else dict(kind='pointer', x=event.x, y=event.y, mask=event.mask)
+            if isinstance(event, KeyEvent) else
+            dict(kind='scroll', x=event.x, y=event.y, dx=event.dx, dy=event.dy)
+            if isinstance(event, ScrollEvent) else dict(kind='pointer', x=event.x, y=event.y, mask=event.mask)
             for event in events
         ]
         with self._serial() as deadline:

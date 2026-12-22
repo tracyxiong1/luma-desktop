@@ -297,6 +297,7 @@ impl RemoteInput {
             "allows_input": self.allows_input(),
             "source_epoch": self.source_epoch,
             "delivery": if self.control_delivery { "control" } else { "host" },
+            "pixel_scroll": self.control_delivery,
             "supervisor_required": self.supervisor_required,
             "supervisor_expected_pid": self.supervisor_expected_pid,
             "supervisor_peer_id": self.supervisor_peer_id,

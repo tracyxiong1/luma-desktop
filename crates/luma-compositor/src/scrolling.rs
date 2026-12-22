@@ -16,6 +16,7 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct Scrolling {
+    remote_stop: Option<smithay::reexports::calloop::RegistrationToken>,
     reversed: bool,
     finger_direction: [Option<bool>; 2],
     finger_transform: Option<Transform>,
@@ -202,6 +203,40 @@ impl Scrolling {
 }
 
 impl Luma {
+    pub(crate) fn finish_remote_scroll(&mut self) {
+        if let Some(token) = self.scrolling.remote_stop.take() {
+            self.loop_handle.remove(token);
+            self.end_finger_scroll_delivery();
+            self.scrolling.cancel_sequence();
+        }
+    }
+
+    pub(crate) fn schedule_remote_scroll_stop(&mut self) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        use std::time::Duration;
+        // DOM wheel streams have no end event. Stop the original recipient
+        // even if the cursor leaves or the viewer disconnects.
+        if let Some(token) = self.scrolling.remote_stop.take() {
+            self.loop_handle.remove(token);
+        }
+        self.scrolling.remote_stop = self
+            .loop_handle
+            .insert_source(
+                Timer::from_duration(Duration::from_millis(120)),
+                |_, _, state| {
+                    state.scrolling.remote_stop = None;
+                    state.end_finger_scroll_delivery();
+                    state.scrolling.cancel_sequence();
+                    TimeoutAction::Drop
+                },
+            )
+            .ok();
+        if self.scrolling.remote_stop.is_none() {
+            self.end_finger_scroll_delivery();
+            self.scrolling.cancel_sequence();
+        }
+    }
+
     pub(crate) fn interrupt_finger_scroll(&mut self) {
         self.scrolling.interrupt_finger_sequence();
         self.end_finger_scroll_delivery();

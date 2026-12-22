@@ -15,7 +15,7 @@ from validation import wait
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
 from transport import BoundedWebSocket, CHUNK, LIMITS, next_credit, proxy
-from rfb_capture import KeyEvent, PointerEvent, VERSION
+from rfb_capture import KeyEvent, PointerEvent, ScrollEvent, VERSION
 
 run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 run.mkdir(parents=True, mode=0o700)
@@ -411,20 +411,23 @@ try:
         initialize_capture(client, backend)
         key = struct.pack('!BBxxI', 4, 1, ord('a'))
         pointer = struct.pack('!BBHH', 5, 33, 77, 101)
+        scroll = struct.pack('!BHHhh', 254, 77, 101, -24, 36)
         extended_up = struct.pack('!BBHII', 255, 0, 0, ord('a'), 30)
         clipboard = struct.pack('!Bxxxi', 6, -6) + key[:6]
         encodings = struct.pack('!BBHi', 2, 0, 1, 0)
         refresh = struct.pack('!BBHHHH', 3, 0, 0, 0, 320, 200)
         client.sendall(frame(key[:3]) + frame(key[3:] + pointer + clipboard[:9]))
-        client.sendall(frame(clipboard[9:] + encodings + extended_up + refresh))
+        client.sendall(frame(clipboard[9:] + encodings + scroll[:4]) + frame(scroll[4:] + extended_up + refresh))
         assert read_exact(backend, len(encodings + refresh)) == encodings + refresh
         assert captured == [KeyEvent(ord('a'), True), PointerEvent(33, 77, 101),
-                            KeyEvent(ord('a'), False, 30)]
+                            ScrollEvent(77, 101, -24, 36), KeyEvent(ord('a'), False, 30)]
         client.shutdown(socket.SHUT_RDWR)
         finished(thread, stats, {'peer_closed'})
         record('capture transport splits input and discards clipboard across message boundaries', stats)
 
     for name, data, reason, discarded in (
+        ('zero pixel scroll is rejected', bytes([254]) + bytes(8), 'rfb_client_message', 9),
+        ('oversized pixel scroll is rejected', struct.pack('!BHHhh', 254, 1, 2, 0, -801), 'rfb_client_message', 9),
         ('unknown client message closes the capture transport', b'\x07', 'rfb_client_message', 1),
         ('partial RFB key expires at the input deadline', b'\x04\x01\x00', 'input_timeout', 3),
         ('oversized RFB clipboard closes before its payload', struct.pack('!Bxxxi', 6, -2**31), 'input_limit', 8),

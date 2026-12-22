@@ -1,3 +1,4 @@
+import { clientToElement } from '/novnc/core/util/element.js';
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
@@ -459,6 +460,19 @@ class ClearRFB extends RFB {
     if (this.touchInputInProgress) return stopEvent(event);
     if (!interactive || !this.inputConnected()) return super._handleWheel(event);
     stopEvent(event);
+    if (this.pixelScroll && !this.previewRegions[this.previewView] &&
+        event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
+        Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) < 50) {
+      const dx = Math.round(event.deltaX * 16), dy = Math.round(event.deltaY * 16);
+      if (!dx && !dy) return;
+      const pos = clientToElement(event.clientX, event.clientY, this._canvas);
+      const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
+      this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, dx >> 8, dx, dy >> 8, dy]));
+      this.lastPointer = [x, y];
+      this.followPointerMotion();
+      this.wheelAxes = null;
+      return;
+    }
     // RFB wheel buttons represent whole notches. Round a pixel gesture to
     // the nearest notch and carry the rounding error into the next event.
     // A large mouse detent still produces just one press and release.
@@ -1114,6 +1128,7 @@ async function connect(recovering = false) {
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
     client.continuousUpdatesPreference = continuousUpdatesPreference;
+    client.pixelScroll = session.remote_input?.pixel_scroll === true;
     client.startupBitsPerSecond = startupBitsPerSecond;
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
     client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;

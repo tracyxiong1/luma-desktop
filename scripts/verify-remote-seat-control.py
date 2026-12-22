@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify remote control input through the normal Luma session launcher."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -31,6 +32,7 @@ def verify(run, session, record):
     enter = dict(
         key=r'wl_keyboard[@#]\d+\.key\(\d+, \d+, (\d+), (\d+)\)',
         button=r'wl_pointer[@#]\d+\.button\(\d+, \d+, (\d+), (\d+)\)',
+        stop=r'wl_pointer[@#]\d+\.axis_stop\(\d+, (\d+)\)',
         axis=r'wl_pointer[@#]\d+\.axis\(\d+, (\d+), (-?[\d.]+)\)',
     )
     wire = run/'gtk.log'
@@ -115,12 +117,24 @@ def verify(run, session, record):
         record('GTK receives the ordered key, click and both wheel axes',
                keys=observed('key', offset), buttons=observed('button', offset), axes=observed('axis', offset))
 
+        scroll = dict(kind='scroll', x=point[0], y=point[1], dx=24, dy=-36)
+        offset = len(wire.read_text())
+        send(owner, lease, [scroll, dict(scroll, dx=-801)], reason='invalid_remote_seat_event')
+        send(owner, lease, [scroll])
+        wait(lambda: len(observed('stop', offset)) == 2, 'both gesture axes stop after idle')
+        axes = {int(k): float(v) for k, v in observed('axis', offset)}
+        assert axes == {0: -2.25, 1: 1.5} and len(observed('axis', offset)) == 2, axes
+        assert sorted(observed('stop', offset)) == ['0', '1']
+        record('fractional finger axes reach GTK and stop once each', axes=axes)
         send(owner, lease, [key(50, True), pointer(point, 1)])
         held = observer.request('metrics')
         assert held['keyboard_pressed_count'] == 1 and held['pointer_internal_pressed_count'] == 1, held
+        offset = len(wire.read_text())
+        send(owner, lease, [scroll])
         reply = owner.request('remote_input_begin_retire', **lease)
         assert reply['status'] == 'accepted' and reply['remote_input']['terminal_count'] == 1
         remote_phase('fenced', 1)
+        wait(lambda: sorted(observed('stop', offset)) == ['0', '1'], 'retirement stops scroll')
         clean()
         send(owner, lease, [key(38, True)], reason='remote_input_not_active')
         record('explicit retirement releases held keys and buttons without a host marker')
@@ -143,6 +157,9 @@ def verify(run, session, record):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='remote-seat-control-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, scope=__doc__, checks=[])
@@ -157,7 +174,7 @@ def main():
 
     try:
         with SESSION['launch'](run, home, None, demo=False,
-                               extra_args=['--with-gtk', '--remote-input-source', secrets.token_hex(16)],
+                               extra_args=['--profile', args.profile, '--with-gtk', '--remote-input-source', secrets.token_hex(16)],
                                extra_env={'LUMA_REMOTE_INPUT_DELIVERY': 'control',
                                           'LUMA_CLIENT_WAYLAND_DEBUG': 'client'}) as (process, session):
             result['core_sha256'] = hashlib.sha256(

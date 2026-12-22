@@ -182,6 +182,7 @@ enum RemoteEvent {
     Key { keycode: u8, pressed: bool },
     Keysym { keysym: u32, pressed: bool },
     Pointer { x: u16, y: u16, mask: u8 },
+    Scroll { x: u16, y: u16, dx: i16, dy: i16 },
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -222,7 +223,7 @@ struct RemoteBackend;
 impl InputBackend for RemoteBackend {
     type Device = RemoteDevice;
     type KeyboardKeyEvent = Timed<(Keycode, KeyState, u32)>;
-    type PointerAxisEvent = Timed<(f64, f64)>;
+    type PointerAxisEvent = Timed<(f64, f64, AxisSource)>;
     type PointerButtonEvent = Timed<(u32, ButtonState)>;
     type PointerMotionEvent = UnusedEvent;
     type PointerMotionAbsoluteEvent = Timed<(u16, u16)>;
@@ -301,9 +302,13 @@ impl PointerButtonEvent<RemoteBackend> for Timed<(u32, ButtonState)> {
     }
 }
 
-impl PointerAxisEvent<RemoteBackend> for Timed<(f64, f64)> {
-    fn amount(&self, _axis: Axis) -> Option<f64> {
-        None
+impl PointerAxisEvent<RemoteBackend> for Timed<(f64, f64, AxisSource)> {
+    fn amount(&self, axis: Axis) -> Option<f64> {
+        let delta = match axis {
+            Axis::Horizontal => self.data.0,
+            Axis::Vertical => self.data.1,
+        };
+        (self.source() == AxisSource::Finger && delta != 0.0).then_some(delta)
     }
 
     fn amount_v120(&self, axis: Axis) -> Option<f64> {
@@ -311,11 +316,11 @@ impl PointerAxisEvent<RemoteBackend> for Timed<(f64, f64)> {
             Axis::Horizontal => self.data.0,
             Axis::Vertical => self.data.1,
         };
-        (ticks != 0.0).then_some(ticks)
+        (self.source() == AxisSource::Wheel && ticks != 0.0).then_some(ticks)
     }
 
     fn source(&self) -> AxisSource {
-        AxisSource::Wheel
+        self.data.2
     }
 
     fn relative_direction(&self, _axis: Axis) -> AxisRelativeDirection {
@@ -341,9 +346,15 @@ impl Luma {
         if events.iter().any(|event| match event {
             RemoteEvent::Key { keycode, .. } => *keycode < 8 || u32::from(*keycode) == TERMINAL_KEY,
             RemoteEvent::Keysym { keysym, .. } => *keysym == keysyms::KEY_F23,
-            RemoteEvent::Pointer { .. } => false,
+            RemoteEvent::Pointer { .. } | RemoteEvent::Scroll { .. } => false,
         }) {
             return Err("invalid_remote_seat_keycode");
+        }
+        if events.iter().any(|event| {
+            matches!(event, RemoteEvent::Scroll { dx, dy, .. }
+            if (*dx == 0 && *dy == 0) || dx.unsigned_abs() > 800 || dy.unsigned_abs() > 800)
+        }) {
+            return Err("invalid_remote_seat_event");
         }
         for event in events {
             let at = self.start_time.elapsed().as_micros() as u64;
@@ -353,6 +364,38 @@ impl Luma {
                 }
                 RemoteEvent::Keysym { keysym, pressed } => {
                     self.deliver_remote_keysym(keysym, pressed, at);
+                }
+                RemoteEvent::Scroll { x, y, dx, dy } => {
+                    let Some(position) = self.host_to_logical((f64::from(x), f64::from(y)).into())
+                    else {
+                        continue;
+                    };
+                    // A popup can open under an unmoved cursor. Re-hit-test it
+                    // before dispatching the axis, as for an RFB wheel press.
+                    self.process_input_event::<RemoteBackend>(
+                        InputEvent::PointerMotionAbsolute {
+                            event: Timed { at, data: (x, y) },
+                        },
+                        1.0,
+                    );
+                    let scale = self
+                        .output_at(position)
+                        .map_or(1.0, |output| output.current_scale().fractional_scale());
+                    // Browser deltas are logical pixels in sixteenths, independent of output scale.
+                    self.process_input_event::<RemoteBackend>(
+                        InputEvent::PointerAxis {
+                            event: Timed {
+                                at,
+                                data: (
+                                    f64::from(dx) / 16.0,
+                                    f64::from(dy) / 16.0,
+                                    AxisSource::Finger,
+                                ),
+                            },
+                        },
+                        scale,
+                    );
+                    self.schedule_remote_scroll_stop();
                 }
                 RemoteEvent::Pointer { x, y, mask } => self.deliver_remote_pointer(x, y, mask, at),
             }
@@ -433,6 +476,7 @@ impl Luma {
     }
 
     fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64) {
+        self.finish_remote_scroll();
         let previous = self.remote_input.set_control_pointer_mask(mask);
         let position = self.host_to_logical((f64::from(x), f64::from(y)).into());
         let inside = position.is_some();
@@ -481,7 +525,10 @@ impl Luma {
         if inside && wheel != (0.0, 0.0) {
             self.process_input_event::<RemoteBackend>(
                 InputEvent::PointerAxis {
-                    event: Timed { at, data: wheel },
+                    event: Timed {
+                        at,
+                        data: (wheel.0, wheel.1, AxisSource::Wheel),
+                    },
                 },
                 1.0,
             );

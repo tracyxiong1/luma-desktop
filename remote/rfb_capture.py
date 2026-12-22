@@ -8,7 +8,7 @@ VERSION = b'RFB 003.008\n'
 SERVER_PREFIX = VERSION + b'\x01\x01' + bytes(4)
 SERVER_HEADER_SIZE = len(SERVER_PREFIX) + 24
 MAX_DESKTOP_NAME = 4096
-FIXED_CLIENT_SIZES = {0: 20, 3: 10, 4: 8, 5: 6, 150: 10, 255: 12}
+FIXED_CLIENT_SIZES = {0: 20, 3: 10, 4: 8, 5: 6, 150: 10, 254: 9, 255: 12}
 
 
 class CaptureProtocolError(Exception):
@@ -27,6 +27,14 @@ class PointerEvent:
     mask: int
     x: int
     y: int
+
+
+@dataclass(frozen=True)
+class ScrollEvent:
+    x: int
+    y: int
+    dx: int
+    dy: int
 
 
 class CaptureProtocol:
@@ -120,6 +128,12 @@ class CaptureProtocol:
                 events.append(KeyEvent(keysym, bool(down)))
             elif kind == 5:
                 events.append(PointerEvent(*struct.unpack_from('!BHH', message, 1)))
+            elif kind == 254:
+                # Luma-only logical pixels in sixteenths, never sent to the exporter.
+                scroll = ScrollEvent(*struct.unpack_from('!HHhh', message, 1))
+                if not 0 < max(abs(scroll.dx), abs(scroll.dy)) <= 800:
+                    raise CaptureProtocolError('rfb_client_message')
+                events.append(scroll)
             elif kind == 255:
                 subtype, down, keysym, scancode = struct.unpack_from('!BHII', message, 1)
                 if subtype or down not in (0, 1):
