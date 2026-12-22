@@ -862,6 +862,9 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         assert entry('Unpaired.bin')['select']['enabled']
         type_filter('No results here')
         view = result_page('No results here', 0)
+        if screenshot and not desk.remote:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-filter-empty.png',
+                    desk.session['host_window'])
         assert view['trashStatus'] == 'No matching names' and view['trashFilter']['focused']
         assert view['trashSelectedCount'] == 2 and not view['emptyTrash']['enabled']
         key('Escape')
@@ -901,6 +904,17 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         key('Return')
         select = wait(lambda: (box := entry('Older 01.txt')['select']).get('focused') and box,
                       'the compact result can be reached through the filter')
+        match = entry('Older 01.txt')
+        if 'truncated' in match:
+            assert not match['truncated'], match
+            for key_name in ('restore', 'restoreTo', 'purge'):
+                button = match[key_name]
+                assert button['y'] >= select['y'] + select['height'], button
+                assert button['y'] + button['height'] <= ui()['trashViewport']['y'] + ui()['trashViewport']['height']
+            record('the compact result keeps the full name above all three visible actions')
+        if screenshot and not desk.remote:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-filter-compact.png',
+                    desk.session['host_window'])
         viewport = ui()['trashViewport']
         assert viewport['y'] <= select['y'] and select['y'] + select['height'] <= viewport['y'] + viewport['height']
         key('Escape')
@@ -1780,7 +1794,7 @@ def main():
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    source.add_argument('--worktree', action='store_true', help='test the Dock actions from source')
+    source.add_argument('--worktree', action='store_true', help='test Dock actions or name filtering from source')
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
@@ -1790,8 +1804,8 @@ def main():
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
-    if args.worktree and not (args.dock_trash_tile or args.dock_trash_menu or args.dock_new_window or args.dock_open_trash):
-        parser.error('--worktree requires a Dock scenario')
+    if args.worktree and not (args.name_filter or args.dock_trash_tile or args.dock_trash_menu or args.dock_new_window or args.dock_open_trash):
+        parser.error('--worktree requires a Dock scenario or --name-filter')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
@@ -1823,7 +1837,7 @@ def main():
                   dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window, dock_trash_tile=args.dock_trash_tile,
                   dock_trash_menu=args.dock_trash_menu, dock_compact_edge=args.dock_compact_edge,
                   checks=[], bundle=metadata, worktree=args.worktree)
-    if dock_action or trash_tile:
+    if dock_action or trash_tile or args.name_filter:
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',

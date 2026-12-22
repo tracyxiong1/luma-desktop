@@ -3672,6 +3672,7 @@ ApplicationWindow {
     }
     component TrashActionButton: Button {
         id: trashAction
+        background: TrashButtonFace {}
         DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
         Binding on implicitWidth {
             when: root.compactWidth
@@ -3726,7 +3727,9 @@ ApplicationWindow {
         readonly property var selection: fileTasks.trashSelection
         readonly property int page: view.page || 0
         readonly property int pages: view.pages || 1
-        readonly property bool inlineActions: shortPanel || root.shortBrowser
+        readonly property bool stackedActions: (shortPanel || root.shortBrowser) && width < 460
+        readonly property bool inlineActions: (shortPanel || root.shortBrowser) && !stackedActions
+        readonly property bool showPages: !shortPanel || pages > 1
         readonly property int emptyCount: fileTasks.trashEmptyCount
         readonly property string loadedFilter: view.query || ""
         readonly property string nameFilter: trashNameFilter.text
@@ -3888,6 +3891,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 PageButton {
                     id: trashPrevious
+                    visible: trashBrowser.showPages
                     contentItem: TrashCaption { glyph: "back" }
                     background: TrashButtonFace {}
                     label: qsTr("Previous")
@@ -3900,6 +3904,7 @@ ApplicationWindow {
                     Layout.minimumWidth: 0
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    visible: trashBrowser.showPages || trashBrowser.selection.count > 0
                     readonly property string pageText: qsTr("%1 of %2").arg(trashBrowser.page + 1).arg(trashBrowser.pages)
                     text: trashBrowser.selection.count
                         ? qsTr("%1 · %2 selected").arg(pageText).arg(trashBrowser.selection.count) : pageText
@@ -3907,6 +3912,7 @@ ApplicationWindow {
                 }
                 PageButton {
                     id: trashNext
+                    visible: trashBrowser.showPages
                     contentItem: TrashCaption { glyph: "forward" }
                     background: TrashButtonFace {}
                     label: qsTr("Next")
@@ -3956,6 +3962,25 @@ ApplicationWindow {
                 visible: trashBrowser.filterOpen
                 TextField {
                     id: trashNameFilter
+                    leftPadding: 28
+                    rightPadding: 10
+                    color: theme.tokens.colors.text
+                    background: Rectangle {
+                        implicitHeight: trashBrowser.shortPanel ? 24 : 30
+                        radius: height / 2
+                        color: theme.tokens.colors.surface
+                        border.color: trashNameFilter.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                        border.width: trashNameFilter.activeFocus ? 2 : 1
+                        ToolbarGlyph {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            scale: 0.75
+                            symbol: "search"
+                            ink: theme.tokens.colors.muted
+                            cutout: parent.color
+                        }
+                    }
                     objectName: "trash-name-filter"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
@@ -4066,6 +4091,7 @@ ApplicationWindow {
                         || trashRestoreOriginal.activeFocus || trashRestoreAlternate.activeFocus || trashPurge.activeFocus
                     objectName: "trash-item-" + modelData.id
                     width: ListView.view.width
+                    readonly property bool nameTruncated: trashItemTitle.truncated
                     columns: trashBrowser.inlineActions ? 2 : 1
                     onRowFocusedChanged: if (rowFocused) {
                         const list = trashContents.view
@@ -4140,27 +4166,37 @@ ApplicationWindow {
                         }
                     }
                     Label {
-                        Layout.row: 1
+                        Layout.row: trashBrowser.stackedActions ? 2 : 1
                         Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
                         Layout.fillWidth: true
+                        color: theme.tokens.colors.muted
+                        font.pixelSize: trashBrowser.stackedActions ? theme.tokens.font.small : theme.tokens.font.body
                         text: modelData.location || qsTr("Original location unavailable")
                         textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
+                        Layout.minimumWidth: 0
+                        wrapMode: trashBrowser.stackedActions ? Text.NoWrap : Text.WrapAnywhere
+                        elide: trashBrowser.stackedActions ? Text.ElideMiddle : Text.ElideNone
+                        ToolTip.visible: truncated && locationHover.hovered
+                        ToolTip.text: text
+                        HoverHandler { id: locationHover }
                     }
                     Label {
-                        Layout.row: 2
+                        Layout.row: trashBrowser.stackedActions ? 3 : 2
                         Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
                         Layout.fillWidth: true
+                        color: theme.tokens.colors.muted
+                        font.pixelSize: trashBrowser.stackedActions ? theme.tokens.font.small : theme.tokens.font.body
                         visible: !!modelData.deleted
                         text: qsTr("Deleted %1").arg(modelData.deleted.replace("T", " "))
                         textFormat: Text.PlainText
                     }
                     RowLayout {
-                        Layout.row: trashBrowser.inlineActions ? 0 : 3
+                        Layout.row: trashBrowser.inlineActions ? 0 : trashBrowser.stackedActions ? 1 : 3
                         Layout.column: trashBrowser.inlineActions ? 1 : 0
                         objectName: "trash-item-actions"
                         Button {
                             id: trashRestoreOriginal
+                            background: TrashButtonFace {}
                             objectName: "restore-trash-" + modelData.id
                             text: qsTr("Restore")
                             focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
@@ -4171,6 +4207,7 @@ ApplicationWindow {
                         }
                         Button {
                             id: trashRestoreAlternate
+                            background: TrashButtonFace {}
                             objectName: "restore-trash-to-" + modelData.id
                             text: qsTr("Restore To…")
                             focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
@@ -4186,6 +4223,7 @@ ApplicationWindow {
                         }
                         Button {
                             id: trashPurge
+                            background: TrashButtonFace {}
                             objectName: "delete-trash-" + modelData.id
                             text: root.compactWidth ? qsTr("Delete…") : qsTr("Delete Permanently…")
                             focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
@@ -8340,7 +8378,7 @@ ApplicationWindow {
                     const purge = actions.children.find(item => item.objectName && item.objectName.indexOf("delete-trash-") === 0);
                     const nameRow = row.children.find(item => item.objectName === "trash-item-name");
                     const select = nameRow && nameRow.children.find(item => item.objectName === "select-trash-" + row.modelData.id);
-                    trashRows.push({name: row.modelData.name, location: row.modelData.location,
+                    trashRows.push({name: row.modelData.name, truncated: row.nameTruncated, location: row.modelData.location,
                         deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({}),
                         restoreTo: restoreTo && restoreTo.visible ? box(restoreTo) : ({}),
                         select: select && select.visible ? box(select) : ({}), selected: !!select && select.checked,
