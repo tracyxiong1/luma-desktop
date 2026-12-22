@@ -25,7 +25,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
-from standard_folders import LOCATIONS, standard_folders
+from standard_folders import LOCATIONS, SIDEBAR_LOCATIONS, standard_folders
 from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from desktop_catalog import normalize_uri
@@ -1276,7 +1276,7 @@ class Browser(QAbstractListModel):
         request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
                        sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending,
                        parent_pid=os.getpid(), breadcrumb_targets=self.tasks is not None,
-                       standard_folders=standard_folders())
+                       standard_folders=standard_folders(SIDEBAR_LOCATIONS))
         request.update(self.scanOptions())
         def started():
             if not live():

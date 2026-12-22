@@ -17,7 +17,7 @@ more undo queue history search clearText clear grid list
 """.split()
 
 
-PLACES = 'Star StarFilled Remove Disclosure Folder Grip Home Desktop Documents Downloads Filesystem'.split()
+PLACES = 'Star StarFilled Remove Disclosure Folder Grip Home Desktop Documents Downloads Pictures Music Movies Filesystem'.split()
 
 
 def check(component, size, **properties):

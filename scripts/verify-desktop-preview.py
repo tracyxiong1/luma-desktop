@@ -118,7 +118,10 @@ def main():
     parser.add_argument("--remote", action="store_true")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument('--dock-scale', type=float, choices=(1.25, 1.5, 2), help='check the scaled Dock and window layout menu')
+    parser.add_argument('--media-places', action='store_true', help='check custom media folders in Files')
     args = parser.parse_args()
+    if args.media_places and args.dock_scale:
+        parser.error('media places use the standard preview size')
     if args.remote and args.dock_scale:
         parser.error('scaled Dock captures use the local host window')
     base = Path(tempfile.mkdtemp(prefix='desktop-preview-', dir=ROOT/'.local/verification'))
@@ -132,6 +135,14 @@ def main():
                                extra_args=flags) as (_, session):
             assert session['session_profile'] is None
             config = run/'config/luma'
+            if args.media_places:
+                media = {'Pictures': '照片', 'Music': '唱片', 'Movies': '视频'}
+                for name in media.values():
+                    (Path(home)/name).mkdir()
+                (config.parent/'user-dirs.dirs').write_text(
+                    'XDG_DESKTOP_DIR="$HOME/"\nXDG_DOCUMENTS_DIR="$HOME/"\n'
+                    'XDG_DOWNLOAD_DIR="$HOME/"\nXDG_PICTURES_DIR="$HOME/照片"\n'
+                    'XDG_MUSIC_DIR="$HOME/唱片"\nXDG_VIDEOS_DIR="$HOME/视频"\n')
             appearance = read_private_json(config/'appearance.json', 4096)
             assert all(appearance[k] for k in ('translucent_menu_bar', 'translucent_dock',
                                                 'translucent_popups', 'application_blur', 'dock_magnification'))
@@ -384,6 +395,19 @@ def main():
                 columns = [x for x in range(14, 40)
                            if any(sidebar_blue(initial, x, y) > 80 for y in range(99, 117))]
                 assert abs(columns[0] + columns[-1] - files_ui()['chrome']['height']) <= 2, columns
+                if args.media_places:
+                    def listing():
+                        return SESSION['read'](run/'files-state.json')
+                    locations = [row for row in listing()['places'] if row.get('standard') and not row['mount']]
+                    assert [row['label'] for row in locations] == ['Home', *media], locations
+                    for index, (label, name) in enumerate(media.items(), 1):
+                        y = 108 + 28 * index
+                        assert sum(sidebar_blue(initial, x, row) > 80 for x in range(17, 36)
+                                   for row in range(y-9, y+10)) >= 35, label
+                        desk.send('mousemove', window['x']+50, window['y']+y, 'click', 1)
+                        wait(lambda: (state := listing())['path'] == str(Path(home)/name)
+                             and not state['busy'] and not state['error'], 'open '+label)
+                    return
                 search = files_ui()['nameFilterButton']
                 right_inset = window['width'] - (search['x'] + search['width']/2)
                 assert right_inset == files_ui()['chrome']['height']/2, (right_inset, search)
