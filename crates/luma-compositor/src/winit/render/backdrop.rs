@@ -33,6 +33,7 @@ pub(super) enum BackdropKind {
     MenuBar,
     Dock,
     Popup,
+    Grid,
     Submenu,
     Application(usize),
 }
@@ -41,11 +42,19 @@ impl BackdropKind {
     const SHELL_SLOTS: usize = 4;
     pub(super) const COUNT: usize = Self::SHELL_SLOTS + 2;
 
+    pub(super) fn popup(grid: bool) -> Self {
+        if grid {
+            Self::Grid
+        } else {
+            Self::Popup
+        }
+    }
+
     pub(super) fn index(self) -> usize {
         match self {
             Self::MenuBar => 0,
             Self::Dock => 1,
-            Self::Popup => 2,
+            Self::Popup | Self::Grid => 2,
             Self::Submenu => 3,
             Self::Application(slot) => slot + Self::SHELL_SLOTS,
         }
@@ -71,6 +80,7 @@ struct FilterShape {
     bounds: Rectangle<i32, Physical>,
     radius: f32,
     corner_radius: f32,
+    grid: bool,
     menu_bar: bool,
     application: bool,
     dock_scale: f32,
@@ -328,6 +338,7 @@ impl Backdrop {
                             UniformName::new("shape", UniformType::_4f),
                             UniformName::new("corner_radius", UniformType::_1f),
                             UniformName::new("application", UniformType::_1f),
+                            UniformName::new("grid", UniformType::_1f),
                             UniformName::new("menu_bar", UniformType::_1f),
                             UniformName::new("dock_scale", UniformType::_1f),
                         ],
@@ -408,6 +419,7 @@ impl Backdrop {
             radius: radius as f32,
             corner_radius: (shape.corner_radius as f64 * scale) as f32,
             application: matches!(shape.kind, BackdropKind::Application(_)),
+            grid: matches!(shape.kind, BackdropKind::Grid),
             menu_bar: matches!(shape.kind, BackdropKind::MenuBar),
             dock_scale: if matches!(shape.kind, BackdropKind::Dock) {
                 scale as f32
@@ -522,6 +534,7 @@ impl FilterShape {
                 Uniform::new("shape", shape_uniform),
                 Uniform::new("corner_radius", self.corner_radius),
                 Uniform::new("application", if self.application { 1.0f32 } else { 0.0 }),
+                Uniform::new("grid", if self.grid { 1.0f32 } else { 0.0 }),
                 Uniform::new("menu_bar", if self.menu_bar { 1.0f32 } else { 0.0 }),
             ],
         )

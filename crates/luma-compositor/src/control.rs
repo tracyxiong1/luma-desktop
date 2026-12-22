@@ -1005,6 +1005,9 @@ impl Control {
                                 || request.get("radius") == Some(&Value::Null)
                             {
                                 let preference = if command == "set_popup_material" {
+                                    let grid = radius.is_some() && request["grid"] == true;
+                                    state.needs_redraw |= grid != state.popup_grid;
+                                    state.popup_grid = grid;
                                     &mut state.popup_material_radius
                                 } else {
                                     &mut state.dock_material_radius
@@ -1167,6 +1170,7 @@ impl Control {
                             reply["session_lock"] = json!(state.lock_status());
                             reply["locker_retry_available"] = json!(state.locker_retry_available());
                             reply["sleep_lock"] = json!(state.sleep_lock_status());
+                            reply["popup_grid"] = json!(state.popup_grid);
                             reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
                             let origin = state.capture_shell_input_origin();
                             reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);
@@ -1404,6 +1408,7 @@ impl Control {
                     state.dock_material_radius = None;
                     state.minimized_dock_previews = None;
                     state.popup_columns = None;
+                    state.popup_grid = false;
                     state.popup_material_radius = None;
                     state.background_effects.set_enabled(false);
                     state.shell_popup_focus = None;

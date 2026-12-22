@@ -2434,7 +2434,9 @@ ApplicationWindow {
                     readonly property bool roundedLauncher: !barMenu && !theme.highContrast
                         && !compactLayout && height >= 420
                     readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
-                    onLauncherRadiusChanged: desktop.setPopupRadius("launcher", launcherRadius)
+                    readonly property bool previewGrid: desktop.previewGrid && gridMode && roundedLauncher
+                    onLauncherRadiusChanged: desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
+                    onPreviewGridChanged: if (launcherRadius) desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     bridge: desktop
                     title: workspacePage ? (alternatePage ? "Window" : "Desktops") : showingActions
                         ? desktop.directory.actionAppName || qsTr("Application actions")
@@ -3032,6 +3034,7 @@ ApplicationWindow {
                             desktopMenu: applicationDirectory.systemMenu
                             radius: applicationDirectory.launcherRadius || theme.tokens.radius.panel
                             reflectedEdge: desktopMenu || applicationDirectory.roundedLauncher
+                            uniformCenter: applicationDirectory.previewGrid
                             width: applicationDirectory.cascading ? applicationDirectory.columnWidth : parent.width
                             height: applicationDirectory.cascading ? applicationDirectory.mainMenuHeight : parent.height
                         }

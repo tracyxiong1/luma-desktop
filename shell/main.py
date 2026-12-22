@@ -806,6 +806,7 @@ class Desktop(QObject):
         self._drag_layout = None
         self._dock_preview_only = False
         self._popup_radii = {}
+        self._popup_grid = False
         self._dock_material = None
         self._dock_layout = None
         self._dock_items = None
@@ -1398,12 +1399,17 @@ class Desktop(QObject):
         self._dock_preview_only = enabled
         self.sync_preferences()
 
+    @Property(bool, constant=True)
+    def previewGrid(self):
+        return os.environ.get('LUMA_PREVIEW_GRID') == '1'
+
     @Slot(str, int)
-    def setPopupRadius(self, owner, radius):
+    @Slot(str, int, bool)
+    def setPopupRadius(self, owner, radius, grid=False):
         # An outgoing popup can close after its replacement has appeared.
         self._popup_radii.pop(owner, None)
         if radius > 0:
-            self._popup_radii[owner] = radius
+            self._popup_radii[owner] = (radius, grid)
         self.sync_preferences()
         self.record_state()
 
@@ -1455,11 +1461,13 @@ class Desktop(QObject):
         if radius != self._dock_material:
             self._dock_material = radius
             self.command("set_dock_material", radius=radius)
-        radius = next(reversed(self._popup_radii.values()), self._appearance.tokens['radius']['panel']) if (
-            self._appearance.translucentPopups and not self._appearance.highContrast) else None
-        if radius != self._popup_material:
-            self._popup_material = radius
-            self.command("set_popup_material", radius=radius)
+        radius, grid = next(reversed(self._popup_radii.values()),
+                            (self._appearance.tokens['radius']['panel'], False))
+        if not self._appearance.translucentPopups or self._appearance.highContrast:
+            radius, grid = None, False
+        if radius != self._popup_material or grid != self._popup_grid:
+            self._popup_material, self._popup_grid = radius, grid
+            self.command("set_popup_material", radius=radius, grid=grid)
         enabled = self._appearance.applicationBlur and not self._appearance.highContrast
         if enabled != self._application_blur:
             self._application_blur = enabled

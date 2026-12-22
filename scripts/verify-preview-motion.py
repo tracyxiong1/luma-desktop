@@ -595,6 +595,7 @@ window.motionReady = () => {
 
             def check_list_scroll(query):
                 listing = catalog(query)
+                assert not control.request('metrics')['popup_grid']
                 assert listing['search_focused']
                 assert listing['grid_columns'] == 0 and listing['result_scroll_limit'] >= 12, listing
                 offsets = [listing['result_offset']]
@@ -628,6 +629,8 @@ window.motionReady = () => {
                                                        popup['y'] + grid['y'], 2)
             results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
             state = json.loads((run/"shell-state.json").read_text())
+            results['popup_grid'] = control.request('metrics')['popup_grid']
+            assert results['popup_grid'] == (not args.opaque_popups)
             assert bool(state["popup_material_radius"]) == (not args.opaque_popups)
             if args.motion_jpeg:
                 page.evaluate('window.setMotionJPEG(true)')
@@ -665,6 +668,7 @@ window.motionReady = () => {
                 assert results['grid_changed'] is None, results['grid_changed']
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
+            assert not control.request('metrics')['popup_grid']
             page.mouse.click(232, box['y'] + box['height'] - 42)
 
             def settings_ready(section):

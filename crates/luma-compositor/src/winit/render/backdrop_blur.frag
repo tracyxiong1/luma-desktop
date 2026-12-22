@@ -22,6 +22,7 @@ uniform vec2 sample_step;
 uniform vec2 texture_size;
 uniform vec4 shape;
 uniform float corner_radius;
+uniform float grid;
 uniform float menu_bar;
 uniform float application;
 uniform float dock_scale;
@@ -93,6 +94,11 @@ void main() {
                                    : (4.0 - abs(float(x))) * (4.0 - abs(float(y)));
             }
             vec2 sample_uv = uv + tap * sample_step;
+            // Integrate the preview grid vertically with the existing 25 taps.
+            // A stationary scene gives every row the same translucent tint,
+            // so the remote viewer can reuse scrolled rows byte for byte.
+            if (grid > 0.5)
+                sample_uv.y = (shape.y + tap.y * shape.w * 0.46) / texture_size.y;
             if (menu_bar > 0.5) {
                 // Keep a hint of adjacent windows without letting bright
                 // title bars or screen padding dominate the strip edges.

@@ -23,6 +23,7 @@ Rectangle {
     }
     required property var appearance
     property bool desktopMenu: false
+    property bool uniformCenter: false
     property bool hintSurface: false
     // Glass menu bar hints already receive a compositor shadow.
     property bool compositorShadow: false
@@ -56,7 +57,10 @@ Rectangle {
         readonly property real span: Math.min(1, 88 / Math.max(1, backdrop.height - 2))
         GradientStop { position: 0; color: appearance.scheme === "dark" ? "#32ffffff" : "#55ffffff" }
         GradientStop { position: 0.08 * menuReflection.span; color: "#16ffffff" }
-        GradientStop { position: 0.48; color: "#08ffffff" }
+        GradientStop {
+            position: backdrop.uniformCenter ? 0.48 * menuReflection.span : 0.48
+            color: backdrop.uniformCenter ? "#00ffffff" : "#08ffffff"
+        }
         GradientStop { position: 1 - 0.16 * menuReflection.span; color: "#00ffffff" }
         GradientStop { position: 1 - 0.05 * menuReflection.span; color: "#120e1c32" }
         GradientStop { position: 1; color: "#30ffffff" }

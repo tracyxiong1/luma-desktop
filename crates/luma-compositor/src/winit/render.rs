@@ -590,7 +590,7 @@ fn output_elements(
                 materials.push((
                     popup_start..elements.len(),
                     BackdropShape {
-                        kind: BackdropKind::Popup,
+                        kind: BackdropKind::popup(state.popup_grid),
                         bounds: pixels,
                         corner_radius: radius,
                         clips: Vec::new(),
@@ -849,7 +849,9 @@ fn output_elements(
                         }
                     }
                     let mut faces = Vec::with_capacity(2);
-                    for (kind, face) in std::iter::once((BackdropKind::Popup, bounds)).chain(child)
+                    for (kind, face) in
+                        std::iter::once((BackdropKind::popup(state.popup_grid), bounds))
+                            .chain(child)
                     {
                         let pixels = output_pixels(face, logical.loc, clip.loc, scale);
 
