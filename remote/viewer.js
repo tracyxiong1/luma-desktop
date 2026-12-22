@@ -461,11 +461,17 @@ class ClearRFB extends RFB {
     if (this.touchInputInProgress) return stopEvent(event);
     if (event.type === 'mousedown' || event.type === 'mouseup') this.pixelCarry = null;
     // DOM buttons 3 and 4 overlap RFB wheel bits. The Luma input seat
-    // supports Back on bit 7. Never turn an unsupported Forward into scroll.
+    // supports Back on bit 7. Forward uses the standard browser key.
     if ((event.type === 'mousedown' || event.type === 'mouseup') && event.button >= 3) {
       stopEvent(event);
-      if (event.button !== 3 || !this.inputConnected()) return;
+      if (!this.inputConnected()) return;
       const down = event.type === 'mousedown';
+      if (event.button === 4 && down) {
+        this.sendKey(0x1008ff27, 'BrowserForward');
+        this.requestInputFrame();
+        return;
+      }
+      if (event.button !== 3) return;
       if (!down && !(this._mouseButtonMask & backMask)) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       if (down) setCapture(this._canvas);

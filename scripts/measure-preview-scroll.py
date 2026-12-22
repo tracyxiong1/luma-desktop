@@ -209,6 +209,11 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     document.querySelector('main').innerHTML=Array.from({length:1000},(_,i)=>
         '<article>Document '+i+' &nbsp; Project notes for meeting '+(i%31)+'</article>').join('');
     scrollTo(0,16000);
+    if (location.pathname === '/luma' && location.search === '?history') {
+        history.replaceState('first', '');
+        history.pushState('second', '');
+        addEventListener('popstate', e => navigator.sendBeacon('/history', e.state));
+    }
     const positions = [scrollY];
     let timer, first = 0;
     addEventListener('scroll', () => {
@@ -240,6 +245,15 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             self.wfile.write(html)
 
         def do_POST(self):
+            if self.path == '/history':
+                size = int(self.headers['Content-Length'])
+                if size not in (5, 6):
+                    return self.send_error(400)
+                with (base/'history.txt').open('ab') as log:
+                    log.write(self.rfile.read(size) + b'\n')
+                self.send_response(204)
+                self.end_headers()
+                return
             if self.path not in ('/tiger', '/luma'):
                 return self.send_error(404)
             size = int(self.headers['Content-Length'])
@@ -265,7 +279,38 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
                f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
                '--window-size=720,500', '--window-position=180,90',
-               ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}'], **env)
+               ("" if tab else "--app=") + f'http://127.0.0.1:{server.server_port}/{name}' +
+               ('?history' if tab else '')], **env)
+
+
+def check_history(page, canvas, point, base):
+    # The outer viewer also has a history entry. Only the remote tab should move.
+    page.evaluate('''() => {
+        history.pushState('viewer', '');
+        history.pushState('next', '');
+        history.back();
+    }''')
+    page.wait_for_function("history.state === 'viewer'", timeout=4000)
+    box = canvas.bounding_box()
+    cdp = page.context.new_cdp_session(page)
+    log = base/'history.txt'
+    expected = []
+    try:
+        for button, bits, state in [('back', 8, 'first'), ('forward', 16, 'second')]:
+            for event, buttons in [('mousePressed', bits), ('mouseReleased', 0)]:
+                cdp.send('Input.dispatchMouseEvent', dict(type=event, x=box['x']+point[0],
+                    y=box['y']+point[1], button=button, buttons=buttons, clickCount=1))
+            expected.append(state)
+            for _ in range(40):
+                page.wait_for_timeout(100)
+                actual = log.read_text().splitlines() if log.exists() else []
+                if actual == expected:
+                    break
+            assert page.evaluate('history.state') == 'viewer', button
+            assert actual == expected, (button, actual)
+    finally:
+        cdp.detach()
+    return actual
 
 
 def check_tabs(page, run, desktop_id):
@@ -404,6 +449,9 @@ def main():
                     results[name]['fractional_offsets'] = fractional
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
+                    connection = proxy.latest()
+                    results[name]['history'] = check_history(page, canvas, point, base)
+                    assert proxy.latest() is connection
                     results[name]['tab_switch'] = check_tabs(page, run, desktop_id)
                 page.close()
                 print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle')}, flush=True)
