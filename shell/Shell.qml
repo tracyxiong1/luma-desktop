@@ -213,10 +213,10 @@ ApplicationWindow {
     function offersDockFiles(drag) {
         return drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
     }
-    // Fit nine 27px targets, eight 2px gaps, two 3px separators and the
+    // Fit ten 24px targets, nine 2px gaps, two 3px separators and the
     // outer padding. Keep the stacked layout for Large and separate previews.
     readonly property bool denseStrip: !verticalDock && (height === bottomHeight || widthTrimmed) && bottomHeight <= 76
-        && width < dockMetric(400) && width >= 9 * 27 + 8 * 2 + 6 + 2 * dockMetric(8)
+        && width < dockMetric(400) && width >= 10 * 24 + 9 * 2 + 6 + 2 * dockMetric(8)
         && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
     readonly property bool narrowDock: (width < dockMetric(400) && !denseStrip)
         || (!verticalDock && !widthTrimmed && height + 2 * insetReduction < 76)
@@ -234,7 +234,7 @@ ApplicationWindow {
     readonly property bool toolArtworkEnabled: dockArtwork || stackedArtwork
     // Without pins the first running app must not take the launcher hit target.
     readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
-    // Fit the first three pins beside the six fixed controls before
+    // Fit the first four pins beside the six fixed controls before
     // scrolling. Keep their pitch stable when additional applications open.
     readonly property bool utilitiesOnly: iconStrip && !dockRepeater.count && !minimizedRepeater.count
     // Six controls share five gaps. Only Trash needs a separator on an empty desktop.
@@ -244,7 +244,7 @@ ApplicationWindow {
         // A separate preview needs roughly two pitches. Leave room for
         // one whole card beside an app, then scroll additional entries.
         const previews = minimizedRepeater.count
-        const slots = 6 + Math.min(3, dockRepeater.count + 2 * previews)
+        const slots = 6 + Math.min(previews ? 3 : 4, dockRepeater.count + 2 * previews)
         const usable = width - 2 * dockMetric(8) - (utilitiesOnly ? 1 : 2) * stripDividerGap
         let cell = Math.floor((usable + stripGap) / slots) - stripGap
         if (previews) {
@@ -253,12 +253,16 @@ ApplicationWindow {
         }
         return cell < dockMetric(theme.dockMagnification ? 56 : 48) ? cell : 0
     }
-    readonly property int stripIconSize: fittedCell
-        // Meet the regular strip at the same size instead of shrinking when
-        // the output widens through the layout breakpoint.
-        ? Math.min(dockMetric(denseStrip ? 33 : 48), fittedCell,
-                   Math.floor((fittedCell + stripGap) * (!theme.dockMagnification ? 0.9 : denseStrip ? 0.87 : 0.8)))
-        : dockMetric(48)
+    readonly property int stripIconSize: {
+        if (!fittedCell) return dockMetric(48)
+        const pitch = fittedCell + stripGap
+        // Keep the dense artwork size until the full magnification allowance
+        // fits. A hard change from 87% to 80% would shrink icons on resize.
+        const compact = Math.min(dockMetric(33), Math.floor(pitch * 0.87))
+        const size = theme.dockMagnification ? Math.max(compact, Math.floor(pitch * 0.8))
+                                             : Math.floor(pitch * 0.9)
+        return Math.min(dockMetric(denseStrip ? 33 : 48), fittedCell, size)
+    }
     readonly property int stripEdgeTarget: fittedCell ? Math.min(dockMetric(11),
         Math.max(6, Math.floor((fittedCell - 24) / 2))) : dockMetric(11)
     readonly property int stripGap: denseStrip ? 2 : dockMetric(theme.dockMagnification ? 4 : 6)

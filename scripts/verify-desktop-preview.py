@@ -107,7 +107,7 @@ def main():
             assert all(appearance[k] for k in ('translucent_menu_bar', 'translucent_dock',
                                                 'translucent_popups', 'application_blur', 'dock_magnification'))
             pins = read_private_json(config/'dock-pins.json', 4096)['entries']
-            assert pins[0] == 'org.luma.Files.desktop' and pins[-1] == 'org.luma.Settings.desktop'
+            assert pins[0] == 'org.luma.Files.desktop' and pins[-2:] == ['org.luma.Notes.desktop', 'org.luma.Settings.desktop']
 
             def ready():
                 state = SESSION['read'](run/'shell-state.json')

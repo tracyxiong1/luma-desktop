@@ -985,7 +985,7 @@ XWayland 退出后，合成器会在原显示号启动新的 X11 服务。原有
 scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 ```
 
-首次使用空目录。以后用同一路径重开即可。新建个人配置时，Dock 会固定 Files、可用的 Luma Terminal 和 System Settings。点击图标可启动应用，右键选择 **Remove from Dock** 可取消固定。全部移除后，重开仍会保留空布局。已有配置和不带 `--session-profile` 的临时会话不会自动添加这些图标。
+首次使用空目录。以后用同一路径重开即可。新建个人配置或使用 `--desktop-preview` 时，Dock 会固定 Files、可用的 Luma Terminal、Luma Notes 和 System Settings。点击图标可启动应用，右键选择 **Remove from Dock** 可取消固定。全部移除后，重开仍会保留空布局。已有配置和未启用预览的普通临时会话不会自动添加这些图标。
 
 实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
 

@@ -19,7 +19,7 @@ from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-PINS = ['org.luma.'+app+'.desktop' for app in ('Files', 'Terminal', 'Settings')]
+PINS = ['org.luma.'+app+'.desktop' for app in ('Files', 'Terminal', 'Notes', 'Settings')]
 CHROME = Path('/opt/google/chrome/chrome')
 
 
@@ -285,17 +285,17 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             icons = buttons + controls[next(i for i, c in enumerate(controls) if c['key'] == 'launcher'):]
             centers = [box['x'] + box['width']/2 for box in (c['geometry'] for c in icons)]
             pitches = [b-a for a, b in zip(centers, centers[1:])]
-            assert len(pitches) == 8 and all(abs(p - expected) <= 1 for p, expected in
-                zip(pitches, [62, 62, 66, 62, 62, 62, 62, 67])), pitches
+            assert len(pitches) == 9 and all(abs(p - expected) <= 1 for p, expected in
+                zip(pitches, [62, 62, 62, 66, 62, 62, 62, 62, 67])), pitches
             record(f'first-login icon center distances including both dividers: {pitches}')
             record('Files leads the strip and keyboard order follows the icons through Trash')
         snapshot(desk, base/'desktop.png')
         with Image.open(base/'desktop.png') as frame:
-            # Inspect the first frame with all three pins, without a settling sleep.
+            # Inspect the first frame with all four pins, without a settling sleep.
             middle = frame.crop((0, frame.height//4, frame.width, 3*frame.height//4))
             assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
             if not installed:
-                # Between Terminal and Settings, clear of the divider and artwork.
+                # Between Terminal and Notes, clear of the divider and artwork.
                 gap_x = round((dock['x'] + (centers[1]+centers[2])/2)*scale)
                 def glass_green(offset):
                     return frame.getpixel((gap_x, round((dock['y']+offset)*scale)))[1]
@@ -326,11 +326,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         marks.append(sum(n for n, rgb in colors if min(rgb) > 190))
                 assert min(marks) >= 3*scale*scale, marks
                 record(f'launcher glyphs visible in all nine cells: {marks}')
-        record('three installed pins on the first desktop, no application windows')
+        record('four installed pins on the first desktop, no application windows')
         if not installed:
             if not desk.remote:
                 previous_size = 0
-                for width in (320, 360, 399, 400, 431, 432, 480, 528, 600, 720, output['width']):
+                for width in (320, 360, 399, 400, 431, 432, 453, 454, 480, 528, 600, 720, output['width']):
                     height = output['height'] if width == output['width'] else 480
                     desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
                     if width < 600:
@@ -434,22 +434,22 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         view = ui()
                         apps = view['dock_buttons']
                         controls = view['dock_controls']
-                        if not current or current['width'] != bottom_dock_width(state, width) or len(apps) != 3:
+                        if not current or current['width'] != bottom_dock_width(state, width) or len(apps) != len(PINS):
                             return None
                         icons = apps + [c for c in controls if c['key'] in
                                         ('launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash')]
                         boxes = [item['geometry'] for item in icons]
-                        if (len(boxes) != 9 or boxes[-1]['x'] + boxes[-1]['width'] < current['width']-10
+                        if (len(boxes) != len(PINS) + 6 or boxes[-1]['x'] + boxes[-1]['width'] < current['width']-10
                                 or boxes[-1]['x'] + boxes[-1]['width'] > current['width']
                                 or any(a['x']+a['width'] > b['x'] for a, b in zip(boxes, boxes[1:]))
                                 or view['dock_scroll']['track']['visible']):
                             return None
                         return [app['icon_size'] for app in apps]
-                    sizes = wait(fitted, f'all nine icons share one row at {width}px')
-                    assert min(sizes) >= (25 if width < 432 else 32) and len(set(sizes)) == 1, sizes
+                    sizes = wait(fitted, f'all ten icons share one row at {width}px')
+                    assert min(sizes) >= (22 if width < 360 else 25 if width < 432 else 32) and len(set(sizes)) == 1, sizes
                     expected_height = min(76, 56 + (width-320)//5)
                     assert desk.state()['dock_bottom_thickness'] == expected_height
-                    area = settled_panel(3)
+                    area = settled_panel(len(PINS))
                     assert area['height'] == expected_height and area['y'] == height-expected_height-6, area
                     work = desk.state()['outputs'][0]['work_area']
                     assert work['y'] + work['height'] == area['y']-16, (work, area)
@@ -616,8 +616,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         wait(lambda: ui()['dock_buttons'][0]['icon_scale'] > 1.12, 'fitted pin magnifies')
                         desk.send('mousemove', 200, 100)
                         wait(lambda: ui()['dock_buttons'][0]['icon_scale'] == 1, 'fitted pin settles')
-                    record(f'{width}px desktop fits all nine icons without scrolling, pin sizes {sizes}')
-                dock = settled_panel(3)
+                    record(f'{width}px desktop fits all ten icons without scrolling, pin sizes {sizes}')
+                dock = settled_panel(len(PINS))
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             top = shell()['top_panel']
             title = top['desktop_title']
@@ -1003,7 +1003,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         def green(i, dy):
                             cx = dock['x'] + centers[i]
                             return frame.getpixel((int(cx*scale), int((cy+dy)*scale)))[1]
-                        if any((green(i, 20) < 100) != dark for i in (0, 2, 3)):
+                        if any((green(i, 20) < 100) != dark for i in (0, 3, 4)):
                             return False
                         # The smile switches polarity with its background.
                         if (green(0, 11) > 140) != dark:
@@ -1125,13 +1125,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if page == 'desktops' and not desk.remote:
                     box = desk.control.request('metrics')['shell_popup_geometry']
                     # The expanded move binding reaches left of the compact arrow pair.
+                    # CJK line metrics push the second hint down by nine pixels.
+                    move_y = 205 if chinese else 196
                     def binding_ink(image):
                         with Image.open(image) as frame:
                             area = tuple(round((box[axis] + offset)*scale) for axis, offset in
-                                         [('x', 180), ('y', 189), ('x', 269), ('y', 204)])
+                                         [('x', 180), ('y', move_y-7), ('x', 269), ('y', move_y+8)])
                             return frame.crop(area).convert('L').getextrema()[0]
                     assert binding_ink(base/'from-go-desktop.png') > 150
-                    desk.send('mousemove', round((box['x']+315)*scale), round((box['y']+196)*scale))
+                    desk.send('mousemove', round((box['x']+315)*scale), round((box['y']+move_y)*scale))
                     def expanded_binding():
                         image = base/'spaces-binding.png'
                         snapshot(desk, image)
@@ -1186,11 +1188,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                       round((dock['y'] + dock['height']/2)*scale))
 
             def shared_peak():
-                left, right, last = ui()['dock_buttons']
+                left, right, *rest = ui()['dock_buttons']
                 return (min(left['icon_scale'], right['icon_scale']) > 1.18
                         and abs(left['icon_scale'] - right['icon_scale']) < 0.02
                         and left['icon_spread'] < -1.9 and right['icon_spread'] > 1.9
-                        and last['icon_scale'] == 1 and last['icon_spread'] == 0)
+                        and all(b['icon_scale'] == 1 and b['icon_spread'] == 0 for b in rest))
 
             wait(shared_peak, 'Files and Terminal share magnification at the midpoint')
             assert [b['geometry'] for b in ui()['dock_buttons'][:2]] == [first, second]
@@ -1434,7 +1436,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         colors = patch.getcolors(patch.width * patch.height)
                         assert sum(n for n, (r, g, b) in colors if b-r > 90) >= 8, button
                 return True
-            wait(scopes_painted, 'three pinned icons and four launcher category symbols are painted')
+            wait(scopes_painted, 'four pinned icons and four launcher category symbols are painted')
         desk.send('key', 'Escape')
         wait(lambda: not shell().get('catalog_popup_visible')
              and not desk.control.request('metrics')['shell_popup_geometry'],
@@ -1456,12 +1458,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             identity, box = target(entry)
             name = next(row['name'] for row in rows() if row['pin_id'] == entry)
             if chinese:
-                assert name == ['文件管理器', '终端', '系统设置'][PINS.index(entry)], (entry, name)
+                assert name == ['文件管理器', '终端', '备忘录', '系统设置'][PINS.index(entry)], (entry, name)
             desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
                       round((dock['y'] + box['y'] + box['height']/2)*scale))
             wait(lambda: named(name, 'pointer'), 'untruncated hover name for '+entry)
             desk.click(dock, box)
-            window = wait(lambda: w if (w := desk.window(entry.removesuffix('.desktop'))) and w['active']
+            app_id = 'org.luma.Probe' if entry == 'org.luma.Notes.desktop' else entry.removesuffix('.desktop')
+            window = wait(lambda: w if (w := desk.window(app_id)) and w['active']
                           else None, 'active window for '+entry)
             wait(lambda: any(r['id'] == identity and r['pin_id'] == entry and r['pinned']
                              and r['launch_state'] == 'running' and window['id'] in r['window_ids']
@@ -1678,7 +1681,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     record('Fill and Restore share a keyboard position and restore the original frame')
                     assert window['title'] == '个人 — 文件管理器', window['title']
                     def active_frame():
-                        current = desk.window(entry.removesuffix('.desktop'))
+                        current = desk.window(app_id)
                         if not current or not current['active']:
                             return False
                         x, y = current['x'], current['y']
@@ -1804,7 +1807,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             assert chrome['backend'] == 'wayland' and Path('/proc', str(chrome['pid']), 'exe').samefile(CHROME)
             wait(lambda: any(r['desktop_id'] == browser and r['name'] == 'Google Chrome'
                              and chrome['id'] in r['window_ids'] and not r['pinned'] for r in rows()),
-                 'the installed browser owns the fourth Dock button')
+                 'the installed browser owns the fifth Dock button')
             assert [r['pin_id'] for r in rows()] == [*PINS, browser]
             state = desk.state()
             adaptive = not installed or 'dock_items' in state
@@ -1812,15 +1815,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 assert desk.control.request('set_dock_items', count=1)['reason'] == 'shell_registration_required'
                 original = dock
                 width = state['outputs'][0]['width']
-                expected = bottom_dock_width(dict(state, dock_items=4), width)
+                expected = bottom_dock_width(dict(state, dock_items=len(PINS)+1), width)
                 dock = wait(lambda: current if (current := panel()) and current['width'] == expected
                             and current['buffer']['width'] == round(expected * scale)
                             and not ui()['dock_scroll']['track']['visible'] else None,
-                            'Dock grows for Chrome and presents all four entries without scrolling')
+                            'Dock grows for Chrome and presents all five entries without scrolling')
                 assert dock['id'] == original['id'] and dock['height'] == original['height']
-                assert abs(2 * dock['x'] + dock['width'] - width) <= 1 and desk.state()['dock_items'] == 4
+                assert abs(2 * dock['x'] + dock['width'] - width) <= 1 and desk.state()['dock_items'] == len(PINS)+1
                 assert all(target(entry) for entry in [*PINS, browser])
-                record(f"the same centered Dock grows from {original['width']} to {dock['width']} for four apps")
+                record(f"the same centered Dock grows from {original['width']} to {dock['width']} for five apps")
             desk.click(dock, target(PINS[1])[1])
             wait(lambda: desk.window('org.luma.Terminal')['active'], 'Terminal returns to the foreground')
             if not adaptive:
@@ -1832,14 +1835,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             assert read_private_json(path, 4096)['entries'] == PINS
             wait(lambda: named('Google Chrome', 'pointer'), 'Chrome name on hover')
             snapshot(desk, base/'chrome.png')
-            record('the fourth button returns to the original system Chrome window and keeps all three pins')
+            record('the fifth button returns to the original system Chrome window and keeps all four pins')
             if adaptive:
                 desk.send('key', 'ctrl+w')
                 wait(lambda: not desk.window('google-chrome') and [r['pin_id'] for r in rows()] == PINS
                      and (w := panel()) and w['id'] == original['id'] and w['width'] == original['width']
                      and w['x'] == original['x'] and w['buffer']['width'] == original['buffer']['width'],
                      'closing the last Chrome window restores the original Dock layout')
-                record('closing Chrome restores the original three buttons and centered panel')
+                record('closing Chrome restores the original four buttons and centered panel')
         return
 
     for index, entry in enumerate(PINS):
@@ -2038,7 +2041,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         wait(lambda: not menu(), 'closed pin menu')
         layout(PINS[index+1:])
         dock = settled_panel(len(PINS) - index - 1)
-    record('reopened profile allows removing all three pins through their menus')
+    record('reopened profile allows removing all four pins through their menus')
 
 
 def main():
@@ -2046,7 +2049,7 @@ def main():
     parser.add_argument('--menu-entry', action='store_true', help='exercise held Dock input and live contrast changes')
     parser.add_argument('--keyboard-export', action='store_true', help='focus Window before Files exports its menu')
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
-    parser.add_argument('--system-chrome', action='store_true', help='launch the installed Chrome as the fourth app')
+    parser.add_argument('--system-chrome', action='store_true', help='launch the installed Chrome as the fifth app')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--chinese', action='store_true', help='exercise Simplified Chinese menu labels')
     args = parser.parse_args()

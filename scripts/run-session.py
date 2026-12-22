@@ -1420,7 +1420,7 @@ def launch_generation(parser, args, core_recovery=None):
             pins = ['org.luma.Files.desktop']
             if (Path(env['XDG_DATA_HOME'])/'applications/org.luma.Terminal.desktop').is_file():
                 pins.append('org.luma.Terminal.desktop')
-            pins.append('org.luma.Settings.desktop')
+            pins.extend(['org.luma.Notes.desktop', 'org.luma.Settings.desktop'])
             pin_file = Path(env['XDG_CONFIG_HOME'])/'luma/dock-pins.json'
             pin_file.parent.mkdir(mode=0o700, exist_ok=True)
             write_private_json(pin_file, dict(version=1, entries=pins))

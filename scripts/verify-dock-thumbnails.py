@@ -813,8 +813,8 @@ def exercise_compact(base, desk, record, result):
             button = next((control['geometry'] for control in state['dock_controls']
                            if control['key'] == entry['key'] and control['in_view']), None)
             if not button:
-                # A fresh profile pins three apps before this fixture. The
-                # fourth entry is outside the 320px output's initial viewport.
+                # The default pins can put this fixture
+                # outside the 320px output's initial viewport.
                 area = state['dock_area']
                 scroll = state['dock_scroll']
                 if not scroll['moving'] and scroll['position'] < scroll['content_width'] - scroll['viewport_width']:
