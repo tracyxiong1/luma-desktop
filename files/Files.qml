@@ -7146,6 +7146,11 @@ ApplicationWindow {
                 GridView {
                     id: listing
                     objectName: "files-list"
+                    Luma.PixelScroll {
+                        view: listing
+                        enabled: listing.interactive && bottom > listing.originY
+                        reduceMotion: theme.reduceMotion
+                    }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true

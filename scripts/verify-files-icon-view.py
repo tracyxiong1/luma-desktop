@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import tempfile
 import traceback
@@ -75,11 +76,27 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         return (round((current['x'] - offset['x'] + box['x'] + box['width']/2) * scale),
                 round((current['y'] - offset['y'] + box['y'] + box['height']/2) * scale))
 
+    def pixel_scroll():
+        if not desk.remote or not worktree:
+            return
+        layout = ui()
+        start, selected = layout['contentY'], selection()
+        x, y = point(layout['listing'])
+        desk.send('mousemove', x, y)
+        for delta in (12, -12):
+            desk.remote.send(struct.pack('!BHHhh', 254, x, y, 0, delta * 16), 'Files pixel scroll')
+            expected = start + (12 if delta > 0 else 0)
+            wait(lambda: abs(ui()['contentY'] - expected) <= 1, f'Files scroll to {expected}')
+            assert selection() == selected
+        record('small pixel scroll and reversal in ' + ('icons' if ui()['iconView'] else 'list'))
+
     assert check_mode(False)['columns'] == 1 and not config.exists()
+    pixel_scroll()
     activate_box(tile(archive.name)['geometry'])
     wait(lambda: selection() == {archive.name}, 'the original row is selected')
     activate_box(ui()['changeView'])
     view = check_mode(True)
+    pixel_scroll()
     assert view['columns'] >= 3 and selection() == {archive.name} and focus() == archive.name
     assert tile(archive.name)['geometry']['y'] == tile(inbox.name)['geometry']['y']
     assert tile(archive.name)['geometry']['x'] < tile(inbox.name)['geometry']['x']
@@ -207,15 +224,20 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     wait(lambda: (layout := ui()).get('shortBrowser') and layout['columns'] < columns
          and layout['compactActionsButton']['enabled'], 'the open grid reflows into the short work area')
     activate_box(ui()['compactActionsButton'])
-    for _ in range(40):
-        if any(item['name'] == 'filesViewMode' and item['geometry']['focused'] and item['inView']
-               for item in ui().get('compactActions', ())):
+    menu = wait(lambda: (view := ui()).get('compactActionsOpen') and view, 'compact Actions opens')
+    visited = set()
+    while menu['compactActionsIndex'] not in visited:
+        index = menu['compactActionsIndex']
+        visited.add(index)
+        if any(item['name'] == 'filesViewMode' and item['index'] == index for item in menu['compactActions']):
+            wait(lambda: any(item['name'] == 'filesViewMode' and item['geometry']['focused'] and item['inView']
+                             for item in ui()['compactActions']), 'view mode receives focus and scrolls into view')
             break
-        before = ui().get('compactActionsIndex')
         desk.send('key', 'Down')
-        wait(lambda: ui().get('compactActionsIndex') != before, 'the compact Actions focus moves')
+        menu = wait(lambda: (view := ui()).get('compactActionsOpen') and view['compactActionsIndex'] != index
+                    and view, 'the compact Actions focus moves')
     else:
-        raise AssertionError('Show as List is not reachable in compact Actions')
+        raise AssertionError(('Show as List is not reachable in compact Actions', visited, menu['compactActions']))
     desk.send('key', 'Return')
     check_mode(False)
     desk.send('key', 'ctrl+1')
