@@ -1012,8 +1012,14 @@ function resumePreview() {
 }
 
 function retryPreview() {
-  if (!interactive || !recoverable || recoveryAttempts >= 3 || sessionFailures >= 8) return;
+  if (!interactive || !recoverable) return;
   clearTimeout(recoveryTimer);
+  if (recoveryAttempts >= 3 || sessionFailures >= 8) {
+    recoverable = false;
+    state('failed', '自动重连已停止。网络恢复后，请点击“重新连接”。');
+    offerReconnect();
+    return;
+  }
   if (!navigator.onLine || document.hidden) {
     state('retrying', !navigator.onLine ? '网络已断开，恢复后自动重连…' : '连接中断，返回后重连…', true);
     return;

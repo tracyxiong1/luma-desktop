@@ -100,7 +100,10 @@ def exercise(run, page, proxy, results):
     if results['outage']:
         # Keep navigator.onLine true while the desktop endpoint is unreachable.
         failures = results['session_failures'] = []
+        checks = results['session_check_s'] = []
+
         def outage(route):
+            checks.append(round(time.monotonic() - started, 3))
             if len(failures) < 2:
                 failures.append('connectionrefused')
                 route.abort('connectionrefused')
@@ -108,6 +111,7 @@ def exercise(run, page, proxy, results):
                 failures.append(503)
                 route.fulfill(status=503, body='Service unavailable')
         page.route('**/session?*', outage)
+    proxy.reject_websocket = results['reject_socket']
     first['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
@@ -127,11 +131,37 @@ def exercise(run, page, proxy, results):
         assert results['outage_state'] == 'retrying', results['outage_state']
         assert page.locator('#desktop').evaluate('el=>el.inert')
         assert len([c for c in proxy.connections if c['websocket']]) == 1
-        page.unroute('**/session?*', outage)
-        restored = time.monotonic()
-    connected.wait_for(timeout=20000 if results['outage'] else 12000)
+    manual = results['exhaust'] or results['reject_socket']
+    if manual:
+        page.locator('body[data-state=failed]').wait_for(timeout=135000 if results['exhaust'] else 15000)
+        assert page.locator('#desktop').evaluate('el=>el.inert')
+        assert page.locator('#reconnect').is_enabled()
+        assert page.locator('#disconnect').is_disabled()
+        results['stopped_message'] = page.locator('#status').inner_text()
+        assert '自动重连已停止' in results['stopped_message']
+        assert '重新连接' in results['stopped_message']
+        # Restoring connectivity alone must not restart exhausted retries.
+        page.context.set_offline(True)
+        page.wait_for_function('() => !navigator.onLine')
+        page.context.set_offline(False)
+        page.wait_for_timeout(1500)
+        assert page.locator('body[data-state=failed]').is_visible()
+        if results['exhaust']:
+            assert len(failures) == 8, failures
+        else:
+            results['rejected_sockets'] = sum(bool(c.get('rejected')) for c in proxy.connections)
+            assert results['rejected_sockets'] == 3
+            proxy.reject_websocket = False
     if results['outage']:
-        results['available_to_connected_s'] = time.monotonic() - restored
+        page.unroute('**/session?*', outage)
+    if manual or results['outage']:
+        restored = time.monotonic()
+    if manual:
+        page.locator('#reconnect').click()
+    connected.wait_for(timeout=20000 if results['outage'] else 12000)
+    if manual or results['outage']:
+        key = 'manual_to_connected_s' if manual else 'available_to_connected_s'
+        results[key] = time.monotonic() - restored
     if results['offline']:
         results['online_to_connected_s'] = time.monotonic() - restored
     results['recovery_s'] = time.monotonic() - started
@@ -159,7 +189,7 @@ def exercise(run, page, proxy, results):
     second['blocked'].clear()
     page.wait_for_timeout(2500)
     assert page.locator('body[data-state=disconnected]').is_visible()
-    assert len([c for c in proxy.connections if c['websocket']]) == 2
+    assert len([c for c in proxy.connections if c['websocket']]) == 2 + results.get('rejected_sockets', 0)
     assert not errors, errors
     results['cancelled'] = True
 
@@ -170,6 +200,8 @@ def main():
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
+    fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
+    fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
     if min(args.soak_seconds, args.hd_soak_seconds) < 0:
@@ -178,8 +210,8 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, offline=args.offline, outage=args.outage,
-                   soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
+    results = dict(passed=False, offline=args.offline, outage=args.outage or args.exhaust, exhaust=args.exhaust,
+                   reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    rtt_ms=90, bits_per_second=4000000)
     try:
         with launch(run, home, None, demo=False, remote=True,

@@ -62,6 +62,7 @@ class FaultProxy:
         self.watch_stream = watch_stream.encode('ascii') if watch_stream else None
         self.shared_clock = {'up': 0, 'down': 0} if shared_rate else None
         self.block_http = False
+        self.reject_websocket = False
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
         self.listener.listen(16)
@@ -127,6 +128,10 @@ class FaultProxy:
             # forwarding the request header first could already revoke a lease.
             with self.lock:
                 self.connections.append(state)
+            if state['websocket'] and self.reject_websocket:
+                state['rejected'] = True
+                client.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                return
             while not state['websocket'] and self.block_http and not self.stopped.is_set():
                 state['http_blocked'] = True
                 readable, _, _ = select.select([client], [], [], .05)
