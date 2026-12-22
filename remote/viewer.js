@@ -351,7 +351,7 @@ class ClearRFB extends RFB {
         const bytes = this.health.receivedBytes - frame.bytes;
         const now = performance.now();
         const overlap = this.scrollPreviewQuality === SLOW_SCROLL_QUALITY
-          ? bytes >= 16 * 1024 && now - this.lastWheelAt < 120
+          ? bytes >= 48 * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
         if (overlap) frame.pulled = this.requestInputFrame();
@@ -564,12 +564,16 @@ class ClearRFB extends RFB {
     const continuing = now - this.lastWheelAt < 120;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     this.lastWheelAt = now;
-    if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !continuing || this.scrollTravel < 180)) return;
+    const sustained = continuing && this.scrollTravel >= 180;
+    if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !sustained)) return;
     this.transitionUntil = 0;
-    this.previewMotion(compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality);
+    // A Dock sweep or click may already be using quality 6. Once the
+    // wheel gesture is sustained, switch large slow views to quality 3.
+    const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;
+    this.previewMotion(sustained ? quality : this.scrollPreviewQuality);
   }
   previewMotion(quality, hold = 240) {
-    if (!this.scrollPreviewQuality) {
+    if (quality && (!this.scrollPreviewQuality || quality < this.scrollPreviewQuality)) {
       this.scrollPreviewQuality = quality;
       this._sendEncodings();
     }

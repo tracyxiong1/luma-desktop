@@ -140,7 +140,7 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix=''):
             for key in ('motion', 'axis')}
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -215,8 +215,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         ws['delivery_trace'] = []
     if pointer_log:
         start_byte = pointer_log.stat().st_size
+    if from_dock:
+        for x in (480, 508, 536):
+            page.mouse.move(box['x'] + x, box['y'] + 668)
+            page.wait_for_timeout(28)
+        page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     start = ws['sent_down']
-    result = canvas.evaluate("""(c,[x,y,sidebar]) => new Promise(resolve => {
+    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -262,12 +267,21 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
-                    resolve({rgbDiff,timeline:{ticks, changes, inputs},inputs:next,gaps,changed,railChanges,epoch});
+                    const report = {rgbDiff,timeline:{ticks, changes, inputs},inputs:next,gaps,changed,railChanges,epoch};
+                    if (!fromDock || !rgbDiff) return resolve(report);
+                    const check = () => {
+                        const current = snapshot();
+                        report.elapsedAfterInput = Math.round(performance.now()-start-inputs.at(-1));
+                        report.exact = current.every((v,i) => v === initial[i]);
+                        if (report.exact || report.elapsedAfterInput >= 4000) resolve(report);
+                        else setTimeout(check, 100);
+                    };
+                    check();
                 }, 1400);
             }
         }
         tick();
-    })""", [*point, sidebar])
+    })""", [*point, sidebar, from_dock])
     if pointer_log:
         counts = pointer_events(pointer_log, start_byte, check_wheel=True)
         result['wheel_pointer_events'] = counts
@@ -592,6 +606,7 @@ def main():
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
@@ -675,7 +690,13 @@ def main():
                     control = stack.enter_context(ControlClient(session['runtime']))
                 results[name], canvas, point = measure(
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
-                    base/'process.log' if args.trace_pointer and name == 'luma' else None, cards=args.cards, scale=scale)
+                    base/'process.log' if args.trace_pointer and name == 'luma' else None,
+                    cards=args.cards, scale=scale, from_dock=args.from_dock)
+                if args.from_dock:
+                    results[name]['from_dock'] = True
+                    if name == 'luma':
+                        log = (run/'remote-exporter-1.log').read_text()
+                        results[name]['quality_levels'] = re.findall(r'Using image quality level ([0-9]) ', log)
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['scale'] = scale
                 results[name]['sidebar_px'] = args.sidebar
@@ -794,6 +815,8 @@ def main():
             assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
         if args.check_refinement:
             assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
+            if args.from_dock and args.check_refinement == 3:
+                assert results['luma']['quality_levels'][-2:] == ['6', '3'], results['luma']['quality_levels']
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
         assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 
