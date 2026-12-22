@@ -16,7 +16,7 @@ import sys
 import tempfile
 from threading import Thread
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -171,6 +171,37 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False)
             for key in ('motion', 'axis')}
 
 
+class ImageTraceDecoder:
+    """Rebuild the negotiated image-cache stream before looking for JPEG markers."""
+    def __init__(self):
+        self.slots = {}
+        self.cursor = 0
+
+    def decode(self, payload):
+        count = payload[0]
+        pos = 1 + 4 * count
+        assert count <= 32 and pos <= len(payload)
+        output = bytearray()
+        for i in range(1, pos, 4):
+            prefix = int.from_bytes(payload[i:i+2], 'big')
+            code = int.from_bytes(payload[i+2:i+4], 'big')
+            output.extend(payload[pos:pos+prefix])
+            pos += prefix
+            if code & 0x8000:
+                block = self.slots[code & 0x7fff]
+            else:
+                assert code >= 256 and pos + code <= len(payload)
+                block = payload[pos:pos+code]
+                pos += code
+                self.slots[self.cursor] = block
+                self.cursor = (self.cursor + 1) % 512
+            output.extend(block)
+        assert pos <= len(payload)
+        output.extend(payload[pos:])
+        assert len(output) <= 16384
+        return bytes(output)
+
+
 def repeated_images(messages):
     """Estimate exact reuse on the isolated fixture, without retaining desktop bytes."""
     stream = b''.join(messages)
@@ -190,10 +221,24 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     messages = []
     recording = False
     if trace_images:
-        def capture(payload):
-            if recording and isinstance(payload, bytes):
-                messages.append(payload)
-        page.on('websocket', lambda socket: socket.on('framereceived', capture))
+        wire_bytes = 0
+
+        def attach(socket):
+            # Populate the dictionary during warm-up too. Reconnects start empty.
+            cached = parse_qs(urlsplit(socket.url).query).get('images') == ['1']
+            decoder = ImageTraceDecoder() if cached else None
+
+            def capture(payload):
+                nonlocal wire_bytes
+                if isinstance(payload, bytes):
+                    decoded = decoder.decode(payload) if decoder else payload
+                    if recording:
+                        wire_bytes += len(payload)
+                        messages.append(decoded)
+
+            socket.on('framereceived', capture)
+
+        page.on('websocket', attach)
     if stock:
         page.goto(proxy.url('') + 'core/')
         page.evaluate("""async ([password, scale]) => {
@@ -362,6 +407,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     recording = False
     if trace_images:
         result['reuse'] = repeated_images(messages)
+        result['reuse']['wire_payload'] = wire_bytes
         messages.clear()
     if pointer_log:
         counts = pointer_events(pointer_log, start_byte, check_wheel=True, feed=feed)

@@ -4,6 +4,7 @@ import base64
 import json
 from pathlib import Path
 import random
+import runpy
 import subprocess
 import sys
 
@@ -37,6 +38,8 @@ def main():
         messages.extend([b'prefix' + second[:cut], second[cut:] + b'tail'])
     messages.extend([block(0), block(0), rng.randbytes(16384)])
     frames = [cache.encode(m) for m in messages]
+    trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder']()
+    assert [trace.decode(frame) for frame in frames] == messages
     assert len(frames[2]) == 5 and len(frames[-3]) > 256 and len(frames[-2]) == 5
     assert len(frames[pair+1]) == 9 + len(second) - len(header)
     assert len(frames[pair+2]) == 9
