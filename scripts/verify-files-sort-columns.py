@@ -23,7 +23,12 @@ HELPERS, FILES = APP['helpers'], APP['FILES']
 Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 
 
-def exercise(desk, home, record, screenshot):
+def exercise(desk, home, profile, record, screenshot):
+    saved = profile/'config/luma/files-columns.json'
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    invalid = '{"widths":[true,154,82]}'
+    saved.write_text(invalid)
+    saved.chmod(0o600)
     directory = home/'Column Sort'
     directory.mkdir()
     folder, alpha, beta, gamma = 'Project Files', 'Alpha notes.txt', 'Beta artwork.png', 'Gamma brief.pdf'
@@ -36,7 +41,7 @@ def exercise(desk, home, record, screenshot):
         path = directory/name
         path.write_bytes(b'x'*size)
         os.utime(path, (1700000000+seconds, 1700000000+seconds))
-    desk.open_app('Files', FILES)
+    window = desk.open_app('Files', FILES)
     APP['navigate'](desk, directory)
     APP['expect_tabs'](desk.run, [directory], 0)
 
@@ -83,6 +88,9 @@ def exercise(desk, home, record, screenshot):
     ready(0, False, name_order)
     headings = wait(lambda: columns() if len(columns()) == 4 else None, 'all four sort headings are laid out')
     wide = view()
+    assert wide['viewWarning'] == 'Could not read the Files column widths.'
+    assert [item['geometry']['width'] for item in headings[1:]] == [142, 154, 82]
+    record('invalid column widths fall back to defaults with a warning')
     area = wide['listing']
     assert area['height'] >= 10 * wide['rowHeight'], area
     location = wide['locationButton'] if wide.get('singleToolbar') else wide['address']
@@ -115,11 +123,13 @@ def exercise(desk, home, record, screenshot):
             if index == 1:
                 desk.send('mousemove', x + round(140*scale), y)
                 wait(lambda: column(3)['geometry']['width'] == 76, 'Kind stops at its minimum width')
+                assert saved.read_text() == invalid
             desk.send('mousemove', x + round(delta*scale), y)
             wait(lambda: abs(columns()[index]['geometry']['x'] - right['x'] - delta) <= 1,
                  f'divider {index} follows the pointer')
         finally:
             desk.send('mouseup', 1)
+        wait(lambda: not view()['viewWarning'], 'successful resize clears the warning')
         updated = view()
         after = updated['sortColumns']
         cells = next(row['detailCells'] for row in updated['visibleRows'] if row['name'] == beta)
@@ -131,6 +141,8 @@ def exercise(desk, home, record, screenshot):
                 assert all(abs(cells[j][k] - box[k]) <= 1 for k in ('x', 'width')), (cells, after)
         assert selected(ready(0, False, name_order)) == [beta]
     resized = [item['geometry']['width'] for item in columns()]
+    wait(lambda: json.loads(saved.read_text()) == {'widths': resized[1:]}, 'released widths saved')
+    assert saved.stat().st_mode & 0o777 == 0o600
     record('dragging all three dividers resizes adjacent columns without sorting or losing selection')
 
     select_column(1)
@@ -200,6 +212,52 @@ def exercise(desk, home, record, screenshot):
     assert selected(ready(3, False, kind_order)) == [beta] and column(3)['mark'] == '↑'
     record('view changes preserve sorting and each tab restores its own sort field, direction and selection')
 
+    fitted = [item['geometry']['width'] for item in columns()[1:]]
+    assert fitted != resized[1:] and json.loads(saved.read_text()) == {'widths': fitted}
+    key('ctrl+n')
+    other = wait(lambda: next((row for row in desk.state()['windows'] if row['app_id'] == FILES
+                               and row['id'] != window['id'] and row['active']), None),
+                 'a second window has focus')
+
+    def second_columns():
+        return APP['files_state'](desk.run, 2).get('ui', {}).get('sortColumns', [])
+
+    def widths(headings):
+        return [item['geometry']['width'] for item in headings[1:]]
+
+    def widen_kind():
+        right = second_columns()[1]['geometry']
+        x, y = desk.hit_point(other, dict(right, x=right['x']-5, width=0))
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            desk.send('mousemove', x-round(16*scale), y)
+            wait(lambda: widths(second_columns()) == changed, 'drag preview in the second window')
+            assert widths(columns()) == fitted
+        finally:
+            desk.send('mouseup', 1)
+
+    wait(lambda: widths(second_columns()) == fitted, 'a second window inherits the auto-fitted widths')
+    changed = [fitted[0]+16, *fitted[1:]]
+    backup = saved.with_suffix('.backup')
+    saved.rename(backup)
+    saved.mkdir()
+    try:
+        widen_kind()
+        wait(lambda: view()['viewWarning'] == 'Could not save the Files column widths.'
+             and widths(second_columns()) == fitted, 'failed save restores the committed widths')
+        assert json.loads(backup.read_text()) == {'widths': fitted}
+    finally:
+        saved.rmdir()
+        backup.rename(saved)
+    widen_kind()
+    wait(lambda: not view()['viewWarning'] and widths(columns()) == changed,
+         'retry updates the first window and clears the warning')
+    key('ctrl+w')
+    wait(lambda: desk.window(FILES)['id'] == window['id'] and desk.window(FILES)['active'],
+         'focus returns to the first Files window')
+    assert selected(ready(3, False, kind_order)) == [beta]
+    record('new windows inherit fitted widths, failed writes roll back and retry updates both windows')
+
     subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '680', '680'],
                    env=desk.env, check=True, timeout=5)
     wait(lambda: (ui := view())['resizeFrame']['width'] < 760 and not ui['shortBrowser']
@@ -218,6 +276,22 @@ def exercise(desk, home, record, screenshot):
     click(view()['descending'])
     assert selected(ready(0, True, (folder, gamma, beta, alpha))) == [beta]
     record('the eye button reveals a hidden file, Ctrl+H hides it and the direction button reverses names')
+
+    assert json.loads(saved.read_text()) == {'widths': changed}
+    key('ctrl+q')
+    wait(lambda: not desk.window(FILES), 'Files closes')
+    wait(lambda: any(item.get('pid') == window['pid'] and item.get('state') == 'exited'
+                     and item.get('exit_code') == 0
+                     for item in HELPERS.read(desk.run/'shell-state.json').get('launches', [])),
+         'Shell observes a clean exit')
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '1280', '800'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: desk.state()['outputs'][0]['width'] == 1280, 'wide output restored')
+    reopened = desk.open_app('Files', FILES)
+    assert reopened['pid'] != window['pid']
+    wait(lambda: widths(columns()) == changed,
+         'fresh process restores the last widths')
+    record('narrow layout preserves the stored widths across a clean Files restart')
 
 
 def main():
@@ -251,7 +325,7 @@ def main():
                 product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, profile, record, args.screenshot)
             finally:
                 if remote:
                     remote.close(control)

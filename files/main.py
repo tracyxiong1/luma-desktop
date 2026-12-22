@@ -53,6 +53,8 @@ import shiboken6
 
 MAX_HISTORY_VIEWS = 16
 ICON_SIZES = ('small', 'medium', 'large')
+# Name fills the space left by Kind, Modified and Size.
+COLUMN_MINIMUMS = (112, 76, 94, 64)
 
 
 @dataclass
@@ -2044,6 +2046,7 @@ class Browser(QAbstractListModel):
 class FilesWindows(QObject):
     viewChanged = Signal()
     iconSizeChanging = Signal()
+    columnWidthsChanged = Signal()
     windowListChanged = Signal()
 
     def __init__(self, appearance, outputs, session):
@@ -2062,6 +2065,18 @@ class FilesWindows(QObject):
         config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
         self._view_path = config/'luma/files-view.json'
         self._icon_size_path = config/'luma/files-icon-size.json'
+        self._columns_path = config/'luma/files-columns.json'
+        self._column_widths = [142, 154, 82]
+        self._columns_warning = ''
+        try:
+            record = read_private_json(self._columns_path, 256)
+            if not isinstance(record, dict) or not self.valid_widths(record.get('widths')):
+                raise ValueError('Invalid Files column widths')
+            self._column_widths = record['widths']
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            self._columns_warning = 'Could not read the Files column widths.'
         self._icon_view = False
         self._icon_size = 1
         self._view_warning = ''
@@ -2111,7 +2126,37 @@ class FilesWindows(QObject):
 
     @Property(str, notify=viewChanged)
     def viewWarning(self):
-        return '\n'.join(filter(None, (self._view_warning, self._icon_size_warning)))
+        return '\n'.join(filter(None, (self._view_warning, self._icon_size_warning, self._columns_warning)))
+
+    @Property('QVariantList', constant=True)
+    def columnMinimums(self):
+        return list(COLUMN_MINIMUMS)
+
+    @staticmethod
+    def valid_widths(widths):
+        return (isinstance(widths, list) and len(widths) == 3
+                and all(type(w) is int and minimum <= w <= 32768
+                        for w, minimum in zip(widths, COLUMN_MINIMUMS[1:])))
+
+    @Property('QVariantList', notify=columnWidthsChanged)
+    def columnWidths(self):
+        return self._column_widths
+
+    @Slot(int, int, int)
+    def setColumnWidths(self, kind, modified, size):
+        widths = [kind, modified, size]
+        if not self.valid_widths(widths) or (widths == self._column_widths and not self._columns_warning):
+            return
+        try:
+            self._columns_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_json(self._columns_path, {'widths': widths})
+        except OSError:
+            self._columns_warning = 'Could not save the Files column widths.'
+        else:
+            self._columns_warning = ''
+            self._column_widths = widths
+            self.columnWidthsChanged.emit()
+        self.viewChanged.emit()
 
     @Property(int, notify=viewChanged)
     def iconSize(self):

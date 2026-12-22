@@ -7208,7 +7208,7 @@ ApplicationWindow {
                                     widths[i] -= take
                                     needed -= take
                                 }
-                                listing.metadataWidths = widths.slice(1)
+                                fileWindows.setColumnWidths(widths[1], widths[2], widths[3])
                             }
                             onPositionChanged: mouse => {
                                 if (!pressed || !startWidths) return
@@ -7219,7 +7219,17 @@ ApplicationWindow {
                                     Math.min(dx, widths[index + 1] - minimum[index + 1]))
                                 widths[index] += shift
                                 widths[index + 1] -= shift
-                                listing.metadataWidths = widths.slice(1)
+                                listing.dragWidths = shift ? widths.slice(1) : null
+                            }
+                            onReleased: {
+                                const widths = listing.dragWidths
+                                if (widths) fileWindows.setColumnWidths(widths[0], widths[1], widths[2])
+                                listing.dragWidths = null
+                                startWidths = null
+                            }
+                            onCanceled: {
+                                listing.dragWidths = null
+                                startWidths = null
                             }
                             Rectangle {
                                 anchors.centerIn: parent
@@ -7292,8 +7302,9 @@ ApplicationWindow {
                     }
                     // Keep user widths while the window temporarily narrows.
                     // Name fills the space left by the three metadata columns.
-                    readonly property var minimumWidths: [112, 76, 94, 64]
-                    property var metadataWidths: [142, 154, 82]
+                    readonly property var minimumWidths: fileWindows.columnMinimums
+                    property var dragWidths: null
+                    readonly property var metadataWidths: dragWidths ?? fileWindows.columnWidths
                     readonly property real columnScale: {
                         const room = width - 2 * columnPadding - 3 * columnGap
                             - minimumWidths.reduce((a, b) => a + b, 0)
@@ -8621,6 +8632,7 @@ ApplicationWindow {
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus, vividSelection: listing.vividSelection,
             listingStatusBox: box(listingStatus),
             listingStatus: listingStatus.visible ? listingStatus.text : "",
+            viewWarning: fileWindows.viewWarning,
             iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
             iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
             iconSizePopup: iconSizeControl.popup.opened,
