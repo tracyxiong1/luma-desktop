@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure visible changes during Dock hover, launcher and settings scrolling over delayed RFB."""
 import argparse
+import base64
 from collections import Counter
 from contextlib import closing
 from io import BytesIO
@@ -13,7 +14,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from PIL import Image
+from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
@@ -427,7 +428,11 @@ def main():
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     parser.add_argument('--grid-travel', type=int, default=432,
                         help='logical pixels per 800 ms launcher leg with --frame-input')
+    parser.add_argument('--motion-jpeg', action='store_true',
+                        help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
     args = parser.parse_args()
+    if args.motion_jpeg and args.standard:
+        parser.error('motion JPEG experiment requires HD')
     if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
         parser.error('custom grid travel requires --frame-input and a positive distance')
     if min(args.rtt_ms, args.mbps) < 0:
@@ -455,6 +460,30 @@ def main():
             page.on('websocket', lambda socket: sockets.append(socket)
                     if urlsplit(socket.url).path == '/websocket' else None)
             scale = 1 if args.standard else 2
+            if args.motion_jpeg:
+                original = (ROOT/'remote/viewer.js').read_text()
+                marker = 'if (lowBandwidthPreview()) available.push'
+                assert original.count(marker) == 1
+                modified = original.replace(marker, 'if (lowBandwidthPreview() || window.motionJPEG) available.push')
+                assert original.count('!hd.checked && carry.scrolling') == 1
+                modified = modified.replace('!hd.checked && carry.scrolling',
+                                            '(!hd.checked || window.motionJPEG) && carry.scrolling')
+                modified += """
+window.setMotionJPEG = (enabled, box) => {
+    window.motionJPEG = enabled;
+    rfb._sendEncodings();
+    if (!enabled) {
+        const [x,y,w,h] = box || [0,0,rfb._fbWidth,rfb._fbHeight];
+        rfb.fullFrameReady = false;
+        rfb.unpaintedFrame = [[x, y, x+w, y+h]];
+        RFB.messages.fbUpdateRequest(rfb._sock, false, x, y, w, h);
+    }
+};
+window.motionReady = () => {
+    return rfb.fullFrameReady && !rfb._display.pending();
+};
+"""
+                page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=modified))
             page.goto(proxy.url(url).replace('/#', '/?lite=1#' if args.standard else '/?lite=1&hd=1#'))
             page.locator('body[data-state=connected]').wait_for(timeout=25000)
             page.wait_for_timeout(1000)
@@ -600,7 +629,40 @@ def main():
             results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
             state = json.loads((run/"shell-state.json").read_text())
             assert bool(state["popup_material_radius"]) == (not args.opaque_popups)
+            if args.motion_jpeg:
+                page.evaluate('window.setMotionJPEG(true)')
             results['launcher'] = measure(page, proxy, control, base, 'launcher', args)
+            if args.motion_jpeg:
+                region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
+                results['region'] = region
+                for name, bounds in [('popup', region), ('full', None)]:
+                    start = time.monotonic()
+                    before = proxy.latest()['sent_down']
+                    page.evaluate('box => window.setMotionJPEG(false, box)', bounds)
+                    for _ in range(300):
+                        page.wait_for_timeout(50)
+                        if page.evaluate('window.motionReady()'):
+                            break
+                    else:
+                        raise AssertionError('lossless refresh did not complete')
+                    results[name+'_ms'] = round(1000*(time.monotonic()-start))
+                    results[name+'_bytes'] = proxy.latest()['sent_down'] - before
+                    page.wait_for_timeout(300)
+                    data = canvas.evaluate("c => c.toDataURL().split(',')[1]")
+                    (base/(name+'.png')).write_bytes(base64.b64decode(data))
+                x,y,w,h = region
+                images = [Image.open(base/(name+'.png')).convert('RGB').crop((x,y,x+w,y+h))
+                          for name in ('popup','full')]
+                diff = ImageChops.difference(*images)
+                results['changed'] = diff.getbbox()
+                diff.save(base/'diff.png')
+                # The search caret may blink between captures. Keep its
+                # differences in the evidence and check the full grid below.
+                top = grid['y'] * scale
+                assert 0 < top < h
+                results['grid_changed'] = diff.crop((0, top, w, h)).getbbox()
+                (base/'refresh.json').write_text(json.dumps(results, indent=2))
+                assert results['grid_changed'] is None, results['grid_changed']
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
             page.mouse.click(232, box['y'] + box['height'] - 42)
