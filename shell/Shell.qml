@@ -5139,24 +5139,33 @@ ApplicationWindow {
                                         transformOrigin: applicationButton.sideArtwork ? Item.Center : Item.Bottom
                                         // At full hover the top is already flush with the viewport.
                                         // Spend part of the magnification space on lifting the base instead.
-                                        scale: visibleLift <= 0 ? dockIconMotion.value : Math.min(dockIconMotion.value,
+                                        scale: applicationButton.sideArtwork || visibleLift <= 0 ? dockIconMotion.value : Math.min(dockIconMotion.value,
                                             1 + (applicationButton.iconHeadroom - visibleLift) / Math.max(1, height))
                                         // Move only the artwork. Its caption, click target and pin grip stay put.
                                         DockLaunchMotion {
                                             id: launchMotion
                                             starting: applicationInfo.launch_state === "starting"
-                                            enabled: shellWindow.iconStrip && !theme.reduceMotion
+                                            enabled: (shellWindow.iconStrip || applicationButton.sideArtwork) && !theme.reduceMotion
                                             peak: shellWindow.dockMetric(10)
                                         }
-                                        readonly property real visibleLift: launchMotion.lift
-                                            * (1 - 0.5 * applicationEntry.magnificationWeight)
+                                        // A side Dock lifts toward the desktop, away from its status mark.
+                                        // Limit the excursion to the space left by the magnified artwork.
+                                        readonly property real visibleLift: Math.min(
+                                            applicationButton.sideArtwork ? Math.max(0, (parent.width - width * scale) / 2 - 1)
+                                                : Math.max(0, y),
+                                            launchMotion.lift * (1 - 0.5 * applicationEntry.magnificationWeight))
                                         StripSpread {
                                             id: appSpread
                                             distance: applicationEntry.stripDistance
                                             weight: applicationEntry.magnificationWeight
                                         }
                                         readonly property real spread: appSpread.value
-                                        transform: Translate { x: dockIcon.spread; y: -dockIcon.visibleLift }
+                                        transform: Translate {
+                                            x: applicationButton.sideArtwork
+                                                ? (desktop.dockPosition === "left" ? 1 : -1) * dockIcon.visibleLift
+                                                : dockIcon.spread
+                                            y: applicationButton.sideArtwork ? 0 : -dockIcon.visibleLift
+                                        }
                                         sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
                                         sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
                                         Luma.MotionValue {
