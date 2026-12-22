@@ -62,6 +62,8 @@ pub(crate) struct FrameRender {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headless_export: Option<ExportTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub headless_skip: Option<ExportSkip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rotated_damage: Option<DamagePixels>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_host_damage: Option<DamagePixels>,
@@ -102,6 +104,14 @@ pub struct FrameTrace {
     oldest_commit: Option<Instant>,
     surface_commits: SurfaceCommits,
     redraw_request: Option<Instant>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ExportSkip {
+    NoDamage,
+    AwaitingRequest,
+    DeliveryFailed,
 }
 
 #[derive(Serialize)]

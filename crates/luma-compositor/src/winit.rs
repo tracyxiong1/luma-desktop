@@ -1573,13 +1573,16 @@ pub fn init_output(
                             },
                         );
                         if let Some(exporter) = &exporter {
-                            frame_render.headless_export = exporter.present(
+                            match exporter.present(
                                 renderer,
                                 &framebuffer,
                                 size,
                                 frame_render.output_damage,
                                 trace.is_some(),
-                            );
+                            ) {
+                                Ok(timing) => frame_render.headless_export = timing,
+                                Err(reason) => frame_render.headless_skip = Some(reason),
+                            }
                         }
                         (
                             capture.or_else(|| {

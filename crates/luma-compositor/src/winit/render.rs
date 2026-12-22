@@ -329,6 +329,7 @@ impl Canvas {
                     return FrameRender {
                         output_damage: Some(host_region),
                         headless_export: None,
+                        headless_skip: None,
                         rotated_damage,
                         retained_host_damage,
                         host_shm_pixels,
@@ -367,6 +368,7 @@ impl Canvas {
         FrameRender {
             output_damage,
             headless_export: None,
+            headless_skip: None,
             rotated_damage,
             retained_host_damage: None,
             host_shm_pixels: None,

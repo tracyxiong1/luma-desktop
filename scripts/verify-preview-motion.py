@@ -121,6 +121,15 @@ def measure(page, proxy, control, base, action):
     result['sampled_export_gap_max_us'] = gaps[-1] if gaps else None
     result['sampled_export_gap_p95_us'] = gaps[int(len(gaps) * .95)] if gaps else None
     result['non_export_frames'] = len(frames) - len(exports)
+    skips = {'no_damage': 0, 'awaiting_request': 0}
+    for frame in frames:
+        if 'headless_export' in frame:
+            assert 'headless_skip' not in frame, frame
+            continue
+        reason = frame.get('headless_skip')
+        assert reason in skips, frame
+        skips[reason] += 1
+    result['export_skips'] = skips
     areas = [frame['headless_export']['pixels'] for frame in exports]
     full = [frame['physical_size'][0] * frame['physical_size'][1] for frame in exports]
     assert all(0 < area <= limit for area, limit in zip(areas, full))

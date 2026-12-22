@@ -32,7 +32,7 @@ use smithay::{
 };
 
 use crate::{
-    frame_trace::{micros, ExportTiming},
+    frame_trace::{micros, ExportSkip, ExportTiming},
     Luma,
 };
 use std::time::Instant;
@@ -107,7 +107,7 @@ impl FrameExport {
         size: Size<i32, Physical>,
         damage: Option<Rectangle<i32, Physical>>,
         trace: bool,
-    ) -> Option<ExportTiming> {
+    ) -> Result<Option<ExportTiming>, ExportSkip> {
         let full = Rectangle::from_size(size);
         // Damage is relative to the last draw, not the last delivered frame.
         // Never reuse a baseline across a resize or a new viewer.
@@ -118,20 +118,21 @@ impl FrameExport {
                 .take()
                 .into_iter()
                 .chain(damage)
-                .reduce(|a, b| a.merge(b))?
-                .intersection(full)?
+                .reduce(|a, b| a.merge(b))
+                .and_then(|region| region.intersection(full))
+                .ok_or(ExportSkip::NoDamage)?
         };
         let Some(request) = self.request.take() else {
             self.pending_damage.set(Some(region));
-            return None;
+            return Err(ExportSkip::AwaitingRequest);
         };
         self.pending_damage.set(None);
         self.last_size.set(Some(size));
         self.send_frame(renderer, target, size, region, request, trace)
-            .unwrap_or_else(|error| {
+            .map_err(|error| {
                 tracing::error!(%error, "Cannot deliver headless frame");
                 let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
-                None
+                ExportSkip::DeliveryFailed
             })
     }
 
