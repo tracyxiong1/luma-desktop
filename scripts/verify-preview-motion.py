@@ -324,12 +324,18 @@ def main():
                 fractional.append(settings_ready('appearance')['content_y'] - returned)
             results['appearance']['fractional_offsets'] = fractional
             assert abs(fractional[0] + 12) <= 1 and abs(fractional[1]) <= 1, fractional
+            for direction in (-1, 1):
+                pixels.clear()
+                wheel([[0, direction * 0.1]] * 120, [], ctrl=False)
+                assert pixels == [(620, 740, 0, direction * 16)] * 12, pixels
             pixels.clear()
             wheel([[0, 18], [1.5, -2.25], [0.5, -0.75]], [], ctrl=False)
             assert pixels == [(620, 740, 0, 288), (620, 740, 16, -32), (620, 740, 16, -16)], pixels
             pixels.clear()
             wheel([[0, 0.75], [0, -0.75], [0, 0.75]], [], ctrl=False)
-            page.wait_for_timeout(300)
+            # wheel() already waited 100 ms. This pause separates gestures
+            # at the compositor but was shorter than the old viewer timeout.
+            page.wait_for_timeout(70)
             wheel([[0, 0.75]], [], ctrl=False)
             wheel([[0, 0.75]], [], ctrl=False, x=311)
             assert not pixels, pixels

@@ -104,6 +104,10 @@ class BrowserGestures extends GestureHandler {
   }
 }
 
+function wholePixels(value) {
+  return Math.trunc(value + Math.sign(value) * 1e-10);
+}
+
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
@@ -453,6 +457,7 @@ class ClearRFB extends RFB {
   }
   _handleMouse(event) {
     if (this.touchInputInProgress) return stopEvent(event);
+    if (event.type === 'mousedown' || event.type === 'mouseup') this.pixelCarry = null;
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
@@ -468,13 +473,15 @@ class ClearRFB extends RFB {
       const now = performance.now();
       const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
       let carry = this.pixelCarry;
-      if (!carry || now - carry.time > 250 || posKey.some((v, i) => v !== carry.key[i])) {
+      // Match the remote finger stop timeout in scrolling.rs.
+      if (!carry || now - carry.time >= 120 || posKey.some((v, i) => v !== carry.key[i])) {
         carry = this.pixelCarry = {key: posKey, x: 0, y: 0};
       }
       carry.time = now;
       carry.x += event.deltaX;
       carry.y += event.deltaY;
-      const dx = Math.trunc(carry.x) * 16, dy = Math.trunc(carry.y) * 16;
+      // Decimal samples can add up to just below a whole pixel (10 × 0.1).
+      const dx = wholePixels(carry.x) * 16, dy = wholePixels(carry.y) * 16;
       carry.x -= dx / 16;
       carry.y -= dy / 16;
       this.wheelAxes = null;
