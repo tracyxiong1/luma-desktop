@@ -887,6 +887,14 @@ impl Luma {
     /// committed layout. Keep client coordinates and saved geometry separate.
     pub(crate) fn presentation_fit(&self, window: &Window) -> Option<WindowFit> {
         let geometry = self.space.element_geometry(window)?;
+        // A host resize moves the Dock before Qt commits its narrower row.
+        // Keep the entire old row visible and hit-test it in the same space.
+        if self.is_dock(window) && self.dock_edge == crate::dock_visibility::DockEdge::Bottom {
+            let output = self.space.output_geometry(self.space.outputs().next()?)?;
+            if geometry.size.w > output.size.w - 2 * DOCK_MARGIN && !self.shell_popup_open_for(window) {
+                return WindowFit::new(geometry, self.dock_bounds(output), true);
+            }
+        }
         if let Some(parent) = self.x11_popup_presentation_parent(window) {
             return Some(self.presentation_fit(parent)?.fit_popup(geometry));
         }

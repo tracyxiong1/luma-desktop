@@ -699,6 +699,7 @@ fn output_elements(
                 append_thumbnail(state, renderer, target, pixels, clip, elements);
             }
         };
+        let dock_fit = state.is_dock(window).then(|| state.presentation_fit(window)).flatten();
         let paint_dock_previews = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
             // A request to omit an application also omits its retained
             // presentation in the Dock, including detached XWayland buffers.
@@ -706,6 +707,8 @@ fn output_elements(
                 return;
             }
             for (target, viewport, strip) in state.minimized_dock_preview_regions(window) {
+                let strip = dock_fit.map_or(strip, |fit| fit.projected_rect(strip));
+                let viewport = dock_fit.map_or(viewport, |fit| fit.projected_rect(viewport));
                 let destination = output_pixels(strip, logical.loc, clip.loc, scale);
                 let viewport = output_pixels(viewport, logical.loc, clip.loc, scale);
                 if let Some(clipped) = destination.intersection(clip) {
@@ -730,7 +733,7 @@ fn output_elements(
             append_surfaces(surfaces, scale, clip, elements);
         } else if let Some((radius, root, active, passive)) =
             popup_material.as_ref().filter(|(_, root, _, _)| {
-                window
+                dock_fit.is_none() && window
                     .toplevel()
                     .is_some_and(|top| top.wl_surface() == *root)
             })
@@ -887,6 +890,10 @@ fn output_elements(
         };
         if let Some((kind, corner_radius)) = material.filter(|_| start < elements.len()) {
             let geometry = state.space.element_geometry(window).unwrap();
+            let geometry = dock_fit.map_or(geometry, |fit| fit.projected_rect(geometry));
+            let corner_radius = dock_fit.map_or(corner_radius, |fit| {
+                (f64::from(corner_radius) * fit.scale).round() as u32
+            });
             // A menu popup can have a separate backdrop. Exclude the popup
             // from the bar's sampling margin just as when it is opaque.
             let sample_start = if matches!(kind, BackdropKind::MenuBar) {

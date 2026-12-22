@@ -7,11 +7,49 @@ from PIL import Image
 
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
-from validation import wait
+from validation import paused_process, wait
 from validation_dock import bottom_dock_width
 
 defaults = runpy.run_path(str(Path(__file__).with_name('verify-dock-defaults.py')))
 session = defaults['SESSION']
+
+
+def check_pending_resize(desk, base):
+    # Hold only this test's Shell so the first frame is observable on fast hosts.
+    with paused_process(desk.session['shell_pid']):
+        desk.send('windowsize', '--sync', desk.session['host_window'], 480, 520)
+
+        def fitted():
+            state = desk.state()
+            if state['outputs'][0]['width'] != 480:
+                return False
+            dock = next(w for w in state['windows'] if w.get('shell_panel') == 'dock')
+            fit = dock.get('presentation')
+            if not fit or dock['buffer']['width'] != 642:
+                return False
+            assert abs(fit['width'] - 448) < 0.01 and abs(fit['x'] - 16) < 0.01, fit
+            assert abs(fit['scale'] - 448/642) < 0.001, fit
+            path = base/'pending-480.png'
+            defaults['snapshot'](desk, path)
+            with Image.open(path) as frame:
+                if frame.size != (480, 520):
+                    return False
+                # The old row's Files and Trash must both fit inside the new margins.
+                y = round(fit['y'] + fit['height']/2)
+                files = frame.crop((31, y-14, 55, y+14)).convert('RGB')
+                trash = frame.crop((426, y-14, 450, y+14)).convert('RGB')
+                blue = sum(b-r > 100 for r, _, b in files.get_flattened_data())
+                silver = sum(max(rgb)-min(rgb) < 45 and min(rgb) > 145
+                             for rgb in trash.get_flattened_data())
+                return blue > 200 and silver > 400
+
+        wait(fitted, 'pending Dock frame fits both end icons', 3)
+    def committed():
+        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+        return dock['buffer']['width'] == 448 and not dock.get('presentation')
+
+    wait(committed, 'new Dock buffer replaces the temporary fit')
+    print('pending resize passed', flush=True)
 
 
 def exercise(desk, base, profile):
@@ -85,6 +123,8 @@ def exercise(desk, base, profile):
 
         wait(painted, f'{width}px Files running mark clears the keyboard focus ring')
         print(scheme, level, width, 'passed', flush=True)
+        if step == 0:
+            check_pending_resize(desk, base)
 
 
 def main():
