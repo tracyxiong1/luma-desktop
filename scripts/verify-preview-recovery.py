@@ -11,13 +11,64 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from control_client import ControlClient
 from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
 
 
-def exercise(run, page, proxy, results):
+def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, mode):
+    def ui():
+        return json.loads((run/'shell-state.json').read_text())['switcher_ui']
+
+    box = canvas.bounding_box()
+    page.mouse.move(100, 100)
+    page.wait_for_timeout(500)
+    with ControlClient(runtime) as control:
+        dock = next(w for w in control.state()['state']['windows'] if w['shell_panel'] == 'dock')
+        button = ui()['buttons']['launcher']
+        page.mouse.click(*(box[k] + dock[k] - dock['geometry_offset'][k] + button[k] + button[size]/2
+                           for k, size in [('x', 'width'), ('y', 'height')]))
+        page.wait_for_timeout(1500)
+        grid = ui()['catalog_actions']
+        assert grid['grid_columns'] and grid['result_scroll_limit'] > 0, grid
+        popup = control.request('metrics')['shell_popup_geometry']
+        tile = grid['result_popup_geometry']
+        x = popup['x'] + tile['x'] + tile['width'] * 1.5
+        y = popup['y'] + tile['y'] + tile['height'] * 1.5
+    page.mouse.move(box['x'] + x, box['y'] + y)
+    page.wait_for_timeout(500)
+    samples = results[mode + '_grid'] = []
+    start = time.monotonic()
+    while time.monotonic() - start < results['grid_seconds']:
+        before = connection['sent_down']
+        changes = canvas.evaluate("""async (c, [x, y]) => {
+            const box = c.getBoundingClientRect(), scale = c.width / box.width;
+            const ctx = c.getContext('2d');
+            let last, changes = 0;
+            for (let i = 0; i < 100; i++) {
+                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                    clientX:box.x+x, clientY:box.y+y, deltaY:i%50 < 25 ? 12 : -12}));
+                await new Promise(resolve => setTimeout(resolve, 40));
+                const data = ctx.getImageData(x*scale, (y-75)*scale, 1, 150*scale).data;
+                let hash = 0;
+                for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
+                if (i && last !== hash) changes++;
+                last = hash;
+            }
+            return changes;
+        }""", [x, y])
+        samples.append(dict(changes=changes, bytes=connection['sent_down']-before))
+        assert proxy.latest() is connection and page.locator('body[data-state=connected]').is_visible(), samples
+        assert changes > 1 and samples[-1]['bytes'] > 0 and not errors, (samples, errors)
+        assert ui()['catalog_actions']['grid_columns'] == grid['grid_columns']
+    results[mode + '_grid_elapsed_s'] = time.monotonic() - start
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(1500)
+
+
+def exercise(run, runtime, page, proxy, results):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     url = (run/'remote-url').read_text().strip()
@@ -50,6 +101,8 @@ def exercise(run, page, proxy, results):
         if sweeps % 10 == 0:
             print('Dock sweeps on the same connection:', sweeps, flush=True)
     results['sweeps'] = sweeps
+    if results['grid_seconds']:
+        scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'standard')
     page.locator('#preview-hd').check()
     page.wait_for_function('''() => {
         const c = document.querySelector('#desktop canvas');
@@ -92,6 +145,8 @@ def exercise(run, page, proxy, results):
         results['hd_peak_queue_bytes'] = first['peak_queued_down']
         page.mouse.move(box['x'] + 100, box['y'] + 100)
         page.wait_for_timeout(1500)
+    if results['grid_seconds']:
+        scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'hd')
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
     if results['offline']:
@@ -178,6 +233,8 @@ def exercise(run, page, proxy, results):
         return c.getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135;
     }""", timeout=5000)
     page.keyboard.press('Escape')
+    if results['grid_seconds']:
+        scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_hd')
     second['blocked'].add('down')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     if results['offline']:
@@ -198,13 +255,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
+    parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
     fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
-    if min(args.soak_seconds, args.hd_soak_seconds) < 0:
+    if min(args.soak_seconds, args.hd_soak_seconds, args.grid_seconds) < 0:
         parser.error('soak durations must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-recovery-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -212,7 +270,7 @@ def main():
     home.mkdir(mode=0o700)
     results = dict(passed=False, offline=args.offline, outage=args.outage or args.exhaust, exhaust=args.exhaust,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
-                   rtt_ms=90, bits_per_second=4000000)
+                   grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)
     try:
         with launch(run, home, None, demo=False, remote=True,
                     extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session):
@@ -222,8 +280,8 @@ def main():
                                     path='/websocket')) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 try:
-                    exercise(run, browser.new_page(viewport={'width': 1120, 'height': 800},
-                                                   device_scale_factor=2), proxy, results)
+                    page = browser.new_page(viewport={'width': 1120, 'height': 800}, device_scale_factor=2)
+                    exercise(run, session['runtime'], page, proxy, results)
                 finally:
                     browser.close()
         results['passed'] = True
