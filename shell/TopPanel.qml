@@ -76,13 +76,23 @@ Window {
     // A late export can arrive between aiming at a heading and pressing it.
     // Keep that window's layout through the grab, then reveal the new roots.
     property string pendingHeaderWindow: ""
+    property var windowPressSample: ({})
     readonly property bool aimingAtWorkspace: desktopButton.hovered || windowButton.hovered
         || desktopButton.down || windowButton.down
         || desktopButton.visualFocus || windowButton.visualFocus
     function holdWorkspaceHeaders() {
-        if (!bridge.gtkMenu.entries.length)
-            pendingHeaderWindow = bridge.menuInfo.window || ""
+        // An export can be live while the user still sees the previous row.
+        // Only defer it for the same window and output geometry.
+        const target = bridge.menuInfo.window || ""
+        if (!bridge.gtkMenu.entries.length || (workspacePressed
+                && swappedHeader.window === target
+                && swappedHeader.panelWidth === width && !swappedHeader.exported))
+            pendingHeaderWindow = target
     }
+    // Hover can return during dismissal. Only a fresh press should defer
+    // an export that is already live but has not reached the display.
+    onWorkspacePressedChanged: if (workspacePressed) holdWorkspaceHeaders()
+    readonly property bool workspacePressed: desktopButton.down || windowButton.down
     onAimingAtWorkspaceChanged: {
         if (aimingAtWorkspace) holdWorkspaceHeaders()
         else Qt.callLater(function() {
@@ -393,7 +403,7 @@ Window {
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             swapped_header: swappedHeader,
-            window_button: {hovered: windowButton.hovered, x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
+            window_button: {press: windowPressSample, hovered: windowButton.hovered, x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
             notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
                 width: notificationButton.width, height: notificationButton.height, focused: notificationButton.activeFocus},
             notification_center: {instantiated: !!notificationCenter, visible: notificationCenterOpen,
@@ -996,7 +1006,11 @@ Window {
             hoverEnabled: true
             Accessible.name: qsTr("Window menu")
             PopupTrigger { id: windowPress; bridge: panel.bridge }
-            onPressed: panel.pressMenu(1, windowButton, windowPress)
+            onPressed: {
+                panel.windowPressSample = {window: panel.bridge.menuInfo.window, x: x + parent.x,
+                    exported: appMenuButton.visible, presented: panel.swappedHeader}
+                panel.pressMenu(1, windowButton, windowPress)
+            }
             onClicked: panel.clickMenu(windowPress)
             onCanceled: windowPress.cancel()
             onActiveFocusChanged: { if (!activeFocus) windowPress.cancel(); panel.record() }

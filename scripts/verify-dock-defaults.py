@@ -1520,7 +1520,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0)
                     desk.send('click', 1)
                     wait(files_menu, 'window commands target Files')
-                    return button['x'], shell()['top_panel']['menu']['opening']
+                    top = shell()['top_panel']
+                    if not installed:
+                        press = top['window_button']['press']
+                        header_samples.append(dict(press=press, opened=top['window_button']['x']))
+                        write_private_json(base/'files-header-samples.json', header_samples)
+                        assert press['window'] == str(window['id']) and press['x'] == button['x'], press
+                        assert top['window_button']['x'] == press['x'], header_samples
+                    return button['x'], top['menu']['opening']
 
                 expected = {'激活窗口', '最小化', '关闭窗口'} if chinese else {'Activate Window', 'Minimize', 'Close Window'}
 
