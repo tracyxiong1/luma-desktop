@@ -122,7 +122,7 @@ class PanelTranslator(QTranslator):
             'System': '系统', 'Plans': '计划', 'Actions': '操作', 'Actions for %1': '“%1”的操作',
             'Open': '打开', 'Open…': '打开…', 'Show': '显示', 'Run': '运行', 'Run step': '运行步骤',
             'Starting…': '正在启动…', 'Running': '运行中', 'Unavailable': '不可用', 'Retry': '重试',
-            'Back to applications': '返回应用程序', 'Close file search': '关闭文件搜索',
+            'Back': '返回', 'Back to applications': '返回应用程序', 'Close file search': '关闭文件搜索',
             'Close applications': '关闭应用程序列表', 'No actions available': '没有可用操作',
             'No applications found': '未找到应用程序', '%1 application': '%1 个应用程序',
             '%1 applications': '%1 个应用程序', 'Browse files and folders': '浏览文件和文件夹',

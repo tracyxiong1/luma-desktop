@@ -151,6 +151,27 @@ def exercise(desk, result):
     desk.send('type', '--clearmodifiers', '--', 'org.luma.Settings.desktop')
     wait(lambda: actions()['grid_columns'] == 0 and actions()['result_desktop_id'] == 'org.luma.Settings.desktop',
          'typing searches in list view')
+    match = actions()
+    click(match['result_popup_geometry'], 3)
+    wait(lambda: actions()['desktop_id'] == 'org.luma.Settings.desktop', 'filtered context actions')
+    def icon_visible():
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/'actions.png',
+                        desk.session['host_window'])
+        x, y = (round(popup[k] + popup[size]/2) for k, size in [('x','width'), ('y','height')])
+        lo, hi = frame.crop((x-36, y-36, x+36, y+36)).getextrema()[0]
+        return hi - lo > 80
+    wait(icon_visible, 'the actions page shows the Settings artwork')
+    if desk.remote:
+        click(actions()['heading']['back'])
+    else:
+        desk.send('click', 8)
+    wait(lambda: not actions()['desktop_id'] and actions()['result_focused']
+         and actions()['result_desktop_id'] == 'org.luma.Settings.desktop'
+         and actions()['opening'] == opening, 'Back restores the original filtered selection')
+    assert shell()['catalog_query'] == 'org.luma.Settings.desktop'
+    desk.send('key', 'Up')
+    wait(lambda: actions()['search_focused'], 'Up returns to the retained search field')
     desk.send('key', 'ctrl+a', 'key', 'BackSpace')
     wait(lambda: actions()['result_desktop_id'] == 'org.luma.Files.desktop', 'first pin returns')
     first = selected(0)

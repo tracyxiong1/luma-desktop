@@ -3089,6 +3089,12 @@ ApplicationWindow {
                         }
                     }
                     GridLayout {
+                        TapHandler {
+                            // The nested Wayland backend reports BTN_BACK as ExtraButton4.
+                            acceptedButtons: Qt.BackButton | Qt.ExtraButton4
+                            enabled: applicationDirectory.showingActions && !applicationDirectory.pendingAction.length
+                            onTapped: applicationDirectory.showApplications()
+                        }
                         visible: !applicationDirectory.workspacePage
                         anchors.fill: parent
                         columns: 2
@@ -3116,7 +3122,30 @@ ApplicationWindow {
                                     topPadding: applicationDirectory.shortActions ? theme.tokens.space.xxs : padding
                                     bottomPadding: topPadding
                                     visible: applicationDirectory.showingActions
-                                    text: applicationDirectory.narrowHeading ? "‹" : qsTr("Back")
+                                    text: qsTr("Back")
+                                    hoverEnabled: true
+                                    horizontalPadding: applicationDirectory.narrowHeading ? 4 : 8
+                                    contentItem: Row {
+                                        spacing: 5
+                                        Luma.SubmenuChevron {
+                                            rotation: 180
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            ink: theme.tokens.colors.text
+                                        }
+                                        Label {
+                                            visible: !applicationDirectory.narrowHeading
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: actionBack.text
+                                            font: actionBack.font
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: actionBack.down ? theme.tokens.colors.selection
+                                            : actionBack.hovered ? theme.tokens.colors.surface : "transparent"
+                                        border.width: actionBack.visualFocus ? 2 : theme.highContrast ? 1 : 0
+                                        border.color: actionBack.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                    }
                                     Accessible.name: qsTr("Back to applications")
                                     ToolTip.visible: applicationDirectory.narrowHeading && hovered
                                     ToolTip.text: Accessible.name
@@ -3295,6 +3324,10 @@ ApplicationWindow {
                                 }
                                 Binding on font.pixelSize { when: applicationSearch.wide; value: theme.highContrast ? 19 : 22 }
                                 background: Rectangle {
+                                    // The inline field replaces the separate heading row.
+                                    Accessible.role: Accessible.Heading
+                                    Accessible.name: applicationDirectory.title
+                                    Accessible.ignored: !applicationDirectory.inlineSearch
                                     implicitHeight: applicationSearch.wide ? 46 : 24
                                     radius: applicationSearch.wide ? 13 : 6
                                     readonly property bool integrated: applicationSearch.wide && !theme.highContrast
@@ -4191,6 +4224,20 @@ ApplicationWindow {
                                             : !applicationResult.enabled ? theme.tokens.colors.disabled
                                             : applicationDirectory.systemMenu ? theme.tokens.colors.muted : theme.tokens.colors.text
                                     }
+                                }
+                            }
+                            Loader {
+                                anchors.centerIn: parent
+                                parent: resultList
+                                active: catalogPinButton.visible && desktop.directory.count === 0
+                                    && parent.height >= 112 && parent.width >= 112
+                                width: 88
+                                height: 88
+                                sourceComponent: ApplicationIcon {
+                                    info: desktop.directory.actionAppIcon
+                                    useArtwork: true
+                                    Accessible.ignored: true
+                                    source: monogram || (glyph && artworkReady) ? "" : info.icon_url || ""
                                 }
                             }
                             Label {

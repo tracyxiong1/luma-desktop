@@ -444,6 +444,17 @@ class ApplicationDirectory(QObject):
         return next((entry['name'] for entry in self.launcher_entries
                      if entry['desktop_id'] == self.action_desktop_id), '')
 
+    @staticmethod
+    def icon_fields(entry):
+        icon = entry.get('icon', '')
+        return dict(icon_url=icon_url(icon), artwork=BUILTIN_ARTWORK.get((entry['desktop_id'], icon), ''))
+
+    @Property('QVariantMap', notify=changed)
+    def actionAppIcon(self):
+        return next((dict(name=entry['name'], icon=entry.get('icon', ''), **self.icon_fields(entry))
+                     for entry in self.launcher_entries
+                     if entry['desktop_id'] == self.action_desktop_id), {})
+
     def dock_pin(self, entry):
         desktop_id = entry['desktop_id']
         fingerprint = entry.get('entry_fingerprint', '')
@@ -616,9 +627,7 @@ class ApplicationDirectory(QObject):
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
                 self.identities[identity] = len(self.identities)+1
-            icon = entry.get('icon', '')
-            rows.append(dict(entry, id=self.identities[identity], icon_url=icon_url(icon),
-                             artwork=BUILTIN_ARTWORK.get((entry['desktop_id'], icon), '')))
+            rows.append(dict(entry, id=self.identities[identity], **self.icon_fields(entry)))
         self._model.update(rows)
 
     def receive(self):
