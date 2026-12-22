@@ -158,15 +158,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab):
     return result, canvas, point
 
 
-def idle_scroll(canvas, point, log, start_y):
+def idle_scroll(canvas, point, log, start_y, connection):
     # Keep isolated wheel notches out of the continuous-motion statistics.
     samples = []
-    for delta in (60, -60) * 4:
-        sample = canvas.evaluate("""async (c, [x, y, deltaY]) => {
+    for delta in (60, -60) * 8:
+        connection["packet_times"] = []
+        epoch, sample = canvas.evaluate("""async (c, [x, y, deltaY]) => {
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
             const read = () => ctx.getImageData(x-110, y-110, 240, 68).data;
             const initial = read();
-            const start = performance.now();
+            const epoch = Date.now(), start = performance.now();
             c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                 clientY:rect.top+y, deltaY}));
             while (performance.now() - start < 2000) {
@@ -175,14 +176,16 @@ def idle_scroll(canvas, point, log, start_y):
                 let changed = 0;
                 for (let i=0; i<row.length; i+=4)
                     if (Math.abs(row[i]-initial[i]) > 32) changed++;
-                if (changed >= 32) return Math.round(performance.now()-start);
+                if (changed >= 32) return [epoch, Math.round(performance.now()-start)];
             }
             throw Error('No visible response to isolated wheel input');
         }""", [*point, delta])
         canvas.page.wait_for_timeout(900)
         offset = int(log.read_text().splitlines()[-1]) - start_y
         assert abs(offset - (120 if delta > 0 else 0)) <= 1, (delta, offset)
-        samples.append(dict(first_ms=sample, offset=offset))
+        app = int(log.with_suffix('.time').read_text()) - epoch
+        packets = [(t-epoch, direction, size) for t, direction, size in connection.pop("packet_times")]
+        samples.append(dict(epoch_ms=epoch, first_ms=sample, offset=offset, app_ms=app, packets=packets))
     return samples
 
 
@@ -196,11 +199,15 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         '<article>Document '+i+' &nbsp; Project notes for meeting '+(i%31)+'</article>').join('');
     scrollTo(0,16000);
     const positions = [scrollY];
-    let timer;
+    let timer, first = 0;
     addEventListener('scroll', () => {
+        if (!timer) first = Date.now();
         positions.push(scrollY);
         clearTimeout(timer);
-        timer=setTimeout(()=>navigator.sendBeacon(location.pathname, positions.join('\\n')),150);
+        timer=setTimeout(()=>{
+            timer = null;
+            navigator.sendBeacon(location.pathname, [first, ...positions].join('\\n'));
+        },150);
     });
     </script>"""
 
@@ -220,7 +227,10 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             size = int(self.headers['Content-Length'])
             if not 0 < size < 65536:
                 return self.send_error(400)
-            (base/f'{self.path[1:]}-scroll.txt').write_bytes(self.rfile.read(size))
+            first, positions = self.rfile.read(size).split(b'\n', 1)
+            log = base/f'{self.path[1:]}-scroll.txt'
+            log.with_suffix('.time').write_bytes(first)
+            log.write_bytes(positions)
             self.send_response(204)
             self.end_headers()
 
@@ -348,7 +358,7 @@ def main():
                     connection = proxy.latest()
                     if name == "luma":
                         results[name]["pull_only"] = page.locator("#continuous-updates-control").evaluate("c => c.hidden")
-                    results[name]['idle'] = idle_scroll(canvas, point, base/f'{name}-scroll.txt', positions[-1])
+                    results[name]['idle'] = idle_scroll(canvas, point, base/f'{name}-scroll.txt', positions[-1], connection)
                     assert proxy.latest() is connection
                 if use_browser and name == 'luma':
                     # A single sub-notch movement must reach an unmodified
@@ -375,7 +385,7 @@ def main():
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     results[name]['tab_switch'] = check_tabs(page, run, desktop_id)
                 page.close()
-                print(name, {k: v for k, v in results[name].items() if k != 'gaps'}, flush=True)
+                print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle')}, flush=True)
                 (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
         if use_browser:
             # Native smooth scrolling interpolates different numbers of steps.

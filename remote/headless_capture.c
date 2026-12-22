@@ -36,14 +36,8 @@ static int listen_local(const char *path) {
 // A vertically scrolled list often retains whole scanlines. Find a candidate
 // displacement on a few changed rows, then verify every byte before telling
 // the client to copy pixels. Leave edge controls to the normal tile pass.
-static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
-                        int width, int height) {
-    if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
-        return;
-    // Large overlapping canvas copies stalled the browser on HiDPI scrolls.
-    // Keep those updates on the normal lossless tile path.
-    if (width * height > 512 * 1024) return;
-    const int inset = 32;
+static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
+                           int width, int height, int inset) {
     const size_t bytes = (width - 2 * inset) * 4;
     const size_t stride = width * 4, pitch = screen->width * 4;
     const char *old = screen->frameBuffer + y * pitch + (x + inset) * 4;
@@ -67,7 +61,7 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
         if (match && ++votes[256 + match] > votes[256 + best]) best = match;
         if (votes[256 + best] >= 3) break;
     }
-    if (!best || votes[256 + best] < 3) return;
+    if (!best || votes[256 + best] < 3) return 0;
     int top = 0, length = 0, run = 0;
     for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
         if (memcmp(pixels + row * stride, old + (row - best) * pitch, bytes)) {
@@ -77,7 +71,7 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
             top = row + 1 - run;
         }
     }
-    if (length < height / 3) return;
+    if (length < height / 3) return 0;
 
     // A scrollbar may differ on either edge. Include each matching margin
     // independently so leading text need not be encoded again on every step.
@@ -91,6 +85,20 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
             right -= inset;
     }
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
+    return 1;
+}
+
+static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
+                        int width, int height) {
+    if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
+        return;
+    // Large overlapping canvas copies stalled the browser on HiDPI scrolls.
+    // Keep those updates on the normal lossless tile path.
+    if (width * height > 512 * 1024) return;
+    // Unrelated damage can include static edges outside the list. Retry
+    // with a narrower strip, still verifying every copied byte.
+    if (!try_copy_scroll(screen, pixels, x, y, width, height, 32) && width >= 512)
+        try_copy_scroll(screen, pixels, x, y, width, height, 96);
 }
 
 // Compare small tiles so a caret blink does not encode a whole desktop.

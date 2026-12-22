@@ -213,6 +213,8 @@ class FaultProxy:
                         return
                     if direction == 'up':
                         watch(data)
+                    if (packet_times := state.get('packet_times')) is not None:
+                        packet_times.append((time.time_ns() // 1000000, direction, len(data)))
                     enqueue(direction, data)
                 for direction, destination in (('up', server), ('down', client)):
                     if destination not in writable:
