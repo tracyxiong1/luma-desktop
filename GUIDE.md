@@ -544,6 +544,14 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 认证后页面会移除地址栏中的 token。不要把该链接写入公开日志或提交到仓库。
 devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数缩放、远端 Fcitx 输入和浏览器间交接。个人电脑上的 SSH 转发、客户端输入法或跨显示器切换仍待验证。[Firefox 与 Chromium 验证](docs/verification/2026-11-20-m0-remote-firefox.md)
 
+### 高清与轻量直连
+
+在工作区运行 `scripts/run-session.sh --headless --desktop-preview --with-remote --profile release`。先用 `cargo build --locked --release -p luma-compositor` 构建，并执行 `scripts/bootstrap-remote.sh` 准备远程组件。
+
+在私有链接的 `#token=…` 前加 `?lite=1&hd=1`，可按显示器像素密度请求高清无损画面。取消勾选 **高清** 后使用 1 倍渲染，允许图片有损压缩，减少网络负载。直接使用 `?lite=1` 可从轻量模式开始。输出仍受会话尺寸上限限制，工具栏显示实际倍率。
+
+两种直连模式都使用本地箭头，不随远端文本框或窗口边缘改变形状。已连接的页面短暂中断时最多重试三次，间隔依次为 1、2、4 秒。点 **取消连接** 可停止重试。恢复过程会重新确认输入权限，不接管其他窗口占用的桌面。普通链接仍保留原有光标和手动重连方式。
+
 若使用已有的 HTTPS 反向代理，启动 Luma 时显式指定浏览器访问的来源。
 
 ```bash

@@ -426,9 +426,18 @@ class ClearRFB extends RFB {
       this.sendKey(0xffe3, 'ControlLeft', false);
     }
   }
+  requestInputFrame() {
+    // A one-pixel health response can consume the outstanding pull just as
+    // input arrives. Re-arm it without waiting for another round trip.
+    if (interactive && this.inputConnected() && !this.continuousUpdatesEnabled &&
+        !this.waitingForOutputBoundary && !this.suspendDesktopPulls) {
+      RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+    }
+  }
   _handleMouse(event) {
     if (this.touchInputInProgress) return stopEvent(event);
     super._handleMouse(event);
+    if (event.type === 'mousedown') this.requestInputFrame();
   }
   _handleWheel(event) {
     if (this.touchInputInProgress) return stopEvent(event);
@@ -470,6 +479,7 @@ class ClearRFB extends RFB {
       this.pinchControlSent = down;
     }
     super._handleKeyEvent(keysym, code, down);
+    if (down) this.requestInputFrame();
     if (!down) this.resumeViewportResize();
   }
   get touchInputInProgress() {
@@ -588,8 +598,10 @@ class ClearRFB extends RFB {
       if (this.initRoundTripMs >= SLOW_RFB_ROUND_TRIP_MS) this.setAutomaticBandwidthSaving(true);
     }
     const available = [encodings.encodingCopyRect];
-    if (this.bandwidthSaving && this._fbDepth === 24) {
+    if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + 1);
+      // Let Tight use JPEG for photos and gradients, retaining lossless text tiles.
+      if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
     }
     RFB.messages.clientEncodings(this._sock, [
       ...available, encodings.encodingHextile, encodings.encodingRRE,
@@ -614,6 +626,28 @@ const audio = new RemoteAudio(document.querySelector('#audio'), document.querySe
   document.querySelector('#audio-voice'), isNarrowDownload(startupBitsPerSecond));
 const microphone = new RemoteMicrophone(document.querySelector('#microphone'), document.querySelector('#microphone-status'));
 const files = new RemoteFiles();
+const previewOptions = new URLSearchParams(location.search);
+const interactive = previewOptions.get('lite') === '1';
+const hd = document.querySelector('#preview-hd');
+document.querySelector('#lite-control').hidden = !interactive;
+document.body.classList.toggle('interactive-preview', interactive);
+hd.checked = interactive && previewOptions.get('hd') === '1';
+const lowBandwidthPreview = () => interactive && !hd.checked;
+hd.addEventListener('change', () => {
+  const url = new URL(location.href);
+  url.searchParams.set('hd', hd.checked ? '1' : '0');
+  history.replaceState(history.state, '', url.pathname + url.search);
+  if (rfb?.transportConnected) {
+    rfb._sendEncodings();
+    // On a 1× display switching to lossless need not resize the output.
+    // Replace pixels that were already decoded from JPEG as well.
+    if (hd.checked && rfb.inputConnected() && devicePixelRatio <= 1) {
+      RFB.messages.fbUpdateRequest(rfb._sock, false, 0, 0, rfb._fbWidth, rfb._fbHeight);
+    }
+  }
+  showBandwidthSelection(rfb);
+  scheduleOutput(true);
+});
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
 const fixedSizeOpen = document.querySelector('#fixed-size-open');
@@ -803,7 +837,8 @@ function stopClient(client) {
 
 function showBandwidthSelection(client) {
   bandwidthSaving.checked = client?.bandwidthSaving ?? (bandwidthPreference === true);
-  bandwidthAutomatic.hidden = bandwidthPreference === null;
+  bandwidthSaving.parentElement.hidden = interactive;
+  bandwidthAutomatic.hidden = interactive || bandwidthPreference === null;
   bandwidthSaving.dataset.mode = bandwidthPreference === null ? 'automatic' : 'manual';
   bandwidthSaving.dataset.handshakeMs = String(client?.initRoundTripMs ?? '');
   bandwidthSaving.dataset.startupBitsPerSecond = String(client?.startupBitsPerSecond ?? '');
@@ -857,6 +892,27 @@ function focusReconnectOnReturn() {
   if (!rfb && !reconnect.disabled) focusReconnect();
 }
 
+// Retry only a previously usable preview. The normal connect path fences
+// the old lease and refuses an occupied desktop before enabling input.
+let recoveryTimer;
+let recoveryAttempts = 0;
+let recoverable = false;
+
+function retryPreview() {
+  if (!interactive || !recoverable || recoveryAttempts >= 3) return;
+  if (document.hidden) {
+    state('retrying', '连接中断，返回后重连…', true);
+    return;
+  }
+  const generation = connectGeneration;
+  const delay = 1000 * 2 ** recoveryAttempts++;
+  clearTimeout(recoveryTimer);
+  state('retrying', `连接中断，${delay / 1000} 秒后重连…`, true);
+  recoveryTimer = setTimeout(() => {
+    if (generation === connectGeneration && !document.hidden && interactive) void connect(true);
+  }, delay);
+}
+
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
   outputGeneration++;
@@ -872,6 +928,8 @@ function connectionLost(client, connectionLease, reason, details) {
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
   void retireLease(connectionLease);
+  if (['transport_closed', 'probe_timeout', 'graphics_timeout', 'handshake_closed',
+       'connect_timeout', 'send_timeout'].includes(reason)) retryPreview();
 }
 
 function cancelLinkValidation() {
@@ -880,7 +938,12 @@ function cancelLinkValidation() {
   linkStatus.textContent = '';
 }
 
-async function connect() {
+async function connect(recovering = false) {
+  clearTimeout(recoveryTimer);
+  if (!recovering) {
+    recoveryAttempts = 0;
+    recoverable = false;
+  }
   cancelLinkValidation();
   const generation = ++connectGeneration;
   connectAbort?.abort();
@@ -983,6 +1046,7 @@ async function connect() {
     outputSequence = 0;
     const parameters = new URLSearchParams({lease});
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
+    if (interactive) parameters.set('interactive', '1');
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
@@ -1076,6 +1140,7 @@ async function connect() {
     if (!current()) return;
     state('failed', '无法连接，请检查会话是否仍在运行。');
     offerReconnect();
+    if (recovering) retryPreview();
   }
 }
 
@@ -1128,7 +1193,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       width = Math.max(target.min_width ?? 640, align(bounds.width));
       height = Math.max(480, align(bounds.height));
       const [maxWidth, maxHeight] = target.max_physical_size;
-      scale = scales.find(value => value >= devicePixelRatio) ?? scales.at(-1);
+      scale = lowBandwidthPreview() ? scales[0] : (scales.find(value => value >= devicePixelRatio) ?? scales.at(-1));
       // Keep the logical dimensions when a lower render scale can fit them.
       scale = scales.findLast(value => value <= scale && width * value <= maxWidth &&
         height * value <= maxHeight) ?? scales[0];
@@ -1254,6 +1319,13 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
         renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
+        recoverable = true;
+        if (recoveryAttempts) {
+          clearTimeout(recoveryTimer);
+          recoveryTimer = setTimeout(() => {
+            if (rfb === client && client.transportConnected) recoveryAttempts = 0;
+          }, 30000);
+        }
         client.setContinuousUpdates(client.wantsContinuousUpdates);
         video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
@@ -1554,7 +1626,9 @@ clipboardCopy.addEventListener('click', async () => {
 
 reconnect.addEventListener('click', () => connect());
 disconnect.addEventListener('click', () => {
-  const cancelling = ['validating', 'connecting', 'draining'].includes(document.body.dataset.state);
+  clearTimeout(recoveryTimer);
+  recoverable = false;
+  const cancelling = ['retrying', 'validating', 'connecting', 'draining'].includes(document.body.dataset.state);
   cancelLinkValidation();
   connectGeneration++;
   connectAbort?.abort();
@@ -1725,7 +1799,10 @@ document.addEventListener('visibilitychange', () => {
   if (hidden) release();
   else focusReconnectOnReturn();
   const client = rfb;
-  if (!client) return;
+  if (!client) {
+    if (!hidden && interactive && document.body.dataset.state === 'retrying') void connect(true);
+    return;
+  }
   // A short background stay may end before the stream responds or while a
   // previously shown canvas is still settling a layout update.
   if (hidden && client.presentedSize) client.foregroundRefreshPending = true;
@@ -1742,6 +1819,8 @@ for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup
   window.addEventListener(type, event => { if (connected) rfb?.reconcileInput(event); }, true);
 }
 window.addEventListener('pagehide', () => {
+  clearTimeout(recoveryTimer);
+  recoverable = false;
   cancelLinkValidation();
   connectGeneration++;
   connectAbort?.abort();

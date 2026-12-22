@@ -53,7 +53,7 @@ def read_frame(connection):
 
 
 @contextmanager
-def connection(frontend_buffer=None, *, receipts=False, capture_input=None):
+def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     client.settimeout(6)
@@ -64,7 +64,7 @@ def connection(frontend_buffer=None, *, receipts=False, capture_input=None):
     stats = {}
     def work():
         try:
-            stats.update(proxy(websocket, target, receipts=receipts, capture_input=capture_input))
+            stats.update(proxy(websocket, target, receipts=receipts, interactive=interactive, capture_input=capture_input))
         except Exception as error:
             stats['unexpected'] = repr(error)
         finally:
@@ -164,6 +164,30 @@ try:
         assert stats['pong_count'] == 3
         assert stats['browser_probe_count'] == 1
         record('idle heartbeats, browser probe excluded from RFB, exact binary bytes and interleaved control', stats)
+
+    with connection(receipts=True, interactive=True) as (client, backend, _, stats, thread):
+        # Delay acknowledgements across the first full window. The probe
+        # must still arrive ahead of the remaining framebuffer bytes.
+        original = bytes(range(256)) * 512
+        backend.sendall(original)
+        received = bytearray()
+        while len(received) < 65536:
+            opcode, payload = read_frame(client)
+            assert opcode == 2 and len(payload) <= 16384
+            received.extend(payload)
+        assert len(received) == 65536
+        probe = b'luma-health:' + b'd' * 32
+        client.sendall(frame(probe, opcode=1))
+        assert read_frame(client) == (1, probe)
+        client.sendall(frame(b'luma-received:0000000000010000', opcode=1))
+        while len(received) < len(original):
+            opcode, payload = read_frame(client)
+            assert opcode == 2
+            received.extend(payload)
+        assert received == original
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        record('interactive preview limits startup backlog without blocking probes', stats)
 
     with connection(receipts=True) as (client, backend, _, stats, thread):
         window = LIMITS['receipt_window_bytes']

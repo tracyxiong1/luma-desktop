@@ -200,7 +200,7 @@ def is_key_release(data):
             (len(data) == 12 and data[:4] == b'\xff\0\0\0'))
 
 
-def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture_input=None):
+def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -210,6 +210,13 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture
     next_ping = started + LIMITS['heartbeat_interval_s']
     websocket.receipt_window = receipts
     output_budget = LIMITS['receipt_window_bytes'] if receipts else LIMITS['output_bytes']
+    # Start small enough for probes to pass on a constrained connection.
+    # Grow only after a busy window drains promptly. Control frames never
+    # wait for credit and the byte stream is never discarded or reordered.
+    adaptive = interactive and receipts
+    credit = 64 * 1024 if adaptive else LIMITS['receipt_window_bytes']
+    chunk = 16 * 1024 if adaptive else CHUNK
+    sample = None
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
     watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
@@ -252,6 +259,13 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture
         while True:
             now = time.monotonic()
             check_deadlines(now)
+            if sample and websocket.received_bytes >= sample[0]:
+                elapsed = now - sample[1]
+                if elapsed > .30:
+                    credit = max(64 * 1024, credit // 2)
+                elif elapsed < .15:
+                    credit = min(LIMITS['receipt_window_bytes'], credit + 16 * 1024)
+                sample = None
             if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
                 pending_ping = secrets.token_bytes(16)
                 websocket.expected_pong = pending_ping
@@ -265,7 +279,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture
                 elif websocket.health_replies:
                     pending = ('health', websocket.health_replies[0][0])
                 elif outgoing and (not receipts or websocket.sent_bytes - websocket.received_bytes
-                                   + len(outgoing[0][0]) <= LIMITS['receipt_window_bytes']):
+                                   + len(outgoing[0][0]) <= credit):
                     pending = ('data', outgoing[0][0])
             reads = [websocket]
             output_limit = output_budget
@@ -339,6 +353,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture
                         if receipts:
                             websocket.sent_bytes += len(data)
                             pending_bytes = websocket.sent_bytes - websocket.received_bytes
+                            if adaptive and sample is None and pending_bytes >= credit * 3 // 4:
+                                sample = (websocket.sent_bytes, time.monotonic())
                             stats['peak_unconfirmed_bytes'] = max(stats['peak_unconfirmed_bytes'], pending_bytes)
                     elif kind == 'ping':
                         pending_ping = None
@@ -352,7 +368,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture
                     pass
             if target in readable:
                 try:
-                    data = target.recv(min(CHUNK, output_limit - output_size))
+                    data = target.recv(min(chunk, output_limit - output_size))
                     if not data:
                         raise Expired('target_closed')
                     if capture is not None:

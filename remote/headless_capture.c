@@ -42,21 +42,35 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
         return;
     }
-    for (int top = 0; top < height; top += 64) {
-        int bottom = top + 64 < height ? top + 64 : height;
-        for (int left = 0; left < width; left += 64) {
-            int right = left + 64 < width ? left + 64 : width;
+    // Most input updates leave entire scanlines alone. Skip them in one
+    // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
+    enum { TILE = 32 };
+    for (int top = 0; top < height; top += TILE) {
+        int bottom = top + TILE < height ? top + TILE : height;
+        int row = top;
+        while (row < bottom && !memcmp(screen->frameBuffer + row * stride,
+                                       pixels + row * stride, stride))
+            ++row;
+        if (row == bottom) continue;
+        int start = -1;
+        for (int left = 0; left < width; left += TILE) {
+            int right = left + TILE < width ? left + TILE : width;
             size_t bytes = (right - left) * 4;
             int changed = 0;
-            for (int y = top; y < bottom; ++y) {
+            for (int y = row; y < bottom; ++y) {
                 size_t pos = y * stride + left * 4;
                 if (memcmp(screen->frameBuffer + pos, pixels + pos, bytes)) {
                     memcpy(screen->frameBuffer + pos, pixels + pos, bytes);
                     changed = 1;
                 }
             }
-            if (changed) rfbMarkRectAsModified(screen, left, top, right, bottom);
+            if (changed && start < 0) start = left;
+            if (!changed && start >= 0) {
+                rfbMarkRectAsModified(screen, start, top, left, bottom);
+                start = -1;
+            }
         }
+        if (start >= 0) rfbMarkRectAsModified(screen, start, top, width, bottom);
     }
 }
 
