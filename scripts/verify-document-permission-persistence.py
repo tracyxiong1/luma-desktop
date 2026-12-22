@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -614,12 +615,26 @@ def main():
                     fault = first['restrictions']
                     shared = exported(session, fault['shared'], home/'new-one.txt')
                     deleted = exported(session, fault['deleted'], home/'new-two.txt')
-                    restored = second['restrictions'] = dict(
-                        a_read=actors.access(actors.a, 'digest', shared)['allowed'],
-                        b_read=actors.access(actors.b, 'digest', shared)['allowed'],
-                        b_write=actors.access(actors.b, 'writable', shared)['allowed'],
-                        deleted_read=actors.access(actors.b, 'digest', deleted)['allowed'])
+                    checks = {
+                        'a_read': actors.access(actors.a, 'digest', shared),
+                        'b_read': actors.access(actors.b, 'digest', shared),
+                        'b_write': actors.access(actors.b, 'writable', shared),
+                        'deleted_read': actors.access(actors.b, 'digest', deleted),
+                    }
+                    restored = second['restrictions'] = {key: event['allowed'] for key, event in checks.items()}
                     assert restored == dict(a_read=False, b_read=True, b_write=False, deleted_read=False), restored
+                    # An unavailable FUSE service or I/O failure is not proof of revocation.
+                    for key in ('a_read', 'deleted_read'):
+                        assert checks[key]['errno'] in (errno.ENOENT, errno.EACCES, errno.EPERM), checks[key]
+                    assert checks['b_write']['errno'] in (errno.EACCES, errno.EPERM, errno.EROFS), checks['b_write']
+                    assert checks['b_read']['sha256'] == hashlib.sha256(b'new-one.txt\n').hexdigest()
+                    for name in ('new-one.txt', 'new-two.txt'):
+                        assert (home/name).read_bytes() == (name + '\n').encode()
+                    info = actors.call('Info', 's', [fault['shared']])
+                    assert os.fsdecode(bytes(info[0]).rstrip(b'\0')) == str(home/'new-one.txt'), info
+                    assert info[1] == {actors.b.app_id: ['read']}, info
+                    assert fault['deleted'] not in actors.call('List', 's', [''])[0]
+                    record('the reopened mount exposes the original bytes and only the surviving read grant')
                     assert fault['committed'] and fault['database_changed']
                     assert fault['stored'] == {actors.b.app_id: ['read']}
                     assert fault['changes'].count(fault['shared']) == 2 and fault['changes'].count(fault['deleted']) == 1
