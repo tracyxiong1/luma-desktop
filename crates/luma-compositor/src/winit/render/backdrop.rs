@@ -81,7 +81,63 @@ struct FilteredBackdrop {
     ready: Option<TextureBuffer<GlesTexture>>,
 }
 
+// The output tracker only advances its commit history when it draws. A
+// scrolling client can exhaust that history without touching this crop.
+// Remember the last observed commits separately for each ordered strip.
+struct StripElement {
+    id: Id,
+    src: Rectangle<f64, smithay::utils::Buffer>,
+    geometry: Rectangle<i32, Physical>,
+    transform: Transform,
+    alpha: f32,
+    commit: CommitCounter,
+}
+
+impl StripElement {
+    fn observe(element: &impl Element) -> Self {
+        Self {
+            id: element.id().clone(),
+            src: element.src(),
+            geometry: element.geometry(1.0.into()),
+            transform: element.transform(),
+            alpha: element.alpha(),
+            commit: element.current_commit(),
+        }
+    }
+
+    fn unchanged(&self, element: &impl Element) -> bool {
+        self.id == *element.id()
+            && self.src == element.src()
+            && self.geometry == element.geometry(1.0.into())
+            && self.transform == element.transform()
+            && self.alpha == element.alpha()
+            && element
+                .damage_since(1.0.into(), Some(self.commit))
+                .is_empty()
+    }
+}
+
+fn strip_unchanged(previous: &mut Vec<StripElement>, scene: &[impl Element]) -> bool {
+    if !scene.is_empty()
+        && previous.len() == scene.len()
+        && previous
+            .iter()
+            .zip(scene)
+            .all(|(old, element)| old.unchanged(element))
+    {
+        for (old, element) in previous.iter_mut().zip(scene) {
+            old.commit = element.current_commit();
+        }
+        true
+    } else {
+        previous.clear();
+        previous.extend(scene.iter().map(StripElement::observe));
+        false
+    }
+}
+
 struct BackdropTarget {
+    observed: Vec<StripElement>,
     source: OffscreenTarget,
     filtered: Option<FilteredBackdrop>,
     shape: Option<FilterShape>,
@@ -306,6 +362,7 @@ impl Backdrop {
             self.targets.insert(
                 key.clone(),
                 BackdropTarget {
+                    observed: Vec::new(),
                     source,
                     filtered,
                     shape: None,
@@ -331,7 +388,10 @@ impl Backdrop {
                 CropRenderElement::from_element(relocated, 1.0, clip)
             })
             .collect::<Vec<_>>();
-        let changed = {
+        let bar = matches!(shape.kind, BackdropKind::Dock | BackdropKind::MenuBar);
+        let changed = if bar && strip_unchanged(&mut target.observed, &scene) {
+            false
+        } else {
             let mut framebuffer = renderer
                 .bind(&mut target.source.texture)
                 .map_err(|error| error.to_string())?;
@@ -363,10 +423,7 @@ impl Backdrop {
             // A short-lived change behind a stationary bar should invalidate
             // the output once. Switching to direct drawing and back assigns
             // two successive element IDs, damaging the whole bar twice.
-            let refresh_bar = changed
-                && !shape_changed
-                && cache.ready.is_some()
-                && matches!(shape.kind, BackdropKind::Dock | BackdropKind::MenuBar);
+            let refresh_bar = changed && !shape_changed && cache.ready.is_some() && bar;
             if changed && !refresh_bar {
                 cache.ready = None;
             } else if refresh_bar || cache.ready.is_none() {
@@ -505,6 +562,58 @@ impl FilteredBackdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_follows_outside_commits_but_does_not_miss_visible_damage() {
+        use smithay::backend::renderer::utils::{DamageBag, DamageSet};
+        use smithay::utils::{Buffer, Scale};
+
+        struct Page(Id, DamageBag<i32, Physical>);
+        impl Element for Page {
+            fn id(&self) -> &Id {
+                &self.0
+            }
+            fn current_commit(&self) -> CommitCounter {
+                self.1.current_commit()
+            }
+            fn src(&self) -> Rectangle<f64, Buffer> {
+                Rectangle::from_size((640.0, 480.0).into())
+            }
+            fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
+                Rectangle::from_size((640, 480).into())
+            }
+            fn damage_since(
+                &self,
+                scale: Scale<f64>,
+                commit: Option<CommitCounter>,
+            ) -> DamageSet<i32, Physical> {
+                self.1
+                    .damage_since(commit)
+                    .unwrap_or_else(|| DamageSet::from_slice(&[self.geometry(scale)]))
+            }
+        }
+        let mut page = Page(Id::new(), DamageBag::new(4));
+        let mut previous = Vec::new();
+        let mut reuse = |page: &Page, y| {
+            let clip = Rectangle::new((0, y).into(), (640, 48).into());
+            let crop = CropRenderElement::from_element(page, 1.0, clip).unwrap();
+            strip_unchanged(&mut previous, &[crop])
+        };
+        let outside = Rectangle::new((0, 100).into(), (640, 300).into());
+        assert!(!reuse(&page, 0));
+        for _ in 0..16 {
+            page.1.add([outside]);
+            assert!(reuse(&page, 0));
+        }
+        page.1.add([Rectangle::new((20, 47).into(), (1, 1).into())]);
+        assert!(!reuse(&page, 0));
+        assert!(reuse(&page, 0));
+        assert!(!reuse(&page, 1));
+        for _ in 0..8 {
+            page.1.add([outside]);
+        }
+        assert!(!reuse(&page, 1));
+    }
 
     #[test]
     fn enlarged_split_uses_largest_fitting_kernel() {
