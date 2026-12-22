@@ -75,7 +75,60 @@ def motion_timeline(samples, costs, epoch, trace, deliveries):
                 probe_ms=[round(v, 2) for v in costs])
 
 
-def measure(page, proxy, control, base, action):
+def browser_tasks(raw):
+    # Keep timing and event types only. Trace arguments may contain the URL.
+    events = json.loads(raw)['traceEvents']
+    marker = next(e for e in events if e['name'] == 'luma-motion-start')
+    tasks = []
+    for event in events:
+        if (event['pid'], event['tid']) != (marker['pid'], marker['tid']):
+            continue
+        start = (event['ts'] - marker['ts']) / 1000
+        if event['ph'] != 'X' or not 0 <= start < 4000 or event.get('dur', 0) < 50:
+            continue
+        name = event['name']
+        if name == 'FunctionCall':
+            data = event.get('args', {}).get('data', {})
+            path = urlsplit(data.get('url', '')).path
+            if path in ('/viewer.js', '/connection-health.js') or path.endswith('/websock.js'):
+                name += ':' + path.rsplit('/', 1)[-1] + ':' + str(data.get('lineNumber', 0))
+        if name == 'EventDispatch':
+            name += ':' + event['args']['data']['type']
+        tasks.append([start, event['dur'] / 1000, name])
+    assert any(name == 'FireAnimationFrame' for _, _, name in tasks)
+    return sorted(tasks)
+
+
+def task_coverage(tasks, start, end):
+    """Milliseconds covered per category. Nested intervals count once within a category."""
+    coverage = {}
+    until = {}
+    for t, duration, name in tasks:
+        if t >= end:
+            break
+        if name.startswith('FunctionCall:websock.js:'):
+            key = 'websock_ms'
+        elif name == 'ThreadControllerImpl::RunTask':
+            key = 'main_task_ms'
+        elif name == 'FireAnimationFrame':
+            key = 'animation_ms'
+        elif name in ('MajorGC', 'MinorGC'):
+            key = 'gc_ms'
+        else:
+            continue
+        left = max(t, until.get(key, start))
+        right = min(t + duration, end)
+        if right > left:
+            coverage[key] = coverage.get(key, 0) + right - left
+            until[key] = right
+    return {key: round(value, 2) for key, value in coverage.items()}
+
+
+def measure(page, proxy, control, base, action, trace_browser=False):
+    browser = page.context.browser
+    if trace_browser:
+        browser.start_tracing(page=page, categories=[
+            'blink.user_timing', 'devtools.timeline', 'toplevel'])
     redraws = control.request('metrics')['remote_pointer_redraw_requests']
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     ws = proxy.latest()
@@ -85,7 +138,9 @@ def measure(page, proxy, control, base, action):
     ws['delivery_trace'] = []
     result = page.locator('#desktop canvas').first.evaluate("""(canvas, action) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
-        const box = canvas.getBoundingClientRect(), start = performance.now();
+        const box = canvas.getBoundingClientRect();
+        performance.mark('luma-motion-start');
+        const start = performance.now();
         let previous, last = 0, next = 0, inputs = 0;
         const gaps = [], samples = [], costs = [];
         const epoch = Date.now() - (performance.now() - start);
@@ -165,6 +220,10 @@ def measure(page, proxy, control, base, action):
     trace = metrics['frame_trace']
     control.request('trace_frames', enabled=False)
     (base/f'{action}-frames.json').write_text(json.dumps(trace, indent=2)+'\n')
+    if trace_browser:
+        tasks = browser_tasks(browser.stop_tracing())
+        result['task_coverage'] = task_coverage(tasks, 0, 4000)
+        (base/f'{action}-tasks.json').write_text(json.dumps(tasks)+'\n')
     samples = result.pop('samples')
     (base/f'{action}-canvas.json').write_text(json.dumps(samples)+'\n')
 
@@ -194,6 +253,9 @@ def measure(page, proxy, control, base, action):
         timeline['clock_drift_ms'] = round((time.time_ns() - time.monotonic_ns()) / 1e6 - clock_offset_ms, 3)
         assert len(timeline['gaps']) == sum(gap >= 50 for gap in visible)
         assert any(0 <= t <= samples[-1][0] for t, _ in timeline['exports'])
+        if trace_browser:
+            for gap in timeline['gaps']:
+                gap['task_coverage'] = task_coverage(tasks, gap['start_ms'], gap['end_ms'])
         (base/f'{action}-timeline.json').write_text(json.dumps(timeline)+'\n')
         result['probe_p95_ms'] = round(sorted(costs)[int(.95*len(costs))], 2)
         result['long_gaps'] = dict(total=len(timeline['gaps']),
@@ -267,6 +329,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rtt-ms', type=int, default=90, help='added round-trip delay')
     parser.add_argument('--mbps', type=int, default=30, help='link cap, 0 for unlimited')
+    parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     args = parser.parse_args()
     if min(args.rtt_ms, args.mbps) < 0:
         parser.error('link parameters must be nonnegative')
@@ -294,7 +357,7 @@ def main():
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 1280
             box = canvas.bounding_box()
-            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock')}
+            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args.trace_browser)}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
             page.mouse.move(232, box['y'] + box['height'] - 42)
@@ -399,7 +462,7 @@ def main():
             png = canvas.screenshot(path=base/'launcher-grid.png')
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
-            results['launcher'] = measure(page, proxy, control, base, 'launcher')
+            results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser)
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
             page.mouse.click(232, box['y'] + box['height'] - 42)
@@ -421,7 +484,7 @@ def main():
             page.wait_for_timeout(900)
             initial_offset = settings_ready('appearance')['content_y']
             try:
-                results['appearance'] = measure(page, proxy, control, base, 'appearance')
+                results['appearance'] = measure(page, proxy, control, base, 'appearance', args.trace_browser)
             except AssertionError:
                 # Preserve app-side movement even when the canvas stayed still.
                 page.wait_for_timeout(1100)

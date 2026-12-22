@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <rfb/rfbregion.h>
 
-enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 204 };
+enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 832 };
 static uint32_t backing[ROWS][PITCH], update[H][W], expected[ROWS][PITCH];
 
 static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
@@ -75,6 +75,27 @@ static void check_damage(rfbScreenInfoPtr screen) {
         check_region(client, bounds);
         sraRgnDestroy(bounds);
     }
+    // On a large HiDPI update two halves of one icon share one band.
+    // The neighbouring icon and the short final band stay separate.
+    enum { TALL = 821 };
+    static uint32_t icons[TALL][W];
+    memset(backing, 0, sizeof(backing));
+    memset(expected, 0, sizeof(expected));
+    icons[2][3] = expected[Y + 2][X + 3] = 1;
+    icons[29][7] = expected[Y + 29][X + 7] = 2;
+    icons[18][24] = expected[Y + 18][X + 24] = 3;
+    icons[TALL - 1][W - 1] = expected[Y + TALL - 1][X + W - 1] = 4;
+    refresh(screen, (const char *)icons, W, TALL, X, Y, 1);
+    assert(!memcmp(expected, backing, sizeof(backing)));
+    left = sraRgnCreateRect(X + 3, Y + 2, X + 8, Y + 30);
+    right = sraRgnCreateRect(X + 24, Y + 18, X + 25, Y + 19);
+    sraRegion *bottom = sraRgnCreateRect(X + W - 1, Y + TALL - 1, X + W, Y + TALL);
+    sraRgnOr(left, right);
+    sraRgnOr(left, bottom);
+    check_region(client, left);
+    sraRgnDestroy(left);
+    sraRgnDestroy(right);
+    sraRgnDestroy(bottom);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);
