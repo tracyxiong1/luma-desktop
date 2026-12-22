@@ -134,7 +134,7 @@ def pointer_events(log, start_byte):
             for key in ('motion', 'axis')}
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -176,6 +176,23 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     if grid:
         initial_grid = check_grid(canvas, point)
     point[0] += sidebar
+    if cards:
+        def card_ink():
+            counts = canvas.evaluate("""(c,[x,y]) => {
+                const ctx = c.getContext('2d');
+                const count = (left, width, test) => {
+                    const data = ctx.getImageData(left,y-110,width,260).data;
+                    let ink = 0;
+                    for (let i=0; i<data.length; i+=4)
+                        if (test(data[i],data[i+1],data[i+2])) ink++;
+                    return ink;
+                };
+                return {thumbnail:count(x-98,110,(r,g,b)=>b-r>40),
+                        text:count(x+50,190,(r,g,b)=>Math.max(r,g,b)<135)};
+            }""", point)
+            assert counts['thumbnail'] > 2000 and counts['text'] > 500, counts
+            return counts
+        initial_cards = card_ink()
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
@@ -249,6 +266,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         screenshot.with_suffix('.frames.json').write_text(json.dumps(trace, indent=2)+'\n')
     if grid:
         result['grid_ink'] = [initial_grid, check_grid(canvas, point)]
+    if cards:
+        result['card_ink'] = [initial_cards, card_ink()]
     assert not result['railChanges'], result
     gaps = sorted(result['gaps'])
     assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) > 5, result
@@ -317,14 +336,14 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
     article{line-height:ROW_HEIGHTpx;padding-left:12px}article:nth-child(even){background:#edf2fa}</style>
     <header></header><main></main><script>
     document.querySelector('main').innerHTML=Array.from({length:1000},(_,i)=>
-        '<article>Document '+i+' &nbsp; Project notes for meeting '+(i%31)+'</article>').join('');
+        '<article>Document '+i+' &nbsp; Project notes for meeting '+(i%31)+DETAILS+'</article>').join('');
     scrollTo(0,16000);
     if (location.pathname === '/luma' && location.search === '?history') {
         history.replaceState('first', '');
@@ -346,6 +365,22 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     </script>"""
 
     html = html.replace(b"ROW_HEIGHT", str(row_height).encode())
+    details = b"''"
+    images = {}
+    if cards:
+        images = {'/' + name: (ROOT/'ui/wallpapers'/name).read_bytes()
+                  for name in ('blue-hour.jpg', 'tide.png')}
+        html = html.replace(b'</style>', b"""
+            header{z-index:1}
+            article{position:relative;padding:14px 12px 14px 162px;font-weight:600;line-height:24px}
+            article::before{content:"";position:absolute;left:14px;top:12px;width:132px;height:76px;
+              background:center/cover url('/blue-hour.jpg');border-radius:9px}
+            article:nth-child(even)::before{background-image:url('/tide.png')}
+            p{margin:4px 0 0;color:#485069;font:14px/20px sans-serif}
+            </style>""")
+        details = b"""'<p>Review the notes and share edits with the team.<br>Updated '+(i%59+1)+
+            ' minutes ago'+(i%3 ? '' : '<br>Includes attachments')+'</p>'"""
+    html = html.replace(b'DETAILS', details)
     if sidebar:
         rail = f"""<aside style="position:fixed;top:28px;bottom:0;width:{sidebar}px;
             background:#eef0f4;line-height:34px;text-indent:16px">
@@ -358,6 +393,12 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             pass
 
         def do_GET(self):
+            if self.path in images:
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png' if self.path.endswith('.png') else 'image/jpeg')
+                self.end_headers()
+                self.wfile.write(images[self.path])
+                return
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
             self.end_headers()
@@ -475,7 +516,9 @@ def main():
     parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
     parser.add_argument('--sidebar', action='store_const', const=176, default=0,
                         help='add a fixed navigation column alongside the browser list')
-    parser.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
+    content = parser.add_mutually_exclusive_group()
+    content.add_argument('--cards', action='store_true', help='scroll thumbnails and variable-height browser cards')
+    content.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
                         help='browser list line height in CSS pixels (default 36)')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
@@ -485,8 +528,8 @@ def main():
     if args.mbps <= 0:
         parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
-    if args.row_height and not use_browser:
-        parser.error('--row-height requires --tab, --chrome or --chromium')
+    if (args.cards or args.row_height) and not use_browser:
+        parser.error('--cards and --row-height require --tab, --chrome or --chromium')
     if args.grid and args.tab:
         parser.error('--grid cannot be used with --tab')
     if (args.idle or args.sidebar or args.large_window or args.trace_frames or args.trace_pointer) and not use_browser:
@@ -533,7 +576,7 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -554,11 +597,14 @@ def main():
                     control = stack.enter_context(ControlClient(session['runtime']))
                 results[name], canvas, point = measure(
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
-                    base/'process.log' if args.trace_pointer and name == 'luma' else None)
+                    base/'process.log' if args.trace_pointer and name == 'luma' else None, cards=args.cards)
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['sidebar_px'] = args.sidebar
                 if use_browser:
-                    results[name]['row_height'] = args.row_height or 36
+                    if args.cards:
+                        results[name]['cards'] = True
+                    else:
+                        results[name]['row_height'] = args.row_height or 36
                     results[name]['requested_window'] = [1080, 640] if args.large_window else [720, 500]
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
