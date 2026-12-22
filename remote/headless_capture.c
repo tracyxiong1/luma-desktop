@@ -178,7 +178,10 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             int changed = 0;
             for (int y = row; y < bottom; ++y) {
                 size_t pos = y * stride + left * 4;
-                if (memcmp(base + y * pitch + left * 4, pixels + pos, bytes)) {
+                // Constant lengths let the compiler inline full eight-pixel tiles.
+                // The final tile can be shorter, even on a single scanline.
+                char *target = base + y * pitch + left * 4;
+                if (bytes == 32 ? memcmp(target, pixels + pos, 32) : memcmp(target, pixels + pos, bytes)) {
                     // Tighten the two outside edges before replacing the old
                     // pixels. Interior columns already belong to this run.
                     char *dst = base + y * pitch;
@@ -193,7 +196,8 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
                         while (col > end && !memcmp(dst + (col - 1) * 4, src + (col - 1) * 4, 4)) --col;
                         end = col;
                     }
-                    memcpy(dst + left * 4, src + left * 4, bytes);
+                    if (bytes == 32) memcpy(target, pixels + pos, 32);
+                    else memcpy(target, pixels + pos, bytes);
                     changed = 1;
                     if (y < first) first = y;
                     if (y >= last) last = y + 1;
