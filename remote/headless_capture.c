@@ -46,9 +46,16 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     int limit = height / 2 < 256 ? height / 2 : 256;
     // Bound the search even on a large output with no reusable lines.
     const int step = height > 416 ? height / 32 : 13;
-    for (int row = height / 4; row < height * 3 / 4; row += step) {
+    for (int band = height / 4; band < height * 3 / 4; band += step) {
+        // A fixed stride can repeatedly hit whitespace between list labels.
+        // Only search one changed line per band, keeping the same search bound.
+        int row = band;
         const char *line = pixels + row * stride;
-        if (!memcmp(line, old + row * pitch, bytes)) continue;
+        if (!memcmp(line, old + row * pitch, bytes)) {
+            row += step / 2;
+            line = pixels + row * stride;
+            if (!memcmp(line, old + row * pitch, bytes)) continue;
+        }
         int match = 0;
         for (int src = row > limit ? row - limit : 0; src <= row + limit && src < height; ++src) {
             const char *candidate = old + src * pitch;

@@ -28,6 +28,30 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
+// An 18-pixel probe stride can miss every 36-pixel list label.
+static void check_repeated_rows(rfbScreenInfoPtr screen) {
+    enum { HEIGHT = 583 };
+    static uint32_t list[HEIGHT][W];
+    for (int dy = -2; dy <= 2; dy += 4) {
+        memset(backing, 0, sizeof(backing));
+        for (int row = 0; row < HEIGHT; ++row)
+            if (row % 36 >= 6 && row % 36 < 15)
+                backing[Y + row][X + 160] = row + 1;
+        memcpy(expected, backing, sizeof(backing));
+        for (int row = 0; row < HEIGHT; ++row) {
+            int src = row - dy;
+            if (src < 0 || src >= HEIGHT) {
+                memset(list[row], 0, sizeof(list[row]));
+                continue;  // Exposed rows are handled later by the tile pass.
+            }
+            memcpy(list[row], &backing[Y + src][X], sizeof(list[row]));
+            memcpy(&expected[Y + row][X], list[row], sizeof(list[row]));
+        }
+        assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32));
+        assert(!memcmp(expected, backing, sizeof(backing)));
+    }
+}
+
 static void check_region(sraRegion *actual, sraRegion *expected_region) {
     sraRegion *missing = sraRgnCreateRgn(expected_region);
     sraRegion *extra = sraRgnCreateRgn(actual);
@@ -157,6 +181,7 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
+    check_repeated_rows(screen);
     check_damage(screen);
     rfbScreenCleanup(screen);
     puts("scroll copy margins and damage bounds passed");

@@ -116,6 +116,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
     ws = proxy.latest()
+    if chrome:
+        ws['packet_times'] = []
+        ws['delivery_trace'] = []
     start = ws['sent_down']
     result = canvas.evaluate("""(c,[x,y,sidebar]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
@@ -124,7 +127,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
         const rail = () => ctx.getImageData(x-sidebar-110,y-110,sidebar-20,260).data;
         const fixed = sidebar ? rail() : null;
         let railChanges = 0;
-        const gaps = [], start = performance.now();
+        const gaps = [], epoch = Date.now(), start = performance.now();
         let next = 0, previous, last = 0;
         function tick() {
             const t = performance.now() - start;
@@ -154,7 +157,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
                     let changed = 0;
                     for (let i=0;i<end.length;i+=4)
                         if (Math.abs(initial[i]-end[i]) > 32) changed++;
-                    resolve({inputs:next,gaps,changed,railChanges});
+                    resolve({inputs:next,gaps,changed,railChanges,epoch});
                 }, 1400);
             }
         }
@@ -166,6 +169,19 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
     result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=max(result['gaps'][1:]),
                   changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
                   bytes=ws['sent_down']-start)
+    epoch = result.pop('epoch')
+    if chrome:
+        # A pause can split a gesture into several beacons. Keep the earliest
+        # scroll event after dispatch, ignoring initial page positioning.
+        times = screenshot.with_name(screenshot.stem + '-scroll.starts').read_text().splitlines()
+        app = min(int(t) - epoch for t in times if int(t) >= epoch)
+        first = result['first_ms']
+        result['onset'] = dict(
+            epoch_ms=epoch, app_ms=app, canvas_ms=first,
+            reads=[(t - epoch, direction, size) for t, direction, size in ws.pop('packet_times')
+                   if 0 <= t - epoch <= first],
+            writes=[((t - epoch * 1000) / 1000, size) for t, size in ws.pop('delivery_trace')
+                    if 0 <= t - epoch * 1000 <= first * 1000])
     return result, canvas, point
 
 
@@ -261,6 +277,8 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
                 return self.send_error(400)
             first, positions = self.rfile.read(size).split(b'\n', 1)
             log = base/f'{self.path[1:]}-scroll.txt'
+            with log.with_suffix('.starts').open('ab') as starts:
+                starts.write(first + b'\n')
             log.with_suffix('.time').write_bytes(first)
             log.write_bytes(positions)
             self.send_response(204)
@@ -458,7 +476,7 @@ def main():
                     assert proxy.latest() is connection
                     results[name]['tab_switch'] = check_tabs(page, run, desktop_id)
                 page.close()
-                print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle')}, flush=True)
+                print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle', 'onset')}, flush=True)
                 (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
         if use_browser:
             # Native smooth scrolling interpolates different numbers of steps.
