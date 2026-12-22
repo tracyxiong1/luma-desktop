@@ -219,14 +219,14 @@ def main():
             sockets[-1].on('framesent', lambda frame: masks.append(frame[1])
                            if isinstance(frame, bytes) and len(frame) == 6 and frame[0] == 5 else None)
 
-            def wheel(deltas, expected, ctrl=True):
+            def wheel(deltas, expected, ctrl=True, x=310, y=370):
                 masks.clear()
-                canvas.evaluate("""(c, [deltas, ctrlKey]) => {
+                canvas.evaluate("""(c, [deltas, ctrlKey, x, y]) => {
                     const box = c.getBoundingClientRect();
                     for (const [deltaX, deltaY] of deltas)
                         c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
-                            clientX:box.x+310, clientY:box.y+370, deltaX, deltaY, ctrlKey}));
-                }""", [deltas, ctrl])
+                            clientX:box.x+x, clientY:box.y+y, deltaX, deltaY, ctrlKey}));
+                }""", [deltas, ctrl, x, y])
                 page.wait_for_timeout(100)
                 assert masks == expected, (deltas, masks, expected)
 
@@ -297,6 +297,25 @@ def main():
                 assert abs(after - min(limit, before + 12)) <= 1, page_offsets
             assert page_offsets['keyboard'][1] >= 12, page_offsets
             results['page_offsets'] = page_offsets
+            if section != 'battery':
+                nav = ui['battery_navigation']
+                page.mouse.click(box['x'] + 78, box['y'] + 167 + nav['y'] - ui['appearance']['y'])
+                settings_ready('battery')
+            page.set_viewport_size({'width': 640, 'height': 530})
+            page.wait_for_timeout(1600)
+            ui = settings_ready('battery')
+            viewport = ui['sections_viewport']
+            nav = ui['battery_navigation']
+            start = ui['sidebar_y']
+            assert start >= 12 and nav['y'] >= viewport['y'] and (
+                nav['y'] + nav['height'] <= viewport['y'] + viewport['height'] + 1
+            ), (start, nav, viewport, ui['sidebar_limit'])
+            wheel([[0, -12]], [], ctrl=False, x=78, y=170)
+            page.wait_for_timeout(600)
+            moved = settings_ready('battery')
+            assert abs(moved['sidebar_y'] - start + 12) <= 1, (start, moved['sidebar_y'])
+            assert moved['content_y'] == ui['content_y']
+            results['sidebar'] = [start, moved['sidebar_y']]
             assert not errors, errors
             results['wheel_steps_verified'] = True
             browser.close()

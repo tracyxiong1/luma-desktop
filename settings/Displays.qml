@@ -524,9 +524,13 @@ ApplicationWindow {
         else if (key === Qt.Key_Down) next = Math.min(controls.length - 1, current + 1)
         return focusNavigation(controls[next])
     }
-    function revealSidebarFocus() {
-        const item = focusedSidebarItem()
-        if (!item) return
+    function revealSidebarFocus() { revealSidebarItem(focusedSidebarItem()) }
+    function revealSidebarAfterResize() {
+        revealSidebarItem(focusedSidebarItem() || selectedNavigation())
+    }
+    onSectionChanged: Qt.callLater(function() { revealSidebarItem(selectedNavigation()) })
+    function revealSidebarItem(item) {
+        if (!item || !item.visible || sidebar.height <= 0) return
         const top = sidebarNavigation.y + item.y
         if (top < sidebar.contentY) sidebar.contentY = top
         else if (top + item.height > sidebar.contentY + sidebar.height)
@@ -612,6 +616,7 @@ ApplicationWindow {
             compact_width: compactWidth, sections_open: sectionsDrawer.opened, sections_visible: sectionsDrawer.visible,
             sections_button: compactWidth ? box(finder.sectionsButton) : ({}),
             displays_navigation: box(displayNavigation), sections_viewport: box(sidebar),
+            sidebar_y: sidebar.contentY, sidebar_limit: sidebar.contentHeight - sidebar.height,
             display_output_lines: outputLines, display_output_boxes: outputBoxes,
             display_arrangement: {visible: outputArrangement.visible, bounds: box(outputArrangement),
                 scale: outputArrangement.diagramScale, cells: arrangementCells},
@@ -635,7 +640,8 @@ ApplicationWindow {
     Timer { id: scrollSample; interval: 100 }
     onFrameSwapped: {
         defaultApplicationsPage.finishResultReveal()
-        if (activePage().contentItem.moving || scrollingPage === activePage().contentItem) {
+        if (sidebar.moving || scrollingPage === sidebar || activePage().contentItem.moving
+                || scrollingPage === activePage().contentItem) {
             if (scrollSample.running) return
             scrollSample.start()
         } else {
@@ -768,6 +774,9 @@ ApplicationWindow {
             }
             Flickable {
                 id: sidebar
+                onHeightChanged: Qt.callLater(window.revealSidebarAfterResize)
+                onContentHeightChanged: Qt.callLater(window.revealSidebarAfterResize)
+                PageScroll { view: sidebar }
                 anchors.fill: parent
                 anchors.topMargin: window.compactNavigation ? 0 : sidebarSearch.height
                 clip: true
