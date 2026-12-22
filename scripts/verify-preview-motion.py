@@ -195,7 +195,7 @@ def measure(page, proxy, control, base, action, options):
     clock_offset_ms = (time.time_ns() - time.monotonic_ns()) / 1e6
     ws['downlink_trace'] = []
     ws['delivery_trace'] = []
-    result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput}) => new Promise(resolve => {
+    result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput, gridTravel}) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect();
         const scale = canvas.width / box.width;
@@ -233,7 +233,8 @@ def measure(page, proxy, control, base, action, options):
                 } else {
                     // Keep the trajectory independent of the browser refresh rate.
                     // The historical 18px at ~30 inputs/s travels 432px per leg.
-                    const target = (800 - Math.abs(elapsed%1600 - 800)) * 0.54;
+                    const travel = action === 'launcher' ? gridTravel : 432;
+                    const target = (800 - Math.abs(elapsed%1600 - 800)) * (travel / 800);
                     options.deltaY = frameInput ? Math.round(target) - priorTarget
                                                 : (elapsed%1600 < 800 ? 18 : -18);
                     priorTarget = Math.round(target);
@@ -271,7 +272,7 @@ def measure(page, proxy, control, base, action, options):
             requestAnimationFrame(tick);
         }
         tick();
-    })""", dict(action=action, frameInput=options.frame_input))
+    })""", dict(action=action, frameInput=options.frame_input, gridTravel=options.grid_travel))
     deliveries = ws.pop('delivery_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
@@ -424,7 +425,11 @@ def main():
     parser.add_argument('--standard', action='store_true', help='use the default 1x preview on the same HiDPI client')
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
+    parser.add_argument('--grid-travel', type=int, default=432,
+                        help='logical pixels per 800 ms launcher leg with --frame-input')
     args = parser.parse_args()
+    if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
+        parser.error('custom grid travel requires --frame-input and a positive distance')
     if min(args.rtt_ms, args.mbps) < 0:
         parser.error('link parameters must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-motion-', dir=ROOT/'.local/verification'))
