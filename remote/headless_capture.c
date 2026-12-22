@@ -2,6 +2,7 @@
 // The authenticated gateway handles all input. No TCP or HTTP listener here.
 #define _GNU_SOURCE
 #include <rfb/rfb.h>
+#include <rfb/rfbregion.h>
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -313,6 +314,15 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     return 0;
 }
 
+// Applying another scroll over an unsent CopyRect can force a full pixel
+// update. Give the viewer up to one frame to request the pending copy, only
+// when a new frame is already waiting. Also service disconnects immediately.
+static int copy_request_ready(rfbClientPtr client, int peer, short events) {
+    if (peer < 0 || !client || sraRgnEmpty(client->copyRegion)) return 0;
+    struct pollfd request = {peer, POLLIN, 0};
+    return events || poll(&request, 1, 16) > 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     int channel = atoi(argv[1]);
@@ -372,6 +382,9 @@ int main(int argc, char **argv) {
                 if (send(channel, "F", 1, MSG_NOSIGNAL) != 1) return 1;
             }
         }
+        if (pollset[1].revents == POLLIN &&
+            copy_request_ready(screen->clientHead, viewer, pollset[2].revents))
+            rfbProcessEvents(screen, 0);
         if (pollset[1].revents && frame(channel, screen, &waiting)) return 1;
         if (viewer >= 0) rfbProcessEvents(screen, 0);
     }

@@ -105,7 +105,28 @@ def check_grid(canvas, point):
     return minimum
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
+def summarize_timeline(timeline):
+    # Each source reports its own intervals. Socket writes may split one
+    # encoded update or carry several, so they are not presentation times.
+    summary = {}
+    for source in ('inputs', 'scroll', 'exports', 'ticks', 'changes'):
+        if source not in timeline:
+            continue
+        times = timeline[source]
+        gaps = sorted(b - a for a, b in zip(times, times[1:]))
+        assert gaps and gaps[0] >= 0, (source, times)
+        summary[source] = dict(count=len(times), start_ms=round(times[0], 2),
+                               end_ms=round(times[-1], 2), p95_ms=round(gaps[int(len(gaps)*.95)], 2),
+                               max_ms=round(gaps[-1], 2))
+    changes = timeline['changes']
+    long_gaps = [(a, b) for a, b in zip(changes, changes[1:]) if b - a >= 50]
+    summary['gaps_at_least_50ms'] = len(long_gaps)
+    summary['gaps_with_writes'] = sum(any(a < t <= b for t, _ in timeline['writes'])
+                                      for a, b in long_gaps)
+    return summary
+
+
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -161,6 +182,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
+    if control:
+        assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     ws = proxy.latest()
     if chrome:
         ws['packet_times'] = []
@@ -173,13 +196,15 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
         const rail = () => ctx.getImageData(x-sidebar-110,y-110,sidebar-20,260).data;
         const fixed = sidebar ? rail() : null;
         let railChanges = 0;
-        const gaps = [], epoch = Date.now(), start = performance.now();
+        const ticks = [], changes = [], inputs = [], gaps = [], epoch = Date.now(), start = performance.now();
         let next = 0, previous, last = 0;
         function tick() {
             const t = performance.now() - start;
+            ticks.push(t);
             if (next < 120 && t >= next*40) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                     clientY:rect.top+y, deltaY: next%40<20 ? 60 : -60}));
+                inputs.push(t);
                 next++;
             }
             const pixels = ctx.getImageData(x-110,y-110,240,68).data;
@@ -192,6 +217,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
                         if (Math.abs(current[i]-fixed[i]) > 32) { railChanges++; break; }
                     }
                 }
+                changes.push(t);
                 gaps.push(Math.round(t-last));
                 last=t;
             }
@@ -203,12 +229,21 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
                     let changed = 0;
                     for (let i=0;i<end.length;i+=4)
                         if (Math.abs(initial[i]-end[i]) > 32) changed++;
-                    resolve({inputs:next,gaps,changed,railChanges,epoch});
+                    resolve({timeline:{ticks, changes, inputs},inputs:next,gaps,changed,railChanges,epoch});
                 }, 1400);
             }
         }
         tick();
     })""", [*point, sidebar])
+    timeline = result.pop('timeline')
+    if control:
+        trace = control.request('metrics')['frame_trace']
+        control.request('trace_frames', enabled=False)
+        origin = trace['session_epoch_us'] / 1000 - result['epoch']
+        timeline['exports'] = [origin + (frame['start_us'] + frame['total_us']) / 1000
+                               for frame in trace['samples'] if 'headless_export' in frame]
+        assert timeline['exports']
+        screenshot.with_suffix('.frames.json').write_text(json.dumps(trace, indent=2)+'\n')
     if grid:
         result['grid_ink'] = [initial_grid, check_grid(canvas, point)]
     assert not result['railChanges'], result
@@ -227,6 +262,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
         times = screenshot.with_name(screenshot.stem + '-scroll.starts').read_text().splitlines()
         app = min(int(t) - epoch for t in times if int(t) >= epoch)
         first = result['first_ms']
+        timestamps = screenshot.with_name(screenshot.stem + '-scroll.events').read_text().splitlines()
+        timeline['scroll'] = [int(t) - epoch for t in timestamps if int(t) >= epoch]
+        timeline['writes'] = [(t / 1000 - epoch, size) for t, size in ws['delivery_trace']]
+        timeline['epoch_ms'] = epoch
+        result['timing'] = summarize_timeline(timeline)
+        screenshot.with_suffix('.timeline.json').write_text(json.dumps(timeline)+'\n')
         result['onset'] = dict(
             epoch_ms=epoch, app_ms=app, canvas_ms=first,
             reads=[(t - epoch, direction, size) for t, direction, size in ws.pop('packet_times')
@@ -281,15 +322,16 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         history.pushState('second', '');
         addEventListener('popstate', e => navigator.sendBeacon('/history', e.state));
     }
-    const positions = [scrollY];
+    const positions = [scrollY], events = [Date.now()];
     let timer, first = 0;
     addEventListener('scroll', () => {
         if (!timer) first = Date.now();
+        events.push(Date.now());
         positions.push(scrollY);
         clearTimeout(timer);
         timer=setTimeout(()=>{
             timer = null;
-            navigator.sendBeacon(location.pathname, [first, ...positions].join('\\n'));
+            navigator.sendBeacon(location.pathname, [first, events.join(','), ...positions].join('\\n'));
         },150);
     });
     </script>"""
@@ -326,11 +368,12 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             size = int(self.headers['Content-Length'])
             if not 0 < size < 65536:
                 return self.send_error(400)
-            first, positions = self.rfile.read(size).split(b'\n', 1)
+            first, events, positions = self.rfile.read(size).split(b'\n', 2)
             log = base/f'{self.path[1:]}-scroll.txt'
             with log.with_suffix('.starts').open('ab') as starts:
                 starts.write(first + b'\n')
             log.with_suffix('.time').write_bytes(first)
+            log.with_suffix('.events').write_bytes(events.replace(b',', b'\n'))
             log.write_bytes(positions)
             self.send_response(204)
             self.end_headers()
@@ -424,14 +467,15 @@ def main():
                         help='add a fixed navigation column alongside the browser list')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
     if args.mbps <= 0:
         parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
     if args.grid and args.tab:
         parser.error('--grid cannot be used with --tab')
-    if (args.idle or args.sidebar or args.large_window) and not use_browser:
-        parser.error('--idle, --sidebar and --large-window require --tab, --chrome or --chromium')
+    if (args.idle or args.sidebar or args.large_window or args.trace_frames) and not use_browser:
+        parser.error('--idle, --sidebar, --large-window and --trace-frames require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
@@ -486,7 +530,12 @@ def main():
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
             with closing(FaultProxy(target, delay=.045, bits_per_second=args.mbps * 1_000_000, path=path)) as proxy:
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
-                results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid)
+                control = None
+                if args.trace_frames and name == 'luma':
+                    from control_client import ControlClient
+                    control = stack.enter_context(ControlClient(session['runtime']))
+                results[name], canvas, point = measure(
+                    page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control)
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['sidebar_px'] = args.sidebar
                 if use_browser:

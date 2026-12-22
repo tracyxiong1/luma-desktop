@@ -227,6 +227,17 @@ static void check_damage(rfbScreenInfoPtr screen) {
         }
     }
     check_scroll_edges(screen, client);
+    // A pending copy gets one bounded opportunity to service the viewer
+    // before the next frame. The poll must leave all bytes for LibVNC.
+    assert(!copy_request_ready(client, -1, POLLIN));
+    assert(!copy_request_ready(client, sockets[0], 0));
+    assert(send(sockets[1], "R", 1, 0) == 1);
+    assert(copy_request_ready(client, sockets[0], 0));
+    char byte;
+    assert(recv(sockets[0], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'R');
+    assert(copy_request_ready(client, sockets[0], POLLHUP));
+    sraRgnMakeEmpty(client->copyRegion);
+    assert(!copy_request_ready(client, sockets[0], POLLIN));
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);
