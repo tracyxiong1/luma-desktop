@@ -1558,7 +1558,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     bounds = desk.control.request('metrics').get('shell_popup_geometry')
                     top = shell()['top_panel']
                     if (not bounds or top['width'] != width or top['menu']['opening'] != opening
-                            or bool(top['application_menu']['headers']) != (width >= 600 and not loading)):
+                            or bool(top['application_menu']['headers']) != (width >= (600 if installed else 480) and not loading)):
                         return False
                     if top['menu']['window'] != str(window['id']) or not top['menu']['native_focused']:
                         return False

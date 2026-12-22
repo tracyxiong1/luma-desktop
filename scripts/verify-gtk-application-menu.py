@@ -50,6 +50,8 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         assert app['x'] < headers['desktop']['x']
         assert headers['notification']['x'] < headers['control']['x'] < headers['clock']['x']
         targets = dict(headers)
+        for index, root in enumerate(snapshot['application_menu']['headers']):
+            targets[f'root{index}'] = root
         if snapshot['width'] >= 600 or 'installed_bundle' not in result:
             # Compact layouts also use the title as the menu target.
             assert snapshot['application_menu']['label'] == snapshot['name'], snapshot['application_menu']['label']
@@ -200,7 +202,15 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         resize(960, 600)
         headers_fit()
         title = panel()['application_geometry']
-        assert not panel()['truncated'] and not panel()['application_menu']['headers']
+        assert not panel()['truncated']
+        roots = panel()['application_menu']['headers']
+        result['medium_roots'] = roots
+        assert roots
+        root = roots[0]
+        desk.send('mousemove', round(root['x'] + root['width']/2), 0, 'click', 1)
+        wait(lambda: panel()['application_menu']['title'] == root['label'], 'direct menu page at 480px')
+        confirm_popup('application_menu', 'opened', 'focused')
+        record('the first exported menu opens directly from the top edge at 480px')
         desk.send('mousemove', round(title['x'] + title['width']/2), 0, 'click', 1)
         confirm_popup('application_menu', 'opened', 'focused')
         record('clicking the bold title at the top edge opens the 480px application menu')

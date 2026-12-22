@@ -267,7 +267,8 @@ Window {
     }
     readonly property int inlineMenuSpace: {
         const gap = headerRow.spacing
-        const status = searchButton.Layout.preferredWidth + controlButton.Layout.preferredWidth
+        const status = (searchButton.visible ? searchButton.Layout.preferredWidth : 0)
+            + controlButton.Layout.preferredWidth
             + notificationButton.Layout.preferredWidth + timeLabel.Layout.preferredWidth
             + (batteryButton.visible ? batteryButton.Layout.preferredWidth : 0)
             + (networkButton.visible ? networkButton.Layout.preferredWidth : 0)
@@ -278,7 +279,7 @@ Window {
         return width - leading - status - startup - 3 * gap
     }
     readonly property int rootLimit: {
-        if (!inlineMenus || !appMenuButton.namedHeader) return 0
+        if (compactHeaders || !appMenuButton.namedHeader) return 0
         let available = inlineMenuSpace - Math.min(appMenuButton.implicitWidth, appMenuButton.Layout.maximumWidth)
         const count = Math.min(5, exportedRoots.length)
         for (let i = 0; i < count; ++i) {
