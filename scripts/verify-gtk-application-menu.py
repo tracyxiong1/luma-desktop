@@ -50,8 +50,9 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         assert app['x'] < headers['desktop']['x']
         assert headers['notification']['x'] < headers['control']['x'] < headers['clock']['x']
         targets = dict(headers)
-        if snapshot['width'] >= 600:
-            # In the wide layout the app name labels the menu button itself.
+        if snapshot['width'] >= 600 or 'installed_bundle' not in result:
+            # Compact layouts also use the title as the menu target.
+            assert snapshot['application_menu']['label'] == snapshot['name'], snapshot['application_menu']['label']
             assert app['x'] <= title['x'] and title['width'] > 0
             assert title['x'] + title['width'] <= app['x'] + app['width']
             del targets['title']
@@ -90,7 +91,13 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
     headers_fit()
     result['compact_headers'] = result['last_headers']
     title = result['compact_headers']['boxes']['title']
-    assert title['width'] >= 100 and not result['compact_headers']['title_truncated'], result['compact_headers']
+    assert not result['compact_headers']['title_truncated'], result['compact_headers']
+    if 'installed_bundle' in result:
+        assert title['width'] >= 100, result['compact_headers']
+    else:
+        # The name is now the clickable label. Spare room belongs after Window.
+        assert title['width'] + 6 == result['compact_headers']['boxes']['application']['width']
+        assert not panel()['application_menu']['headers']
     assert panel()['application_menu']['label_fits'], 'the application menu label fits its natural text width'
     record('the full current app name, all menu headers and the clock fit the 320-pixel primary output')
     accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
@@ -121,6 +128,14 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         exporter_action('show-menu', 'false')
         wait(lambda: not panel()['application_menu']['visible'], 'the exporter withdraws the first header')
         actor.node('Control Center', 'push button', focused=True)
+        if 'installed_bundle' not in result:
+            original = result['compact_headers']['boxes']
+            def stationary():
+                top = panel()
+                return (top['application_geometry']['x'] == original['title']['x']
+                        and top['desktop_button']['x'] == original['desktop']['x']
+                        and top['window_button']['x'] == original['window']['x'])
+            wait(stationary, 'withdrawing the compact menu preserves all three title positions')
         desk.send('key', 'Home')
         actor.node('Desktops menu', 'push button', focused=True)
         desk.send('key', 'End')
@@ -129,6 +144,9 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         actor.node('Control Center', 'push button', focused=True)
         exporter_action('show-menu', 'true')
         wait(lambda: panel()['application_menu']['visible'], 'the same exporter restores its header')
+        if 'installed_bundle' not in result:
+            wait(stationary, 'restoring the compact menu preserves all three title positions')
+            record('application, Spaces and Window stay aligned across menu withdrawal and restoration')
         actor.node('Control Center', 'push button', focused=True)
         desk.send('key', 'Home')
         actor.node('Application Menu', 'push button', focused=True)
@@ -177,6 +195,15 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         else:
             confirm_popup(state+'_center', 'visible', 'native_focused')
         record(f'the original {state} header remains a usable pointer target')
+
+    if 'installed_bundle' not in result:
+        resize(960, 600)
+        headers_fit()
+        title = panel()['application_geometry']
+        assert not panel()['truncated'] and not panel()['application_menu']['headers']
+        desk.send('mousemove', round(title['x'] + title['width']/2), 0, 'click', 1)
+        confirm_popup('application_menu', 'opened', 'focused')
+        record('clicking the bold title at the top edge opens the 480px application menu')
 
     resize(1280, 800)
     headers_fit()

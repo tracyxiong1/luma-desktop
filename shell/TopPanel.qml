@@ -278,7 +278,7 @@ Window {
         return width - leading - status - startup - 3 * gap
     }
     readonly property int rootLimit: {
-        if (!appMenuButton.namedHeader) return 0
+        if (!inlineMenus || !appMenuButton.namedHeader) return 0
         let available = inlineMenuSpace - Math.min(appMenuButton.implicitWidth, appMenuButton.Layout.maximumWidth)
         const count = Math.min(5, exportedRoots.length)
         for (let i = 0; i < count; ++i) {
@@ -758,11 +758,11 @@ Window {
             Layout.fillHeight: true
             font.pixelSize: panel.headerSize
             // Match the exported application button before GTK publishes its roots.
-            leftPadding: panel.inlineMenus && panel.bridge.menuInfo.window && !panel.bridge.tileMessage
+            leftPadding: panel.bridge.menuInfo.window && !panel.bridge.tileMessage
                 ? appMenuButton.leftPadding - appMenuButton.extension : 0
             rightPadding: leftPadding
             visible: !appMenuButton.namedHeader && !desktopTitle.visible
-            Layout.fillWidth: panel.compactHeaders && !fileButton.visible
+            Layout.fillWidth: panel.compactHeaders && !fileButton.visible && !panel.bridge.menuInfo.window
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
             text: panel.bridge.tileMessage || (panel.bridge.menuInfo.window ? panel.bridge.menuInfo.name : qsTr("Desktop"))
@@ -799,10 +799,11 @@ Window {
                     Qt.callLater(panel.restoreAvailableHeader)
                 }
             }
-            readonly property bool namedHeader: visible && panel.inlineMenus
+            readonly property bool namedHeader: visible
                 && !panel.bridge.tileMessage && !!panel.bridge.menuInfo.name
             text: namedHeader ? panel.bridge.menuInfo.name : panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
-            Layout.maximumWidth: namedHeader ? Math.min(300, panel.width * 0.32) : Infinity
+            Layout.minimumWidth: namedHeader ? 24 : implicitWidth
+            Layout.maximumWidth: namedHeader ? (panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)) : Infinity
             font.bold: namedHeader
             contentItem: PanelLabel {
                 text: appMenuButton.text
@@ -1025,7 +1026,7 @@ Window {
                     ? panel.selectedTint : windowButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
         }
-        Item { Layout.fillWidth: true; visible: !panel.compactHeaders || fileButton.visible }
+        Item { Layout.fillWidth: true; visible: !panel.compactHeaders || fileButton.visible || !!panel.bridge.menuInfo.window }
         PanelLabel {
             id: statusLabel
             HoverHandler { id: startupHover }
