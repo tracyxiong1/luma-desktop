@@ -19,7 +19,7 @@ GLYPHS = ('Files', 'Terminal', 'Settings', 'Notes', 'launcher', 'apps', 'windows
           'desktops', 'top-menus', 'trash', 'full')
 
 
-def open_tile(glyph, dark, cached, size=None):
+def open_tile(glyph, dark, cached, size=None, *, grid=False):
     view = QQuickView()
     view.setColor(Qt.transparent)
     if size is None:
@@ -33,6 +33,7 @@ Item {
     required property string name
     required property bool darkMode
     required property bool cached
+    required property bool grid
     required property int size
     DockArtwork {
         x: 12; y: 12
@@ -40,10 +41,11 @@ Item {
         glyph: parent.name
         dark: parent.darkMode
         usePrerendered: parent.cached
+        fixedSizeTile: parent.grid
     }
 }
 """, url)
-    root = component.createWithInitialProperties(dict(name=glyph, size=size, darkMode=dark, cached=cached))
+    root = component.createWithInitialProperties(dict(name=glyph, size=size, darkMode=dark, cached=cached, grid=grid))
     assert root, component.errors()
     view.setContent(url, component, root)
     view.show()
@@ -164,6 +166,28 @@ def check_compact_icons():
                 view.close()
 
 
+def check_grid_icons():
+    for name in ('Files', 'Terminal', 'Settings', 'Notes'):
+        view = open_tile(name, False, True, grid=True)
+        try:
+            tile = view.rootObject().childItems()[0]
+            canvas = next(child for child in tile.childItems() if child.property('paintedOnce') is not None)
+            for dark in (False, True):
+                view.rootObject().setProperty('darkMode', dark)
+                first = view.grabWindow()
+                assert tile.property('ready') and tile.property('exactTexture')
+                reference = render(name, dark)[1]
+                QTest.qWait(60)
+                assert first == view.grabWindow() and not canvas.property('paintedOnce'), (name, dark)
+                # Native 2x artwork differs slightly from supersampled vector edges.
+                error = sum(max(abs(a-b) for a, b in zip(first.pixelColor(x, y).getRgb(),
+                                                         reference.pixelColor(x, y).getRgb()))
+                            for x in range(24, 120) for y in range(24, 120)) / 96**2
+                assert error < 3, (name, dark, error)
+        finally:
+            view.close()
+
+
 def check_resize():
     live = open_tile('Files', False, False)
     cached = open_tile('Files', False, True)
@@ -250,6 +274,8 @@ def main():
         check_notes_rules()
         check_compact_icons()
         check_resize()
+        if app.devicePixelRatio() == 2:
+            check_grid_icons()
         check_monograms()
         print(f'{len(GLYPHS)} default Dock icons visible immediately and match the settled scene in both schemes')
 

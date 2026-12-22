@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure visible changes during Dock hover, launcher and settings scrolling over delayed RFB."""
 import argparse
+from io import BytesIO
 from contextlib import closing
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import struct
 import tempfile
 from urllib.parse import urlsplit
 
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
@@ -16,6 +18,20 @@ from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+
+
+def check_grid_tile(png, x, y, scale):
+    # A blank grid can still look active when only the hover background moves.
+    # Check the icon and the first line of its caption independently.
+    with Image.open(BytesIO(png)) as image:
+        def contrast(top, bottom, half_width):
+            bounds = [round(v * scale) for v in (x - half_width, y + top, x + half_width, y + bottom)]
+            assert 0 <= bounds[0] < bounds[2] <= image.width and 0 <= bounds[1] < bounds[3] <= image.height
+            low, high = image.crop(bounds).convert('L').getextrema()
+            return high - low
+        levels = dict(icon=contrast(10, 54, 22), caption=contrast(61, 78, 40))
+        assert min(levels.values()) >= 80, ('missing launcher icon or caption', levels)
+        return levels
 
 
 def long_export_gaps(frames):
@@ -324,6 +340,11 @@ def main():
             page.keyboard.press('Control+g')
             page.wait_for_timeout(800)
             assert catalog()['grid_columns'] > 0
+            grid = catalog()['result_popup_geometry']
+            popup = control.request('metrics')['shell_popup_geometry']
+            png = canvas.screenshot(path=base/'launcher-grid.png')
+            results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
+                                                       popup['y'] + grid['y'], 2)
             results['launcher'] = measure(page, proxy, control, base, 'launcher')
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)

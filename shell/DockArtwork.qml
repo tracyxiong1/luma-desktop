@@ -27,7 +27,11 @@ Item {
             return gearTeeth === 12 ? 32 : physicalSize < 40 ? 36 : 44
         return 48
     }
+    // Fixed-size grid icons at 2x display the bundled texture pixel-for-pixel.
+    // Magnifying Dock icons still need the extra Canvas resolution.
+    property bool fixedSizeTile: false
     readonly property bool exactTexture: (defaultSize && Screen.devicePixelRatio === 1 && samplesPerPixel === 2)
+        || (fixedSizeTile && defaultSize && Screen.devicePixelRatio === 2)
         || compactTerminal || (glyph === "launcher" && width < 40) || (glyph === "Settings" && width < 46)
     readonly property bool ready: !supported || monogram.status === Loader.Ready || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
@@ -74,7 +78,7 @@ Item {
         // shadow margins symmetrically to keep the tile centered on the grid.
         readonly property real rasterScale: artwork.samplesPerPixel
             * Math.max(1, Math.round(artwork.width)) / 64
-        width: 2 * Math.ceil(40 * rasterScale)
+        width: artwork.exactTexture && tileImage.status === Image.Ready ? 0 : 2 * Math.ceil(40 * rasterScale)
         onRasterScaleChanged: requestPaint()
         height: width
         scale: artwork.width / (64 * rasterScale)

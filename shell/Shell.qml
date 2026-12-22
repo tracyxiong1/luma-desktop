@@ -1186,6 +1186,7 @@ ApplicationWindow {
     component ApplicationIcon: Luma.PlatformIcon {
         id: appImage
         property real artworkSamples: 2
+        property bool fixedSizeTile: false
         required property var info
         property bool useArtwork: shellWindow.toolArtworkEnabled
         readonly property string glyph: useArtwork ? info.artwork || "" : ""
@@ -1203,6 +1204,7 @@ ApplicationWindow {
             sourceComponent: DockArtwork {
                 glyph: appImage.glyph
                 samplesPerPixel: appImage.artworkSamples
+                fixedSizeTile: appImage.fixedSizeTile
                 dark: theme.scheme === "dark"
             }
         }
@@ -4124,6 +4126,7 @@ ApplicationWindow {
                                         ApplicationIcon {
                                             anchors.fill: parent
                                             info: catalogInfo
+                                            fixedSizeTile: applicationResult.tile
                                             // Show the bundled PNG until the themed Dock
                                             // artwork paints. External icons keep their source.
                                             useArtwork: true
