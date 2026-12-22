@@ -1094,6 +1094,7 @@ ApplicationWindow {
             id: appearancePage
             Luma.PixelScroll {
                 id: appearanceScroll
+                reduceMotion: theme.reduceMotion
                 view: appearancePage.contentItem
                 onActiveChanged: if (!active) Qt.callLater(window.record)
             }

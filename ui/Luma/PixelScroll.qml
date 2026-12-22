@@ -4,7 +4,22 @@ import QtQuick
 // supplied by the input device. Qt Wayland can label ordinary notches
 // as touchpad events too, so use the angle only when pixels are absent.
 WheelHandler {
+    id: scroll
     required property Flickable view
+    required property bool reduceMotion
+    readonly property real bottom: view.originY + Math.max(0, view.contentHeight - view.height)
+    readonly property real boundedY: Math.max(view.originY, Math.min(bottom, view.contentY))
+    property Timer settle: Timer {
+        interval: 90
+        onTriggered: scroll.view.returnToBounds()
+    }
+    onReduceMotionChanged: {
+        if (reduceMotion && view && view.contentY !== boundedY) {
+            settle.stop()
+            view.cancelFlick()
+            view.contentY = boundedY
+        }
+    }
     target: null
     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
     onWheel: event => {
@@ -16,9 +31,21 @@ WheelHandler {
             return
         }
         const distance = pixels ? delta.y : delta.y * (48 / 120)
-        const limit = view.originY + Math.max(0, view.contentHeight - view.height)
+        settle.stop()
         view.cancelFlick()
-        view.contentY = Math.max(view.originY, Math.min(limit, view.contentY - distance))
+        const edge = Math.max(view.originY, Math.min(bottom, boundedY - distance))
+        const excess = boundedY - distance - edge
+        let stretch = 0
+        if (pixels && excess && !reduceMotion && view.height > 0 && bottom > view.originY) {
+            // Resist outward motion. A reversal immediately moves the list
+            // back into its range without paying off the previous stretch.
+            const cap = Math.min(40, view.height / 6)
+            const prior = Math.abs(view.contentY - boundedY)
+            stretch = Math.sign(excess) * Math.min(cap,
+                prior + Math.abs(excess) * 0.4 * Math.max(0, 1 - prior / cap))
+            settle.restart()
+        }
+        view.contentY = edge + stretch
         event.accepted = true
     }
 }

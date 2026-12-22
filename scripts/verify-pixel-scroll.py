@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Exercise the shared vertical scroll handler with Qt wheel events."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+from PySide6.QtCore import QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QWheelEvent
+from PySide6.QtQuick import QQuickView
+from PySide6.QtTest import QTest
+
+app = QGuiApplication([])
+with TemporaryDirectory() as temp:
+    path = Path(temp)/'Test.qml'
+    path.write_text('''import QtQuick
+import "''' + (Path(__file__).resolve().parents[1]/'ui/Luma').as_uri() + '''" as Luma
+Flickable {
+    id: list
+    width: 320; height: 240; contentHeight: 640
+    property bool reduced: false
+    Luma.PixelScroll { view: list; reduceMotion: list.reduced }
+}''')
+    window = QQuickView()
+    window.setSource(QUrl.fromLocalFile(str(path)))
+    window.show()
+    QTest.qWait(80)
+    view = window.rootObject()
+
+    def position():
+        return view.property('contentY')
+
+    def wheel(pixels, angle=0):
+        event = QWheelEvent(QPointF(80, 80), QPointF(80, 80), QPoint(0, pixels),
+                            QPoint(0, angle), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        app.sendEvent(window, event)
+        app.processEvents()
+        return position()
+
+    assert -12 < wheel(12) < 0, position()
+    for _ in range(30):
+        assert -40 <= wheel(30) < 0, position()
+    QTest.qWait(700)
+    assert position() == 0, position()
+    assert wheel(40) < 0
+    QTest.qWait(140)
+    assert -16 < position() < 0, position()
+    assert wheel(-12) == 12, position()
+    QTest.qWait(400)
+    assert position() == 12, position()
+    assert wheel(0, 120) == 0
+    assert wheel(0, -120) == 48
+    view.setProperty('contentY', 400)
+    assert 400 < wheel(-18) < 418
+    assert wheel(12) == 388, position()
+    view.setProperty('contentY', 400)
+    assert wheel(-18) > 400
+    view.setProperty('reduced', True)
+    assert position() == 400 and wheel(-18) == 400
+    assert wheel(12) == 388
+    view.setProperty('reduced', False)
+    view.setProperty('contentY', 0)
+    view.setProperty('contentHeight', 100)
+    assert wheel(-18) == 0 and wheel(18) == 0
+    print('edge resistance, return, reversal, notches and reduced motion passed')
+    window.close()

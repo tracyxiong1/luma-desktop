@@ -265,6 +265,17 @@ def main():
             assert masks == [8, 0], masks
             assert abs(before_notch - after_notch - 48) <= 1, (before_notch, after_notch)
             results['appearance']['wheel_notch_delta'] = after_notch - before_notch
+            # Drive past the top and check the real page settles there,
+            # then verify a new gesture has no residual displacement.
+            wheel([[0, -40]] * 24, [], ctrl=False)
+            page.wait_for_timeout(900)
+            edge = settings_ready('appearance')['content_y']
+            assert abs(edge) <= 1, edge
+            wheel([[0, 12]], [], ctrl=False)
+            page.wait_for_timeout(500)
+            resumed = settings_ready('appearance')['content_y']
+            assert abs(resumed - 12) <= 1, resumed
+            results['appearance']['edge_return'] = [edge, resumed]
             assert not errors, errors
             results['wheel_steps_verified'] = True
             browser.close()
