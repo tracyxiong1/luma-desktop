@@ -88,7 +88,7 @@ async def capture(client, session, control, lease, destination):
         scale = output['scale']
         rgb = shot.convert('RGB')
         colors = [rgb.getpixel((round((notes['x']+x)*scale), round((notes['y']+20)*scale)))
-                  for x in (22, 50, 78)]
+                  for x in (22, 42, 62)]
         (r, g, b), (r2, g2, b2), (r3, g3, b3) = colors
         assert r > g+70 and r > b+70 and r2 > b2+90 and g2 > b2+70 and g3 > r3+70 and g3 > b3+50, colors
     shutil.copyfile(path, destination)
@@ -101,12 +101,15 @@ async def exercise(base, run, session, control, result, product):
     key, pointer = SEAT['key'], SEAT['pointer']
     gtk = wait(lambda: visible(control, 'gtk_probe.py'), 'GTK window')
     notes = wait(lambda: visible(control, 'org.luma.Probe'), 'Notes window')
-    # Use the exposed left edge of the entry even when Notes covers most of GTK.
-    x, y, _, height = SESSION['read'](run/'gtk-geometry.json')['entry']
-    point = (gtk['x']-gtk['geometry_offset']['x']+x+8, gtk['y']-gtk['geometry_offset']['y']+y+height//2)
+    # Window placement can put either app on the left. Click the exposed
+    # end of the entry, then the opposite end of the Notes editing area.
+    gtk_on_right = gtk['x'] > notes['x']
+    x, y, width, height = SESSION['read'](run/'gtk-geometry.json')['entry']
+    point = (gtk['x']-gtk['geometry_offset']['x']+x+(width-12 if gtk_on_right else 12),
+             gtk['y']-gtk['geometry_offset']['y']+y+height//2)
     send(control, lease, pointer(point), pointer(point, 1), pointer(point), key(38, True), key(38, False))
     wait(lambda: SESSION['read'](run/'gtk-state.json').get('text') == 'a', 'GTK receives pointer and key')
-    point = (notes['x']+notes['width']-60, notes['y']+90)
+    point = (notes['x']+(60 if gtk_on_right else notes['width']-60), notes['y']+90)
     send(control, lease, pointer(point), pointer(point, 1), pointer(point))
     wait(lambda: (w := visible(control, 'org.luma.Probe')) and w['active'], 'Notes is raised')
     result['checks'].append('GTK text entry and Notes focus through the supervised seat')

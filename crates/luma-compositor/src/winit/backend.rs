@@ -33,6 +33,7 @@ pub(super) enum OutputBackend {
     Headless {
         renderer: Box<GlesRenderer>,
         target: GlesRenderbuffer,
+        presented: bool,
         redraw: Ping,
     },
 }
@@ -102,6 +103,7 @@ impl OutputBackend {
             Self::Headless {
                 renderer,
                 target,
+                presented: false,
                 redraw,
             },
             Events::Headless(events),
@@ -149,14 +151,30 @@ impl OutputBackend {
                 Ok(false)
             }
             Self::Headless {
-                renderer, target, ..
+                renderer,
+                target,
+                presented,
+                ..
             } => {
                 if (target.size().w, target.size().h) != (size.w, size.h) {
                     *target = Self::allocate(renderer, size)?;
+                    *presented = false;
                 }
                 Ok(true)
             }
         }
+    }
+
+    // A headless target has no swap chain. A resize can replace it even
+    // when two size changes between frames restore the original dimensions.
+    pub fn has_previous_frame(&self) -> bool {
+        matches!(
+            self,
+            Self::Headless {
+                presented: true,
+                ..
+            }
+        )
     }
 
     pub fn request_redraw(&self) {
@@ -180,8 +198,9 @@ impl OutputBackend {
 
     pub fn submit(&mut self, damage: &[Rectangle<i32, Physical>]) -> Result<(), SwapBuffersError> {
         // Offscreen rendering finishes in the scene pass. There is no surface to swap.
-        if let Self::Windowed(backend) = self {
-            backend.submit(Some(damage))?;
+        match self {
+            Self::Windowed(backend) => backend.submit(Some(damage))?,
+            Self::Headless { presented, .. } => *presented = true,
         }
         Ok(())
     }

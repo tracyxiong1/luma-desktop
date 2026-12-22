@@ -86,6 +86,7 @@ pub(super) struct HostFrame {
     pub copy_to_egl: bool,
     pub force_upload: bool,
     pub draw_cursor: bool,
+    pub previous_frame: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -307,14 +308,17 @@ impl Canvas {
         // The ordinary scene uses Wayland buffer damage. Render generated
         // decorations, filtered backdrops and the protected lock frame through
         // the direct path.
-        let retain = self.retain_host
-            && !locked
-            && backdrop_filters.is_none()
+        let ordinary = !locked
             && state.overview.scene.is_none()
             && !state.grouped_work.enabled
             && state.tile_preview.is_none()
             && state.dock_thumbnail.is_none();
-        if retain {
+        // The single offscreen framebuffer retains its pixels. Reuse it
+        // only when no protected scene or intermediate capture intervened.
+        let reuse = host.previous_frame
+            && ordinary
+            && backdrop_filters.as_ref().is_none_or(|filters| filters.direct_layers == 0);
+        if self.retain_host && ordinary && backdrop_filters.is_none() {
             let split = state
                 .host_output_regions()
                 .nth(1)
@@ -349,7 +353,7 @@ impl Canvas {
             .as_mut()
             .unwrap()
             .1
-            .render_output(renderer, framebuffer, 0, &elements, clear)
+            .render_output(renderer, framebuffer, usize::from(reuse), &elements, clear)
             .unwrap();
         FrameRender {
             rotated_damage,

@@ -1209,7 +1209,7 @@ pub fn init_output(
         && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").as_deref() == Some(std::ffi::OsStr::new("1"));
     state.render_backend = serde_json::json!({
         "kind": if headless { "headless" } else { "winit" },
-        "damage_policy": if retain_host { "retained_scene" } else { "full_repaint" },
+        "damage_policy": if headless { "persistent_target" } else if retain_host { "retained_scene" } else { "full_repaint" },
         "egl_version": egl.get_egl_version(),
         "supports_damage": egl.supports_damage(),
         "damage_extensions": egl.extensions().iter().filter(|name| matches!(name.as_str(),
@@ -1265,7 +1265,8 @@ pub fn init_output(
             )
             .ok()
         });
-    let remote_redraw_available = presenter.is_some() && state.remote_input.enabled();
+    let remote_redraw_available =
+        (presenter.is_some() || exporter.is_some()) && state.remote_input.enabled();
     let key_redraw_enabled = remote_redraw_available
         && std::env::var_os("LUMA_REMOTE_KEY_REDRAW").as_deref() != Some(std::ffi::OsStr::new("0"));
     let pointer_redraw_enabled = remote_redraw_available
@@ -1489,6 +1490,7 @@ pub fn init_output(
                         .take_if(|request| !request.omitted_clients().is_empty())
                         .or_else(|| screencast.take_if(|_| state.cursor.surface().is_some()));
                     let (capture, frame_render) = {
+                        let previous_frame = backend.has_previous_frame();
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         let mut capture = None;
                         if let Some(request) = intermediate {
@@ -1521,6 +1523,7 @@ pub fn init_output(
                                     copy_to_egl: true,
                                     force_upload: false,
                                     draw_cursor: false,
+                                    previous_frame: false,
                                 },
                             );
                             capture = Some(request.read(renderer, &framebuffer, size));
@@ -1564,6 +1567,7 @@ pub fn init_output(
                                 // without publishing any of those pixels to the host.
                                 force_upload: force_upload || capture.is_some(),
                                 draw_cursor: true,
+                                previous_frame: previous_frame && !force_upload && capture.is_none(),
                             },
                         );
                         if let Some(exporter) = &exporter {
