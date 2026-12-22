@@ -3885,9 +3885,9 @@ ApplicationWindow {
                                 readonly property bool tile: GridView.view === appGrid
                                 // Keep the hover fill and optional action label in sync.
                                 // Showing the label changes the space available for the title.
-                                readonly property bool showHover: hovered && (theme.highContrast
-                                    || (tile ? !gridScroll.active && !appGrid.moving
-                                             : !applicationDirectory.wideSearch || (!listScroll.active && !resultList.moving)))
+                                readonly property bool showHover: hovered && (tile
+                                    ? !gridScroll.active && !appGrid.moving
+                                    : !applicationDirectory.wideSearch || (!listScroll.active && !resultList.moving))
                                 readonly property bool currentResult: tile ? GridView.isCurrentItem : ListView.isCurrentItem
                                 width: tile ? appGrid.cellWidth - 4 : applicationDirectory.cascading
                                     ? applicationDirectory.columnWidth - 12 : resultList.width
