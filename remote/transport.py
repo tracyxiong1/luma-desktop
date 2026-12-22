@@ -29,6 +29,7 @@ LIMITS = {
     'control_frames': 8,
     'queue_chunks': 128,
     'receipt_window_bytes': 256 * 1024,
+    'interactive_window_bytes': 512 * 1024,
     'oldest_output_s': 12.0,
 }
 BROWSER_LIMITS = {
@@ -263,8 +264,14 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                 elapsed = now - sample[1]
                 if elapsed > .30:
                     credit = max(64 * 1024, credit // 2)
-                elif elapsed < .15:
-                    credit = min(LIMITS['receipt_window_bytes'], credit + 16 * 1024)
+                elif credit < LIMITS['receipt_window_bytes']:
+                    if elapsed < .15:
+                        credit = min(LIMITS['receipt_window_bytes'], credit + 16 * 1024)
+                elif elapsed < .21:
+                    # A 30 Mbps path at 90 ms RTT needs about 338 kB in flight.
+                    # Expand only after the normal window has drained quickly.
+                    # Keep the unsent queue bounded independently of this credit.
+                    credit = min(LIMITS['interactive_window_bytes'], credit + 32 * 1024)
                 sample = None
             if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
                 pending_ping = secrets.token_bytes(16)

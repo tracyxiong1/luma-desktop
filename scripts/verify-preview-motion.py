@@ -166,9 +166,13 @@ def main():
             assert offset > 0, offset
             results['appearance']['final_offset'] = offset
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
-            print(results)
-            (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
             browser.close()
+    transport = json.loads((run/'remote-transport.json').read_text())
+    results['transport'] = {key: transport[key] for key in ('peak_output_bytes', 'peak_unconfirmed_bytes')}
+    assert transport['peak_output_bytes'] <= 256 * 1024, results
+    assert 0 < transport['peak_unconfirmed_bytes'] <= 512 * 1024, results
+    print(results)
+    (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
 
 
 if __name__ == '__main__':
