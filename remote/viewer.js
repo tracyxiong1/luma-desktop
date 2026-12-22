@@ -41,10 +41,12 @@ const RECOVERED_RFB_ROUND_TRIP_MS = 80;
 const SLOW_RFB_PROBES = 2;
 const RECOVERED_RFB_PROBES = 5;
 const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
-// A lossless update still being received after several display frames can
+// An update still being received after several display frames can
 // build a queue faster than it drains. Re-evaluate on the next large update.
 const SLOW_FRAME_BITS_PER_MS = 7000;
-const SLOW_FRAME_MIN_MS = 80;
+// Compressed 1x scroll updates can finish before a lossless 2x sample qualifies.
+const STANDARD_SAMPLE = { bytes: 12 * 1024, ms: 32 };
+const HD_SAMPLE = { bytes: 32 * 1024, ms: 80 };
 const SLOW_FRAME_HOLD_MS = 3000;
 const CONNECTION_END_MESSAGES = {
   graphics_timeout: '桌面画面停止响应，已暂停操作。请重新连接。',
@@ -287,8 +289,9 @@ class ClearRFB extends RFB {
         const bytes = this.health.receivedBytes - this.frameStart.bytes;
         // Only measure active transfer within a fragmented update, excluding
         // idle time between frames. Let fresh samples or expiry clear the cap.
-        if (bytes >= 32 * 1024) {
-          const slow = elapsed >= SLOW_FRAME_MIN_MS && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
+        const sample = hd.checked ? HD_SAMPLE : STANDARD_SAMPLE;
+        if (bytes >= sample.bytes) {
+          const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
         }
         this.frameStart = null;
@@ -519,7 +522,7 @@ class ClearRFB extends RFB {
         magnitude < (continuing ? 100 : 50)) {
       // Qt Wayland can turn each fractional sample into a whole pixel.
       // Carry signed fractions across the gesture, including reversals.
-      if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0};
+      if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0, travelX: 0, travelY: 0};
       carry.time = now;
       carry.x += event.deltaX;
       carry.y += event.deltaY;
@@ -531,6 +534,13 @@ class ClearRFB extends RFB {
       if (!dx && !dy) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
+      // Sustained 1x scrolling needs frequent pulls to reuse small shifted strips.
+      // Once movement leaves the initial slop, keep them through reversals.
+      if (!carry.scrolling) {
+        carry.travelX += dx;
+        carry.travelY += dy;
+        carry.scrolling = Math.max(Math.abs(carry.travelX), Math.abs(carry.travelY)) >= 12;
+      }
       // The server accepts at most 50 logical pixels in sixteenths per packet.
       // Split both axes together on whole pixels to avoid extra Qt rounding.
       const parts = Math.max(Math.abs(dx), Math.abs(dy)) > 50 ? 2 : 1;
@@ -542,9 +552,9 @@ class ClearRFB extends RFB {
         this._sock.send(new Uint8Array([254, x >> 8, x, y >> 8, y, sx >> 8, sx, sy >> 8, sy]));
       }
       this.lastPointer = [x, y];
-      // Avoid queuing obsolete lossless frames behind a slow transfer.
+      // Avoid queuing obsolete frames behind a slow transfer.
       // The normal RFB loop requests the next update as soon as one decodes.
-      if (!hd.checked || now >= this.slowFrameUntil) this.followPointerMotion();
+      if (now >= this.slowFrameUntil || (!hd.checked && carry.scrolling)) this.followPointerMotion();
       return;
     }
     this.pixelCarry = null;

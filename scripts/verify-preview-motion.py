@@ -173,6 +173,7 @@ def measure(page, proxy, control, base, action, options):
     result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput}) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect();
+        const scale = canvas.width / box.width;
         performance.mark('luma-motion-start');
         const start = performance.now();
         let previous, last = 0, next = 0, inputs = 0;
@@ -214,16 +215,16 @@ def measure(page, proxy, control, base, action, options):
                     canvas.dispatchEvent(new WheelEvent('wheel', options));
                 }
             }
-            const row = dock ? ctx.getImageData(80,canvas.height-70,1100,1)
-                             : ctx.getImageData(600,300,1,650);
+            const row = dock ? ctx.getImageData(40*scale,canvas.height-35*scale,550*scale,1)
+                             : ctx.getImageData(300*scale,150*scale,1,325*scale);
             let hash = 0;
             for (let i=0; i<row.data.length; i+=4) hash = (31*hash + row.data[i]) | 0;
             // Keep the historical probe and independently check nearby content.
             // A single column may be blank between icons throughout a scroll.
             const columns = [hash];
             if (!dock) {
-                for (const x of [515, 730, 870]) {
-                    const pixels = ctx.getImageData(x,300,1,650).data;
+                for (const x of [257.5, 365, 435]) {
+                    const pixels = ctx.getImageData(Math.floor(x*scale),150*scale,1,325*scale).data;
                     let value = 0;
                     for (let i=0; i<pixels.length; i+=4) value = (31*value + pixels[i]) | 0;
                     columns.push(value);
@@ -233,8 +234,8 @@ def measure(page, proxy, control, base, action, options):
                 priorColumns && priorColumns[i] !== v ? bits | (1<<i) : bits, 0);
             samples.push([Math.round(elapsed), mask]);
             priorColumns = columns;
-            // At x=600 the grid shows only the margin of a hovered tile.
-            // Measure moving artwork at x=730 while preserving all mask bits.
+            // At logical x=300 the grid shows only the margin of a hovered tile.
+            // Measure moving artwork at x=365 while preserving all mask bits.
             const primary = action === 'launcher' ? columns[2] : hash;
             if (previous !== undefined && previous !== primary) {
                 gaps.push(Math.round(elapsed-last));
@@ -393,6 +394,7 @@ def main():
     parser.add_argument('--mbps', type=int, default=30, help='link cap, 0 for unlimited')
     parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
     parser.add_argument('--profile-cpu', action='store_true', help='sample browser JavaScript leaf frames')
+    parser.add_argument('--standard', action='store_true', help='use the default 1x preview on the same HiDPI client')
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     args = parser.parse_args()
@@ -420,11 +422,12 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on('websocket', lambda socket: sockets.append(socket)
                     if urlsplit(socket.url).path == '/websocket' else None)
-            page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#'))
+            scale = 1 if args.standard else 2
+            page.goto(proxy.url(url).replace('/#', '/?lite=1#' if args.standard else '/?lite=1&hd=1#'))
             page.locator('body[data-state=connected]').wait_for(timeout=25000)
             page.wait_for_timeout(1000)
             canvas = page.locator('#desktop canvas').first
-            assert canvas.evaluate('c => c.width') == 1280
+            assert canvas.evaluate('c => c.width') == 640 * scale
             box = canvas.bounding_box()
             results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
             # A fast sweep may skip names, but resting must still show the
@@ -558,6 +561,7 @@ def main():
             assert catalog()['grid_columns'] > 0
             grid = catalog()['result_popup_geometry']
             popup = control.request('metrics')['shell_popup_geometry']
+            # Screenshots use the browser DPR in both preview modes.
             png = canvas.screenshot(path=base/'launcher-grid.png')
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
@@ -606,6 +610,7 @@ def main():
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
             # Observe the real wire after motion measurements so the event
             # listener cannot change their timing. Each press needs a release.
+            point = (310 * scale, 370 * scale)
             pixels = []
             sockets[-1].on('framesent', lambda frame: pixels.append(struct.unpack('!HHhh', frame[1:]))
                            if isinstance(frame, bytes) and len(frame) == 9 and frame[0] == 254 else None)
@@ -641,10 +646,10 @@ def main():
             for direction in (-1, 1):
                 pixels.clear()
                 wheel([[0, direction * 0.1]] * 120, [], ctrl=False)
-                assert pixels == [(620, 740, 0, direction * 16)] * 12, pixels
+                assert pixels == [(*point, 0, direction * 16)] * 12, pixels
             pixels.clear()
             wheel([[0, 18], [1.5, -2.25], [0.5, -0.75]], [], ctrl=False)
-            assert pixels == [(620, 740, 0, 288), (620, 740, 16, -32), (620, 740, 16, -16)], pixels
+            assert pixels == [(*point, 0, 288), (*point, 16, -32), (*point, 16, -16)], pixels
             pixels.clear()
             wheel([[0, 0.75], [0, -0.75], [0, 0.75]], [], ctrl=False)
             # wheel() already waited 100 ms. This pause separates gestures
@@ -702,7 +707,7 @@ def main():
             # two full packets. A 100px notch still ends this gesture.
             pixels.clear()
             wheel([[0, .25], [0, 99.75], [0, -100], [0, -83]], [8, 0, 8, 0], ctrl=False)
-            assert pixels == [(620, 740, 0, 800)] * 2, pixels
+            assert pixels == [(*point, 0, 800)] * 2, pixels
             page.wait_for_timeout(500)
             page_offsets = {}
             ui = settings_ready('appearance')
