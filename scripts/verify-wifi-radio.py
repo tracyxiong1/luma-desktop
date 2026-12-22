@@ -97,7 +97,7 @@ def signal_frame(desk, status, level):
     return wait(shot, f'menu bar arcs at {level}%')
 
 
-def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, baseline=False, networks=False, saved=False, join=False,
+def exercise(desk, a11y, radio, record, *, check_switch=False, chinese_menu=False, read_only=False, baseline=False, networks=False, saved=False, join=False,
              disconnect=False, forget=False, hidden=False, reconnect=False, enterprise=False):
     run, send = desk.run, desk.send
     if networks and radio.current().get('primary_type') == '802-11-wireless':
@@ -221,7 +221,28 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
         return
 
     original_owner = next(e['owner'] for e in radio.read_events() if e['operation'] == 'ready')
-    capture(desk.session['display'], desk.session['xauthority'], run/'wifi-on.png', desk.session['host_window'])
+    def painted_switch(checked, name):
+        def frame():
+            return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+
+        if not check_switch:
+            frame().save(run/name)
+            return
+        x, y, width, height = radio_state(checked)['rect']
+        scale = desk.state()['outputs'][0]['scale']
+
+        def settled():
+            image = frame()
+            left, right = (image.getpixel((round((x + width - offset)*scale),
+                                          round((y + height/2)*scale)))[:3] for offset in (31, 17))
+            track, thumb = (left, right) if checked else (right, left)
+            active = track[2] - track[0] > 140
+            if min(thumb) >= 245 and active == checked and max(track[:2]) < 180:
+                return image
+
+        wait(settled, 'confirmed Wi-Fi switch position '+name).save(run/name)
+
+    painted_switch(True, 'wifi-on.png')
     if desk.remote:
         a11y.press(TITLE, ROLE)
         assert not radio.writes()
@@ -232,6 +253,7 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
     else:
         a11y.press(TITLE, ROLE)
     radio_state(False)
+    painted_switch(False, 'wifi-off.png')
     assert radio.current()['enabled'] is False
     assert [(e['enabled'], e['interactive']) for e in radio.writes()] == [(False, True)]
     shown_wired()
@@ -248,6 +270,8 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
     click(True)
     a11y.node('Permission denied for Wi-Fi changes.', 'label')
     radio_state(True)
+    if check_switch:
+        painted_switch(True, 'wifi-denied.png')
     assert radio.current()['enabled'] and radio.writes()[-1]['tag'] == 'denied'
     record('authorization denial leaves the previous state checked')
 
@@ -269,7 +293,7 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
     record('an external radio change invalidates an already pressed control')
 
     radio.publish(enabled=False, hardware=False, tag='rfkill')
-    a11y.node('Wi-Fi hardware switch is off', 'label')
+    message_path = a11y.node('Wi-Fi hardware switch is off', 'label')['path']
     radio_state(False, enabled=False)
     assert radio.writes() == before
     record('hardware blocking disables the control and provides a visible reason')
@@ -282,7 +306,13 @@ def exercise(desk, a11y, radio, record, *, chinese_menu=False, read_only=False, 
     position = point(False)
     radio.publish(enabled=False, hold=True, tag='held-owner')
     send('mousemove', *position, 'click', 1)
-    a11y.node('Changing Wi-Fi…', 'label')
+    # The pending read lasts at most one second. Query the same status label
+    # directly so a full AT-SPI tree walk cannot hide the transition.
+    def changing():
+        node = a11y.request('node', path=message_path)
+        return (node.get('name') == 'Changing Wi-Fi…' and node.get('role') == 'label'
+                and {'visible', 'showing'}.issubset(node.get('states', ())))
+    wait(changing, 'pending Wi-Fi change is visible to AT-SPI')
     wait(lambda: any(e['operation'] == 'read' and e['tag'] == 'held-owner' for e in radio.read_events()),
          'old owner holds the configuration read')
     assert radio.writes() == before
@@ -1667,7 +1697,7 @@ def main():
                         try:
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
-                                     chinese_menu=args.chinese_menu, baseline=args.baseline, read_only=args.read_only, networks=args.networks,
+                                     check_switch=not bundle, chinese_menu=args.chinese_menu, baseline=args.baseline, read_only=args.read_only, networks=args.networks,
                                      saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget,
                                      hidden=args.hidden, reconnect=args.reconnect, enterprise=args.enterprise)
                         finally:

@@ -304,6 +304,64 @@ Popup {
         }
     }
 
+    component NetworkAction: ReceiptButton {
+        id: actionRow
+        property bool radioSwitch: false
+        Layout.fillWidth: true
+        hoverEnabled: true
+        horizontalPadding: 7
+        verticalPadding: 4
+        implicitHeight: Math.max(28, contentItem.implicitHeight + 2 * verticalPadding)
+        Accessible.name: text
+        background: Rectangle {
+            radius: theme.tokens.radius.control
+            color: actionRow.down || actionRow.hovered ? theme.tokens.colors.selection : "transparent"
+            border.width: actionRow.visualFocus ? 2 : theme.highContrast ? 1 : 0
+            border.color: actionRow.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+        contentItem: Label {
+            text: actionRow.text
+            textFormat: Text.PlainText
+            verticalAlignment: Text.AlignVCenter
+            rightPadding: actionRow.radioSwitch ? 44 : 22
+            elide: Text.ElideRight
+            color: actionRow.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+            ControlGlyph {
+                visible: !actionRow.radioSwitch
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                glyph: "disclosure"
+                ink: theme.tokens.colors.muted
+            }
+            Rectangle {
+                id: track
+                visible: actionRow.radioSwitch
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 34
+                height: 20
+                radius: 10
+                opacity: actionRow.enabled || theme.highContrast ? 1 : 0.55
+                color: actionRow.checked ? theme.tokens.colors.accent : theme.tokens.colors.muted
+                border.width: theme.highContrast ? 1 : 0
+                border.color: theme.tokens.colors.text
+                // Only move on confirmed service state, never on a pending press.
+                Rectangle {
+                    width: 16
+                    height: 16
+                    radius: 8
+                    color: "#ffffff"
+                    y: 2
+                    x: actionRow.checked ? track.width - width - 2 : 2
+                    Behavior on x {
+                        enabled: controls.opened && !theme.reduceMotion && !theme.highContrast
+                        NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
+                    }
+                }
+            }
+        }
+    }
+
     component SoundButton: ReceiptButton {
         id: soundButton
         required property string operation
@@ -2679,9 +2737,9 @@ Popup {
                 }
                 color: theme.tokens.colors.text
             }
-            ReceiptButton {
+            NetworkAction {
+                radioSwitch: true
                 visible: controls.wifi.available
-                Layout.fillWidth: true
                 text: checked ? qsTr("Wi-Fi · On") : qsTr("Wi-Fi · Off")
                 checked: controls.wifi.enabled
                 enabled: controls.wifi.writable && controls.wifi.hardwareEnabled && !controls.wifi.changing
@@ -2706,19 +2764,16 @@ Popup {
                 }
                 color: controls.wifi.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
                 wrapMode: Text.WordWrap
-                onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(text, Accessible.Polite)
+                onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(this.text, Accessible.Polite)
             }
-            ReceiptButton {
+            NetworkAction {
                 id: networksEntry
-                Layout.fillWidth: true
                 visible: controls.wifi.available && controls.wifi.enabled && controls.wifi.hardwareEnabled
                 text: qsTr("Wi-Fi Networks…")
                 onSubmit: controls.showNetworks()
             }
-            ReceiptButton {
+            NetworkAction {
                 id: savedNetworksEntry
-                capsule: true
-                Layout.fillWidth: true
                 visible: !networkGroup.paired && controls.network.canManageSavedWifi
                 text: qsTr("Saved Wi-Fi Networks…")
                 Accessible.name: text
