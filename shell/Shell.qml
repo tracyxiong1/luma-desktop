@@ -5343,8 +5343,8 @@ ApplicationWindow {
                                             y: applicationButton.sideArtwork ? 0 : -dockIcon.visibleLift
                                         }
                                         // Qt Quick applies the window DPR to provider requests.
-                                        sourceSize.width: Math.max(1, Math.ceil(width * maximumScale))
-                                        sourceSize.height: Math.max(1, Math.ceil(height * maximumScale))
+                                        sourceSize: Qt.size(Math.max(1, Math.ceil(width * maximumScale)),
+                                                            Math.max(1, Math.ceil(height * maximumScale)))
                                         Luma.MotionValue {
                                             id: dockIconMotion
                                             value: 1

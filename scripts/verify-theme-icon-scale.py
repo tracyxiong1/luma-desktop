@@ -11,14 +11,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check(scale):
-    from PySide6.QtCore import QSize
+    from PIL import Image
+    from PySide6.QtCore import QSize, QUrl
+    from PySide6.QtQuick import QQuickView
     from PySide6.QtGui import QGuiApplication, QIcon
     sys.path.insert(0, str(ROOT/'shell'))
-    from application_icons import ApplicationIcons, icon_url
+    from application_icons import ApplicationIcons, PROVIDER, icon_url
 
     app = QGuiApplication([])
     assert app.devicePixelRatio() == scale
-    provider = ApplicationIcons()
+    requests = []
+
+    class ObservedIcons(ApplicationIcons):
+        def requestImage(self, key, size, requested):
+            requests.append(QSize(requested))
+            return super().requestImage(key, size, requested)
+
+    provider = ObservedIcons()
     QIcon.setThemeName('luma-proof')
     key = icon_url('luma-scale-test').rsplit('/', 1)[1]
     for logical in (24, 36, 48, 60, 71):
@@ -35,6 +44,43 @@ def check(scale):
         print(f'{scale}x {logical} -> {pixels}px from {variant}px')
     assert provider.requestImage(key, QSize(), QSize(512, 512)).size() == QSize(160, 160)
 
+    # Exercise the QML binding and the window's own DPR conversion together.
+    view = QQuickView()
+    view.engine().addImageProvider(PROVIDER, provider)
+    view.setSource(QUrl.fromLocalFile(str(ROOT/'ui/Luma/PlatformIcon.qml')))
+    view.show()
+    app.processEvents()
+    tile = view.rootObject()
+    assert tile is not None, view.errors()
+    for logical in (24, 36, 48):
+        tile.setProperty('source', QUrl())
+        view.resize(logical, logical)
+        tile.setSize(QSize(logical, logical))
+        requests.clear()
+        tile.setProperty('source', QUrl(icon_url('luma-scale-test')))
+        app.processEvents()
+        edge = round(logical * scale)
+        print(f'QML {scale}x {logical}: {requests}')
+        assert requests == [QSize(edge, edge)], (logical, scale, requests)
+    # Local files do not use the theme provider. Check both paths with the
+    # same physical one-pixel stripes at launcher size.
+    path = Path(os.environ['XDG_DATA_HOME'])/'lines.png'
+    edge = round(48 * scale)
+    lines = Image.new('RGB', (edge, edge))
+    for x in range(1, edge, 2):
+        lines.paste('white', (x, 0, x+1, edge))
+    lines.save(path)
+    for url in (QUrl.fromLocalFile(str(path)), QUrl(icon_url(str(path)))):
+        tile.setProperty('source', url)
+        app.processEvents()
+        frame = view.grabWindow()
+        assert frame.size() == QSize(edge, edge), frame.size()
+        values = [frame.pixelColor(x, edge//2).green() for x in range(edge)]
+        contrast = min(abs(a-b) for a, b in zip(values, values[1:]))
+        print(f'{scale}x {url.scheme()} stripe contrast {contrast}')
+        assert contrast > 240, values
+    view.close()
+
 
 def main():
     from PIL import Image
@@ -49,7 +95,7 @@ def main():
         (theme/'index.theme').write_text('[Icon Theme]\nName=luma-proof\nDirectories=' +
                                          ','.join(sections) + '\n' + '\n'.join(sections.values()))
         for scale in (1, 1.5, 2):
-            env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_SCALE_FACTOR=str(scale),
+            env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', QT_SCALE_FACTOR=str(scale),
                        XDG_DATA_HOME=home)
             subprocess.run([sys.executable, '-B', __file__, str(scale)], env=env, check=True)
 
