@@ -573,16 +573,11 @@ ApplicationWindow {
                     x: hintWindow.leftTip ? -hintWindow.tipSize : hintWindow.rightTip ? parent.width - overlap
                         : hintWindow.tipCenter - width / 2
                     y: shellWindow.verticalDock ? hintWindow.tipCenter - height / 2 : parent.height - overlap
-                    Rectangle {
+                    PopupBackdrop.HintTip {
+                        faceSurface: hintFace
                         x: (hintWindow.leftTip ? hintWindow.tipSize + 1 : hintWindow.rightTip ? parent.overlap - 1
                             : parent.width / 2) - width / 2
                         y: (shellWindow.verticalDock ? parent.height / 2 : parent.overlap - 1) - height / 2
-                        width: 10
-                        height: 10
-                        rotation: 45
-                        radius: 2
-                        color: hintFace.color
-                        border.color: hintFace.border.color
                     }
                     // The translucent diamond doubles the inner rim at the join.
                     Rectangle {

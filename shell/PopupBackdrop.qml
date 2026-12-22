@@ -2,6 +2,25 @@ import QtQuick
 
 Rectangle {
     id: backdrop
+    readonly property color rimColor: appearance.scheme === "dark" ? "#38ffffff" : "#99ffffff"
+
+    component HintTip: Rectangle {
+        required property PopupBackdrop faceSurface
+        width: 10
+        height: 10
+        rotation: 45
+        radius: 2
+        color: faceSurface.color
+        border.color: faceSurface.border.color
+        Rectangle {
+            visible: parent.faceSurface.glass
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: parent.radius - 1
+            color: "transparent"
+            border.color: parent.faceSurface.rimColor
+        }
+    }
     required property var appearance
     property bool desktopMenu: false
     property bool hintSurface: false
@@ -49,6 +68,6 @@ Rectangle {
         radius: parent.radius - 1
         color: "transparent"
         gradient: parent.reflectedEdge && parent.glass ? menuReflection : null
-        border.color: appearance.scheme === "dark" ? "#38ffffff" : "#99ffffff"
+        border.color: backdrop.rimColor
     }
 }

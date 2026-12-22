@@ -187,15 +187,10 @@ Window {
                     height: hint.tipHeight + (face.glass ? 2 : 1)
                     x: hint.tipCenter - face.shadowInset - width / 2
                     y: -hint.tipHeight
-                    Rectangle {
+                    PopupBackdrop.HintTip {
+                        faceSurface: face
                         x: parent.width / 2 - width / 2
                         y: hint.tipHeight + 1 - height / 2
-                        width: 10
-                        height: 10
-                        rotation: 45
-                        radius: 2
-                        color: face.color
-                        border.color: face.border.color
                     }
                     Rectangle {
                         visible: face.glass
