@@ -319,6 +319,7 @@ impl Canvas {
         // damage tracker invalidates both their old and new bounds, including
         // transitions to and from the cached texture.
         let reuse = host.previous_frame && ordinary;
+        let trace_damage = host.trace && reuse;
         if self.retain_host && ordinary && backdrop_filters.is_none() {
             let split = state
                 .host_output_regions()
@@ -328,6 +329,7 @@ impl Canvas {
                 Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
                         output_damage: Some(host_region),
+                        damage_areas: None,
                         headless_export: None,
                         headless_skip: None,
                         rotated_damage,
@@ -360,13 +362,32 @@ impl Canvas {
             .1
             .render_output(renderer, framebuffer, usize::from(reuse), &elements, clear)
             .unwrap();
+        // Compare the tracker rectangles with the single readback region
+        // before pending damage from earlier frames is folded in.
+        let area = |rect: &Rectangle<i32, Physical>| rect.size.w as u64 * rect.size.h as u64;
+        let damage_rect_pixels = trace_damage.then(|| {
+            result
+                .damage
+                .as_deref()
+                .into_iter()
+                .flatten()
+                .map(area)
+                .sum()
+        });
         let output_damage = if reuse {
-            result.damage.into_iter().flatten().copied().reduce(|a, b| a.merge(b))
+            result
+                .damage
+                .into_iter()
+                .flatten()
+                .copied()
+                .reduce(|a, b| a.merge(b))
         } else {
             Some(host_region)
         };
         FrameRender {
             output_damage,
+            damage_areas: damage_rect_pixels
+                .map(|pixels| (pixels, output_damage.as_ref().map_or(0, area))),
             headless_export: None,
             headless_skip: None,
             rotated_damage,

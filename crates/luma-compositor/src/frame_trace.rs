@@ -59,6 +59,8 @@ impl SurfaceCommits {
 pub(crate) struct FrameRender {
     #[serde(skip)]
     pub output_damage: Option<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
+    #[serde(skip)]
+    pub damage_areas: Option<(u64, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headless_export: Option<ExportTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +86,14 @@ pub(crate) struct BackdropFilters {
 pub(crate) struct DamagePixels {
     pub target_pixels: u64,
     pub damaged_pixels: u64,
+}
+
+#[derive(Default, Serialize)]
+struct DamageSummary {
+    frames: usize,
+    rect_pixels: u64,
+    bounds_pixels: u64,
+    expanded_frames: usize,
 }
 
 pub struct FrameStart {
@@ -213,6 +223,17 @@ impl FrameTrace {
         let mut snapshot = serde_json::json!({"enabled":self.enabled, "generation":self.generation,
             "capacity":CAPACITY, "total":self.total,
             "overwritten":self.total - self.samples.len() as u64, "samples":self.samples});
+        // Keep the bounded control reply small even with a full trace ring.
+        let mut damage = DamageSummary::default();
+        for (rects, bounds) in self.samples.iter().filter_map(|f| f.render.damage_areas) {
+            damage.frames += 1;
+            damage.rect_pixels += rects;
+            damage.bounds_pixels += bounds;
+            damage.expanded_frames += usize::from(bounds > rects);
+        }
+        if damage.frames > 0 {
+            snapshot["damage"] = serde_json::json!(damage);
+        }
         // Map session-relative samples to an external clock only on request.
         if self.enabled {
             if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {

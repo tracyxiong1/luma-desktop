@@ -300,6 +300,13 @@ def measure(page, proxy, control, base, action, trace_browser=False):
     assert all(0 < area <= limit for area, limit in zip(areas, full))
     result['partial_exports'] = sum(area < limit for area, limit in zip(areas, full))
     result['readback_fraction'] = sum(areas) / sum(full)
+    # Compare same-frame damage before the exporter accumulates skipped frames.
+    if 'damage' in trace:
+        damage = trace['damage']
+        assert 0 <= damage['expanded_frames'] <= damage['frames'] <= len(frames), damage
+        assert 0 <= damage['bounds_pixels'] <= sum(
+            f['physical_size'][0] * f['physical_size'][1] for f in frames), damage
+        result['damage'] = damage
     direct = [area < limit for frame, area, limit in zip(exports, areas, full)
               if frame.get('backdrop_filters', {}).get('direct_layers')]
     result['direct_material_exports'] = len(direct)
