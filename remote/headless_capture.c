@@ -75,10 +75,12 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     const int step = height > 416 ? height / 32 : 13;
     // Vary the offset to avoid repeatedly sampling whitespace between
     // labels. Alternating backgrounds can change even on blank lines.
+    // Keep the usual probe spacing odd. A 17-row band plus one row
+    // otherwise samples just two positions in every 36-row list item.
     int offset = 0;
     for (int band = height / 4; band < height * 3 / 4; band += step) {
         int row = band + offset;
-        offset = (offset + 1) % step;
+        offset = (offset + (step % 2 ? 2 : 1)) % step;
         const char *line = pixels + row * stride;
         if (!memcmp(line, old + row * pitch, bytes)) {
             row += step / 2;

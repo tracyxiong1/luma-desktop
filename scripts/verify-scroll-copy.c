@@ -34,8 +34,9 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
 }
 
 // An 18-pixel probe stride can miss every 36-pixel list label.
-static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase) {
+static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase, int height) {
     enum { HEIGHT = 583 };
+    assert(height <= HEIGHT);
     static uint32_t list[HEIGHT][W];
     memset(backing, 0, sizeof(backing));
     for (int row = 0; row < HEIGHT; ++row) {
@@ -49,9 +50,9 @@ static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase) {
             backing[Y + row][X + 160] = row + 1;
     }
     memcpy(expected, backing, sizeof(backing));
-    for (int row = 0; row < HEIGHT; ++row) {
+    for (int row = 0; row < height; ++row) {
         int src = row - dy;
-        if (src < 0 || src >= HEIGHT) {
+        if (src < 0 || src >= height) {
             memset(list[row], 0, sizeof(list[row]));
             continue;  // Exposed rows are handled later by the tile pass.
         }
@@ -60,14 +61,14 @@ static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase) {
     }
     if (abs(dy) == 155) {
         // The same unique line cannot justify a copy across unrelated rows.
-        for (int row = 100; row < HEIGHT; row += 100)
+        for (int row = 100; row < height; row += 100)
             list[row][160] = UINT32_MAX;
-        assert(!try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
+        assert(!try_copy_scroll(screen, (const char *)list, X, Y, W, height, 32, 32,
                                 &(struct copied_area){0}));
-        for (int row = 100; row < HEIGHT; row += 100)
+        for (int row = 100; row < height; row += 100)
             list[row][160] = row < dy ? 0 : backing[Y + row - dy][X + 160];
     }
-    assert(try_copy_scroll(screen, (const char *)list, X, Y, W, HEIGHT, 32, 32,
+    assert(try_copy_scroll(screen, (const char *)list, X, Y, W, height, 32, 32,
                            &(struct copied_area){0}));
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
@@ -429,12 +430,14 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
-    check_repeated_rows(screen, 155, 0);
-    check_repeated_rows(screen, -2, 0);
-    check_repeated_rows(screen, 2, 0);
+    check_repeated_rows(screen, 155, 0, 583);
+    check_repeated_rows(screen, -2, 0, 583);
+    check_repeated_rows(screen, 2, 0, 583);
     for (int phase = 0; phase < 36; ++phase) {
-        check_repeated_rows(screen, -36, phase);
-        check_repeated_rows(screen, 36, phase);
+        check_repeated_rows(screen, -36, phase, 583);
+        check_repeated_rows(screen, -36, phase, 557);
+        check_repeated_rows(screen, 36, phase, 557);
+        check_repeated_rows(screen, 36, phase, 583);
     }
     check_damage(screen);
     rfbScreenCleanup(screen);
