@@ -147,6 +147,17 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                         if any(min(frame.getpixel((right-dx, cy+dy))[:3]) >= 195
                                for dy in range(-7, 7))]
 
+        if group == groups[2] and rows[index].get('shortcut') == 'Ctrl+/':
+            # Check both boundaries of the bar controls when the last one is selected.
+            box = desk.control.request('metrics')['shell_popup_geometry']
+            with Image.open(desk.run/(group+'.png')) as frame:
+                for boundary in (index - 2, index + 1):
+                    assert rows[boundary].get('divider_before'), rows[boundary]
+                    y = box['y'] + 6 + pitch*boundary
+                    x = box['x'] + 90
+                    above, line, below = [frame.getpixel((x, y+dy))[0] for dy in (-1, 0, 1)]
+                    contrast = line - max(above, below) if dark else min(above, below) - line
+                    assert contrast > 15, (above, line, below)
         if label in ('New Tab', 'Back', 'Forward'):
             box = desk.control.request('metrics')['shell_popup_geometry']
             right, y = box['x'] + box['width'], box['y'] + first_center + pitch*index

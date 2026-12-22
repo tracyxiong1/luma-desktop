@@ -4775,9 +4775,11 @@ ApplicationWindow {
                 checked: browser.showHidden
                 onTriggered: browser.setHidden(!browser.showHidden)
             }
+            Platform.MenuSeparator {}
             FileCommand { command: toggleSidebar }
             FileCommand { command: togglePathBar }
             FileCommand { command: toggleStatusBar }
+            Platform.MenuSeparator {}
             FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
         }
         Platform.Menu {

@@ -30,6 +30,7 @@ def main():
         'Ctrl+=': '⌃ =',
         'Ctrl+-': '⌃ -',
         'Ctrl+0': '⌃ 0',
+        'Ctrl+/': '⌃ /',
         'Ctrl++': '⌃ +',
         'Alt+Tab': '⌥ ⇥',
         'Ctrl+Home': '⌃ ↖',
@@ -41,13 +42,13 @@ def main():
         'Ctrl+Ctrl+Y': 'Ctrl+Ctrl+Y',
         'F11': 'F11',
     }
-    zoom_widths = set()
+    control_widths = set()
     for binding, expected in cases.items():
         label.setProperty('shortcut', binding)
         assert label.property('symbol') == expected, (binding, label.property('symbol'))
-        if binding in ('Ctrl+=', 'Ctrl+-', 'Ctrl+0', 'Ctrl++'):
+        if binding in ('Ctrl+=', 'Ctrl+-', 'Ctrl+0', 'Ctrl++', 'Ctrl+/'):
             assert label.property('leadingControl'), binding
-            zoom_widths.add(label.property('implicitWidth'))
+            control_widths.add(label.property('implicitWidth'))
         QTest.mouseMove(view, QPoint(235, 14))
         QTest.qWait(20)
         assert label.property('text') == binding, (binding, label.property('text'))
@@ -56,7 +57,7 @@ def main():
         assert label.property('shortcut') == binding
         if expected != binding:
             assert label.property('text') != binding, binding
-    assert len(zoom_widths) == 1, zoom_widths
+    assert len(control_widths) == 1, control_widths
     print(len(cases), 'menu bindings passed')
     view.close()
 
