@@ -540,15 +540,24 @@ class ClearRFB extends RFB {
       if (down) this.requestInputFrame();
       return;
     }
-    // A click during a very large slow transfer can replace the whole
-    // window before the previous state reaches the viewer.
+    // A click just after launching an app can replace its initial
+    // window before the previous state reaches a slow HD viewer.
     if (event.type === 'mousedown' && event.button === 0 && this.inputConnected() &&
         hd.checked && this.fullFrameReady && !this.waitingForOutputBoundary &&
-        !this.scrollPreviewQuality && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
-        this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024) {
-      this.transitionFrameAt = performance.now();
-      this.transitionUntil = this.transitionFrameAt + 2000;
-      this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+        this.hdScrollQuality === SLOW_SCROLL_QUALITY) {
+      const now = performance.now();
+      const pos = clientToElement(event.clientX, event.clientY, this._canvas);
+      // The bottom edge is a hint, not confirmation that an app opened.
+      const bottom = !this.previewRegions[this.previewView] &&
+        this._display.absY(pos.y) >= this._fbHeight - 160;
+      const afterLaunch = !bottom && now < this.launchUntil;
+      this.launchUntil = bottom ? now + 3000 : 0;
+      const large = this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024;
+      if (!this.scrollPreviewQuality && (afterLaunch || large)) {
+        this.transitionFrameAt = now;
+        this.transitionUntil = now + 2000;
+        this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+      }
     }
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();

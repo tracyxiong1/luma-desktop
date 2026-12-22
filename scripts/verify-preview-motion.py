@@ -180,6 +180,28 @@ def cpu_samples(profile):
     return dict(Counter(labels[i] for i in profile['samples']).most_common())
 
 
+def visible_shifts(probes):
+    """Require unique, non-flat patches to move together in two columns."""
+    shifts = []
+    for (start, before), (end, after) in zip(probes, probes[1:]):
+        votes = Counter()
+        for src, dst in zip(before, after):
+            old, new = bytes(src), bytes(dst)
+            offsets = set()
+            for y in range(0, len(new) - 47, 24):
+                patch = new[y:y + 48]
+                if max(patch) - min(patch) < 32:
+                    continue
+                pos = old.find(patch)
+                if pos >= 0 and pos != y and old.rfind(patch) == pos and new.find(patch) == new.rfind(patch):
+                    offsets.add(pos - y)
+            votes.update(offsets)
+        matches = [dy for dy, count in votes.items() if count >= 2]
+        if len(matches) == 1:
+            shifts.append(dict(start_ms=start, end_ms=end, up_device_px=matches[0]))
+    return shifts
+
+
 def measure(page, proxy, control, base, action, options):
     browser = page.context.browser
     if options.trace_browser:
@@ -196,7 +218,7 @@ def measure(page, proxy, control, base, action, options):
     clock_offset_ms = (time.time_ns() - time.monotonic_ns()) / 1e6
     ws['downlink_trace'] = []
     ws['delivery_trace'] = []
-    result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput, gridTravel}) => new Promise(resolve => {
+    result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput, gridTravel, traceScroll}) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect();
         const scale = canvas.width / box.width;
@@ -206,6 +228,7 @@ def measure(page, proxy, control, base, action, options):
         const gaps = [], samples = [], costs = [];
         const epoch = Date.now() - (performance.now() - start);
         let priorColumns, priorTarget = 0;
+        if (traceScroll) window.scrollProbes = [];
         function tick() {
             const elapsed = performance.now() - start;
             if (elapsed >= 4000) {
@@ -250,9 +273,11 @@ def measure(page, proxy, control, base, action, options):
             // Keep the historical probe and independently check nearby content.
             // A single column may be blank between icons throughout a scroll.
             const columns = [hash];
+            const probes = traceScroll && elapsed < 1000 ? [row.data] : null;
             if (!dock) {
                 for (const x of [257.5, 365, 435]) {
                     const pixels = ctx.getImageData(Math.floor(x*scale),150*scale,1,325*scale).data;
+                    if (probes) probes.push(pixels);
                     let value = 0;
                     for (let i=0; i<pixels.length; i+=4) value = (31*value + pixels[i]) | 0;
                     columns.push(value);
@@ -260,6 +285,8 @@ def measure(page, proxy, control, base, action, options):
             }
             const mask = columns.reduce((bits,v,i) =>
                 priorColumns && priorColumns[i] !== v ? bits | (1<<i) : bits, 0);
+            if (probes && (!priorColumns || mask))
+                window.scrollProbes.push([Math.round(elapsed), probes]);
             samples.push([Math.round(elapsed), mask]);
             priorColumns = columns;
             // At logical x=300 the grid shows only the margin of a hovered tile.
@@ -274,7 +301,8 @@ def measure(page, proxy, control, base, action, options):
             requestAnimationFrame(tick);
         }
         tick();
-    })""", dict(action=action, frameInput=options.frame_input, gridTravel=options.grid_travel))
+    })""", dict(action=action, frameInput=options.frame_input, gridTravel=options.grid_travel,
+                traceScroll=options.trace_settings and action == 'appearance'))
     deliveries = ws.pop('delivery_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
@@ -299,6 +327,13 @@ def measure(page, proxy, control, base, action, options):
         tasks = browser_tasks(browser.stop_tracing())
         result['task_coverage'] = task_coverage(tasks, 0, 4000)
         (base/f'{action}-tasks.json').write_text(json.dumps(tasks)+'\n')
+    if options.trace_settings and action == 'appearance':
+        # Serialize after motion so extraction cannot interrupt animation.
+        probes = page.evaluate('''() => window.scrollProbes.map(([t, cols]) =>
+            [t, cols.map(c => Array.from(c.filter((v, i) => i % 4 === 0)))])''')
+        shifts = visible_shifts(probes)
+        (base/'appearance-shifts.json').write_text(json.dumps(shifts)+'\n')
+        result['first_upward_ms'] = next((s['end_ms'] for s in shifts if s['up_device_px'] > 0), None)
     samples = result.pop('samples')
     (base/f'{action}-canvas.json').write_text(json.dumps(samples)+'\n')
 
@@ -432,6 +467,10 @@ def main():
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     parser.add_argument('--grid-travel', type=int, default=432,
                         help='logical pixels per 800 ms launcher leg with --frame-input')
+    parser.add_argument('--section-delay-ms', type=int, default=0,
+                        help='wait after Displays opens before clicking Appearance')
+    parser.add_argument('--settings-delay-ms', type=int, default=900,
+                        help='wait after moving over Appearance before scrolling (default 900 ms)')
     parser.add_argument('--trace-settings', action='store_true',
                         help='record HD viewer frame boundaries from launcher exit through settings scroll')
     parser.add_argument('--check-grid-refinement', action='store_true',
@@ -449,8 +488,8 @@ def main():
         parser.error('motion JPEG experiment requires HD')
     if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
         parser.error('custom grid travel requires --frame-input and a positive distance')
-    if min(args.rtt_ms, args.mbps) < 0:
-        parser.error('link parameters must be nonnegative')
+    if min(args.rtt_ms, args.mbps, args.settings_delay_ms, args.section_delay_ms) < 0:
+        parser.error('link parameters and settings delay must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-motion-', dir=ROOT/'.local/verification'))
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
@@ -503,6 +542,11 @@ window.motionReady = () => {
                                   this.scrollPreviewQuality, this._display.pending()]);
 """)
                     modified += """
+window.settingsClick = () => ({
+    bottomHint: performance.now() < rfb.launchUntil,
+    frameBytes: rfb.frameStart ? rfb.health.receivedBytes - rfb.frameStart.bytes : 0,
+    quality: rfb.scrollPreviewQuality
+});
 window.markSettings = name => {
     window.settingsTrace ??= [];
     window.settingsTrace.push([performance.now(), name, rfb.health.receivedBytes,
@@ -809,11 +853,17 @@ window.markSettings = name => {
 
             settings_ready('displays')
             mark_settings('displays')
+            if args.section_delay_ms:
+                page.wait_for_timeout(args.section_delay_ms)
+            if args.trace_settings:
+                results['before_section_click'] = page.evaluate('() => window.settingsClick()')
             page.mouse.click(78, box['y'] + 167)
+            if args.trace_settings:
+                results['after_section_click'] = page.evaluate('() => window.settingsClick()')
             settings_ready('appearance')
             mark_settings('appearance')
             page.mouse.move(310, box['y'] + 370)
-            page.wait_for_timeout(900)
+            page.wait_for_timeout(args.settings_delay_ms)
             initial_offset = settings_ready('appearance')['content_y']
             mark_settings('scroll')
             try:
