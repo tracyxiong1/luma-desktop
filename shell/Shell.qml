@@ -4867,8 +4867,11 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
-                            readonly property int normalHeight: shellWindow.shortTools || shellWindow.widthTrimmed
-                                ? shellWindow.dockUtilityHeight
+                            // A trimmed strip still needs the full focus ring around the running mark.
+                            // The utility buttons have no mark and stop at 54px.
+                            readonly property int normalHeight: shellWindow.iconStrip && !dockLayout.scrollingStrip
+                                ? shellWindow.height - 2 * dockLayout.anchors.topMargin
+                                : shellWindow.shortTools || shellWindow.widthTrimmed ? shellWindow.dockUtilityHeight
                                 : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool canMagnify: dockIconHover.hovered
