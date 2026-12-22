@@ -295,6 +295,7 @@ class ClearRFB extends RFB {
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
+          if (hd.checked && bytes >= 96 * 1024) this.slowHD = slow;
           // Require a previous large slow sample in this gesture. Small
           // CopyRect scrolls benefit from waiting for the completed frame.
           if (this.pixelCarry) this.pixelCarry.largeFrame = slow && hd.checked && bytes >= 96 * 1024;
@@ -331,13 +332,15 @@ class ClearRFB extends RFB {
       // During sustained HD scrolling overlap one request round trip with
       // the tail of a large transfer. Suppress the normal pull on completion.
       const frame = this.frameStart;
-      if (frame && !frame.pulled && hd.checked && this.pixelCarry?.largeFrame && this.pixelCarry.scrolling &&
-          this.health.receivedBytes - frame.bytes >= 64 * 1024) {
+      if (frame && !frame.pulled && hd.checked && !this.initialPullDeferred &&
+          !this.continuousUpdatesSupported) {
+        const bytes = this.health.receivedBytes - frame.bytes;
         const now = performance.now();
-        if (now < this.slowFrameUntil && now - this.pixelCarry.time < 120 &&
-            !this.initialPullDeferred && !this.continuousUpdatesSupported) {
-          frame.pulled = this.requestInputFrame();
-        }
+        const overlap = this.scrollPreview
+          ? bytes >= 16 * 1024 && now - this.lastWheelAt < 120
+          : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
+            now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
+        if (overlap) frame.pulled = this.requestInputFrame();
       }
       this.health?.frameFragment();
     }
@@ -486,13 +489,15 @@ class ClearRFB extends RFB {
   followPointerMotion() {
     // Keep pull-only servers supplied during short hover and scroll animations.
     // Coalesce input bursts and leave idle refreshes to the normal RFB loop.
-    if (!interactive || this.continuousUpdatesSupported) return;
+    // During JPEG motion the decoder overlaps at most one pull per frame.
+    // Timer pulls would queue stale frames ahead of the lossless repaint.
+    if (!interactive || this.continuousUpdatesSupported || this.scrollPreview) return;
     this.motionUntil = performance.now() + 220;
     if (this.motionTimer) return;
     const pull = () => {
       this.motionTimer = null;
       if (rfb !== this || document.hidden || !this.inputConnected() ||
-          this.continuousUpdatesSupported || this.initialPullDeferred ||
+          this.scrollPreview || this.continuousUpdatesSupported || this.initialPullDeferred ||
           performance.now() >= this.motionUntil || !this.health?.check()) return;
       if (!this._display.pending()) this.requestInputFrame();
       this.motionTimer = setTimeout(pull, 32);
@@ -524,12 +529,39 @@ class ClearRFB extends RFB {
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
+  // Reserve temporary JPEG for sustained motion on a large, slow HD
+  // connection. The exporter repaints affected pixels once quality is unset.
+  trackHDScroll(now, magnitude) {
+    if (!hd.checked || !this.fullFrameReady || this.waitingForOutputBoundary ||
+        this._fbWidth * this._fbHeight <= 2 * 1024 * 1024) return;
+    const continuing = now - this.lastWheelAt < 120;
+    this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
+    this.lastWheelAt = now;
+    if (!this.scrollPreview) {
+      if (!this.slowHD || !continuing || this.scrollTravel < 180) return;
+      this.scrollPreview = true;
+      this._sendEncodings();
+    }
+    clearTimeout(this.scrollEnd);
+    this.scrollEnd = setTimeout(() => this.endHDScroll(), 240);
+  }
+  endHDScroll() {
+    if (!this.scrollPreview) return;
+    clearTimeout(this.scrollEnd);
+    this.scrollPreview = false;
+    // A layout transition can disable input while the transport is live.
+    // Restore lossless encoding before requesting any new desktop pixels.
+    if (rfb !== this || !this.transportConnected) return;
+    this._sendEncodings();
+    this.requestInputFrame();
+  }
   _handleWheel(event) {
     if (this.touchInputInProgress) return stopEvent(event);
     if (!interactive || !this.inputConnected()) return super._handleWheel(event);
     stopEvent(event);
     const now = performance.now();
     const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY));
+    if (!event.ctrlKey && magnitude) this.trackHDScroll(now, magnitude);
     const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
     // Match the compositor's finger timeout. A trackpad can accelerate past
     // 50px, but keep isolated large deltas and 100/120px mouse notches discrete.
@@ -765,6 +797,7 @@ class ClearRFB extends RFB {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Let Tight use JPEG for photos and gradients, retaining lossless text tiles.
       if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
+      else if (this.scrollPreview) available.push(encodings.pseudoEncodingQualityLevel0 + 3);
     }
     RFB.messages.clientEncodings(this._sock, [
       ...available, encodings.encodingHextile, encodings.encodingRRE,
@@ -801,6 +834,8 @@ hd.addEventListener('change', () => {
   url.searchParams.set('hd', hd.checked ? '1' : '0');
   history.replaceState(history.state, '', url.pathname + url.search);
   if (rfb?.transportConnected) {
+    clearTimeout(rfb.scrollEnd);
+    rfb.scrollPreview = false;
     rfb._sendEncodings();
     // A HiDPI viewport may also stay at 1× when the output hits its size cap.
     // Wait for the negotiated geometry before asking for another full frame.
@@ -989,6 +1024,7 @@ function stopClient(client) {
   if (!client) return;
   if (client.inputConnected() && client._screen.isConnected) rememberNativeScroll(client);
   clearTimeout(client.motionTimer);
+  clearTimeout(client.scrollEnd);
   client.health?.stop();
   client.transportConnected = false;
   // Stop sends before ungrabbing: noVNC clears its pressed-key state while
@@ -1392,6 +1428,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         client.releaseInput();
         if (!current()) return;
       }
+      client.endHDScroll();
       client.viewOnly = true;
       state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
       reconnect.disabled = true;
@@ -1447,6 +1484,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     if (!supersedesResize || focused !== document.body) client.outputFocus = focused;
     client.releaseInput();
     if (!current()) return;
+    client.endHDScroll();
     client.viewOnly = true;
     state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
     reconnect.disabled = true;

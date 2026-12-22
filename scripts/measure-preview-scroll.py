@@ -250,10 +250,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             else {
                 setTimeout(() => {
                     const end = snapshot();
-                    let changed = 0;
-                    for (let i=0;i<end.length;i+=4)
+                    let changed = 0, rgbDiff = 0;
+                    for (let i=0;i<end.length;i+=4) {
                         if (Math.abs(initial[i]-end[i]) > 32) changed++;
-                    resolve({timeline:{ticks, changes, inputs},inputs:next,gaps,changed,railChanges,epoch});
+                        if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
+                            initial[i+2] !== end[i+2]) rgbDiff++;
+                    }
+                    resolve({rgbDiff,timeline:{ticks, changes, inputs},inputs:next,gaps,changed,railChanges,epoch});
                 }, 1400);
             }
         }
@@ -533,6 +536,8 @@ def main():
     content.add_argument('--cards', action='store_true', help='scroll thumbnails and variable-height browser cards')
     content.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
                         help='browser list line height in CSS pixels (default 36)')
+    parser.add_argument('--check-refinement', action='store_true',
+                        help='require temporary HD compression and exact RGB recovery on the Chrome cards')
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
@@ -543,6 +548,8 @@ def main():
         parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
     scale = 2 if args.hd else 1
+    if args.check_refinement and not (args.hd and args.cards):
+        parser.error('--check-refinement requires --hd --cards')
     if args.hd and not use_browser:
         parser.error('--hd requires a browser')
     if (args.cards or args.row_height) and not use_browser:
@@ -718,6 +725,9 @@ def main():
             # Both lists must cover comparable distances and return to the start.
             assert all(abs(row['offset']) <= 1 for row in results.values()), results
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
+        if args.check_refinement:
+            assert 'Using image quality level 3' in (run/'remote-exporter-1.log').read_text()
+            assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
         assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 
 

@@ -44,8 +44,51 @@ static int pipeline_update(int requests, int64_t now) {
     return now < pipeline_until_ms;
 }
 
+// The HD viewer negotiates quality 3 only while scrolling. Keep a bounded
+// region of possible JPEG pixels, including destinations of later copies.
+// Repaint it after SetEncodings returns to lossless, even on a static desktop.
+enum { SCROLL_QUALITY = 3 };
+static sraRegion *refine;
+
+static void clear_refinement(void) {
+    if (refine) sraRgnDestroy(refine);
+    refine = NULL;
+}
+
+static void track_scroll_damage(rfbClientPtr client) {
+    if (client->preferredEncoding != rfbEncodingTight || client->tightQualityLevel != SCROLL_QUALITY) {
+        // A copy can be sent in the same dispatch as the lossless switch.
+        if (refine) sraRgnOr(refine, client->copyRegion);
+        return;
+    }
+    sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
+    sraRgnOr(pending, client->copyRegion);
+    if (!sraRgnEmpty(pending)) {
+        sraRegion *bounds = sraRgnBBox(pending);
+        if (!refine) refine = sraRgnCreate();
+        sraRgnOr(refine, bounds);
+        sraRgnDestroy(bounds);
+        if (sraRgnCountRects(refine) > 128) {
+            bounds = sraRgnBBox(refine);
+            clear_refinement();
+            refine = bounds;
+        }
+    }
+    sraRgnDestroy(pending);
+}
+
+static void refine_after_scroll(rfbClientPtr client) {
+    if (!refine || !client || client->tightQualityLevel == SCROLL_QUALITY) return;
+    if (client->tightQualityLevel < 0) {
+        sraRgnOr(refine, client->copyRegion);
+        rfbMarkRegionAsModified(client->screen, refine);
+    }
+    clear_refinement();
+}
+
 static void disconnected(rfbClientPtr client) {
     (void) client;
+    clear_refinement();
     viewer = -1;
     awaiting_copy = 0;
     awaiting_pull = 0;
@@ -295,6 +338,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     size_t stride = (size_t)width * 4;
     if (!partial && (width != screen->width || height != screen->height)) {
         memcpy(screen->frameBuffer, pixels, stride * height);
+        clear_refinement();
         rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
         return;
     }
@@ -322,8 +366,10 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         client && client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel >= 0;
     // On pull-paced HD grids, skip more unchanged background between icons.
     const int sparse_grid = grid && awaiting_pull && !artwork && !copied.right;
-    const int tile = sparse_grid ? 8 : small || artwork ? 16 : compact_grid ? 96 : 32;
-    const int tile_width = small || grid ? 8 : 32;
+    const int jpeg_pane = area > 1024 * 1024 && partial && client &&
+        client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel == SCROLL_QUALITY;
+    const int tile = jpeg_pane ? 192 : sparse_grid ? 8 : small || artwork ? 16 : compact_grid ? 96 : 32;
+    const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
         int bottom = top + tile < height ? top + tile : height;
         int row = top;
@@ -505,6 +551,7 @@ int main(int argc, char **argv) {
     if (!screen) return 1;
     screen->frameBuffer = calloc(3200 * 2400, 4);
     if (!screen->frameBuffer) return 1;
+    screen->displayHook = track_scroll_damage;
     screen->desktopName = "Luma Desktop";
     screen->port = screen->ipv6port = screen->httpPort = screen->http6Port = 0;
     screen->deferUpdateTime = 0;
@@ -555,6 +602,7 @@ int main(int argc, char **argv) {
             rfbProcessEvents(screen, 0);
         if (pollset[1].revents && frame(channel, screen, &waiting)) return 1;
         if (viewer >= 0) rfbProcessEvents(screen, 0);
+        refine_after_scroll(screen->clientHead);
         if (resume_capture(channel, screen->clientHead)) return 1;
     }
 }

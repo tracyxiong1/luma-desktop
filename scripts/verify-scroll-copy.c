@@ -292,12 +292,43 @@ static void check_tight_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_scroll_refinement(rfbClientPtr client) {
+    int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    sraRegion *first = sraRgnCreateRect(8, 8, 250, 60);
+    sraRegion *second = sraRgnCreateRect(12, 80, 380, 125);
+    sraRgnOr(client->modifiedRegion, first);
+    client->tightQualityLevel = 7;
+    track_scroll_damage(client);
+    assert(!refine);
+    client->tightQualityLevel = 3;
+    track_scroll_damage(client);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnOr(client->copyRegion, second);
+    track_scroll_damage(client);
+    sraRgnMakeEmpty(client->copyRegion);
+    refine_after_scroll(client);
+    assert(refine && sraRgnEmpty(client->modifiedRegion));
+    client->tightQualityLevel = -1;
+    refine_after_scroll(client);
+    assert(!refine);
+    sraRgnOr(first, second);
+    check_damage_and_clear(client, first);
+    refine_after_scroll(client);
+    assert(sraRgnEmpty(client->modifiedRegion));
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+    sraRgnDestroy(first);
+    sraRgnDestroy(second);
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     rfbClientPtr client = rfbNewClient(screen, sockets[0]);
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
+    check_scroll_refinement(client);
     check_tight_bands(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));
