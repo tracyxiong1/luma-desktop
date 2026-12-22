@@ -515,6 +515,11 @@ ApplicationWindow {
                 Layout.fillWidth: true; Layout.fillHeight: true; color: theme.tokens.colors.panel
                 ListView {
                     id: listing
+                    Luma.PixelScroll {
+                        view: listing
+                        enabled: !root.modalOpen && bottom > listing.originY
+                        reduceMotion: theme.reduceMotion
+                    }
                     anchors.fill: parent
                     clip: true
                     focus: true

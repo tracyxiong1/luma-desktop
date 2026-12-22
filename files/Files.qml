@@ -6781,6 +6781,11 @@ ApplicationWindow {
                     }
                     ListView {
                         id: places
+                        Luma.PixelScroll {
+                            view: places
+                            enabled: places.visible && places.interactive && bottom > places.originY
+                            reduceMotion: theme.reduceMotion
+                        }
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
@@ -8501,6 +8506,7 @@ ApplicationWindow {
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             pathBarVisible: breadcrumbs.visible,
             trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
+            placesOffset: places.contentY - places.originY, placesLimit: Math.max(0, places.contentHeight - places.height),
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteDisclosure: disclosure.visible ? box(disclosure) : ({}),

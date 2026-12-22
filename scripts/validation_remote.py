@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import subprocess
 import time
 import urllib.error
@@ -119,6 +120,10 @@ class RemoteInput:
 
     def send(self, payload, label):
         self.socket.send(payload,label)
+
+    def scroll_pixels(self, dy):
+        """Send a vertical wheel delta at the current physical pointer position."""
+        self.send(struct.pack('!BHHhh', 254, *self.position, 0, round(dy * 16)), 'vertical pixel scroll')
 
     def cancel_pointer(self):
         self.send(_transport.key(0xffd3, True) + _transport.key(0xffd3, False),

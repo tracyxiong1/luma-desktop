@@ -864,6 +864,18 @@ def main():
                 expect_list(0, [0])
                 ev('key', 'shift+Down')
                 expect_list(1, [0, 1])
+                if remote and not args.installed_bundle:
+                    def row_y():
+                        return next((row['geometry']['y'] for row in ui()['ui']['rows'] if row['index'] == 1), None)
+
+                    start = row_y()
+                    for delta in (12, -12):
+                        remote.scroll_pixels(delta)
+                        expected = start - (12 if delta > 0 else 0)
+                        wait(lambda: (y := row_y()) is not None and abs(y - expected) <= 1,
+                             f'chooser row reaches {expected} after {delta} pixel scroll', 4)
+                        expect_list(1, [0, 1])
+                    record('small pixel scroll and reversal preserve both selected files')
                 ev('key', 'ctrl+End')
                 end = expect_list(63, [0, 1])
                 ev('key', 'Return')

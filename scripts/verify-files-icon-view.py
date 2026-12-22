@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import struct
 import subprocess
 import tempfile
 import traceback
@@ -84,7 +83,7 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         x, y = point(layout['listing'])
         desk.send('mousemove', x, y)
         for delta in (12, -12):
-            desk.remote.send(struct.pack('!BHHhh', 254, x, y, 0, delta * 16), 'Files pixel scroll')
+            desk.remote.scroll_pixels(delta)
             expected = start + (12 if delta > 0 else 0)
             wait(lambda: abs(ui()['contentY'] - expected) <= 1, f'Files scroll to {expected}')
             assert selection() == selected
@@ -223,6 +222,23 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
                    env=desk.env, check=True, timeout=5)
     wait(lambda: (layout := ui()).get('shortBrowser') and layout['columns'] < columns
          and layout['compactActionsButton']['enabled'], 'the open grid reflows into the short work area')
+    if desk.remote and worktree:
+        activate_box(ui()['compactPlacesButton'])
+        sidebar = wait(lambda: (view := ui()).get('compactPlacesOpen') and view, 'Places drawer opens')
+        activate_box(sidebar['favoriteToggle'])
+        sidebar = wait(lambda: (view := ui()).get('favoriteRows') and view['placesLimit'] >= 12 and view,
+                       'pinning a folder leaves a scrollable Locations list')
+        start = sidebar['placesOffset']
+        assert sidebar['placesLimit'] - start >= 12, (sidebar['placesLimit'], start)
+        desk.send('mousemove', *point(sidebar['places']))
+        for delta in (12, -12):
+            desk.remote.scroll_pixels(delta)
+            expected = start + (12 if delta > 0 else 0)
+            wait(lambda: abs(ui()['placesOffset'] - expected) <= 1, f'Places scroll to {expected}', 4)
+            assert ui()['contentY'] == sidebar['contentY']
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['compactPlacesOpen'] and ui()['listingFocused'], 'Places drawer closes')
+        record('small pixel scroll in Places does not move the file grid')
     activate_box(ui()['compactActionsButton'])
     menu = wait(lambda: (view := ui()).get('compactActionsOpen') and view, 'compact Actions opens')
     visited = set()
