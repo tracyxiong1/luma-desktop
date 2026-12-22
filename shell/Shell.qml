@@ -3825,6 +3825,18 @@ ApplicationWindow {
                                 }
                                 readonly property int sectionGap: applicationDirectory.sectionStarts.indexOf(index) >= 0
                                     ? applicationDirectory.separatorHeight : 0
+                                // Draw in the existing list spacing so grouping never changes
+                                // pointer targets or the number of complete results on screen.
+                                Rectangle {
+                                    visible: !applicationResult.tile && applicationDirectory.wideSearch
+                                        && applicationResult.catalogInfo.after_pins === true
+                                    x: 10
+                                    width: Math.max(0, parent.width - 2 * x)
+                                    y: -Math.ceil(resultList.spacing / 2)
+                                    height: 1
+                                    color: shellWindow.menuDivider
+                                    Accessible.ignored: true
+                                }
                                 topInset: sectionGap
                                 containmentMask: sectionGap ? background : null
                                 Rectangle {

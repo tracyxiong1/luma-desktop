@@ -4,6 +4,8 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from PIL import Image
+
 from control_client import ControlClient
 from validation import wait
 
@@ -60,10 +62,31 @@ def exercise(desk):
             DOCK['snapshot'](desk, desk.run/f'search-{index}.png')
             (desk.run/f'search-{index}.json').write_text(json.dumps(samples, indent=2))
         if index == 2:
+            state = shell()
+            rows = state['filtered_catalog']
+            pins = [r['desktop_id'] for r in state['dock_applications'] if r['pinned']]
+            assert [r['desktop_id'] for r in rows[:len(pins)]] == pins
+            assert [i for i, r in enumerate(rows) if r.get('after_pins')] == [len(pins)]
+            first = state['switcher_ui']['catalog_actions']['result_popup_geometry']
+            popup = samples[-1]['popup']
+            # The divider should be in the 4px gap, clear of both rows.
+            y = round(popup['y'] + first['y'] + len(pins)*(first['height'] + 4) - 2)
+            def divided():
+                path = desk.run/'pin-divider.png'
+                DOCK['snapshot'](desk, path)
+                with Image.open(path) as frame:
+                    for x in (width//3, width//2, 2*width//3):
+                        above, line, below = [frame.getpixel((x, y+dy))[1] for dy in (-1, 0, 1)]
+                        if min(above, below) - line < 15:
+                            return False
+                    return True
+            wait(divided, 'visible line between pinned and alphabetical results')
             # A hidden Search header dismisses the query. Reopen only after
             # the button returns, as in the first-login keyboard sequence.
             desk.send('key', 'f')
             wait(lambda: shell()['catalog_query'] == 'f', 'Search receives input')
+            wait(lambda: (rows := shell()['filtered_catalog']) and not any(r.get('after_pins') for r in rows),
+                 'typing removes the pinned section')
             desk.send('windowsize', '--sync', desk.session['host_window'], 432, height)
             wait(lambda: not shell()['top_panel']['search_button']['visible']
                  and not shell()['catalog_popup_visible'], 'hidden header closes Search')

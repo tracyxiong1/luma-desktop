@@ -601,9 +601,17 @@ class ApplicationDirectory(QObject):
                 actions = [by_id[key] for key in order if key in by_id]
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in actions]
         else:
+            pins = self.parent()._dock_pins.entries
             entries = [dict(entry, can_pin=bool(self.dock_pin(entry)),
                             duplicate_name=self.name_counts[search_text(entry['name'])] > 1)
-                       for entry in ranked_entries(self.launcher_entries, self.query, pins=self.parent()._dock_pins.entries)]
+                       for entry in ranked_entries(self.launcher_entries, self.query, pins=pins)]
+            if pins and not self.query.strip():
+                # Only visible pins participate. Missing desktop files leave no gap.
+                for index, entry in enumerate(entries):
+                    if entry['desktop_id'] not in pins:
+                        if index:
+                            entry['after_pins'] = True
+                        break
         for entry in entries:
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
