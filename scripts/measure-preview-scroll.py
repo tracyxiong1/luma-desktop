@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Compare a Qt list on isolated TigerVNC and Luma displays through the same delayed link."""
+from contextlib import ExitStack, closing
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def show_list():
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QListWidget, QVBoxLayout, QWidget
+
+    app = QApplication([])
+    window = QWidget()
+    window.setWindowFlag(Qt.FramelessWindowHint)
+    window.setFixedSize(640, 400)
+    window.move(240, 130)
+    layout = QVBoxLayout(window)
+    layout.setContentsMargins(0, 0, 0, 0)
+    marker = QWidget()
+    marker.setFixedHeight(28)
+    marker.setStyleSheet('background-color: #1030ff')
+    layout.addWidget(marker)
+    rows = QListWidget()
+    rows.setAlternatingRowColors(True)
+    rows.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+    rows.addItems([f'Document {i:04}     Project notes for meeting {i % 31:02}' for i in range(1000)])
+    layout.addWidget(rows)
+    window.show()
+    rows.scrollToItem(rows.item(500), QListWidget.PositionAtCenter)
+    with Path(sys.argv[2]).open('w', buffering=1) as log:
+        rows.verticalScrollBar().valueChanged.connect(lambda value: print(value, file=log))
+        app.exec()
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def stop(process):
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def measure(page, proxy, url, password):
+    stock = password is not None
+    if stock:
+        page.goto(proxy.url('') + 'core/')
+        page.evaluate("""async password => {
+            const RFB = (await import('/core/rfb.js')).default;
+            const viewer = document.createElement('div');
+            viewer.style.cssText = 'width:1120px;height:704px';
+            document.body.replaceChildren(viewer);
+            window.client = new RFB(viewer, 'ws://' + location.host + '/websockify',
+                                    {credentials:{password}});
+        }""", password)
+    else:
+        page.goto(proxy.url(url).replace('/#', '/?lite=1#'))
+        page.locator('body[data-state=connected]').wait_for(timeout=25000)
+    canvas = page.locator('canvas' if stock else '#desktop canvas').first
+    canvas.wait_for()
+    page.wait_for_timeout(2500)
+    point = canvas.evaluate("""c => {
+        const g = c.getContext('2d');
+        if (c.width !== 1120 || c.height !== 704) throw Error('unexpected resolution');
+        const data = g.getImageData(0,0,c.width,c.height).data;
+        for (let y=0;y<c.height-360;y+=4) {
+            for (let x=0;x<c.width-620;x+=4) {
+                if ([0,300,600].every(dx => {
+                    const i = (y*c.width+x+dx)*4;
+                    return data[i]<40 && data[i+1]<80 && data[i+2]>220;
+                })) return [x+120,y+180];
+            }
+        }
+        throw Error('list not visible');
+    }""")
+    box = canvas.bounding_box()
+    page.mouse.move(box['x'] + point[0], box['y'] + point[1])
+    page.wait_for_timeout(300)
+    ws = proxy.latest()
+    start = ws['sent_down']
+    result = canvas.evaluate("""(c,[x,y]) => new Promise(resolve => {
+        const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
+        const snapshot = () => ctx.getImageData(x-80,y-110,520,260).data;
+        const initial = snapshot();
+        const gaps = [], start = performance.now();
+        let next = 0, previous, last = 0;
+        function tick() {
+            const t = performance.now() - start;
+            if (next < 120 && t >= next*40) {
+                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
+                    clientY:rect.top+y, deltaY: next%40<20 ? 60 : -60}));
+                next++;
+            }
+            const pixels = ctx.getImageData(x-110,y-110,240,68).data;
+            let hash = 0;
+            for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
+            if (previous !== undefined && hash !== previous) {
+                gaps.push(Math.round(t-last));
+                last=t;
+            }
+            previous=hash;
+            if (t<5400) requestAnimationFrame(tick);
+            else {
+                setTimeout(() => {
+                    const end = snapshot();
+                    let changed = 0;
+                    for (let i=0;i<end.length;i+=4)
+                        if (Math.abs(initial[i]-end[i]) > 32) changed++;
+                    resolve({inputs:next,gaps,changed});
+                }, 1400);
+            }
+        }
+        tick();
+    })""", point)
+    gaps = sorted(result['gaps'])
+    assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) > 5, result
+    assert result['changed'] < 520*260*.01, result
+    result.update(changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
+                  bytes=ws['sent_down']-start)
+    return result
+
+
+def main():
+    from playwright.sync_api import sync_playwright
+    from network_fault import FaultProxy
+
+    launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+    base = Path(tempfile.mkdtemp(prefix='scroll-pair-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'live'
+    home.mkdir(mode=0o700)
+    with ExitStack() as stack:
+        _, session = stack.enter_context(launch(run, home, None, demo=False, remote=True,
+            extra_args=['--headless', '--desktop-preview', '--profile', 'release']))
+        url = (run/'remote-url').read_text().strip()
+        private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        log = stack.enter_context((base/'process.log').open('w'))
+
+        def start(args, **env):
+            process = subprocess.Popen(args, env=dict(os.environ, **env), stdout=log, stderr=log)
+            stack.callback(stop, process)
+            return process
+
+        password = secrets.token_hex(4)
+        secret = private/'pwd'
+        secret.write_bytes(subprocess.check_output(['tigervncpasswd', '-f'], input=(password+'\n').encode()))
+        display = next(f':{i}' for i in range(440, 480) if not Path(f'/tmp/.X11-unix/X{i}').exists()
+                       and not Path(f'/tmp/.X{i}-lock').exists())
+        auth = str(private/'auth')
+        Path(auth).touch(mode=0o600)
+        subprocess.run(['xauth', '-f', auth, 'add', display, '.', secrets.token_hex(16)], check=True)
+        vnc, web = port(), port()
+        while web == vnc:
+            web = port()
+        server = start(['Xtigervnc', display, '-auth', auth, '-nolisten', 'tcp', '-localhost',
+                        '-rfbport', str(vnc), '-geometry', '1120x704', '-SecurityTypes', 'VncAuth',
+                        '-PasswordFile', str(secret)])
+        bridge = start(['/usr/bin/websockify', '--web=/usr/share/novnc', f'127.0.0.1:{web}', f'127.0.0.1:{vnc}'])
+        time.sleep(1)
+        assert server.poll() is None and bridge.poll() is None
+        app = [sys.executable, __file__, '--list']
+        start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
+              QT_QPA_PLATFORM='xcb', DISPLAY=display, XAUTHORITY=auth)
+        start(app + [base/'luma-scroll.txt'], QT_QPA_PLATFORM='wayland', XDG_RUNTIME_DIR=session['runtime'],
+              WAYLAND_DISPLAY=session['wayland_display'])
+        driver = stack.enter_context(sync_playwright())
+        browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+        stack.callback(browser.close)
+        results = {}
+        for name, target, path, pw in [('tiger', web, '/websockify', password),
+                                       ('luma', urlsplit(url).port, '/websocket', None)]:
+            with closing(FaultProxy(target, delay=.045, bits_per_second=4000000, path=path)) as proxy:
+                page = browser.new_page(viewport={"width": 1120, "height": 800})
+                results[name] = measure(page, proxy, url, pw)
+                positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
+                assert positions and min(positions) < max(positions)
+                if name == 'tiger':
+                    reference = positions
+                else:
+                    assert positions == reference, 'the lists did not receive identical scroll steps'
+                results[name].update(scroll_events=len(positions), span=max(positions)-min(positions))
+                page.close()
+                print(name, {k: v for k, v in results[name].items() if k != 'gaps'}, flush=True)
+                (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--list']:
+        show_list()
+    else:
+        main()

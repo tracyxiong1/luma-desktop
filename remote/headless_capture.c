@@ -33,6 +33,54 @@ static int listen_local(const char *path) {
     return fd;
 }
 
+// A vertically scrolled list often retains whole scanlines. Find a candidate
+// displacement on a few changed rows, then verify every byte before telling
+// the client to copy pixels. Leave edge controls to the normal tile pass.
+static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
+                        int width, int height) {
+    if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
+        return;
+    // Large overlapping canvas copies stalled the browser on HiDPI scrolls.
+    // Keep those updates on the normal lossless tile path.
+    if (width * height > 512 * 1024) return;
+    const int inset = 32;
+    const size_t bytes = (width - 2 * inset) * 4;
+    const size_t stride = width * 4, pitch = screen->width * 4;
+    const char *old = screen->frameBuffer + y * pitch + (x + inset) * 4;
+    pixels += inset * 4;
+    int votes[513] = {0}, best = 0;
+    int limit = height / 2 < 256 ? height / 2 : 256;
+    // Bound the search even on a large output with no reusable lines.
+    const int step = height > 416 ? height / 32 : 13;
+    for (int row = height / 4; row < height * 3 / 4; row += step) {
+        const char *line = pixels + row * stride;
+        if (!memcmp(line, old + row * pitch, bytes)) continue;
+        int match = 0;
+        for (int src = row > limit ? row - limit : 0; src <= row + limit && src < height; ++src) {
+            const char *candidate = old + src * pitch;
+            if (!memcmp(line + bytes / 3, candidate + bytes / 3, 32) &&
+                !memcmp(line, candidate, bytes)) {
+                if (match) { match = 0; break; }
+                match = row - src;
+            }
+        }
+        if (match && ++votes[256 + match] > votes[256 + best]) best = match;
+        if (votes[256 + best] >= 3) break;
+    }
+    if (!best || votes[256 + best] < 3) return;
+    int top = 0, length = 0, run = 0;
+    for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
+        if (memcmp(pixels + row * stride, old + (row - best) * pitch, bytes)) {
+            run = 0;
+        } else if (++run > length) {
+            length = run;
+            top = row + 1 - run;
+        }
+    }
+    if (length >= height / 3)
+        rfbDoCopyRect(screen, x + inset, y + top, x + width - inset, y + top + length, 0, best);
+}
+
 // Compare small tiles so a caret blink does not encode a whole desktop.
 // LibVNCServer owns the update regions. We own the writable backing pixels.
 static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int height,
@@ -43,6 +91,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
         return;
     }
+    if (partial) copy_scroll(screen, pixels, x, y0, width, height);
     // Most input updates leave entire scanlines alone. Skip them in one
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
     size_t pitch = (size_t)screen->width * 4;
