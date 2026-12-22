@@ -543,13 +543,16 @@ class ClearRFB extends RFB {
   // Reserve temporary JPEG for sustained motion on a bandwidth-limited HD
   // connection. The exporter repaints affected pixels once quality is unset.
   trackHDScroll(now, magnitude) {
-    if (!hd.checked || !this.fullFrameReady || this.waitingForOutputBoundary ||
-        this._fbWidth * this._fbHeight <= 2 * 1024 * 1024) return;
+    if (!hd.checked || !this.fullFrameReady || this.waitingForOutputBoundary) return;
+    // Smaller HD views usually fit lossless copies. Only trade quality
+    // for motion on slow links, retaining more detail for icon labels.
+    const compact = this._fbWidth * this._fbHeight <= 2 * 1024 * 1024;
+    if (compact && this.hdScrollQuality !== SLOW_SCROLL_QUALITY) return;
     const continuing = now - this.lastWheelAt < 120;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     this.lastWheelAt = now;
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !continuing || this.scrollTravel < 180)) return;
-    this.previewMotion(this.hdScrollQuality);
+    this.previewMotion(compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality);
   }
   previewMotion(quality, hold = 240) {
     if (!this.scrollPreviewQuality) {

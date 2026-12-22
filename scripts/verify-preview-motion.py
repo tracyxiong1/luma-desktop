@@ -226,6 +226,7 @@ def measure(page, proxy, control, base, action, options):
             if (elapsed >= next) {
                 next = elapsed + (frameInput ? 0 : 22);
                 inputs++;
+                if (action === 'launcher') window.lastMotionInput = performance.now();
                 const options = {bubbles:true, clientX:box.x+310, clientY:box.y+370};
                 if (dock) {
                     options.clientX = box.x + 60 + Math.abs(elapsed%2000 - 1000)*.51;
@@ -431,9 +432,13 @@ def main():
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     parser.add_argument('--grid-travel', type=int, default=432,
                         help='logical pixels per 800 ms launcher leg with --frame-input')
+    parser.add_argument('--check-grid-refinement', action='store_true',
+                        help='time grid settling and compare settled pixels with a lossless repaint')
     parser.add_argument('--motion-jpeg', action='store_true',
                         help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
     args = parser.parse_args()
+    if args.check_grid_refinement and (args.dock_only or args.standard or args.motion_jpeg):
+        parser.error('--check-grid-refinement requires normal HD launcher negotiation')
     if args.dock_only and (args.motion_jpeg or args.grid_travel != 432):
         parser.error("--dock-only does not exercise launcher options")
     if args.motion_jpeg and args.standard:
@@ -465,7 +470,7 @@ def main():
             page.on('websocket', lambda socket: sockets.append(socket)
                     if urlsplit(socket.url).path == '/websocket' else None)
             scale = 1 if args.standard else 2
-            if args.motion_jpeg or args.check_dock_refinement:
+            if args.motion_jpeg or args.check_dock_refinement or args.check_grid_refinement:
                 original = (ROOT/'remote/viewer.js').read_text()
                 marker = 'if (lowBandwidthPreview()) available.push'
                 assert original.count(marker) == 1
@@ -687,7 +692,47 @@ window.motionReady = () => {
             assert bool(state["popup_material_radius"]) == (not args.opaque_popups)
             if args.motion_jpeg:
                 page.evaluate('window.setMotionJPEG(true)')
+            if args.check_grid_refinement:
+                log = run/'remote-exporter-1.log'
+                quality = 'Using image quality level 6 '
+                prior_count = log.read_text().count(quality)
             results['launcher'] = measure(page, proxy, control, base, 'launcher', args)
+            if args.check_grid_refinement:
+                # Exclude the blinking search caret above the first tile.
+                region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
+                top = grid['y'] * scale
+                assert 0 < top < region[3]
+                region[1] += top
+                region[3] -= top
+                settle = canvas.evaluate("""async (c, region) => {
+                    const read = () => new Uint32Array(c.getContext('2d').getImageData(...region).data.buffer);
+                    const elapsed = () => Math.round(performance.now() - window.lastMotionInput);
+                    let prior = read();
+                    const changes = [elapsed()];
+                    while (elapsed() < 3000) {
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                        const current = read();
+                        if (current.some((p,i) => p !== prior[i])) changes.push(elapsed());
+                        prior = current;
+                    }
+                    if (window.motionQuality()) throw Error('temporary grid quality still active');
+                    window.gridDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
+                    window.setMotionJPEG(false, region);
+                    return {region, changes, settled_ms:changes.at(-1)};
+                }""", region)
+                for _ in range(200):
+                    page.wait_for_timeout(50)
+                    if page.evaluate('window.motionReady()'):
+                        break
+                else:
+                    raise AssertionError('lossless grid refresh timed out')
+                settle['different_pixels'] = page.evaluate('window.gridDifference()')
+                settle['quality6_intervals'] = log.read_text().count(quality) - prior_count
+                results['grid_refinement'] = settle
+                (base/'grid-refinement.json').write_text(json.dumps(settle)+'\n')
+                assert not settle['different_pixels'], settle
+                if args.mbps == 4 and args.frame_input and args.grid_travel == 432:
+                    assert settle['quality6_intervals'] > 0, settle
             if args.motion_jpeg:
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 results['region'] = region
