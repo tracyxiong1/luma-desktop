@@ -374,7 +374,7 @@ impl Luma {
                     // opened under an unmoved cursor. During delivery, avoid
                     // synthesizing hover traffic for every scroll sample.
                     let stationary = self.cursor.inside
-                        && self.scrolling.has_finger_delivery()
+                        && self.scrolling.continuing_remote_scroll()
                         && self.pressed_pointer_buttons.is_empty()
                         && self.seat.get_pointer().is_some_and(|pointer| {
                             pointer.current_location() == position

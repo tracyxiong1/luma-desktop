@@ -126,6 +126,12 @@ impl Scrolling {
         self.finger_axes.0 || self.finger_axes.1
     }
 
+    pub(crate) fn continuing_remote_scroll(&self) -> bool {
+        // Chromium receives Continuous axes and needs no synthetic finger
+        // stop. Track the incoming gesture independently of stop delivery.
+        self.remote_stop.is_some() && self.has_active_finger_axis() && !self.discard_finger
+    }
+
     pub(crate) fn has_finger_delivery(&self) -> bool {
         self.delivered_finger.is_some()
     }

@@ -467,6 +467,7 @@ def main():
                         help='add a fixed navigation column alongside the browser list')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome pixel bursts')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
     if args.mbps <= 0:
@@ -474,8 +475,8 @@ def main():
     use_browser = args.chrome or args.chromium or args.tab
     if args.grid and args.tab:
         parser.error('--grid cannot be used with --tab')
-    if (args.idle or args.sidebar or args.large_window or args.trace_frames) and not use_browser:
-        parser.error('--idle, --sidebar, --large-window and --trace-frames require --tab, --chrome or --chromium')
+    if (args.idle or args.sidebar or args.large_window or args.trace_frames or args.trace_pointer) and not use_browser:
+        parser.error('--idle, --sidebar, --large-window, --trace-frames and --trace-pointer require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
@@ -492,8 +493,10 @@ def main():
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         log = stack.enter_context((base/'process.log').open('w'))
 
-        def start(args, **env):
-            process = subprocess.Popen(args, env=dict(os.environ, **env), stdout=log, stderr=log)
+        def start(command, **env):
+            if args.trace_pointer and '--ozone-platform=wayland' in command:
+                env['WAYLAND_DEBUG'] = 'client'
+            process = subprocess.Popen(command, env=dict(os.environ, **env), stdout=log, stderr=log)
             stack.callback(stop, process)
             return process
 
@@ -580,6 +583,35 @@ def main():
                         fractional.append(int(current[-1]) - positions[-1])
                     assert abs(fractional[0] - 12) <= 1 and abs(fractional[1]) <= 1, fractional
                     results[name]['fractional_offsets'] = fractional
+                    # Dispatch a complete touchpad burst at the same point so
+                    # automation round trips cannot end the gesture prematurely.
+                    fast = []
+                    for sign in (1, -1):
+                        if args.trace_pointer:
+                            start_byte = (base/'process.log').stat().st_size
+                        canvas.evaluate("""(c, [x, y, sign]) => {
+                            const rect = c.getBoundingClientRect();
+                            for (const dy of [8.5, 50, 83.5, 6]) {
+                                c.dispatchEvent(new WheelEvent('wheel', {
+                                    bubbles: true, cancelable: true, clientX: rect.left+x,
+                                    clientY: rect.top+y, deltaY: dy*sign
+                                }));
+                            }
+                        }""", [*point, sign])
+                        page.wait_for_timeout(900)
+                        current = (base/'luma-scroll.txt').read_text().splitlines()
+                        fast.append(int(current[-1]) - positions[-1])
+                        if args.trace_pointer:
+                            with (base/'process.log').open('rb') as wire:
+                                wire.seek(start_byte)
+                                events = [line for line in wire if b'wl_pointer' in line]
+                            counts = {key: sum(b'.' + key.encode() + b'(' in line for line in events)
+                                      for key in ('motion', 'axis')}
+                            results[name].setdefault('fast_pointer_events', []).append(counts)
+                            assert counts == dict(motion=1, axis=5), counts
+                    print('fast scroll offsets', fast, flush=True)
+                    assert abs(fast[0] - 148) <= 1 and abs(fast[1]) <= 1, fast
+                    results[name]['fast_scroll_offsets'] = fast
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     connection = proxy.latest()
