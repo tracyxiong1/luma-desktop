@@ -291,6 +291,9 @@ class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
     if (complete) {
+      // Large transitions can span several updates separated by a pull
+      // round trip. A gap between two updates is not necessarily idle.
+      if (this.transitionUntil) this.transitionFrameAt = performance.now();
       if (this.frameStart) {
         const now = performance.now();
         const elapsed = now - this.frameStart.time;
@@ -537,6 +540,16 @@ class ClearRFB extends RFB {
       if (down) this.requestInputFrame();
       return;
     }
+    // A click during a very large slow transfer can replace the whole
+    // window before the previous state reaches the viewer.
+    if (event.type === 'mousedown' && event.button === 0 && this.inputConnected() &&
+        hd.checked && this.fullFrameReady && !this.waitingForOutputBoundary &&
+        !this.scrollPreviewQuality && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
+        this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024) {
+      this.transitionFrameAt = performance.now();
+      this.transitionUntil = this.transitionFrameAt + 2000;
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+    }
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
@@ -552,6 +565,7 @@ class ClearRFB extends RFB {
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     this.lastWheelAt = now;
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !continuing || this.scrollTravel < 180)) return;
+    this.transitionUntil = 0;
     this.previewMotion(compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality);
   }
   previewMotion(quality, hold = 240) {
@@ -560,9 +574,19 @@ class ClearRFB extends RFB {
       this._sendEncodings();
     }
     clearTimeout(this.scrollEnd);
-    this.scrollEnd = setTimeout(() => this.endHDScroll(), hold);
+    this.scrollEnd = setTimeout(() => this.finishPreview(), hold);
+  }
+  finishPreview() {
+    const now = performance.now();
+    const remaining = this.transitionUntil - now;
+    if (remaining > 0 && (this.frameStart || now - this.transitionFrameAt < 240)) {
+      this.scrollEnd = setTimeout(() => this.finishPreview(), Math.min(remaining, 120));
+      return;
+    }
+    this.endHDScroll();
   }
   endHDScroll() {
+    this.transitionUntil = 0;
     if (!this.scrollPreviewQuality) return;
     clearTimeout(this.scrollEnd);
     this.scrollPreviewQuality = 0;

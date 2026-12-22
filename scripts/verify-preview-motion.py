@@ -226,7 +226,7 @@ def measure(page, proxy, control, base, action, options):
             if (elapsed >= next) {
                 next = elapsed + (frameInput ? 0 : 22);
                 inputs++;
-                if (action === 'launcher') window.lastMotionInput = performance.now();
+                if (!dock) window.lastMotionInput = performance.now();
                 const options = {bubbles:true, clientX:box.x+310, clientY:box.y+370};
                 if (dock) {
                     options.clientX = box.x + 60 + Math.abs(elapsed%2000 - 1000)*.51;
@@ -432,11 +432,15 @@ def main():
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     parser.add_argument('--grid-travel', type=int, default=432,
                         help='logical pixels per 800 ms launcher leg with --frame-input')
+    parser.add_argument('--trace-settings', action='store_true',
+                        help='record HD viewer frame boundaries from launcher exit through settings scroll')
     parser.add_argument('--check-grid-refinement', action='store_true',
                         help='time grid settling and compare settled pixels with a lossless repaint')
     parser.add_argument('--motion-jpeg', action='store_true',
                         help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
     args = parser.parse_args()
+    if args.trace_settings and (args.standard or args.dock_only):
+        parser.error('--trace-settings requires the HD settings sequence')
     if args.check_grid_refinement and (args.dock_only or args.standard or args.motion_jpeg):
         parser.error('--check-grid-refinement requires normal HD launcher negotiation')
     if args.dock_only and (args.motion_jpeg or args.grid_travel != 432):
@@ -470,7 +474,7 @@ def main():
             page.on('websocket', lambda socket: sockets.append(socket)
                     if urlsplit(socket.url).path == '/websocket' else None)
             scale = 1 if args.standard else 2
-            if args.motion_jpeg or args.check_dock_refinement or args.check_grid_refinement:
+            if args.motion_jpeg or args.check_dock_refinement or args.check_grid_refinement or args.trace_settings:
                 original = (ROOT/'remote/viewer.js').read_text()
                 marker = 'if (lowBandwidthPreview()) available.push'
                 assert original.count(marker) == 1
@@ -491,6 +495,20 @@ window.motionReady = () => {
     return rfb.fullFrameReady && !rfb._display.pending();
 };
 """
+                if args.trace_settings:
+                    marker = 'this.health?.frameDecoded(fullFrame);'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + """
+      window.settingsTrace?.push([performance.now(), 'decoded', this.health.receivedBytes,
+                                  this.scrollPreviewQuality, this._display.pending()]);
+""")
+                    modified += """
+window.markSettings = name => {
+    window.settingsTrace ??= [];
+    window.settingsTrace.push([performance.now(), name, rfb.health.receivedBytes,
+                               rfb.scrollPreviewQuality, rfb._display.pending()]);
+};
+"""
                 page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=modified))
             page.goto(proxy.url(url).replace('/#', '/?lite=1#' if args.standard else '/?lite=1&hd=1#'))
             page.locator('body[data-state=connected]').wait_for(timeout=25000)
@@ -498,6 +516,32 @@ window.motionReady = () => {
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 640 * scale
             box = canvas.bounding_box()
+            def check_refinement(region):
+                settle = canvas.evaluate("""async (c, region) => {
+                    const read = () => new Uint32Array(c.getContext('2d').getImageData(...region).data.buffer);
+                    const elapsed = () => Math.round(performance.now() - window.lastMotionInput);
+                    let prior = read();
+                    const changes = [elapsed()];
+                    while (elapsed() < 3000) {
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                        const current = read();
+                        if (current.some((p,i) => p !== prior[i])) changes.push(elapsed());
+                        prior = current;
+                    }
+                    if (window.motionQuality()) throw Error('temporary quality still active');
+                    window.regionDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
+                    window.setMotionJPEG(false, region);
+                    return {region, changes, settled_ms:changes.at(-1)};
+                }""", region)
+                for _ in range(200):
+                    page.wait_for_timeout(50)
+                    if page.evaluate('window.motionReady()'):
+                        break
+                else:
+                    raise AssertionError('lossless refresh timed out')
+                settle['different_pixels'] = page.evaluate('window.regionDifference()')
+                return settle
+
             if args.check_dock_refinement:
                 snapshot = '''c => {
                     const strip = document.createElement('canvas');
@@ -704,29 +748,7 @@ window.motionReady = () => {
                 assert 0 < top < region[3]
                 region[1] += top
                 region[3] -= top
-                settle = canvas.evaluate("""async (c, region) => {
-                    const read = () => new Uint32Array(c.getContext('2d').getImageData(...region).data.buffer);
-                    const elapsed = () => Math.round(performance.now() - window.lastMotionInput);
-                    let prior = read();
-                    const changes = [elapsed()];
-                    while (elapsed() < 3000) {
-                        await new Promise(resolve => setTimeout(resolve, 50));
-                        const current = read();
-                        if (current.some((p,i) => p !== prior[i])) changes.push(elapsed());
-                        prior = current;
-                    }
-                    if (window.motionQuality()) throw Error('temporary grid quality still active');
-                    window.gridDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
-                    window.setMotionJPEG(false, region);
-                    return {region, changes, settled_ms:changes.at(-1)};
-                }""", region)
-                for _ in range(200):
-                    page.wait_for_timeout(50)
-                    if page.evaluate('window.motionReady()'):
-                        break
-                else:
-                    raise AssertionError('lossless grid refresh timed out')
-                settle['different_pixels'] = page.evaluate('window.gridDifference()')
+                settle = check_refinement(region)
                 settle['quality6_intervals'] = log.read_text().count(quality) - prior_count
                 results['grid_refinement'] = settle
                 (base/'grid-refinement.json').write_text(json.dumps(settle)+'\n')
@@ -764,9 +786,15 @@ window.motionReady = () => {
                 results['grid_changed'] = diff.crop((0, top, w, h)).getbbox()
                 (base/'refresh.json').write_text(json.dumps(results, indent=2))
                 assert results['grid_changed'] is None, results['grid_changed']
+            def mark_settings(name):
+                if args.trace_settings:
+                    page.evaluate('name => window.markSettings(name)', name)
+
+            mark_settings('exit')
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
             assert not control.request('metrics')['popup_grid']
+            mark_settings('launch')
             page.mouse.click(232, box['y'] + box['height'] - 42)
 
             def settings_ready(section):
@@ -780,11 +808,14 @@ window.motionReady = () => {
                 raise AssertionError(f'Settings did not open {section}')
 
             settings_ready('displays')
+            mark_settings('displays')
             page.mouse.click(78, box['y'] + 167)
             settings_ready('appearance')
+            mark_settings('appearance')
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(900)
             initial_offset = settings_ready('appearance')['content_y']
+            mark_settings('scroll')
             try:
                 results['appearance'] = measure(page, proxy, control, base, 'appearance', args)
             except AssertionError:
@@ -795,6 +826,11 @@ window.motionReady = () => {
             else:
                 page.wait_for_timeout(1100)
             finally:
+                if args.trace_settings:
+                    events = page.evaluate('window.settingsTrace')
+                    start = next(t for t, name, *_ in events if name == 'scroll')
+                    (base/'settings-trace.json').write_text(json.dumps(
+                        [[round(t-start, 2), *fields] for t, *fields in events], indent=2)+'\n')
                 state = json.loads((run/'display-settings.json').read_text()).get('ui', {})
                 (base/'appearance-offsets.json').write_text(json.dumps({
                     'initial': initial_offset, 'settled': state.get('content_y'),
@@ -803,6 +839,12 @@ window.motionReady = () => {
             offset = settings_ready('appearance')['content_y']
             assert offset - initial_offset >= 12, (initial_offset, offset)
             results['appearance']['final_offset'] = offset
+            if args.trace_settings:
+                # Compare the content pane, away from the clock and the Dock.
+                settle = check_refinement([v * scale for v in (250, 150, 320, 325)])
+                results['settings_refinement'] = settle
+                (base/'settings-refinement.json').write_text(json.dumps(settle)+'\n')
+                assert not settle['different_pixels'], settle
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
             # Observe the real wire after motion measurements so the event
             # listener cannot change their timing. Each press needs a release.
