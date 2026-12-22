@@ -302,7 +302,7 @@ def exercise_keyboard_resize(desk, record, result):
     record('Space activates the original application after the layout roundtrip', window=window['id'])
 
 
-def exercise_keyboard_pages(desk, record, result, position):
+def exercise_keyboard_pages(desk, record, result, position, medium):
     vertical = position != 'bottom'
     coordinate, extent = ('y', 'height') if vertical else ('x', 'width')
 
@@ -318,6 +318,9 @@ def exercise_keyboard_pages(desk, record, result, position):
             rows = ui.get('dock_buttons', [])
             dock = next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
                          and w['visible'] and w['buffer']), None)
+            if medium and (not dock or dock['layout_pending'] or ui.get('dock_width') != dock['width']
+                           or ui.get('dock_height') != dock['height'] or dock['width'] > width):
+                return None
             if (dock and len(rows) == 4 and ui.get('dock_scroll', {}).get('vertical') == vertical
                     and dock['buffer']['width'] == dock['width'] * scale
                     and dock['buffer']['height'] == dock['height'] * scale and ui['dock_area'][extent] > 0):
@@ -359,10 +362,27 @@ def exercise_keyboard_pages(desk, record, result, position):
     def check_pages(width, height, scale):
         initial = geometry_ready(width, height, scale)
         last = initial['dock_buttons'][-1]['key']
+        if medium and width == 320:
+            dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+            wait(lambda: view()['dock_scroll']['track']['visible'], 'the narrow Dock exposes its scroll track')
+            drag_bottom_thumb(desk, dock, view, to_end=True)
+            drag_bottom_thumb(desk, dock, view, to_end=False)
+            record('the compact thumb drags to both ends before keyboard paging')
         desk.send('key', 'Super_L+F6')
         focus('launcher')
         desk.send('key', 'End')
         focus(last)
+        if medium and width == 320:
+            ui = view()
+            track = ui['dock_scroll']['track']
+            assert track['visible'] and track['height'] >= 6, track
+            assert track['y'] + track['height'] <= ui['dock_height'], track
+            for row in ui['dock_buttons']:
+                box = row['geometry']
+                assert box['y'] >= 0 and box['y'] + box['height'] <= track['y'], (box, track)
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'page-end.png',
+                    desk.session['host_window'])
+            record('the full hover thumb fits below the application buttons', track=track)
         keys, page_size = page_layout(view())
         desk.send('key', 'Home')
         focus('launcher')
@@ -720,7 +740,10 @@ def main():
     modes.add_argument('--short-sidebar', choices=('left', 'right'), help='verify a Large side Dock switcher at 320×240')
     modes.add_argument('--keyboard-pages', choices=('bottom', 'left', 'right'),
                        help='page through actual application controls at compact 1× and expanded 2×')
+    parser.add_argument('--medium', action='store_true', help='check bottom Dock paging at the default size')
     args = parser.parse_args()
+    if args.medium and args.keyboard_pages != 'bottom':
+        parser.error('--medium requires --keyboard-pages bottom')
     base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     home, run = base / 'home', base / 'live'
@@ -758,7 +781,7 @@ def main():
         if args.short_sidebar or args.keyboard_pages:
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
-            write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large',
+            write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='medium' if args.medium else 'large',
                                                                dock_position=args.short_sidebar or args.keyboard_pages))
         if args.short_sidebar or args.compact_switcher:
             write_private_json(profile/'state/workspaces.json', dict(version=1, ids=[1, LONG_WORKSPACE_ID],
@@ -780,7 +803,7 @@ def main():
                 if args.keyboard_resize:
                     exercise_keyboard_resize(desk, record, result)
                 elif args.keyboard_pages:
-                    exercise_keyboard_pages(desk, record, result, args.keyboard_pages)
+                    exercise_keyboard_pages(desk, record, result, args.keyboard_pages, args.medium)
                 elif args.compact_switcher or args.short_sidebar:
                     exercise_compact_switcher(desk, record, result, sidebar=args.short_sidebar)
                 else:

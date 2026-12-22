@@ -289,7 +289,8 @@ ApplicationWindow {
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && !spaciousSidebar && height < dockMetric(376)
     readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38
-        : widthTrimmed ? Math.min(height - 4, dockMetric(54)) : dockMetric(54)
+        // The hovered scroll thumb uses all six pixels below the icon row.
+        : widthTrimmed ? Math.min(height - (dockLayout.scrollingStrip ? 6 : 4), dockMetric(54)) : dockMetric(54)
     // Preserve full-size tools when the compositor removes unused app rows.
     // Constrained outputs still fall back to the compact layout.
     readonly property int sidebarEntries: dockRepeater.count + minimizedRepeater.count
@@ -5120,6 +5121,8 @@ ApplicationWindow {
                                                 Math.floor((parent.height - height - dockStatus.height) / 2))
                                             : applicationEntry.compactRow
                                             ? Math.min((parent.height + height * maximumScale) / 2, compactBottom) - height
+                                            : shellWindow.widthTrimmed && dockLayout.scrollingStrip
+                                            ? Math.floor((parent.height - height) / 2)
                                             : applicationButton.iconHeadroom + (shellWindow.fittedCell
                                                 ? Math.round((shellWindow.dockMetric(48) - preferredSize) / 2) : 0)
                                                 - (shellWindow.widthTrimmed ? Math.round((shellWindow.bottomHeight - shellWindow.height) / 2) : 0)
