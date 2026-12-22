@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import time
 
 from capture import capture
 from profile_record import read_private_json, write_private_json
@@ -166,6 +167,31 @@ def exercise(desk, result):
     desk.send('key', 'ctrl+g')
     row = selected(1, 0)
     painted('list', row)
+    if desk.remote:
+        # Toggling the view focuses search and retains the second result.
+        assert row['search_focused']
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        box = row['result_popup_geometry']
+        right = round(popup['x'] + box['x'] + box['width'])
+        y = round(popup['y'] + box['y'] + 1.5 * box['height'] + 4)
+        desk.send('mousemove', right - 24, y)
+
+        def action_ink():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                            desk.session['host_window'])
+            crop = frame.crop((right - 48, y - 17, right - 4, y + 17))
+            return sum(value < 130 for value in crop.getchannel("G").tobytes())
+
+        wait(lambda: action_ink() > 20, 'pointer reveals the Open label')
+        samples = []
+        for delta in (4, -4) * 5:
+            desk.remote.scroll_pixels(delta)
+            time.sleep(.04)
+            samples.append(action_ink())
+        result['scroll_action_ink'] = samples
+        assert samples.count(0) >= 5, samples
+        wait(lambda: action_ink() > 20, 'Open returns when the list stops')
+        assert selected(1, 0)['search_focused']
     click(row['result_popup_geometry'], 3)
     wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'list context actions')
     desk.send('key', 'Left')

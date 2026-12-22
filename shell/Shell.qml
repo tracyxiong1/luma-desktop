@@ -3882,6 +3882,11 @@ ApplicationWindow {
                                 readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 readonly property bool tile: GridView.view === appGrid
+                                // Keep the hover fill and optional action label in sync.
+                                // Showing the label changes the space available for the title.
+                                readonly property bool showHover: hovered && (theme.highContrast
+                                    || (tile ? !gridScroll.active && !appGrid.moving
+                                             : !applicationDirectory.wideSearch || (!listScroll.active && !resultList.moving)))
                                 readonly property bool currentResult: tile ? GridView.isCurrentItem : ListView.isCurrentItem
                                 width: tile ? appGrid.cellWidth - 4 : applicationDirectory.cascading
                                     ? applicationDirectory.columnWidth - 12 : resultList.width
@@ -4114,13 +4119,9 @@ ApplicationWindow {
                                     color: applicationResult.solidHighlight ? theme.menuSelection.fill
                                         : applicationDirectory.systemMenu ? "transparent"
                                         : applicationResult.highlighted ? theme.tokens.colors.selection
-                                        : !applicationResult.hovered ? "transparent"
+                                        : !applicationResult.showHover ? "transparent"
                                         : theme.highContrast || (!applicationResult.tile && !applicationDirectory.wideSearch)
                                             ? theme.tokens.colors.surface
-                                        // Keep the accent on the keyboard target and avoid
-                                        // flashing rows under a resting pointer during motion.
-                                        : (applicationResult.tile ? gridScroll.active || appGrid.moving
-                                            : listScroll.active || resultList.moving) ? "transparent"
                                         : Qt.alpha(theme.tokens.colors.text, 0.09)
                                     // A single filled menu row marks focus. Keep search result outlines separate.
                                     border.width: applicationDirectory.systemMenu ? 0
@@ -4237,7 +4238,7 @@ ApplicationWindow {
                                             ? qsTr("Open") + "  ↵" : applicationResult.actionText
                                         visible: applicationResult.tile ? false : applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
                                             : (!applicationDirectory.wideSearch || text !== qsTr("Open")
-                                            || applicationResult.highlighted || applicationResult.hovered)
+                                            || applicationResult.highlighted || applicationResult.showHover)
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
                                         Layout.column: 2
                                         Layout.rowSpan: applicationDirectory.systemMenu || applicationResult.actionOnDetailLine ? 1 : 2
