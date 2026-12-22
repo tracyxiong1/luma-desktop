@@ -447,10 +447,15 @@ ApplicationWindow {
         property bool resultDismissed: false
         onResultMessageChanged: resultDismissed = false
         onDockPresentedChanged: if (!dockPresented && resultMessage) resultDismissed = true
+        // Skip transient tooltip windows while sweeping across magnified icons.
+        // Keep the initial delay shared across entries, but only present a
+        // name after the pointer has rested on its current target.
+        readonly property Timer settleDelay: Timer { interval: 160 }
+        readonly property bool pointerSettled: pointerReady && !settleDelay.running
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
             && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
             && !resultDismissed && resultMessage.length > 0
-            && !(pointerReady && pointerAnchor && pointerAnchor !== trashButtonArtwork)
+            && !(pointerSettled && pointerAnchor && pointerAnchor !== trashButtonArtwork)
         readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor
             || (trashResult ? trashButtonArtwork : pointerAnchor)
         readonly property string source: dragAnchor ? "drag" : fileDropAnchor
@@ -458,7 +463,7 @@ ApplicationWindow {
             : keyboardAnchor ? "keyboard" : trashResult ? "trash-result" : "pointer"
         readonly property bool requested: !resettingForOutput
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
-                || trashResult || (pointerAnchor !== null && pointerReady))
+                || trashResult || (pointerAnchor !== null && pointerSettled))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
             : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTranslate("Dock", "Choose an app that opens files")
                 : qsTranslate("Dock", "Drop files on an application icon"))
@@ -479,6 +484,8 @@ ApplicationWindow {
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
+                if (shellWindow.iconStrip && theme.dockMagnification) settleDelay.restart()
+                else settleDelay.stop()
                 if (!pointerReady && !pointerDelay.running) pointerDelay.start()
             } else {
                 crossingDelay.restart()

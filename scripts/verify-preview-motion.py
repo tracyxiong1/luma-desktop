@@ -124,7 +124,19 @@ def main():
             assert canvas.evaluate('c => c.width') == 1280
             box = canvas.bounding_box()
             results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock')}
-            page.wait_for_timeout(700)
+            # A fast sweep may skip names, but resting must still show the
+            # correct label without a click or a second pointer movement.
+            page.mouse.move(232, box['y'] + box['height'] - 42)
+            for _ in range(40):
+                page.wait_for_timeout(50)
+                ui = json.loads((run/'shell-state.json').read_text())['switcher_ui']
+                hint = ui.get('dock_name_hint', {})
+                if (hint.get('source') == 'pointer' and hint.get('text') == 'System Settings'
+                        and hint.get('name_presented') and not hint['truncated']):
+                    break
+            else:
+                raise AssertionError(('missing settled Dock name', hint))
+            results['dock']['settled_hint'] = hint['text']
             page.mouse.click(294, box['y'] + box['height'] - 35)
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(1500)
