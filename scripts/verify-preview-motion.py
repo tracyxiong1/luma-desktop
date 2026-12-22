@@ -276,6 +276,27 @@ def main():
             resumed = settings_ready('appearance')['content_y']
             assert abs(resumed - 12) <= 1, resumed
             results['appearance']['edge_return'] = [edge, resumed]
+            page_offsets = {}
+            ui = settings_ready('appearance')
+            sections = ['displays', 'keyboard', 'recovery', 'wallpaper', 'search', 'sound', 'mouse', 'battery']
+            if ui['accessibility_available']:
+                sections.append('accessibility')
+            if ui['widgets']['available']:
+                sections.append('widgets')
+            for section in sections:
+                nav = ui[section + '_navigation']
+                page.mouse.click(box['x'] + 78, box['y'] + 167 + nav['y'] - ui['appearance']['y'])
+                settings_ready(section)
+                page.wait_for_timeout(700)
+                ui = settings_ready(section)
+                before, limit = ui['content_y'], ui['scroll_limit']
+                wheel([[0, 12]], [], ctrl=False)
+                page.wait_for_timeout(600)
+                after = settings_ready(section)['content_y']
+                page_offsets[section] = [before, limit, after]
+                assert abs(after - min(limit, before + 12)) <= 1, page_offsets
+            assert page_offsets['keyboard'][1] >= 12, page_offsets
+            results['page_offsets'] = page_offsets
             assert not errors, errors
             results['wheel_steps_verified'] = True
             browser.close()

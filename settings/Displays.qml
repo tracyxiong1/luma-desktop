@@ -555,6 +555,7 @@ ApplicationWindow {
             rotation: box(rotationChoice), rotation_popup: rotationChoice.popup.visible,
             secondary_toggle: box(secondaryToggle),
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
+            scroll_limit: Math.max(0, activePage().contentItem.contentHeight - activePage().contentItem.height),
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
@@ -619,10 +620,22 @@ ApplicationWindow {
     }
     // Avoid rebuilding the entire diagnostics map on every scrolling frame.
     // Sample motion, but always publish its first and final positions.
+    property var scrollingPage: null
+    component PageScroll: Luma.PixelScroll {
+        reduceMotion: theme.reduceMotion
+        enabled: view.visible && bottom > view.originY
+        onActiveChanged: {
+            if (active) window.scrollingPage = view
+            else if (window.scrollingPage === view) {
+                window.scrollingPage = null
+                Qt.callLater(window.record)
+            }
+        }
+    }
     Timer { id: scrollSample; interval: 100 }
     onFrameSwapped: {
         defaultApplicationsPage.finishResultReveal()
-        if (activePage().contentItem.moving || (appearancePage.visible && appearanceScroll.active)) {
+        if (activePage().contentItem.moving || scrollingPage === activePage().contentItem) {
             if (scrollSample.running) return
             scrollSample.start()
         } else {
@@ -1011,6 +1024,7 @@ ApplicationWindow {
         }
         SessionRecovery {
             id: recoveryPage
+            PageScroll { view: recoveryPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "recovery"
             Layout.row: 1; Layout.column: 1
@@ -1019,6 +1033,7 @@ ApplicationWindow {
         }
         Wallpaper {
             id: wallpaperPage
+            PageScroll { view: wallpaperPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "wallpaper"
             Layout.row: 1; Layout.column: 1
@@ -1027,6 +1042,7 @@ ApplicationWindow {
         }
         Search {
             id: searchPage
+            PageScroll { view: searchPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "search"
             Layout.row: 1; Layout.column: 1
@@ -1035,6 +1051,7 @@ ApplicationWindow {
         }
         Battery {
             id: batteryPage
+            PageScroll { view: batteryPage.contentItem }
             settingsWindow: window
             monitor: batteryStatus
             visible: !finder.searching && window.section === "battery"
@@ -1044,6 +1061,7 @@ ApplicationWindow {
         }
         Sound {
             id: soundPage
+            PageScroll { view: soundPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "sound"
             Layout.row: 1; Layout.column: 1
@@ -1052,6 +1070,7 @@ ApplicationWindow {
         }
         Mouse {
             id: mousePage
+            PageScroll { view: mousePage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "mouse"
             Layout.row: 1; Layout.column: 1
@@ -1060,6 +1079,7 @@ ApplicationWindow {
         }
         Keyboard {
             id: keyboardPage
+            PageScroll { view: keyboardPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "keyboard"
             Layout.row: 1; Layout.column: 1
@@ -1068,6 +1088,7 @@ ApplicationWindow {
         }
         Accessibility {
             id: accessibilityPage
+            PageScroll { view: accessibilityPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "accessibility"
             Layout.row: 1; Layout.column: 1
@@ -1076,6 +1097,7 @@ ApplicationWindow {
         }
         Widgets {
             id: widgetsPage
+            PageScroll { view: widgetsPage.contentItem }
             settingsWindow: window
             visible: !finder.searching && window.section === "widgets"
             Layout.row: 1; Layout.column: 1
@@ -1092,12 +1114,7 @@ ApplicationWindow {
         }
         ScrollView {
             id: appearancePage
-            Luma.PixelScroll {
-                id: appearanceScroll
-                reduceMotion: theme.reduceMotion
-                view: appearancePage.contentItem
-                onActiveChanged: if (!active) Qt.callLater(window.record)
-            }
+            PageScroll { view: appearancePage.contentItem }
             visible: !finder.searching && window.section === "appearance"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
@@ -1597,6 +1614,7 @@ ApplicationWindow {
         }
         ScrollView {
             id: page
+            PageScroll { view: page.contentItem }
             visible: !finder.searching && window.section === "displays"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
