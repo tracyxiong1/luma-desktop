@@ -3913,6 +3913,20 @@ ApplicationWindow {
                                 readonly property string systemAction: catalogInfo.system_action || ""
                                 readonly property string launchDesktopAction: catalogInfo.desktop_action || ""
                                 readonly property bool hasActions: Boolean(catalogInfo.can_pin || (catalogInfo.actions && catalogInfo.actions.length))
+                                readonly property bool offersContextActions: hasActions && applicationDirectory.searchMode === "app"
+                                    && !applicationDirectory.systemMenu && !applicationDirectory.showingActions
+                                    && !applicationDirectory.pendingAction.length
+                                TapHandler {
+                                    enabled: applicationResult.offersContextActions
+                                    acceptedButtons: Qt.RightButton
+                                    property string pressedTarget
+                                    onPressedChanged: if (pressed) pressedTarget = applicationResult.launchOwnerKey
+                                    onTapped: {
+                                        if (pressedTarget !== applicationResult.launchOwnerKey || applicationResult.index < 0) return
+                                        applicationList.focusResult(applicationResult.index)
+                                        if (applicationList.currentItem === applicationResult) applicationDirectory.showActions()
+                                    }
+                                }
                                 readonly property string launchFingerprint: catalogInfo.entry_fingerprint || ""
                                 readonly property string launchOwnerKey: "catalog:" + catalogInfo.id + ":" + launchTarget
                                 property string activationHandle: ""
@@ -4004,7 +4018,11 @@ ApplicationWindow {
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {
-                                    if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                    if (offersContextActions && (event.key === Qt.Key_Menu ||
+                                            (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier))) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) applicationDirectory.showActions()
+                                    } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                         applicationList.focusResult(event.key === Qt.Key_Home ? 0 : applicationList.count - 1)
                                         event.accepted = true
                                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
@@ -4463,6 +4481,40 @@ ApplicationWindow {
                                 enabled: !applicationDirectory.pendingAction.length
                                 text: qsTr("Actions")
                                 Accessible.name: qsTr("Application actions")
+                                hoverEnabled: true
+                                background: Rectangle {
+                                    radius: height / 2
+                                    color: catalogActionsButton.down ? theme.tokens.colors.selection
+                                        : catalogActionsButton.hovered ? theme.tokens.colors.surface : "transparent"
+                                    border.width: catalogActionsButton.visualFocus ? 2 : 0
+                                    border.color: theme.tokens.colors.focus
+                                }
+                                contentItem: Row {
+                                    spacing: 6
+                                    Label {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: catalogActionsButton.text
+                                        font: catalogActionsButton.font
+                                        color: theme.tokens.colors.text
+                                    }
+                                    Rectangle {
+                                        visible: applicationDirectory.wideSearch
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 16
+                                        height: 16
+                                        radius: 8
+                                        color: "transparent"
+                                        border.color: theme.tokens.colors.text
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: 2
+                                            Repeater {
+                                                model: 3
+                                                Rectangle { width: 2; height: 2; radius: 1; color: theme.tokens.colors.text }
+                                            }
+                                        }
+                                    }
+                                }
                                 onClicked: applicationDirectory.showActions()
                                 onVisibleChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 onXChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)

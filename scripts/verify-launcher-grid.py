@@ -34,10 +34,10 @@ def exercise(desk, result):
                     and state['result_desktop_id'] == target and state['result_popup_geometry'] else None)
         return wait(current, f'visible item {index} in {columns} columns')
 
-    def click(box):
+    def click(box, button=1):
         popup = desk.control.request('metrics')['shell_popup_geometry']
         x, y = (round(popup[k] + box[k] + box[size] / 2) for k, size in [('x','width'), ('y','height')])
-        desk.send('mousemove', x, y, 'click', 1)
+        desk.send('mousemove', x, y, 'click', button)
 
     def painted(name, item):
         path = desk.run/(name+'.png')
@@ -107,6 +107,21 @@ def exercise(desk, result):
         state = selected(index)
         if index < 3:
             assert not state['result_title']['truncated'], state['result_title']
+    # Right-click an unselected tile. It must open that app's actions,
+    # without launching it or applying actions to the keyboard selection.
+    click(first['result_popup_geometry'], 3)
+    wait(lambda: actions()['desktop_id'] == 'org.luma.Files.desktop', 'right-click Files')
+    assert not desk.window('org.luma.Files')
+    desk.send('key', 'Left')
+    wait(lambda: not actions()['desktop_id'], 'return from Files actions')
+    assert selected(0)['opening'] == opening
+    desk.send('key', 'Right')
+    selected(1)
+    desk.send('key', 'shift+F10')
+    wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'keyboard context actions')
+    desk.send('key', 'Left')
+    wait(lambda: not actions()['desktop_id'], 'return from keyboard actions')
+    assert selected(1)['opening'] == opening
     desk.send('key', 'Tab', 'key', 'space')
     wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'actions for selected tile')
     desk.send('key', 'Left')
@@ -123,6 +138,12 @@ def exercise(desk, result):
     desk.send('key', 'ctrl+g')
     row = selected(1, 0)
     painted('list', row)
+    click(row['result_popup_geometry'], 3)
+    wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'list context actions')
+    desk.send('key', 'Left')
+    wait(lambda: not actions()['desktop_id'], 'return from list actions')
+    row = selected(1, 0)
+    assert row['opening'] == opening and row['result_focused']
     click(row['view_toggle'])
     tile = selected(1)
     assert tile['opening'] == opening
@@ -137,7 +158,7 @@ def exercise(desk, result):
     click(first['result_popup_geometry'])
     wait(lambda: desk.window('org.luma.Files') and desk.window('org.luma.Files')['active'], 'grid opens Files')
     wait(lambda: shell()['popup_material_radius'] == 16, 'launcher releases the menu blur mask')
-    result.update(columns=4, keyboard=True, toggle=True, search=True, launch=True)
+    result.update(columns=4, keyboard=True, toggle=True, search=True, launch=True, context_actions=True)
 
 
 def main():
