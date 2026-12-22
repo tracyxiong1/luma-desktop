@@ -176,6 +176,42 @@ static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client)
     }
 }
 
+static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 892, HEIGHT = 632, GAP = 313, END = 319 };
+    static uint32_t frame[HEIGHT][WIDTH];
+    const int shifts[] = {-18, 18, -4, 4};
+    for (size_t i = 0; i < sizeof(shifts)/sizeof(*shifts); ++i) {
+        int dy = shifts[i];
+        int overlap = abs(dy) > END - GAP ? abs(dy) - (END - GAP) : 0;
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                backing[Y + y][X + x] = y * WIDTH + x;
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                frame[y][x] = y - dy < 0 || y - dy >= HEIGHT || (y >= GAP && y < END)
+                    ? UINT32_MAX : backing[Y + y - dy][X + x];
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(!memcmp(frame[y], &backing[Y + y][X], sizeof(frame[y])));
+        assert(client->copyDY == dy);
+        sraRegion *both = sraRgnCreateRect(X, Y + (dy > 0 ? dy : 0),
+                                           X + WIDTH, Y + GAP - (dy < 0 ? overlap : 0));
+        sraRegion *bottom = sraRgnCreateRect(X, Y + END + (dy > 0 ? overlap : 0),
+                                             X + WIDTH, Y + HEIGHT + (dy < 0 ? dy : 0));
+        sraRgnOr(both, bottom);
+        check_region(client->copyRegion, both);
+        sraRegion *remaining = sraRgnCreateRect(X, Y, X + WIDTH, Y + HEIGHT);
+        sraRgnSubtract(remaining, both);
+        check_damage_and_clear(client, remaining);
+        sraRgnDestroy(remaining);
+        sraRgnDestroy(bottom);
+        sraRgnDestroy(both);
+    }
+    sraRgnMakeEmpty(client->copyRegion);
+}
+
 static void check_sparse_grid(rfbScreenInfoPtr screen, rfbClientPtr client) {
     static uint32_t frame[832][W];
     frame[7][4] = 1;
@@ -437,6 +473,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
         }
     }
     awaiting_pull = 0;
+    check_split_scroll(screen, client);
     check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
