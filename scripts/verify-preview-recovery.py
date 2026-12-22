@@ -186,6 +186,21 @@ def exercise(run, runtime, page, proxy, results):
         assert results['outage_state'] == 'retrying', results['outage_state']
         assert page.locator('#desktop').evaluate('el=>el.inert')
         assert len([c for c in proxy.connections if c['websocket']]) == 1
+    if results['retry_now']:
+        # An early retry during an outage must preserve automatic recovery.
+        button = page.locator('#reconnect')
+        with page.expect_request('**/session?*'):
+            button.click()
+        page.locator('body[data-state=retrying]').wait_for(timeout=3000)
+        assert len(failures) == 4 and failures[-1] == 503, failures
+        assert page.locator('#desktop').evaluate('el=>el.inert')
+        assert button.is_enabled() and button.inner_text() == '立即重试'
+        countdown = page.locator('#status span[aria-hidden=true]')
+        initial = countdown.inner_text()
+        page.wait_for_timeout(1200)
+        results['countdown'] = [initial, countdown.inner_text()]
+        assert initial != results['countdown'][1] and len(failures) == 4, results
+        assert len([c for c in proxy.connections if c['websocket']]) == 1
     manual = results['exhaust'] or results['reject_socket']
     if manual:
         page.locator('body[data-state=failed]').wait_for(timeout=135000 if results['exhaust'] else 15000)
@@ -214,6 +229,10 @@ def exercise(run, runtime, page, proxy, results):
             assert 3.9 <= checks[3] - checks[2] < 6, checks
             assert checks[-1] - checks[0] >= 119, checks
             page.unroute('**/session?*', outage)
+        elif results['retry_now']:
+            page.unroute('**/session?*', outage)
+            restored = time.monotonic()
+            page.locator('#reconnect').click()
         else:
             with page.expect_request('**/session?*', timeout=5000):
                 page.unroute('**/session?*', outage)
@@ -229,6 +248,7 @@ def exercise(run, runtime, page, proxy, results):
     if results['offline']:
         results['online_to_connected_s'] = time.monotonic() - restored
     results['recovery_s'] = time.monotonic() - started
+    assert page.locator('#reconnect').inner_text() == '重新连接'
     first['blocked'].clear()
     assert page.locator('#preview-hd').is_checked()
     assert canvas.evaluate('c=>c.width') == results['hd_width']
@@ -267,6 +287,7 @@ def main():
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
+    fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
     fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
@@ -277,7 +298,8 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, offline=args.offline, outage=args.outage or args.exhaust, exhaust=args.exhaust,
+    results = dict(passed=False, offline=args.offline, outage=args.outage or args.exhaust or args.retry_now,
+                   exhaust=args.exhaust, retry_now=args.retry_now,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)
     try:

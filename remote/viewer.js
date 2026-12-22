@@ -930,6 +930,8 @@ function updatePanButton() {
 function state(name, text, canCancelConnect = false) {
   document.body.dataset.state = name;
   status.textContent = text;
+  reconnect.textContent = name === 'retrying' ? '立即重试' : '重新连接';
+  if (name === 'retrying') reconnect.disabled = !navigator.onLine;
   connected = name === 'connected';
   updatePanButton();
   if (!connected && name !== 'resizing') {
@@ -1069,11 +1071,21 @@ function retryPreview() {
   }
   const generation = connectGeneration;
   const index = Math.min(recoveryAttempts + sessionFailures, retryDelaysSeconds.length - 1);
-  const delay = 1000 * retryDelaysSeconds[index];
-  state('retrying', `连接中断，${delay / 1000} 秒后重连…`, true);
-  recoveryTimer = setTimeout(() => {
-    if (generation === connectGeneration) resumePreview();
-  }, delay);
+  const deadline = performance.now() + 1000 * retryDelaysSeconds[index];
+  state('retrying', '连接中断，自动重连', true);
+  // Keep the live announcement stable while the visible time counts down.
+  const remaining = document.createElement('span');
+  remaining.setAttribute('aria-hidden', 'true');
+  status.append(remaining);
+  function countdown() {
+    if (generation !== connectGeneration || !remaining.isConnected) return;
+    const ms = deadline - performance.now();
+    if (ms <= 0) return resumePreview();
+    const seconds = Math.ceil(ms / 1000);
+    remaining.textContent = `（${seconds} 秒）`;
+    recoveryTimer = setTimeout(countdown, Math.ceil(ms - (seconds - 1) * 1000));
+  }
+  countdown();
 }
 
 window.addEventListener('offline', () => {
@@ -1814,7 +1826,11 @@ clipboardCopy.addEventListener('click', async () => {
   }
 });
 
-reconnect.addEventListener('click', () => connect());
+reconnect.addEventListener('click', () => {
+  // Advancing a pending attempt must not discard the rest of the retry budget.
+  if (document.body.dataset.state === 'retrying') resumePreview();
+  else void connect();
+});
 disconnect.addEventListener('click', () => {
   clearTimeout(recoveryTimer);
   recoverable = false;
