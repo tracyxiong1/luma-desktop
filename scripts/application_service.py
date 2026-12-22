@@ -688,6 +688,19 @@ class ApplicationService(NativeWindowOwners):
                       and main_fingerprint == owner.fingerprint and owner.argv[:1] == argv[:1]]
             if len(owners) == 1:
                 fields['exec_action_owner'] = owners[0].instance_generation
+        elif content_source is not None and desktop_id == "org.luma.Chromium.desktop":
+            # A second browser invocation forwards its token to the existing profile.
+            # Recheck the original command with its own URI before naming that owner.
+            owners = [owner for owner in available if owner.instance_generation and owner.identity
+                      and owner.identity.live() and owner.argv[:1] == argv[:1]]
+            if len(owners) == 1:
+                owner = owners[0]
+                try:
+                    previous = self.entry_plan(entry, owner.content)[0]
+                except EntryError:
+                    previous = None
+                if previous and previous == owner.fingerprint:
+                    fields["exec_action_owner"] = owner.instance_generation
         if entry.startup_notify and not entry.terminal:
             fields['x11_startup_name'] = entry.name
         if content_source is not None:fields['content_source']=content_source.public()

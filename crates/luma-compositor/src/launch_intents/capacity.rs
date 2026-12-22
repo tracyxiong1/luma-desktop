@@ -234,7 +234,7 @@ impl LaunchIntents {
         if exec_action_owner.is_some_and(|owner| {
             mode != "new"
                 || bus_entry_fingerprint.is_some()
-                || content_source.is_some()
+                || (content_source.is_some() && target.desktop != "org.luma.Chromium.desktop")
                 || !self.live_exec_action_owner(owner, worker, &target.desktop)
         }) {
             return Err("exec_action_owner_unavailable");
