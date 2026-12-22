@@ -314,6 +314,16 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 row_sample = (round(x+210), round(y+wide['rowHeight']/2))
                 passive = background.getpixel(row_sample)[:3]
                 if not contrast:
+                    gray = background.convert('L')
+                    gaps = []
+                    for control in ('close', 'minimize', 'fullscreen'):
+                        box = wide['chrome'][control]
+                        cx = round(left + box['x'] + box['width']/2)
+                        disc = gray.getpixel((cx, center))
+                        sidebar = gray.getpixel((cx, center-10))
+                        gaps.append(disc-sidebar if dark else sidebar-disc)
+                    assert min(gaps) >= 24, gaps
+                    record(f'inactive title buttons remain distinct from the sidebar (grayscale gaps {gaps})')
                     assert max(passive) - min(passive) <= 6 and passive != rgb('window'), passive
                     places = wide['places']
                     home_sample = (round(left + places['x'] + places['width'] * 0.7),
