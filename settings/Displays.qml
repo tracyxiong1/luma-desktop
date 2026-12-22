@@ -637,7 +637,7 @@ ApplicationWindow {
             }
         }
     }
-    Timer { id: scrollSample; interval: 100 }
+    Timer { id: scrollSample; interval: 500 }
     onFrameSwapped: {
         defaultApplicationsPage.finishResultReveal()
         if (sidebar.moving || scrollingPage === sidebar || activePage().contentItem.moving
