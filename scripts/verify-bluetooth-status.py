@@ -148,7 +148,7 @@ def exercise(desk, a11y, fixture, record, mode, check_symbol):
     a11y.node('Bluetooth', 'heading')
     a11y.node('Bluetooth service unavailable', 'label')
     if mode == 'power':
-        exercise_power(desk, a11y, fixture, record, open_controls, close_controls)
+        exercise_power(desk, a11y, fixture, record, open_controls, close_controls, check_symbol)
         return
     if mode == 'scan':
         exercise_scan(desk, a11y, fixture, record, open_controls, close_controls)
@@ -272,7 +272,7 @@ def exercise(desk, a11y, fixture, record, mode, check_symbol):
     record('reopening shows current unnamed-device state inside the output and restores Notes input')
 
 
-def exercise_power(desk, a11y, fixture, record, open_controls, close_controls):
+def exercise_power(desk, a11y, fixture, record, open_controls, close_controls, check_symbol):
     send = desk.send
     first_address, second_address = '02:00:00:00:00:01', '02:00:00:00:00:02'
     first_name, second_name = 'Desk radio (hci0)', 'Headset radio (hci1)'
@@ -308,9 +308,31 @@ def exercise_power(desk, a11y, fixture, record, open_controls, close_controls):
         a11y.node('Bluetooth adapters', 'push button', focused=True)
 
     first = fixture.serve('writer', objects())
-    open_adapters()
-    checked(first_name, False)
-    checked(second_name, True)
+    if check_symbol:
+        x, y, width, height = a11y.node('Bluetooth adapters', 'push button')['rect']
+        assert width > 250 and height >= 44, (width, height)
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'bluetooth-tile.png',
+                desk.session['host_window'])
+        scale = desk.state()['outputs'][0]['scale']
+        send('mousemove', round((x+width-18)*scale), round((y+height/2)*scale), 'click', 1)
+        a11y.node('Back to Control Center', 'push button', focused=True)
+    else:
+        open_adapters()
+    off = checked(first_name, False)
+    on = checked(second_name, True)
+    if check_symbol:
+        def painted_switches():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            for node, enabled in ((off, False), (on, True)):
+                x, y, width, height = node['rect']
+                left, right = (frame.getpixel((round((x+width-offset)*scale),
+                                               round((y+height/2)*scale)))[:3] for offset in (31, 17))
+                track, thumb = (left, right) if enabled else (right, left)
+                if min(thumb) < 245 or max(track[:2]) >= 180 or (track[2]-track[0] > 140) != enabled:
+                    return None
+            return frame
+        wait(painted_switches, 'distinct Bluetooth adapter switch positions').save(desk.run/'adapter-switches.png')
+        record('the Bluetooth tile arrow opens independent off and on switches')
     if desk.remote:
         a11y.press(first_name, 'check box')
         assert not fixture.writes('writer')
@@ -469,15 +491,26 @@ def exercise_scan(desk, a11y, fixture, record, open_controls, close_controls):
     open_scan(accessible=not desk.remote)
     a11y.node('Looking for nearby devices…', 'label')
     active, = sessions('scanner')
-    assert not a11y.find('Cached Only') and not a11y.find('Known Beacon · Paired')
+    # Reuse each live AT-SPI frame for related checks. Walking the whole
+    # tree per label can outlast the scan and leave only the final snapshot.
+    def visible_names():
+        return {node.get('name') for node in a11y.last
+                if {'visible', 'showing'}.issubset(node.get('states', ()))}
+
+    assert not visible_names().intersection({'Cached Only', 'Known Beacon · Paired'})
 
     objects[nearby] = device(A, False, alias='Nearby <Lab>')
     objects[unrelated] = device(B, False, alias='Foreign adapter')
     objects[beacon][DEVICE]['RSSI'] = ['n', -42]
     fixture.publish('scanner', objects)
-    a11y.node('Known Beacon · Paired', 'label')
-    a11y.node('Nearby <Lab>', 'label')
-    assert not a11y.find('Cached Only') and not a11y.find('Foreign adapter')
+    def live_results():
+        a11y.snapshot()
+        labels = {node.get('name') for node in a11y.last if node.get('role') == 'label'
+                  and {'visible', 'showing'}.issubset(node.get('states', ()))}
+        return {'Known Beacon · Paired', 'Nearby <Lab>'} <= labels
+
+    wait(live_results, 'paired and nearby labels in the same scan frame')
+    assert not visible_names().intersection({'Cached Only', 'Foreign adapter', 'Scan complete.'})
     record('scan observes a current advertisement and a new device on only the selected powered adapter')
 
     del objects[beacon]

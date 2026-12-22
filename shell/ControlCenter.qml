@@ -304,7 +304,7 @@ Popup {
         }
     }
 
-    component NetworkAction: ReceiptButton {
+    component RadioAction: ReceiptButton {
         id: actionRow
         property bool radioSwitch: false
         Layout.fillWidth: true
@@ -324,7 +324,7 @@ Popup {
             textFormat: Text.PlainText
             verticalAlignment: Text.AlignVCenter
             rightPadding: actionRow.radioSwitch ? 44 : 22
-            elide: Text.ElideRight
+            elide: actionRow.radioSwitch ? Text.ElideMiddle : Text.ElideRight
             color: actionRow.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
             ControlGlyph {
                 visible: !actionRow.radioSwitch
@@ -1453,6 +1453,7 @@ Popup {
             Layout.fillWidth: true
             ReceiptButton {
                 id: bluetoothBack
+                capsule: true
                 text: qsTr("Back")
                 Accessible.name: qsTr("Back to Control Center")
                 onSubmit: {
@@ -1471,9 +1472,11 @@ Popup {
         }
         ScrollView {
             id: adapterScroll
+            padding: 6
+            background: TileSurface {}
             visible: controls.radio.adapterCount > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(adapterRows.implicitHeight, 220,
+            Layout.preferredHeight: Math.min(adapterRows.implicitHeight + topPadding + bottomPadding, 220,
                 Math.max(40, controls.bridge.outputHeight - 200))
             contentWidth: availableWidth
             clip: true
@@ -1497,8 +1500,9 @@ Popup {
                             if (y < flick.contentY) flick.contentY = y
                             else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
                         }
-                        ReceiptButton {
-                            Layout.fillWidth: true
+                        RadioAction {
+                            radioSwitch: true
+                            Layout.minimumWidth: 56
                             text: checked ? qsTr("%1 · On").arg(adapterRow.adapterName)
                                 : qsTr("%1 · Off").arg(adapterRow.adapterName)
                             checked: adapterRow.bluetoothAdapter.powered
@@ -1513,6 +1517,7 @@ Popup {
                             onActiveFocusChanged: if (activeFocus) adapterRow.reveal()
                         }
                         ReceiptButton {
+                            capsule: true
                             text: qsTr("Scan")
                             enabled: adapterRow.bluetoothAdapter.powered && !controls.discovery.active
                                 && !controls.radio.changing
@@ -1547,11 +1552,10 @@ Popup {
             wrapMode: Text.WordWrap
             color: controls.radio.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             onTextChanged: if (visible && controls.bluetoothOpen && controls.radio.error)
-                Accessible.announce(text, Accessible.Polite)
+                Accessible.announce(this.text, Accessible.Polite)
         }
-        ReceiptButton {
+        RadioAction {
             id: pairedEntry
-            Layout.fillWidth: true
             text: qsTr("Paired Devices")
             onSubmit: {
                 controls.pairedOpen = true
@@ -2086,6 +2090,28 @@ Popup {
                 p.fill()
                 p.strokeStyle = dark ? "#30ffffff" : "#88ffffff"
                 p.stroke()
+            }
+        }
+    }
+
+    component TileDisclosure: ReceiptButton {
+        id: tileButton
+        horizontalPadding: 10
+        anchors.fill: parent
+        z: 1
+        hoverEnabled: true
+        background: Rectangle {
+            radius: tileButton.parent.radius
+            color: Qt.alpha(theme.tokens.colors.text, tileButton.down ? 0.12 : tileButton.hovered ? 0.06 : 0)
+            border.width: tileButton.visualFocus ? 2 : 0
+            border.color: theme.tokens.colors.focus
+        }
+        contentItem: Item {
+            ControlGlyph {
+                glyph: "disclosure"
+                ink: theme.tokens.colors.muted
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
             }
         }
     }
@@ -2651,30 +2677,12 @@ Popup {
             }
             // Only the summary tile has a single destination. Keep the radio
             // and saved networks as separate targets when Wi-Fi is available.
-            property Item disclosure: ReceiptButton {
+            property Item disclosure: TileDisclosure {
                 id: networkTile
-                horizontalPadding: 10
                 parent: networkGroup
-                anchors.fill: parent
-                z: 1
                 visible: networkGroup.paired && controls.network.canManageSavedWifi
                 Accessible.name: qsTr("Saved Wi-Fi Networks…")
-                hoverEnabled: true
                 onSubmit: networkGroup.showSavedNetworks()
-                background: Rectangle {
-                    radius: networkGroup.radius
-                    color: Qt.alpha(theme.tokens.colors.text, networkTile.down ? 0.12 : networkTile.hovered ? 0.06 : 0)
-                    border.width: networkTile.visualFocus ? 2 : 0
-                    border.color: theme.tokens.colors.focus
-                }
-                contentItem: Item {
-                    ControlGlyph {
-                        glyph: "disclosure"
-                        ink: theme.tokens.colors.muted
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                }
             }
             paired: controlPage.pairRadios
             GridLayout {
@@ -2737,7 +2745,7 @@ Popup {
                 }
                 color: theme.tokens.colors.text
             }
-            NetworkAction {
+            RadioAction {
                 radioSwitch: true
                 visible: controls.wifi.available
                 text: checked ? qsTr("Wi-Fi · On") : qsTr("Wi-Fi · Off")
@@ -2766,13 +2774,13 @@ Popup {
                 wrapMode: Text.WordWrap
                 onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(this.text, Accessible.Polite)
             }
-            NetworkAction {
+            RadioAction {
                 id: networksEntry
                 visible: controls.wifi.available && controls.wifi.enabled && controls.wifi.hardwareEnabled
                 text: qsTr("Wi-Fi Networks…")
                 onSubmit: controls.showNetworks()
             }
-            NetworkAction {
+            RadioAction {
                 id: savedNetworksEntry
                 visible: !networkGroup.paired && controls.network.canManageSavedWifi
                 text: qsTr("Saved Wi-Fi Networks…")
@@ -2781,30 +2789,32 @@ Popup {
             }
         }
         ControlGroup {
+            id: bluetoothGroup
+            property Item disclosure: TileDisclosure {
+                id: bluetoothButton
+                parent: bluetoothGroup
+                visible: controls.radio.writable === true && controls.radio.adapterCount > 0
+                Accessible.name: qsTr("Bluetooth adapters")
+                onSubmit: {
+                    controls.bluetoothOpen = true
+                    bluetoothBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
             paired: controlPage.pairRadios
             GridLayout {
+                Layout.rightMargin: bluetoothButton.visible ? 18 : 0
                 columns: controlPage.pairRadios ? 2 : 3
                 columnSpacing: columns === 2 ? 7 : 5
                 rowSpacing: 1
                 StatusSymbol { alongside: controlPage.pairRadios; kind: "bluetooth"; activeStatus: controls.radio.status === "on" }
                 Layout.fillWidth: true
                 Label {
-                    visible: !bluetoothButton.visible
+                    Accessible.ignored: bluetoothButton.visible
                     Layout.fillWidth: controlPage.pairRadios
                     text: qsTr("Bluetooth")
                     color: theme.tokens.colors.text
                     font.bold: true
                     Accessible.role: Accessible.Heading
-                }
-                ReceiptButton {
-                    id: bluetoothButton
-                    visible: controls.radio.writable === true && controls.radio.adapterCount > 0
-                    text: qsTr("Bluetooth")
-                    Accessible.name: qsTr("Bluetooth adapters")
-                    onSubmit: {
-                        controls.bluetoothOpen = true
-                        bluetoothBack.forceActiveFocus(Qt.TabFocusReason)
-                    }
                 }
                 Label {
                     Layout.fillWidth: true
@@ -2831,6 +2841,7 @@ Popup {
             Label {
                 visible: text.length > 0
                 Layout.fillWidth: true
+                Layout.rightMargin: bluetoothButton.visible ? 18 : 0
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: {
