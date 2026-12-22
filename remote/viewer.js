@@ -741,11 +741,9 @@ hd.addEventListener('change', () => {
   history.replaceState(history.state, '', url.pathname + url.search);
   if (rfb?.transportConnected) {
     rfb._sendEncodings();
-    // On a 1× display switching to lossless need not resize the output.
-    // Replace pixels that were already decoded from JPEG as well.
-    if (hd.checked && rfb.inputConnected() && devicePixelRatio <= 1) {
-      RFB.messages.fbUpdateRequest(rfb._sock, false, 0, 0, rfb._fbWidth, rfb._fbHeight);
-    }
+    // A HiDPI viewport may also stay at 1× when the output hits its size cap.
+    // Wait for the negotiated geometry before asking for another full frame.
+    rfb.losslessRefreshPending = hd.checked && rfb.inputConnected();
   }
   showBandwidthSelection(rfb);
   scheduleOutput(true);
@@ -1351,6 +1349,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         client._fbWidth === target.physical_width && client._fbHeight === target.physical_height &&
         client.fullFrameReady;
     if (connected && unchangedOutput) {
+      if (client.losslessRefreshPending) {
+        client.losslessRefreshPending = false;
+        RFB.messages.fbUpdateRequest(client._sock, false, 0, 0, client._fbWidth, client._fbHeight);
+      }
       client._updateScale();
       return;
     }
@@ -1446,6 +1448,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         previewOutput.value = right ? selectedPreview : 'all';
         client.selectPreview(previewOutput.value);
         if (!client.health.check()) return;
+        client.losslessRefreshPending = false;
         client.outputConfigurationId = output.configuration_id;
         client.viewOnly = false;
         client.secondaryConnected = secondary;
