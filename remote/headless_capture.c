@@ -168,7 +168,9 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         while (bottom > row + 1 && !memcmp(base + (bottom - 1) * pitch,
                                            pixels + (bottom - 1) * stride, stride))
             --bottom;
-        int start = -1;
+        // Separated runs in a band can change on different scanlines.
+        // Retain one rectangle per run but exclude its own unchanged rows.
+        int start = -1, first = bottom, last = row;
         for (int left = 0; left < width; left += tile_width) {
             int right = left + tile_width < width ? left + tile_width : width;
             size_t bytes = (right - left) * 4;
@@ -178,15 +180,19 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
                 if (memcmp(base + y * pitch + left * 4, pixels + pos, bytes)) {
                     memcpy(base + y * pitch + left * 4, pixels + pos, bytes);
                     changed = 1;
+                    if (y < first) first = y;
+                    if (y >= last) last = y + 1;
                 }
             }
             if (changed && start < 0) start = left;
             if (!changed && start >= 0) {
-                rfbMarkRectAsModified(screen, x + start, y0 + row, x + left, y0 + bottom);
+                rfbMarkRectAsModified(screen, x + start, y0 + first, x + left, y0 + last);
                 start = -1;
+                first = bottom;
+                last = row;
             }
         }
-        if (start >= 0) rfbMarkRectAsModified(screen, x + start, y0 + row, x + width, y0 + bottom);
+        if (start >= 0) rfbMarkRectAsModified(screen, x + start, y0 + first, x + width, y0 + last);
     }
 }
 

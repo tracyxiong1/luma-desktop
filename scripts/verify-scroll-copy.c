@@ -3,6 +3,7 @@
 #include "../remote/headless_capture.c"
 #undef main
 #include <assert.h>
+#include <rfb/rfbregion.h>
 
 enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 672, ROWS = 204 };
 static uint32_t backing[ROWS][PITCH], update[H][W], expected[ROWS][PITCH];
@@ -27,6 +28,38 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
+static void check_damage(rfbScreenInfoPtr screen) {
+    int sockets[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    rfbClientPtr client = rfbNewClient(screen, sockets[0]);
+    assert(client);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    memset(backing, 0, sizeof(backing));
+    memset(update, 0, sizeof(update));
+    memset(expected, 0, sizeof(expected));
+    // Two adjacent dirty tiles and a separate run at the right edge.
+    update[1][0] = expected[Y + 1][X] = 1;
+    update[4][9] = expected[Y + 4][X + 9] = 2;
+    update[15][W - 1] = expected[Y + 15][X + W - 1] = 3;
+    refresh(screen, (const char *)update, W, H, X, Y, 1);
+    assert(!memcmp(expected, backing, sizeof(backing)));
+    sraRegion *left = sraRgnCreateRect(X, Y + 1, X + 16, Y + 5);
+    sraRegion *right = sraRgnCreateRect(X + W - 8, Y + 15, X + W, Y + 16);
+    sraRgnOr(left, right);
+    sraRegion *missing = sraRgnCreateRgn(left);
+    sraRgnSubtract(missing, client->modifiedRegion);
+    sraRgnSubtract(client->modifiedRegion, left);
+    assert(sraRgnEmpty(missing) && sraRgnEmpty(client->modifiedRegion));
+    sraRgnDestroy(left);
+    sraRgnDestroy(right);
+    sraRgnDestroy(missing);
+    refresh(screen, (const char *)update, W, H, X, Y, 1);
+    assert(sraRgnEmpty(client->modifiedRegion));
+    rfbCloseClient(client);
+    rfbClientConnectionGone(client);
+    close(sockets[1]);
+}
+
 int main(int argc, char **argv) {
     rfbScreenInfoPtr screen = rfbGetScreen(&argc, argv, PITCH, ROWS, 8, 3, 4);
     assert(screen);
@@ -36,6 +69,7 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
+    check_damage(screen);
     rfbScreenCleanup(screen);
-    puts("scroll copy margins passed");
+    puts("scroll copy margins and damage bounds passed");
 }
