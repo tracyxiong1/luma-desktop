@@ -209,7 +209,11 @@ ApplicationWindow {
     }
     // During a rapid HD sweep follow the pointer curve directly. Easing
     // every previous icon back to rest keeps sending obsolete artwork.
-    readonly property int stripMotionDuration: dockHint.sweeping ? 0 : theme.tokens.motion.control
+    // Leaving the HD strip should send the resting artwork in one update.
+    // A shrinking wave can otherwise queue behind the disappearing hint.
+    readonly property bool directStripExit: iconStrip && desktop.headlessPreview
+        && desktop.panelDisplays[0]?.scale === 2 && !stripPointer.hovered
+    readonly property int stripMotionDuration: dockHint.sweeping || directStripExit ? 0 : theme.tokens.motion.control
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: DockHoverMotion {
         required property real distance

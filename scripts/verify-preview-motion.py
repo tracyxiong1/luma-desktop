@@ -634,8 +634,41 @@ window.markSettings = name => {
                 check_strip()
                 results['dock']['exact_hover'] = True
                 assert 'Using image quality level 6 ' in (run/'remote-exporter-1.log').read_text()
+                # Measure the last visible change after exit separately from
+                # the forced lossless refresh used to check the final pixels.
+                canvas.evaluate('''c => {
+                    const ctx = c.getContext('2d');
+                    const read = () => new Uint32Array(ctx.getImageData(0,c.height-240,c.width,240).data.buffer);
+                    let prior = read();
+                    window.dockExit = new Promise(resolve => {
+                        const timeout = setTimeout(() => resolve(null), 3000);
+                        c.addEventListener('mousemove', () => {
+                            const start = performance.now(), changes = [];
+                            function sample() {
+                                const elapsed = Math.round(performance.now() - start);
+                                const current = read();
+                                for (let i=0; i<current.length; ++i) {
+                                    if (prior[i] !== current[i]) {
+                                        changes.push(elapsed);
+                                        break;
+                                    }
+                                }
+                                prior = current;
+                                if (elapsed < 1900) requestAnimationFrame(sample);
+                                else {
+                                    clearTimeout(timeout);
+                                    resolve(changes);
+                                }
+                            }
+                            requestAnimationFrame(sample);
+                        }, {once:true});
+                    });
+                }''')
                 page.mouse.move(310, box['y'] + 370)
                 check_strip()
+                exit_changes = page.evaluate('window.dockExit')
+                assert exit_changes, 'Dock did not respond to pointer exit'
+                results['dock']['exit_changes_ms'] = exit_changes
                 results['dock']['exact_return'] = True
                 # One vertical entry, with no horizontal sweep to extend the timer.
                 log = run/'remote-exporter-1.log'
