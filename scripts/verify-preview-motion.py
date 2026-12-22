@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Measure visible changes during Dock hover, launcher and settings scrolling over delayed RFB."""
 import argparse
-from io import BytesIO
+from collections import Counter
 from contextlib import closing
+from io import BytesIO
 import json
 from pathlib import Path
 import runpy
@@ -126,13 +127,28 @@ def task_coverage(tasks, start, end):
     return {key: round(value, 2) for key, value in coverage.items()}
 
 
-def measure(page, proxy, control, base, action, trace_browser=False, frame_input=False):
+def cpu_samples(profile):
+    """Count sampled leaf frames without persisting URLs or script sources."""
+    labels = {}
+    for node in profile['nodes']:
+        frame = node['callFrame']
+        script = urlsplit(frame['url']).path.rsplit('/', 1)[-1]
+        name = frame['functionName'] or '<anonymous>'
+        labels[node['id']] = f"{script}:{frame['lineNumber'] + 1} {name}" if script.endswith('.js') else name
+    return dict(Counter(labels[i] for i in profile['samples']).most_common())
+
+
+def measure(page, proxy, control, base, action, options):
     browser = page.context.browser
-    if trace_browser:
+    if options.trace_browser:
         browser.start_tracing(page=page, categories=[
             'blink.user_timing', 'devtools.timeline', 'toplevel'])
     redraws = control.request('metrics')['remote_pointer_redraw_requests']
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+    if options.profile_cpu:
+        profiler = page.context.new_cdp_session(page)
+        profiler.send('Profiler.enable')
+        profiler.send('Profiler.start')
     ws = proxy.latest()
     start = ws['sent_down']
     clock_offset_ms = (time.time_ns() - time.monotonic_ns()) / 1e6
@@ -213,7 +229,7 @@ def measure(page, proxy, control, base, action, trace_browser=False, frame_input
             requestAnimationFrame(tick);
         }
         tick();
-    })""", dict(action=action, frameInput=frame_input))
+    })""", dict(action=action, frameInput=options.frame_input))
     deliveries = ws.pop('delivery_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
@@ -230,7 +246,11 @@ def measure(page, proxy, control, base, action, trace_browser=False, frame_input
     trace = metrics['frame_trace']
     control.request('trace_frames', enabled=False)
     (base/f'{action}-frames.json').write_text(json.dumps(trace, indent=2)+'\n')
-    if trace_browser:
+    if options.profile_cpu:
+        counts = cpu_samples(profiler.send('Profiler.stop')['profile'])
+        profiler.detach()
+        (base/f'{action}-cpu.json').write_text(json.dumps(counts, indent=2)+'\n')
+    if options.trace_browser:
         tasks = browser_tasks(browser.stop_tracing())
         result['task_coverage'] = task_coverage(tasks, 0, 4000)
         (base/f'{action}-tasks.json').write_text(json.dumps(tasks)+'\n')
@@ -263,7 +283,7 @@ def measure(page, proxy, control, base, action, trace_browser=False, frame_input
         timeline['clock_drift_ms'] = round((time.time_ns() - time.monotonic_ns()) / 1e6 - clock_offset_ms, 3)
         assert len(timeline['gaps']) == sum(gap >= 50 for gap in visible)
         assert any(0 <= t <= samples[-1][0] for t, _ in timeline['exports'])
-        if trace_browser:
+        if options.trace_browser:
             for gap in timeline['gaps']:
                 gap['task_coverage'] = task_coverage(tasks, gap['start_ms'], gap['end_ms'])
         (base/f'{action}-timeline.json').write_text(json.dumps(timeline)+'\n')
@@ -352,6 +372,7 @@ def main():
     parser.add_argument('--rtt-ms', type=int, default=90, help='added round-trip delay')
     parser.add_argument('--mbps', type=int, default=30, help='link cap, 0 for unlimited')
     parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
+    parser.add_argument('--profile-cpu', action='store_true', help='sample browser JavaScript leaf frames')
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
     args = parser.parse_args()
@@ -385,7 +406,7 @@ def main():
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 1280
             box = canvas.bounding_box()
-            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args.trace_browser, args.frame_input)}
+            results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
             page.mouse.move(232, box['y'] + box['height'] - 42)
@@ -523,7 +544,7 @@ def main():
             results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
             state = json.loads((run/"shell-state.json").read_text())
             assert bool(state["popup_material_radius"]) == (not args.opaque_popups)
-            results['launcher'] = measure(page, proxy, control, base, 'launcher', args.trace_browser, args.frame_input)
+            results['launcher'] = measure(page, proxy, control, base, 'launcher', args)
             page.keyboard.press('Escape')
             page.wait_for_timeout(800)
             page.mouse.click(232, box['y'] + box['height'] - 42)
@@ -545,7 +566,7 @@ def main():
             page.wait_for_timeout(900)
             initial_offset = settings_ready('appearance')['content_y']
             try:
-                results['appearance'] = measure(page, proxy, control, base, 'appearance', args.trace_browser, args.frame_input)
+                results['appearance'] = measure(page, proxy, control, base, 'appearance', args)
             except AssertionError:
                 # Preserve app-side movement even when the canvas stayed still.
                 page.wait_for_timeout(1100)
