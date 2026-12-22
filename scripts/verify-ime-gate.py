@@ -10,6 +10,7 @@ import time
 
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,7 +65,10 @@ def main():
                 return next((w for w in control.state()['state']['windows'] if w['pid'] == pid and w['buffer']), None)
 
             def activate(pid):
-                assert control.request('activate', window=window(pid)['id'])['status'] == 'accepted'
+                target = window(pid)
+                if not target['active']:
+                    action = activate_window(control, run, target['id'], ev, settle=True)
+                    result.setdefault('activations', []).append(action)
 
             def clean_keys():
                 def clean():
@@ -74,7 +78,7 @@ def main():
                 wait(clean, 'no queued, suppressed or held keys')
 
             def defocus():
-                ev('mousemove', 1200, 20, 'click', 1)
+                ev('mousemove', 1200, 100, 'click', 1)
                 wait(lambda: not app_state()['focused']
                      and not control.state()['state']['input_method_keyboard_grabbed'], 'native focus left')
 
@@ -147,7 +151,9 @@ def main():
                 other = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), 'shell/main.py', '--demo'],
                                          cwd=ROOT, env=qt_env, stdout=log, stderr=log, start_new_session=True)
             owned.add(other.pid)
-            wait(lambda: window(other.pid) and app_state(True).get('focused'), 'second editor')
+            wait(lambda: window(other.pid), 'second editor mapped')
+            activate(other.pid)
+            wait(lambda: app_state(True).get('focused'), 'second editor')
             activate(session['demo_pid'])
             wait(lambda: app_state()['focused'], 'first editor restored')
             before = app_state()['text']
@@ -211,7 +217,9 @@ def main():
             def sink_state():
                 path = run / 'key-sink.json'
                 return json.loads(path.read_text()) if path.exists() else {}
-            wait(lambda: window(sink.pid) and sink_state().get('focused')
+            wait(lambda: window(sink.pid), 'key sink mapped')
+            activate(sink.pid)
+            wait(lambda: sink_state().get('focused')
                  and not control.state()['state']['input_method_keyboard_grabbed'], 'non-editable native focus')
             previous = counters()['timeout']
             queued('fallback')
@@ -243,7 +251,7 @@ def main():
             defocus()
             activate(other.pid)
             wait(lambda: app_state(True)['focused'], 'second editor active')
-            ev('mousemove', 1200, 20, 'click', 1)
+            ev('mousemove', 1200, 100, 'click', 1)
             wait(lambda: not app_state(True)['focused']
                  and not control.state()['state']['input_method_keyboard_grabbed'], 'second editor defocused')
             pause(other.pid)

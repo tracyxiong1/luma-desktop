@@ -62,7 +62,7 @@ def drag_bottom_thumb(desk, dock, view, *, to_end):
     return current
 
 
-def activate_window(control, run, window_id, send_input, *, overflow='drag'):
+def activate_window(control, run, window_id, send_input, *, overflow='drag', settle=False):
     """Use observed Dock geometry or keyboard navigation for the original target.
 
     This helper never submits an activation RPC. Multiple roots need a real
@@ -115,7 +115,27 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                     left=left, right=right, y=y, pin_grip=grip, visible_height=bottom-top)
 
     assert overflow in ('drag', 'keyboard')
-    view = wait(ready, 'current unambiguous Dock application button')
+    # Mapping another client can recenter the surface while the Shell
+    # publishes its new button positions. Compare consecutive observations
+    # before dispatching a click in tests that activate right after mapping.
+    previous = None
+
+    def settled_button():
+        nonlocal previous
+        current = ready()
+        if current is None:
+            previous = None
+            return None
+        shell, ui = current['shell'], current['ui']
+        if (shell['width'], shell['height']) != (ui['dock_width'], ui['dock_height']):
+            previous = None
+            return None
+        position = (shell['x'], shell['y'], current['left'], current['right'], current['y'])
+        stable = previous == position
+        previous = position
+        return current if stable else None
+
+    view = wait(settled_button if settle else ready, 'current unambiguous Dock application button')
     drags = []
     if overflow == 'drag':
         for _ in range(12):
