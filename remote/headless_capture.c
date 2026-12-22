@@ -170,7 +170,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             --bottom;
         // Separated runs in a band can change on different scanlines.
         // Retain one rectangle per run but exclude its own unchanged rows.
-        int start = -1, first = bottom, last = row;
+        int start = width, end = 0, first = bottom, last = row;
         for (int left = 0; left < width; left += tile_width) {
             int right = left + tile_width < width ? left + tile_width : width;
             size_t bytes = (right - left) * 4;
@@ -178,21 +178,35 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             for (int y = row; y < bottom; ++y) {
                 size_t pos = y * stride + left * 4;
                 if (memcmp(base + y * pitch + left * 4, pixels + pos, bytes)) {
-                    memcpy(base + y * pitch + left * 4, pixels + pos, bytes);
+                    // Tighten the two outside edges before replacing the old
+                    // pixels. Interior columns already belong to this run.
+                    char *dst = base + y * pitch;
+                    const char *src = pixels + y * stride;
+                    if (left < start) {
+                        int col = left;
+                        while (col < start && !memcmp(dst + col * 4, src + col * 4, 4)) ++col;
+                        start = col;
+                    }
+                    if (right > end) {
+                        int col = right;
+                        while (col > end && !memcmp(dst + (col - 1) * 4, src + (col - 1) * 4, 4)) --col;
+                        end = col;
+                    }
+                    memcpy(dst + left * 4, src + left * 4, bytes);
                     changed = 1;
                     if (y < first) first = y;
                     if (y >= last) last = y + 1;
                 }
             }
-            if (changed && start < 0) start = left;
-            if (!changed && start >= 0) {
-                rfbMarkRectAsModified(screen, x + start, y0 + first, x + left, y0 + last);
-                start = -1;
+            if (!changed && end) {
+                rfbMarkRectAsModified(screen, x + start, y0 + first, x + end, y0 + last);
+                start = width;
+                end = 0;
                 first = bottom;
                 last = row;
             }
         }
-        if (start >= 0) rfbMarkRectAsModified(screen, x + start, y0 + first, x + width, y0 + last);
+        if (end) rfbMarkRectAsModified(screen, x + start, y0 + first, x + end, y0 + last);
     }
 }
 

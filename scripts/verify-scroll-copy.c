@@ -28,6 +28,14 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
+static void check_region(rfbClientPtr client, sraRegion *region) {
+    sraRegion *missing = sraRgnCreateRgn(region);
+    sraRgnSubtract(missing, client->modifiedRegion);
+    sraRgnSubtract(client->modifiedRegion, region);
+    assert(sraRgnEmpty(missing) && sraRgnEmpty(client->modifiedRegion));
+    sraRgnDestroy(missing);
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -43,18 +51,30 @@ static void check_damage(rfbScreenInfoPtr screen) {
     update[15][W - 1] = expected[Y + 15][X + W - 1] = 3;
     refresh(screen, (const char *)update, W, H, X, Y, 1);
     assert(!memcmp(expected, backing, sizeof(backing)));
-    sraRegion *left = sraRgnCreateRect(X, Y + 1, X + 16, Y + 5);
-    sraRegion *right = sraRgnCreateRect(X + W - 8, Y + 15, X + W, Y + 16);
+    sraRegion *left = sraRgnCreateRect(X, Y + 1, X + 10, Y + 5);
+    sraRegion *right = sraRgnCreateRect(X + W - 1, Y + 15, X + W, Y + 16);
     sraRgnOr(left, right);
-    sraRegion *missing = sraRgnCreateRgn(left);
-    sraRgnSubtract(missing, client->modifiedRegion);
-    sraRgnSubtract(client->modifiedRegion, left);
-    assert(sraRgnEmpty(missing) && sraRgnEmpty(client->modifiedRegion));
+    check_region(client, left);
     sraRgnDestroy(left);
     sraRgnDestroy(right);
-    sraRgnDestroy(missing);
     refresh(screen, (const char *)update, W, H, X, Y, 1);
     assert(sraRgnEmpty(client->modifiedRegion));
+    // Exercise every edge of a partial tile. Later rows extend both
+    // sides of the first change, including changes in the alpha byte.
+    for (int width = 1; width <= 65; ++width) {
+        uint32_t pixels[3 * 65] = {0};
+        memset(backing, 0, sizeof(backing));
+        memset(expected, 0, sizeof(expected));
+        pixels[width / 2] = expected[Y][X + width / 2] = 1;
+        pixels[3 * width - 1] = expected[Y + 2][X + width - 1] = 0xff000000;
+        for (int col = 0; col < width; col += 8)
+            pixels[width + col] = expected[Y + 1][X + col] = 2;
+        refresh(screen, (const char *)pixels, width, 3, X, Y, 1);
+        assert(!memcmp(expected, backing, sizeof(backing)));
+        sraRegion *bounds = sraRgnCreateRect(X, Y, X + width, Y + 3);
+        check_region(client, bounds);
+        sraRgnDestroy(bounds);
+    }
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);
