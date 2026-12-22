@@ -14,6 +14,7 @@ Item {
     // Select fine details from the resting physical size, independent of hover.
     property bool usePrerendered: true
     readonly property bool defaultSize: width === (glyph === "trash" || glyph === "full" ? 53 : 48)
+    property real samplesPerPixel: 2
     readonly property real physicalSize: width * Screen.devicePixelRatio
     readonly property bool compactTerminal: glyph === "Terminal" && width >= 20 && width < 40
     readonly property bool compactGrid: glyph === "launcher" && physicalSize < 40
@@ -26,7 +27,7 @@ Item {
             return gearTeeth === 12 ? 32 : physicalSize < 40 ? 36 : 44
         return 48
     }
-    readonly property bool exactTexture: (defaultSize && Screen.devicePixelRatio === 1)
+    readonly property bool exactTexture: (defaultSize && Screen.devicePixelRatio === 1 && samplesPerPixel === 2)
         || compactTerminal || (glyph === "launcher" && width < 40) || (glyph === "Settings" && width < 46)
     readonly property bool ready: !supported || monogram.status === Loader.Ready || tileImage.status === Image.Ready || raster.paintedOnce
     visible: supported
@@ -69,9 +70,10 @@ Item {
         antialiasing: true
         smooth: true
         anchors.centerIn: parent
-        // Sample a 2×2 block per resting pixel at every Dock size. Round the
+        // Cover the full hover scale without repainting during motion. Round the
         // shadow margins symmetrically to keep the tile centered on the grid.
-        readonly property real rasterScale: 2 * Math.max(1, Math.round(artwork.width)) / 64
+        readonly property real rasterScale: artwork.samplesPerPixel
+            * Math.max(1, Math.round(artwork.width)) / 64
         width: 2 * Math.ceil(40 * rasterScale)
         onRasterScaleChanged: requestPaint()
         height: width

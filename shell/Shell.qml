@@ -1530,6 +1530,8 @@ ApplicationWindow {
         padding: 0
         ToolArtwork {
             id: utilityArtwork
+            // Qt can still report 1× when the compositor presents a 2× output.
+            samplesPerPixel: Math.max(2, 1.25 * (desktop.panelDisplays[0]?.scale ?? Screen.devicePixelRatio))
             button: utility
             text: utility.hintTitle
             anchors.centerIn: parent

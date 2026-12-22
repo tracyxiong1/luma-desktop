@@ -151,7 +151,10 @@ def main():
                 pins_by_id = {r['pin_id']: 'application:'+str(r['id']) for r in state['dock_applications']}
                 buttons = {b['key']: b['geometry'] for b in state['switcher_ui']['dock_controls']}
 
+                previous_strip = None
+
                 def dividers(hover=None):
+                    nonlocal previous_strip
                     ui = SESSION['read'](run/'shell-state.json')['switcher_ui']
                     # Locate the midpoint of the facing artwork edges. Magnification
                     # moves the neighbours as well as resizing the hovered tile.
@@ -186,6 +189,24 @@ def main():
                             if (max(row[1:1+stroke]) > row[0]-8 or
                                     min(row[1+stroke:-1]) < row[-1]+30):
                                 return None
+                    # State updates can precede presentation. Compare the painted
+                    # artwork across polls before measuring magnified edges.
+                    if hover == 'top-menus' and scale == 2:
+                        strip = (hover, image.crop(tuple(round(v * scale) for v in (
+                            dock['x'], dock['y'], dock['x'] + dock['width'],
+                            dock['y'] + dock['height']))).tobytes())
+                        settled = previous_strip == strip
+                        previous_strip = strip
+                        if not settled:
+                            return None
+                        # Sample both edges of the first orange stroke. At peak
+                        # scale its center is 12/64 of a 120px tile above center,
+                        # with the tile lifted another 12px by bottom anchoring.
+                        tool = buttons[hover]
+                        x = round((dock['x'] + tool['x'] + tool['width']/2) * scale) - 6
+                        levels = [image.getpixel((x, y))[1] for y in range(cy-41, cy-27)]
+                        steps = [b-a for a, b in zip(levels, levels[1:])]
+                        assert min(steps) <= -130 and max(steps) >= 130, (x, cy, levels)
                     return image
 
                 def reduced_motion(enabled):
