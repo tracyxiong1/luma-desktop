@@ -29,12 +29,24 @@ def main():
     second = header + b'\xff\xda' + b'b' * 300 + b'\xff\xd9'
     pair = len(messages)
     messages.extend([first, second, first, block(7) * 31 + first, block(8) * 30 + second])
+    # A message boundary after the scan marker must not prevent header reuse.
+    partial = len(messages)
+    messages.extend([first[:-2], first[-2:], second[:len(header)+2], second[len(header)+2:]])
+    cuts = len(messages)
+    for cut in range(1, len(second)):
+        messages.extend([b'prefix' + second[:cut], second[cut:] + b'tail'])
     messages.extend([block(0), block(0), rng.randbytes(16384)])
     frames = [cache.encode(m) for m in messages]
     assert len(frames[2]) == 5 and len(frames[-3]) > 256 and len(frames[-2]) == 5
     assert len(frames[pair+1]) == 9 + len(second) - len(header)
     assert len(frames[pair+2]) == 9
     assert frames[pair+3][0] == frames[pair+4][0] == 32
+    assert len(frames[partial]) == 5 + len(first) - 2 - len(header)
+    assert len(frames[partial+2]) == 7
+    for cut in range(1, len(second)):
+        encoded = frames[cuts + 2 * (cut - 1)]
+        # A truncated scan marker must remain literal.
+        assert encoded[0] == int(cut >= len(header) + 2)
     assert cache.saved == sum(map(len, messages)) - sum(map(len, frames)) > 0
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')

@@ -242,16 +242,23 @@ class ImageCache:
             if left < 0:
                 break
             end = data.find(b'\xff\xd9', left + 3)
-            if end < 0:
-                break
-            pos = end + 2
+            # A scan can continue into the next transport message. Reuse
+            # the complete header now and pass the partial scan literally.
+            pos = end + 2 if end >= 0 else len(data)
             if pos - left < 256:
                 continue
             # Tight JPEGs often share tables even when all scan data changes.
             # Split only when both blocks fit the existing wire format.
             scan = data.find(b'\xff\xda', left + 3, pos)
-            split = len(commands) <= 120 and left + 256 <= scan <= pos - 256
-            for edge in ((scan, pos) if split else (pos,)):
+            if end < 0:
+                if scan < left + 256:
+                    break
+                edges = (scan,)
+            elif len(commands) <= 120 and left + 256 <= scan <= pos - 256:
+                edges = (scan, pos)
+            else:
+                edges = (pos,)
+            for edge in edges:
                 block = data[left:edge]
                 slot = self.index.get(block)
                 literals.extend(data[start:left])
