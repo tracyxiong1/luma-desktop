@@ -1674,6 +1674,18 @@ def launch_generation(parser, args, core_recovery=None):
                  *cast_arguments],
                 qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=backend_fds)
             wait_until(portal_backend.ready, children)
+            # Debian installs chromium.desktop, but Chromium registers its
+            # reverse-DNS ID with the host portal. Keep the fallback private
+            # to the frontend and lower priority than any packaged entry.
+            chromium_entry = Path('/usr/share/applications/chromium.desktop')
+            data_dirs = frontend_env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
+            if (modern_portal and '/usr/share' in data_dirs.split(os.pathsep)
+                    and chromium_entry.is_file() and os.access('/usr/bin/chromium', os.X_OK)
+                    and not chromium_entry.with_name('org.chromium.Chromium.desktop').exists()):
+                aliases = runtime/'portal-applications'
+                (aliases/'applications').mkdir(parents=True, mode=0o700)
+                (aliases/'applications/org.chromium.Chromium.desktop').symlink_to(chromium_entry)
+                frontend_env = dict(frontend_env, XDG_DATA_DIRS=data_dirs + os.pathsep + str(aliases))
             portal_frontend = PortalProcess('frontend',
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary), '--verbose'],
                 frontend_env, 'org.freedesktop.portal.Desktop acquired', launch, children, run)

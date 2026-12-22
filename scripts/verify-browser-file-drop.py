@@ -111,7 +111,7 @@ def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, 
     yield page, f'Chrome {browser.version}'
 
 
-def exercise_chooser(desk, page, sources, record, backend):
+def exercise_chooser(desk, page, sources, record, backend, expected_id):
     def active(app):
         return next((w for w in desk.state()['windows'] if w['active'] and w['buffer']
                      and (w['app_id'] == app if app else w['title'].startswith('Luma file upload check'))), None)
@@ -154,6 +154,10 @@ def exercise_chooser(desk, page, sources, record, backend):
                 and len(v['rows']) == len(sources) + 40 and not v['browser_busy']
                 and v['ui']['generation'] == v['generation'] and v, 'test files loaded')
     assert view['mode'] == 'open'
+    if expected_id:
+        assert view['app_id'] == expected_id, (view['app_id'], expected_id)
+        assert not view['ui']['editingAllowed']
+        record('portal identifies the requester with editing unchecked', app_id=view['app_id'])
     desk.click(picker, view['ui']['listing'])
     names = {path.name for path in sources}
     indices = [i for i, row in enumerate(view['rows']) if row['name'] in names]
@@ -349,8 +353,11 @@ def main():
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--chooser', action='store_true', help='exercise the portal file picker instead of drag and drop')
+    parser.add_argument('--expect-portal-id', help='require this application ID in the real portal chooser')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
+    if args.expect_portal_id and not args.chooser:
+        parser.error('--expect-portal-id requires --chooser')
     product, launcher, bundle = ROOT, None, None
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -420,7 +427,7 @@ def main():
                             result['browser_version'] = version
                             try:
                                 if args.chooser:
-                                    exercise_chooser(desk, page, sources, record, args.backend)
+                                    exercise_chooser(desk, page, sources, record, args.backend, args.expect_portal_id)
                                     failures = []
                                 else:
                                     failures = exercise(desk, page, sources, record, backend=args.backend, label=label)
