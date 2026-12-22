@@ -19,6 +19,24 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def show_grid():
+    from PySide6.QtCore import Qt, QUrl
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQuick import QQuickView
+
+    app = QGuiApplication([])
+    window = QQuickView()
+    window.setFlags(Qt.FramelessWindowHint)
+    window.engine().addImportPath(str(ROOT/'ui'))
+    window.setSource(QUrl.fromLocalFile(str(ROOT/'scripts/PreviewScrollGrid.qml')))
+    assert window.status() == QQuickView.Ready, window.errors()
+    window.setPosition(240, 130)
+    with Path(sys.argv[2]).open('w', buffering=1) as log:
+        window.rootObject().scrolled.connect(lambda value: print(value, file=log))
+        window.show()
+        app.exec()
+
+
 def show_list():
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QListWidget, QVBoxLayout, QWidget
@@ -61,7 +79,33 @@ def stop(process):
         process.wait()
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
+def check_grid(canvas, point):
+    # Check three complete rows on the delivered canvas, including the
+    # lightest icon. Missing artwork must not make the workload cheaper.
+    minimum = canvas.evaluate("""(c, [x, y]) => {
+        const ctx = c.getContext('2d');
+        function ink(left, top, height) {
+            const data = ctx.getImageData(left, top, 54, height).data;
+            let count = 0;
+            for (let p = 0; p < data.length; p += 4)
+                if (Math.max(Math.abs(data[p]-237), Math.abs(data[p+1]-241),
+                             Math.abs(data[p+2]-248)) > 32) count++;
+            return count;
+        }
+        let icon = Infinity, caption = Infinity;
+        for (let i = 0; i < 18; i++) {
+            const left = x - 120 + 106 * (i % 6) + 26;
+            const top = y - 180 + 28 + 96 * Math.floor(i / 6);
+            icon = Math.min(icon, ink(left, top + 10, 48));
+            caption = Math.min(caption, ink(left, top + 64, 18));
+        }
+        return {icon, caption};
+    }""", point)
+    assert minimum['icon'] >= 200 and minimum['caption'] >= 80, minimum
+    return minimum
+
+
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
@@ -111,6 +155,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
         }
         throw Error('list not visible');
     }""")
+    if grid:
+        initial_grid = check_grid(canvas, point)
     point[0] += sidebar
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
@@ -163,9 +209,14 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar):
         }
         tick();
     })""", [*point, sidebar])
+    if grid:
+        result['grid_ink'] = [initial_grid, check_grid(canvas, point)]
     assert not result['railChanges'], result
     gaps = sorted(result['gaps'])
     assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) > 5, result
+    motion = sorted(result['gaps'][1:])
+    result.update(motion_p95_ms=motion[int(len(motion)*.95)],
+                  pauses_over_100_ms=sum(gap > 100 for gap in motion))
     result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=max(result['gaps'][1:]),
                   changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
                   bytes=ws['sent_down']-start)
@@ -366,13 +417,19 @@ def main():
     browsers = parser.add_mutually_exclusive_group()
     browsers.add_argument('--chrome', action='store_true', help='compare the installed Google Chrome')
     browsers.add_argument('--chromium', action='store_true', help='compare Debian Chromium')
+    browsers.add_argument('--grid', action='store_true', help='compare Qt Quick with the launcher wheel handler')
     parser.add_argument("--tab", action="store_true", help="open the webpage in a normal Chrome tab")
     parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
     parser.add_argument('--sidebar', action='store_const', const=176, default=0,
                         help='add a fixed navigation column alongside the browser list')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
+    parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
     args = parser.parse_args()
+    if args.mbps <= 0:
+        parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
+    if args.grid and args.tab:
+        parser.error('--grid cannot be used with --tab')
     if (args.idle or args.sidebar or args.large_window) and not use_browser:
         parser.error('--idle, --sidebar and --large-window require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
@@ -416,10 +473,10 @@ def main():
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable, args.sidebar, args.large_window)
         else:
-            app = [sys.executable, __file__, '--list']
+            app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
-                  QT_QPA_PLATFORM='xcb', DISPLAY=display, XAUTHORITY=auth)
-            start(app + [base/'luma-scroll.txt'], QT_QPA_PLATFORM='wayland', XDG_RUNTIME_DIR=session['runtime'],
+                  QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='xcb', DISPLAY=display, XAUTHORITY=auth)
+            start(app + [base/'luma-scroll.txt'], QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='wayland', XDG_RUNTIME_DIR=session['runtime'],
                   WAYLAND_DISPLAY=session['wayland_display'])
         driver = stack.enter_context(sync_playwright())
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
@@ -427,14 +484,19 @@ def main():
         results = {}
         for name, target, path, pw in [('tiger', web, '/websockify', password),
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
-            with closing(FaultProxy(target, delay=.045, bits_per_second=4000000, path=path)) as proxy:
+            with closing(FaultProxy(target, delay=.045, bits_per_second=args.mbps * 1_000_000, path=path)) as proxy:
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
-                results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar)
+                results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid)
+                results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['sidebar_px'] = args.sidebar
                 if use_browser:
                     results[name]['requested_window'] = [1080, 640] if args.large_window else [720, 500]
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
+                if args.grid:
+                    expected = [48 * (20 - abs(20 - i % 40)) for i in range(1, 121)]
+                    assert positions == expected, (name, positions)
+                    results[name]['grid'] = True
                 if use_browser:
                     results[name]['offset'] = positions[-1] - positions[0]
                 elif name == 'tiger':
@@ -487,7 +549,9 @@ def main():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['--list']:
+    if sys.argv[1:2] == ['--show-grid']:
+        show_grid()
+    elif sys.argv[1:2] == ['--list']:
         show_list()
     else:
         main()
