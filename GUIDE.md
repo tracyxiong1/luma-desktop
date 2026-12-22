@@ -290,6 +290,8 @@ LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-d
 
 从 Launcher 打开系统安装的 Google Chrome、Chromium 或 Firefox。启用门户后，可在 **System Settings → Default Applications** 选择接收网页链接的浏览器。新桌面包使用系统浏览器，旧 Chromium 兼容实验记录可供复查。[历史兼容验证](docs/verification/2026-12-04-m1-chromium-bundled-runtime.md)
 
+在 Chrome 下载文本文件后，可在 Files 中打开下载目录，选中文件并按空格预览。回到 Chrome，按 **Ctrl+O** 可重新选取文件。工作区会话添加 `--with-portal` 可使用 Luma 文件选择器。[下载与重新打开验证](docs/verification/2026-12-23-chrome-download.md)
+
 没有宿主显示器时，用 `scripts/run-session.sh --headless --with-demo` 启动离屏桌面。单独使用 `--headless` 无需浏览器，也不开放远程入口。用 `python -B scripts/verify-headless.py` 验证图像、交互和分辨率切换。[无头模式验证](docs/verification/2026-12-19-headless-26df588c.md)
 
 要远程操作离屏桌面，首次在工作区执行 `scripts/bootstrap-remote.sh` 准备依赖和采集程序，再运行 `scripts/run-session.sh --headless --with-remote --with-demo`。此时合成器直接输出给 Luma 采集程序，无需 Xvfb 和 x11vnc。浏览器只在查看端使用。[远程访问、锁屏与恢复验证](docs/verification/2026-12-19-headless-remote-681ee919.md)

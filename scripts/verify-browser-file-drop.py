@@ -111,6 +111,15 @@ def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, 
     yield page, f'Chrome {browser.version}'
 
 
+def picker_state(desk, picker):
+    portal = json.loads((desk.run/'portal-state.json').read_text())
+    request = next((r for r in portal['requests'] if r['pid'] == picker['pid']), None)
+    if not request:
+        return {}
+    path = desk.run/(request['handle'].split('/')[-1] + '-chooser.json')
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def exercise_chooser(desk, page, sources, record, backend, expected_id):
     def active(app):
         return next((w for w in desk.state()['windows'] if w['active'] and w['buffer']
@@ -135,12 +144,7 @@ def exercise_chooser(desk, page, sources, record, backend, expected_id):
     picker = open_picker()
 
     def chooser_state():
-        portal = json.loads((desk.run/'portal-state.json').read_text())
-        request = next((r for r in portal['requests'] if r['pid'] == picker['pid']), None)
-        if not request:
-            return {}
-        path = desk.run/(request['handle'].split('/')[-1] + '-chooser.json')
-        return json.loads(path.read_text()) if path.exists() else {}
+        return picker_state(desk, picker)
 
     folder = next(iter(sources)).parent
     for index in range(40):
@@ -345,6 +349,71 @@ def exercise(desk, page, sources, record, *, backend, label):
     return failures
 
 
+def exercise_download(desk, page, home, record, backend):
+    # Let Chrome choose its own download path in the isolated HOME. Do not
+    # use Playwright's save_as or an overridden download directory.
+    name = 'Luma 下载 #1.txt'
+    text = 'Downloaded in Chrome · 在文件管理器中预览'
+    target = home/'Downloads'/name
+    assert not target.exists()
+    page.set_content('''<!doctype html><meta charset="utf-8"><title>Luma download check</title>
+        <a style="position:fixed;inset:0" download="Luma 下载 #1.txt">Download text</a>
+        <script>
+        const link = document.querySelector('a');
+        link.href = URL.createObjectURL(new Blob(['Downloaded in Chrome · 在文件管理器中预览'],
+                                                {type:'text/plain;charset=utf-8'}));
+        link.onclick = event => { window.trustedClick = event.isTrusted; };
+        </script>''')
+    browser = wait(lambda: next((w for w in desk.state()['windows'] if w['active'] and w['buffer']
+                                 and w['title'].startswith('Luma download check')), None),
+                   'Chrome download page has focus')
+    assert browser['backend'] == backend
+    desk.click(browser, dict(x=0, y=0, width=browser['width'], height=browser['height']))
+    page.wait_for_function('window.trustedClick === true', timeout=5000)
+    wait(lambda: target.is_file() and target.read_bytes() == text.encode(), 'Chrome finishes the UTF-8 download')
+    record('a trusted link click saves exact bytes to Downloads', filename=name, size=target.stat().st_size)
+
+    desk.open_app('Files', FILES)
+
+    def state():
+        path = desk.run/'files-state.json'
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    wait(lambda: (w := desk.window(FILES)) and w['active'], 'Files has focus')
+    desk.send('key', 'ctrl+l')
+    wait(lambda: state().get('ui', {}).get('address', {}).get('focused'), 'Files location field')
+    desk.send('type', '--clearmodifiers', '--', str(target.parent))
+    wait(lambda: state()['ui']['addressText'] == str(target.parent), 'Downloads path entered')
+    desk.send('key', 'Return')
+    row = wait(lambda: next((row['geometry'] for row in state().get('ui', {}).get('visibleRows', [])
+                             if row['name'] == name), None), 'Files shows the completed download')
+    desk.click(desk.window(FILES), row)
+    desk.send('key', 'space')
+    wait(lambda: (view := state()).get('preview', {}).get('name') == name
+         and view['ui']['previewOpened'] and view['ui']['previewTextPrefix'] == text,
+         'Quick Look renders the downloaded text')
+    record('Files previews the downloaded Unicode filename and text')
+    desk.send('key', 'Escape')
+    activate_window_menu(desk.control, desk.run, browser['id'], desk.send)
+    desk.send('key', 'ctrl+o')
+    picker = wait(lambda: w if (w := desk.window('org.luma.FileChooser')) and w['active'] else None,
+                  'Chrome Open File picker')
+    desk.send('key', 'ctrl+l')
+    wait(lambda: picker_state(desk, picker).get('ui', {}).get('addressFocused'), 'Open File location field')
+    desk.send('type', '--clearmodifiers', '--', str(target.parent))
+    desk.send('key', 'Return')
+    view = wait(lambda: (v := picker_state(desk, picker)).get('path') == str(target.parent)
+                and not v['browser_busy'] and v['ui']['generation'] == v['generation']
+                and [row['name'] for row in v['rows']] == [name] and v,
+                'only the downloaded file appears in the picker')
+    assert view['mode'] == 'open' and not view['ui']['editingAllowed']
+    desk.click(picker, view['ui']['listing'])
+    desk.send('key', 'Home', 'Return')
+    page.wait_for_function('expected => document.body?.innerText === expected', arg=text, timeout=10000)
+    assert page.url.startswith('file:') and target.read_bytes() == text.encode()
+    record('Chrome reopens the downloaded text through the desktop picker', app_id=view['app_id'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', choices=('chrome', 'firefox'), default='chrome')
@@ -352,10 +421,13 @@ def main():
     parser.add_argument('--firefox-executable', type=Path, help='use a specific installed Playwright Firefox')
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--download', action='store_true', help='download a text file, preview it in Files and reopen in Chrome')
     parser.add_argument('--chooser', action='store_true', help='exercise the portal file picker instead of drag and drop')
     parser.add_argument('--expect-portal-id', help='require this application ID in the real portal chooser')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
+    if args.download and (args.chooser or args.browser != 'chrome'):
+        parser.error('--download is a separate Chrome scenario')
     if args.expect_portal_id and not args.chooser:
         parser.error('--expect-portal-id requires --chooser')
     product, launcher, bundle = ROOT, None, None
@@ -371,7 +443,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix=f'{args.browser}-file-drop-', dir=output))
     print(base, flush=True)
     label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
-    result = dict(passed=False, checks=[], chooser=args.chooser, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
+    result = dict(passed=False, checks=[], chooser=args.chooser, download=args.download, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if args.browser == 'chrome':
         result['chrome'] = subprocess.check_output([args.chrome, '--version'], text=True).strip()
@@ -405,7 +477,7 @@ def main():
                                       visible=True, app_ids=('google-chrome',))
             live = base/'live'
             flags = ('--profile', bundle['profile'] if bundle else 'release')
-            if args.chooser:
+            if args.chooser or args.download:
                 flags += ('--with-portal',)
             if args.backend == 'x11':
                 flags += ('--with-x11',)
@@ -426,7 +498,10 @@ def main():
                                 backend=args.backend) as (page, version):
                             result['browser_version'] = version
                             try:
-                                if args.chooser:
+                                if args.download:
+                                    exercise_download(desk, page, home, record, args.backend)
+                                    failures = []
+                                elif args.chooser:
                                     exercise_chooser(desk, page, sources, record, args.backend, args.expect_portal_id)
                                     failures = []
                                 else:
@@ -434,8 +509,9 @@ def main():
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:
-                                with suppress(Error):
-                                    result['browser_state'] = page.evaluate('state')
+                                if not args.download:
+                                    with suppress(Error):
+                                        result['browser_state'] = page.evaluate('state')
                     finally:
                         if desk.remote:
                             desk.remote.close(control)
