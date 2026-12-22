@@ -184,7 +184,7 @@ ApplicationWindow {
     // Horizontal pitch follows the preferred size even when the compositor
     // trims excess glass on a narrow output. Keep vertical margins physical.
     readonly property bool widthTrimmed: !verticalDock && bottomHeight <= 76 && height < bottomHeight
-        && height >= 48 && width < 400 && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
+        && height >= 48 && width < 488 && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
     readonly property int insetReduction: !verticalDock && (height === bottomHeight || widthTrimmed) ? bottomTrim : 0
     function dockMetric(value) {
         const thickness = verticalDock ? width : (widthTrimmed ? bottomHeight : height) + 2 * insetReduction

@@ -330,7 +330,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
         if not installed:
             if not desk.remote:
                 previous_size = 0
-                for width in (320, 360, 399, 400, 431, 432, 453, 454, 480, 528, 600, 720, output['width']):
+                for width in (320, 360, 399, 400, 431, 432, 453, 454, 480, 519, 520, 528, 600, 720, output['width']):
                     height = output['height'] if width == output['width'] else 480
                     desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
                     if width < 600:
@@ -447,7 +447,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         return [app['icon_size'] for app in apps]
                     sizes = wait(fitted, f'all ten icons share one row at {width}px')
                     assert min(sizes) >= (22 if width < 360 else 25 if width < 432 else 32) and len(set(sizes)) == 1, sizes
-                    expected_height = min(76, 56 + (width-320)//5)
+                    expected_height = min(76, 56 + (width-320)//10)
                     assert desk.state()['dock_bottom_thickness'] == expected_height
                     area = settled_panel(len(PINS))
                     assert area['height'] == expected_height and area['y'] == height-expected_height-6, area
@@ -465,11 +465,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                             cursor_rows = [frame.getpixel((x, j))[1] for j in range(y-4, y+5)]
                         assert sum(g > 200 for g in cursor_rows) == 2, (width, cursor_rows)
                         record(f'{width}px Terminal cursor occupies two bright rows')
-                    if width == 320:
+                    if width <= 520:
                         # The hit boxes can line up while artwork still uses the
                         # old vertical padding. Compare bright Files and grid rims.
                         def centered_artwork():
-                            image = base/'desktop-320.png'
+                            image = base/f'desktop-{width}.png'
                             snapshot(desk, image)
                             with Image.open(image) as frame:
                                 centers = []
@@ -482,6 +482,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                     centers.append((min(ys)+max(ys)+1)/2)
                                 return all(abs(y-area['y']-area['height']/2) <= 2 for y in centers)
                         wait(centered_artwork, 'compact Files and Applications artwork is centered')
+                    if width == 320:
                         for key in ('launcher', 'apps'):
                             box = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
                             desk.send('mousemove', round(area['x'] + box['x'] + box['width']/2),

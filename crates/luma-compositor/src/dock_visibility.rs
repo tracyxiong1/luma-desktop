@@ -164,7 +164,7 @@ impl DockSize {
         let width_limit = if self == Self::Large {
             preferred
         } else {
-            56 + (output_width - 320).max(0) / 5
+            56 + (output_width - 320).max(0) / 10
         };
         let thickness = preferred
             .min(width_limit)
@@ -629,9 +629,10 @@ mod tests {
     #[test]
     fn narrow_glass_respects_size_and_short_output_limits() {
         assert_eq!(DockSize::Medium.bottom_metrics(320, 480).0, 56);
-        assert_eq!(DockSize::Medium.bottom_metrics(360, 480).0, 64);
-        assert_eq!(DockSize::Medium.bottom_metrics(420, 480).0, 76);
-        assert_eq!(DockSize::Small.bottom_metrics(400, 480).0, 66);
+        assert_eq!(DockSize::Medium.bottom_metrics(360, 480).0, 60);
+        assert_eq!(DockSize::Medium.bottom_metrics(420, 480).0, 66);
+        assert_eq!(DockSize::Medium.bottom_metrics(520, 480).0, 76);
+        assert_eq!(DockSize::Small.bottom_metrics(420, 480).0, 66);
         assert_eq!(DockSize::Large.bottom_metrics(320, 480).0, 90);
         assert_eq!(DockSize::Medium.bottom_metrics(320, 240).0, 48);
     }
