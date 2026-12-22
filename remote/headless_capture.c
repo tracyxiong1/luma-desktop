@@ -18,6 +18,10 @@
 #include <time.h>
 #include <unistd.h>
 
+// A 1080-wide browser at 2x can damage over two million pixels per
+// scroll. Bound the search and copy to the same viewport budget.
+enum { MAX_SCROLL_PIXELS = 2 * 1024 * 1024 };
+
 static int viewer = -1;
 static int awaiting_pull = 0;
 static int awaiting_copy = 0;
@@ -153,7 +157,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // If a whole scroll just exceeds the normal budget, avoid encoding
     // an additional strip of stationary artwork beside the newly exposed row.
     const int fits = length * (right - left) <= 576 * 1024;
-    const int max_rows = (large ? 1024 : fits ? 576 : 512) * 1024 / (right - left);
+    const int max_rows = (large ? MAX_SCROLL_PIXELS : (fits ? 576 : 512) * 1024) / (right - left);
     if (length > max_rows) {
         // Leave the excess beside the newly exposed rows so that the
         // normal damage pass can send both in a single contiguous strip.
@@ -227,7 +231,7 @@ static void copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, int 
     if (width < 256 || height < 128 || !screen->clientHead || !screen->clientHead->useCopyRect)
         return;
     // Bound the search separately from the browser copy budget.
-    if (width * height > 1024 * 1024) return;
+    if (width * height > MAX_SCROLL_PIXELS) return;
     if (try_copy_scroll(screen, pixels, x, y, width, height, 32, 32, copied) || width < 512)
         return;
 
@@ -428,7 +432,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     if (pixels == MAP_FAILED) return -1;
     // Merge large grid and pane updates while waiting for the viewer.
     // Fast streams can pipeline the same verified copies as slow ones.
-    const int paced_area = partial && width * height > 512 * 1024 && width * height <= 1024 * 1024;
+    const int paced_area = partial && width * height > 512 * 1024 && width * height <= MAX_SCROLL_PIXELS;
     awaiting_pull = paced_area;
     if (awaiting_pull && screen->clientHead) {
         struct timespec now;

@@ -134,23 +134,27 @@ def pointer_events(log, start_byte):
             for key in ('motion', 'axis')}
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1):
     stock = password is not None
     if stock:
         page.goto(proxy.url('') + 'core/')
-        page.evaluate("""async password => {
+        page.evaluate("""async ([password, scale]) => {
             const RFB = (await import('/core/rfb.js')).default;
             const viewer = document.createElement('div');
             viewer.style.cssText = 'width:1120px;height:704px';
             document.body.replaceChildren(viewer);
             window.client = new RFB(viewer, 'ws://' + location.host + '/websockify',
                                     {credentials:{password}});
-        }""", password)
+            if (scale > 1) window.client.scaleViewport = true;
+        }""", [password, scale])
     else:
-        page.goto(proxy.url(url).replace('/#', '/?lite=1#'))
+        page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#' if scale == 2 else '/?lite=1#'))
         page.locator('body[data-state=connected]').wait_for(timeout=25000)
     canvas = page.locator('canvas' if stock else '#desktop canvas').first
     canvas.wait_for()
+    if scale == 2:
+        page.wait_for_function("""c => c.width === 2240 && c.height === 1408
+            && c.getBoundingClientRect().width === 1120""", arg=canvas.element_handle(), timeout=30000)
     page.wait_for_timeout(2500)
     if tab or (chrome and not stock):
         # Focus the inert test document below Chrome's update bubble.
@@ -159,20 +163,20 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.mouse.click(box['x'] + 450, box['y'] + 380)
         page.wait_for_timeout(800)
     canvas.screenshot(path=screenshot)
-    point = canvas.evaluate("""c => {
+    point = canvas.evaluate("""(c, scale) => {
         const g = c.getContext('2d');
-        if (c.width !== 1120 || c.height !== 704) throw Error('unexpected resolution');
+        if (c.width !== 1120*scale || c.height !== 704*scale) throw Error('unexpected resolution');
         const data = g.getImageData(0,0,c.width,c.height).data;
-        for (let y=0;y<c.height-360;y+=4) {
-            for (let x=0;x<c.width-620;x+=4) {
+        for (let y=0;y<704-360;y+=4) {
+            for (let x=0;x<1120-620;x+=4) {
                 if ([0,300,600].every(dx => {
-                    const i = (y*c.width+x+dx)*4;
+                    const i = (y*c.width+x+dx)*scale*4;
                     return data[i]<40 && data[i+1]<80 && data[i+2]>220;
                 })) return [x+120,y+180];
             }
         }
         throw Error('list not visible');
-    }""")
+    }""", scale)
     if grid:
         initial_grid = check_grid(canvas, point)
     point[0] += sidebar
@@ -181,7 +185,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             counts = canvas.evaluate("""(c,[x,y]) => {
                 const ctx = c.getContext('2d');
                 const count = (left, width, test) => {
-                    const data = ctx.getImageData(left,y-110,width,260).data;
+                    const scale = c.width / 1120;
+                    const data = ctx.getImageData(left*scale,(y-110)*scale,width*scale,260*scale).data;
                     let ink = 0;
                     for (let i=0; i<data.length; i+=4)
                         if (test(data[i],data[i+1],data[i+2])) ink++;
@@ -207,9 +212,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     start = ws['sent_down']
     result = canvas.evaluate("""(c,[x,y,sidebar]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
-        const snapshot = () => ctx.getImageData(x-sidebar-80,y-110,520,260).data;
+        const scale = c.width / 1120;
+        const pixelsAt = (left, width, height) =>
+            ctx.getImageData(left*scale,(y-110)*scale,width*scale,height*scale).data;
+        const snapshot = () => pixelsAt(x-sidebar-80,520,260);
         const initial = snapshot();
-        const rail = () => ctx.getImageData(x-sidebar-110,y-110,sidebar-20,260).data;
+        const rail = () => pixelsAt(x-sidebar-110,sidebar-20,260);
         const fixed = sidebar ? rail() : null;
         let railChanges = 0;
         const ticks = [], changes = [], inputs = [], gaps = [], epoch = Date.now(), start = performance.now();
@@ -223,7 +231,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 inputs.push(t);
                 next++;
             }
-            const pixels = ctx.getImageData(x-110,y-110,240,68).data;
+            const pixels = pixelsAt(x-110,240,68);
             let hash = 0;
             for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
             if (previous !== undefined && hash !== previous) {
@@ -308,7 +316,8 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
         connection["packet_times"] = []
         epoch, sample = canvas.evaluate("""async (c, [x, y, deltaY]) => {
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
-            const read = () => ctx.getImageData(x-110, y-110, 240, 68).data;
+            const scale = c.width / 1120;
+            const read = () => ctx.getImageData((x-110)*scale,(y-110)*scale,240*scale,68*scale).data;
             const initial = read();
             const epoch = Date.now(), start = performance.now();
             c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
@@ -319,12 +328,12 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
                 let changed = 0;
                 for (let i=0; i<row.length; i+=4)
                     if (Math.abs(row[i]-initial[i]) > 32) changed++;
-                if (changed >= 32) return [epoch, Math.round(performance.now()-start)];
+                if (changed >= 32*scale*scale) return [epoch, Math.round(performance.now()-start)];
             }
             throw Error('No visible response to isolated wheel input');
         }""", [*point, delta])
         canvas.page.wait_for_timeout(900)
-        offset = int(log.read_text().splitlines()[-1]) - start_y
+        offset = float(log.read_text().splitlines()[-1]) - start_y
         assert abs(offset - (120 if delta > 0 else 0)) <= 1, (delta, offset)
         app = int(log.with_suffix('.time').read_text()) - epoch
         packets = [(t-epoch, direction, size) for t, direction, size in connection.pop("packet_times")]
@@ -336,7 +345,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -359,7 +368,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         clearTimeout(timer);
         timer=setTimeout(()=>{
             timer = null;
-            navigator.sendBeacon(location.pathname, [first, events.join(','), ...positions].join('\\n'));
+            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, events.join(','), ...positions].join('\\n'));
         },150);
     });
     </script>"""
@@ -419,10 +428,11 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             size = int(self.headers['Content-Length'])
             if not 0 < size < 65536:
                 return self.send_error(400)
-            first, events, positions = self.rfile.read(size).split(b'\n', 2)
+            first, ratio, events, positions = self.rfile.read(size).split(b'\n', 3)
             log = base/f'{self.path[1:]}-scroll.txt'
             with log.with_suffix('.starts').open('ab') as starts:
                 starts.write(first + b'\n')
+            log.with_suffix('.ratio').write_bytes(ratio)
             log.with_suffix('.time').write_bytes(first)
             log.with_suffix('.events').write_bytes(events.replace(b',', b'\n'))
             log.write_bytes(positions)
@@ -439,7 +449,10 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         ('tiger', 'x11', dict(DISPLAY=display, XAUTHORITY=auth)),
         ('luma', 'wayland', dict(XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'])),
     ]:
+        # X11 needs an explicit device scale. Wayland follows the output
+        # when the viewer switches to HD, so forcing it would double it.
         start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+               *(['--force-device-scale-factor=2'] if scale == 2 and platform == 'x11' else []),
                f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
                '--window-size=1080,640' if large_window else '--window-size=720,500',
                '--window-position=20,32' if large_window else '--window-position=180,90',
@@ -520,6 +533,7 @@ def main():
     content.add_argument('--cards', action='store_true', help='scroll thumbnails and variable-height browser cards')
     content.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
                         help='browser list line height in CSS pixels (default 36)')
+    parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
@@ -528,6 +542,9 @@ def main():
     if args.mbps <= 0:
         parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
+    scale = 2 if args.hd else 1
+    if args.hd and not use_browser:
+        parser.error('--hd requires a browser')
     if (args.cards or args.row_height) and not use_browser:
         parser.error('--cards and --row-height require --tab, --chrome or --chromium')
     if args.grid and args.tab:
@@ -569,14 +586,14 @@ def main():
         while web == vnc:
             web = port()
         server = start(['Xtigervnc', display, '-auth', auth, '-nolisten', 'tcp', '-localhost',
-                        '-rfbport', str(vnc), '-geometry', '1120x704', '-SecurityTypes', 'VncAuth',
+                        '-rfbport', str(vnc), '-geometry', f'{1120*scale}x{704*scale}', '-SecurityTypes', 'VncAuth',
                         '-PasswordFile', str(secret)])
         bridge = start(['/usr/bin/websockify', '--web=/usr/share/novnc', f'127.0.0.1:{web}', f'127.0.0.1:{vnc}'])
         time.sleep(1)
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -590,23 +607,27 @@ def main():
         for name, target, path, pw in [('tiger', web, '/websockify', password),
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
             with closing(FaultProxy(target, delay=.045, bits_per_second=args.mbps * 1_000_000, path=path)) as proxy:
-                page = browser.new_page(viewport={"width": 1120, "height": 800})
+                page = browser.new_page(viewport={"width": 1120, "height": 800}, device_scale_factor=scale)
                 control = None
                 if args.trace_frames and name == 'luma':
                     from control_client import ControlClient
                     control = stack.enter_context(ControlClient(session['runtime']))
                 results[name], canvas, point = measure(
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
-                    base/'process.log' if args.trace_pointer and name == 'luma' else None, cards=args.cards)
+                    base/'process.log' if args.trace_pointer and name == 'luma' else None, cards=args.cards, scale=scale)
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
+                results[name]['scale'] = scale
                 results[name]['sidebar_px'] = args.sidebar
                 if use_browser:
+                    ratio = float((base/f'{name}-scroll.ratio').read_text())
+                    assert ratio == scale, (name, ratio, scale)
+                    results[name]['page_dpr'] = ratio
                     if args.cards:
                         results[name]['cards'] = True
                     else:
                         results[name]['row_height'] = args.row_height or 36
                     results[name]['requested_window'] = [1080, 640] if args.large_window else [720, 500]
-                positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
+                positions = [float(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
                 if args.grid:
                     expected = [48 * (20 - abs(20 - i % 40)) for i in range(1, 121)]
@@ -629,22 +650,33 @@ def main():
                 if use_browser and name == 'luma':
                     # A single sub-notch movement must reach an unmodified
                     # Wayland browser without accumulating a full wheel step.
+                    # CDP injects physical wheel pixels. Verify the viewer's
+                    # actual DOM deltas before judging Chrome's CSS offsets.
+                    canvas.evaluate("""c => {
+                        window.testWheelDeltas = [];
+                        c.addEventListener('wheel', e => window.testWheelDeltas.push(e.deltaY), true);
+                    }""")
                     offsets = []
                     for delta in (12, -12):
-                        page.mouse.wheel(0, delta)
+                        page.mouse.wheel(0, delta * scale)
                         page.wait_for_timeout(900)
                         current = (base/'luma-scroll.txt').read_text().splitlines()
-                        offsets.append(int(current[-1]) - positions[-1])
+                        offsets.append(float(current[-1]) - positions[-1])
+                    observed = page.evaluate('window.testWheelDeltas.splice(0)')
+                    assert observed == [12, -12], observed
+                    results[name]['wheel_dom_deltas'] = observed
                     print('small scroll offsets', offsets, flush=True)
                     assert abs(offsets[0] - 12) <= 1 and abs(offsets[1]) <= 1, offsets
                     results[name]['small_scroll_offsets'] = offsets
                     fractional = []
                     for delta in (0.25, -0.25):
                         for _ in range(48):
-                            page.mouse.wheel(0, delta)
+                            page.mouse.wheel(0, delta * scale)
                         page.wait_for_timeout(900)
                         current = (base/'luma-scroll.txt').read_text().splitlines()
-                        fractional.append(int(current[-1]) - positions[-1])
+                        fractional.append(float(current[-1]) - positions[-1])
+                    observed = page.evaluate('window.testWheelDeltas.splice(0)')
+                    assert sum(v for v in observed if v > 0) == 12 and sum(observed) == 0, observed
                     assert abs(fractional[0] - 12) <= 1 and abs(fractional[1]) <= 1, fractional
                     results[name]['fractional_offsets'] = fractional
                     # Dispatch a complete touchpad burst at the same point so
@@ -664,7 +696,7 @@ def main():
                         }""", [*point, sign])
                         page.wait_for_timeout(900)
                         current = (base/'luma-scroll.txt').read_text().splitlines()
-                        fast.append(int(current[-1]) - positions[-1])
+                        fast.append(float(current[-1]) - positions[-1])
                         if args.trace_pointer:
                             counts = pointer_events(base/'process.log', start_byte)
                             results[name].setdefault('fast_pointer_events', []).append(counts)
@@ -686,7 +718,7 @@ def main():
             # Both lists must cover comparable distances and return to the start.
             assert all(abs(row['offset']) <= 1 for row in results.values()), results
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
-        assert all(row['changed'] < 520*260*.01 for row in results.values()), 'return pixels differ'
+        assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 
 
 if __name__ == '__main__':

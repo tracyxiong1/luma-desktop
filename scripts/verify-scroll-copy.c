@@ -6,7 +6,7 @@
 #include <time.h>
 #include <rfb/rfbregion.h>
 
-enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 1104, ROWS = 1024 };
+enum { W = 640, H = 192, X = 7, Y = 5, PITCH = 2240, ROWS = 1024 };
 static uint32_t backing[ROWS][PITCH], update[H][W], expected[ROWS][PITCH];
 
 static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
@@ -355,7 +355,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRgnDestroy(bottom);
     // A large update may contain a smaller scrolling pane. Test both sides
     // of the browser copy budget, including partial reuse without a sidebar.
-    enum { LARGE = 960, WIDE = 1093 };
+    enum { LARGE = 960, WIDE = 2185 };
     static uint32_t shifted[LARGE * WIDE];
     const struct { int width, sidebar, waiting, rows; } panes[] = {
         {W, 0, 0, 819}, // floor(512 Ki / 640)
@@ -366,9 +366,11 @@ static void check_damage(rfbScreenInfoPtr screen) {
         {W, 128, 0, LARGE - 36},
         {824, 0, 0, LARGE - 36},
         {824, 0, 1, LARGE - 36},
+        {1093, 0, 0, LARGE - 36},
+        {2144, 352, 1, LARGE - 36},
         {WIDE - 1, 0, 0, LARGE - 36},
         {WIDE - 1, 0, 1, LARGE - 36},
-        {WIDE, 0, 0, 0}, // above the 1 Mi-pixel search limit
+        {WIDE, 0, 0, 0}, // above the 2 Mi-pixel search limit
         {WIDE, 0, 1, 0},
     };
     client->useCopyRect = TRUE;
