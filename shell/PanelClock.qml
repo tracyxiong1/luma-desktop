@@ -11,12 +11,12 @@ Timer {
     }
     readonly property string fullDate: instant.toLocaleDateString(region, Locale.LongFormat)
     property int dateTimeBudget: 0
-    readonly property TextMetrics dateMeasure: TextMetrics {
-        font: displayFont
-        text: compact ? "" : calendarDate(instant, region) + "  "
-    }
-    readonly property bool showDate: !compact && (dateTimeBudget <= 0 || datedWidth <= dateTimeBudget)
-    readonly property string datePrefix: showDate ? dateMeasure.text : ""
+    // Choose one format for the whole year. A wider day or month must not
+    // push the status buttons sideways at midnight.
+    readonly property bool showWeekday: !compact && (dateTimeBudget <= 0 || datedWidth <= dateTimeBudget)
+    readonly property bool showDate: showWeekday || (!compact && shortDateWidth <= dateTimeBudget)
+    readonly property string datePrefix: showDate
+        ? instant.toLocaleDateString(region, datePattern(region, showWeekday)) + "  " : ""
     // Narrow panels drop the date first. Only force a numeric clock if
     // the localized time would push a menu target out of the status strip.
     property int compactBudget: 0
@@ -41,42 +41,37 @@ Timer {
     // Reserve the widest weekday and month once per locale/font. The panel
     // uses tabular digits. Days 10–16 cover every weekday with two digits.
     readonly property FontMetrics dateFont: FontMetrics { font: displayFont }
-    readonly property real widestDate: {
-        if (compact) return 0
-        const pattern = datePattern(region) + "  "
+    function measureDate(withWeekday) {
+        // advanceWidth() alone does not subscribe to font changes.
+        if (dateFont.font.pixelSize <= 0 && dateFont.font.pointSize <= 0) return 0
+        const pattern = datePattern(region, withWeekday) + "  "
         let width = 0
         for (let month = 0; month < 12; ++month) {
-            for (let day = 10; day <= 16; ++day) {
+            for (let day = 10; day <= (withWeekday ? 16 : 10); ++day) {
                 const sampleDate = new Date(2026, month, day, 12)
                 width = Math.max(width, dateFont.advanceWidth(sampleDate.toLocaleDateString(region, pattern)))
             }
         }
-        return width
+        return Math.ceil(width) + timeWidth
     }
-    readonly property int datedWidth: Math.ceil(dateMeasure.advanceWidth + widestTime) + 1
-    // A short date can still fit on a panel narrower than the annual maximum.
-    readonly property int dateSlot: {
-        const ideal = Math.max(datedWidth, Math.ceil(widestDate + widestTime) + 1)
-        return dateTimeBudget > 0 ? Math.min(ideal, dateTimeBudget) : ideal
-    }
-    readonly property int localizedWidth: showDate ? dateSlot : timeWidth
+    readonly property int datedWidth: compact ? 0 : measureDate(true)
+    readonly property int shortDateWidth: compact ? 0 : measureDate(false)
+    readonly property int localizedWidth: showWeekday ? datedWidth : showDate ? shortDateWidth : timeWidth
 
-    function calendarDate(now, locale) {
-        return now.toLocaleDateString(locale, datePattern(locale))
-    }
-    function datePattern(locale) {
+    function datePattern(locale, withWeekday) {
         const language = locale.name.split("_")[0]
         let pattern
         if (language === "zh" || language === "ja")
-            pattern = "M月d日 ddd"
+            pattern = "M月d日"
         else if (language === "ko")
-            pattern = "M월 d일 ddd"
+            pattern = "M월 d일"
         else {
             const order = locale.dateFormat(Locale.ShortFormat)
             pattern = locale.name !== "C" && order.indexOf("d") < order.indexOf("M")
-                ? "ddd d MMM" : "ddd MMM d"
+                ? "d MMM" : "MMM d"
+            return withWeekday ? "ddd " + pattern : pattern
         }
-        return pattern
+        return withWeekday ? pattern + " ddd" : pattern
     }
 
     repeat: true

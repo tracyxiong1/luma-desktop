@@ -110,10 +110,16 @@ def main():
             assert metrics.horizontalAdvance(clock.property('text')) <= actual, (name, today)
         clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(23, 59)))
         # A long localized date can exceed the panel allowance even above 720px.
-        today_width = clock.property('datedWidth')
-        clock.setProperty('dateTimeBudget', today_width)
-        assert clock.property('showDate') and clock.property('reservedWidth') == today_width
-        clock.setProperty('dateTimeBudget', today_width - 1)
+        full_width = clock.property('datedWidth')
+        clock.setProperty('dateTimeBudget', full_width)
+        assert clock.property('showDate') and clock.property('reservedWidth') == full_width
+        clock.setProperty('dateTimeBudget', full_width - 1)
+        assert clock.property('showDate') and not clock.property('showWeekday')
+        assert clock.property('fullDate') == date
+        short_width = clock.property('shortDateWidth')
+        assert localized_width < short_width < full_width
+        assert clock.property('reservedWidth') == short_width
+        clock.setProperty('dateTimeBudget', short_width - 1)
         assert not clock.property('showDate') and clock.property('fullDate') == date
         assert clock.property('text') == region.toString(QTime(23, 59), QLocale.ShortFormat)
         assert clock.property('reservedWidth') == localized_width
@@ -121,18 +127,35 @@ def main():
         assert clock.property('showDate') and clock.property('reservedWidth') == width
         clock.setProperty('dateTimeBudget', 0)
         print(name, 'stable width', width, 'time only', localized_width)
+    # These locales used to lose the date for part of the year at 720px.
+    clock.setProperty('dateTimeBudget', 150)
+    for name, pattern in (('zh_TW', 'M月d日'), ('es_MX', 'd MMM'), ('en_CA', 'MMM d')):
+        region = QLocale(name)
+        clock.setProperty('region', region)
+        width = clock.property('reservedWidth')
+        assert width <= 150
+        for offset in range(366):
+            day = QDate(2028, 1, 1).addDays(offset)
+            clock.setProperty('instant', QDateTime(day, QTime(23, 59)))
+            assert clock.property('reservedWidth') == width, (name, day)
+            assert clock.property('showDate') and not clock.property('showWeekday')
+            assert metrics.horizontalAdvance(clock.property('text')) <= width, (name, day)
+            assert clock.property('datePrefix') == region.toString(day, pattern) + '  '
+            assert clock.property('fullDate') == region.toString(day, QLocale.LongFormat)
+        print(name, 'stable month and day', width)
     clock.setProperty('region', QLocale('en_US'))
     clock.setProperty('dateTimeBudget', 150)
     assert clock.property('showDate')
     enlarged = QFont(font)
     enlarged.setPixelSize(18)
     clock.setProperty('displayFont', enlarged)
-    assert not clock.property('showDate') and not clock.property('numericOnly')
+    assert not clock.property('showWeekday') and not clock.property('numericOnly')
     assert clock.property('reservedWidth') <= 150
-    assert ' '.join(clock.property('text').split()) == '11:59 PM'
+    assert ' '.join(clock.property('timeText').split()) == '11:59 PM'
     clock.setProperty('displayFont', font)
     assert clock.property('showDate')
-    print('150px budget hides and restores the date on font changes')
+    assert clock.property('showWeekday')
+    print('150px budget adapts to font changes')
     for hour, minute, label in ((23, 59, 'Thu Dec 31 11:59 PM'), (0, 0, 'Fri Jan 1 12:00 AM'),
                                 (12, 0, 'Fri Jan 1 12:00 PM')):
         date = QDate(2026, 12, 31) if hour == 23 else QDate(2027, 1, 1)
