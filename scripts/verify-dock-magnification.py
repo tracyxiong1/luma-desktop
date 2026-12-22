@@ -35,6 +35,102 @@ NEIGHBORS = {
 }
 
 
+def check_detail(frame, run, record, name='magnified-detail.png'):
+    assert frame is not None and frame.size == (142, 142)
+    frame.save(run/name)
+    values = [frame.getpixel((x, 70))[1] for x in range(48, 94)]
+    contrast = min(abs(a-b) for a, b in zip(values, values[1:]))
+    record('contrast between adjacent one-pixel stripes', minimum=contrast, screenshot=name)
+    assert contrast >= 200, values
+
+
+def browser_detail(run, control, record, chrome):
+    from contextlib import closing
+    from io import BytesIO
+    from urllib.parse import urlsplit
+    from playwright.sync_api import sync_playwright
+    from network_fault import FaultProxy
+
+    url = (run/'remote-url').read_text().strip()
+    with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=4000000,
+                            path='/websocket')) as proxy, sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+        try:
+            page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
+            page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#'))
+            page.wait_for_function("""() => document.body.dataset.state === 'connected'
+                && document.querySelector('#desktop canvas')?.width === 1280""", timeout=25000)
+            canvas = page.locator('#desktop canvas').first
+            connection = proxy.latest()
+            bounds = canvas.bounding_box()
+            assert bounds['width'] == 640 and page.locator('#preview-hd').is_checked()
+
+            def target(desktop_id=APP):
+                state = control.state()['state']
+                panel = next((w for w in state['windows'] if w['shell_panel'] == 'dock' and w['visible']), None)
+                ui = SESSION['read'](run/'shell-state.json').get('switcher_ui', {})
+                row = next((r for r in ui.get('dock_buttons', []) if r['desktop_id'] == desktop_id), None)
+                if panel and row and state['outputs'][0]['scale'] == 2 and row['icon_size'] == 57:
+                    box = row['geometry']
+                    return tuple(panel[k] - panel['geometry_offset'][k] + box[k] + box[extent]/2
+                                 for k, extent in [('x', 'width'), ('y', 'height')])
+
+            x, y = wait(target, 'large Dock on the HD output')
+
+            def presented(edge):
+                # Sample the browser screenshot, including any CSS resampling.
+                frame = Image.open(BytesIO(canvas.screenshot())).convert('RGB')
+                left, top = round(2*x)-85, round(2*y)-86
+                tile = frame.crop((left, top, left+170, top+172))
+                diff = ImageChops.difference(tile, Image.new('RGB', tile.size, COLOR))
+                r, g, b = diff.split()
+                rect = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(
+                    lambda v: 255 if v <= 4 else 0).getbbox()
+                if rect and tile.crop(rect).size == (edge, edge):
+                    return tile.crop(rect)
+                return None
+
+            wait(lambda: presented(114), 'decoded resting icon')
+            page.mouse.move(bounds['x'] + x, bounds['y'] + y + 20)
+            wait(lambda: presented(142), 'decoded magnified icon')
+            # Rounding can produce the target bounds one frame before the
+            # magnification animation has actually settled.
+            page.wait_for_timeout(700)
+            check_detail(presented(142), run, record)
+            page.mouse.move(bounds['x'] + 100, bounds['y'] + 100)
+            wait(lambda: presented(114), 'decoded icon after pointer exit')
+            hd = page.locator('#preview-hd')
+            for enabled, width in ((False, 640), (True, 1280)):
+                hd.set_checked(enabled)
+                page.wait_for_function('''width => document.querySelector('#desktop canvas')?.width === width''',
+                                       arg=width, timeout=20000)
+            x, y = wait(target, 'Dock after returning to HD')
+            wait(lambda: presented(114), 'resting icon after returning to HD')
+            bounds = canvas.bounding_box()
+            page.mouse.move(bounds['x'] + x, bounds['y'] + y + 20)
+            wait(lambda: presented(142), 'magnified icon after returning to HD')
+            page.wait_for_timeout(700)
+            check_detail(presented(142), run, record, 'restored-detail.png')
+            if chrome:
+                x, y = wait(lambda: target('google-chrome.desktop'), 'system Chrome pin')
+                page.mouse.move(bounds['x'] + x, bounds['y'] + y + 20)
+                page.wait_for_timeout(1000)
+                screen = Image.open(BytesIO(canvas.screenshot())).convert('RGB')
+                left, top = round(2*x)-71, round(2*y)-86
+                icon = screen.crop((left, top, left+142, top+142))
+                icon.save(run/'chrome-detail.png')
+                colors = [icon.getpixel(point) for point in ((71,71), (71,30), (31,85), (111,85))]
+                blue, red, green, yellow = colors
+                assert blue[2] > blue[1] > blue[0] and red[0] > max(red[1:]) + 80, colors
+                assert green[1] > max(green[0], green[2]) + 50 and yellow[0] > yellow[1] > yellow[2] + 80, colors
+                record('system Chrome artwork in the HD viewer', colors=colors)
+            assert connection is proxy.latest()
+            record('HD viewer preserves Dock detail and restores the icon on the same connection',
+                   rtt_ms=90, bits_per_second=4000000)
+        finally:
+            browser.close()
+
+
 def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color,
              live_reduced_motion, neighbors, worktree, large_hidpi):
     def ui():
@@ -326,12 +422,7 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     if large_hidpi:
         assert (normal[2]-normal[0], normal[3]-normal[1]) == (114, 114)
         frame = capture_crop().crop(large)
-        assert frame.size == (142, 142)
-        frame.save(desk.run/'magnified-detail.png')
-        values = [frame.getpixel((x, 70))[1] for x in range(48, 94)]
-        contrast = min(abs(a-b) for a, b in zip(values, values[1:]))
-        record('contrast between adjacent one-pixel stripes', minimum=contrast)
-        assert contrast >= 200, values
+        check_detail(frame, desk.run, record)
 
     if live_reduced_motion:
         saved = SESSION['read'](preference)
@@ -420,7 +511,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--scale', choices=(1, 1.5, 2), type=float, default=1)
-    parser.add_argument('--remote-input', action='store_true')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--remote-input', action='store_true')
+    inputs.add_argument('--browser-hd', action='store_true', help='check the large Dock through the HD browser viewer')
+    parser.add_argument('--chrome', action='store_true', help='also inspect the installed Chrome pin in --browser-hd')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
     scenario.add_argument('--empty-desktop', action='store_true', help='start with no open application window')
@@ -432,6 +526,12 @@ def main():
     parser.add_argument('--neighbors', action='store_true', help='measure the two neighboring icons as the pointer moves')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.chrome and not args.browser_hd:
+        parser.error('--chrome requires --browser-hd')
+    if args.browser_hd:
+        if args.settings or args.live_reduced_motion:
+            parser.error('--browser-hd checks the decoded icon only')
+        args.large_hidpi = True
     if args.large_hidpi:
         if args.dock_position != 'bottom' or args.neighbors:
             parser.error('--large-hidpi uses one app in the bottom Dock')
@@ -473,7 +573,9 @@ def main():
                 appearance['dock_magnification'] = True
             preference = config/'appearance.json'
             write_private_json(preference, appearance)
-            pins=[APP]
+            pins = [APP]
+            if args.chrome:
+                pins.append('google-chrome.desktop')
             if args.neighbors:
                 start, near_start, near_end, end=NEIGHBORS
                 pins=[APP, near_end, end] if args.dock_position == 'bottom' else [start, near_start, APP, near_end, end]
@@ -493,23 +595,28 @@ def main():
             run = base/'session'
             extra_args = ('--profile', profile_name)
             # Neighbors use 1024×768 logical pixels, already 1536×1152 at 150%.
-            if not args.remote_input and (args.scale == 2 or (args.neighbors and args.scale > 1)):
+            if args.browser_hd:
+                extra_args += ('--headless',)
+            elif not args.remote_input and (args.scale == 2 or (args.neighbors and args.scale > 1)):
                 extra_args += ('--max-output-size', '3200x2400')
-            with launch(run, home, profile, remote=args.remote_input, demo=not args.empty_desktop,
+            with launch(run, home, profile, remote=args.remote_input or args.browser_hd, demo=not args.empty_desktop,
                         extra_args=extra_args) as (proc, session), \
                     ControlClient(session['runtime']) as control:
                 if bundle:
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 result['compositor'] = session['compositor_build']
-                remote = RemoteInput(session, run, control) if args.remote_input else None
-                try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
-                             record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
-                             compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion,
-                             neighbors=args.neighbors, worktree=not bundle, large_hidpi=args.large_hidpi)
-                finally:
-                    if remote:
-                        remote.close(control)
+                if args.browser_hd:
+                    browser_detail(run, control, record, args.chrome)
+                else:
+                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    try:
+                        exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
+                                 record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
+                                 compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion,
+                                 neighbors=args.neighbors, worktree=not bundle, large_hidpi=args.large_hidpi)
+                    finally:
+                        if remote:
+                            remote.close(control)
             assert proc.returncode == 0
         assert tuple(map(path_identity, references)) == before
         result['passed'] = True

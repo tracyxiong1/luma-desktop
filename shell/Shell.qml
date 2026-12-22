@@ -205,7 +205,8 @@ ApplicationWindow {
         required property real weight
         duration: theme.tokens.motion.control
         animated: shellWindow.iconStrip && theme.dockMagnification && !theme.reduceMotion
-        targetValue: animated && !shellWindow.fittedCell && !dockLayout.scrollingStrip
+        // Keep a fully magnified icon on its center pixel at pointer rest.
+        targetValue: animated && weight < 1 && !shellWindow.fittedCell && !dockLayout.scrollingStrip
             ? shellWindow.dockMetric(5) * distance * weight : 0
     }
     function dockAxis(point) { return verticalDock ? point.y : point.x }
@@ -5341,8 +5342,9 @@ ApplicationWindow {
                                                 : dockIcon.spread
                                             y: applicationButton.sideArtwork ? 0 : -dockIcon.visibleLift
                                         }
-                                        sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
-                                        sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
+                                        // Qt Quick applies the window DPR to provider requests.
+                                        sourceSize.width: Math.max(1, Math.ceil(width * maximumScale))
+                                        sourceSize.height: Math.max(1, Math.ceil(height * maximumScale))
                                         Luma.MotionValue {
                                             id: dockIconMotion
                                             value: 1

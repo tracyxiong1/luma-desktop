@@ -74,7 +74,7 @@ class ApplicationIcons(QQuickImageProvider):
         if value.startswith('/') and len(value.encode()) <= 4096 and value.isprintable():
             image = image_file(value, dimensions)
         elif value and '/' not in value and '\\' not in value and ':' not in value and value.isprintable():
-            # PlatformIcon already requests physical pixels. Applying the screen
+            # Qt Quick passes physical pixels to this provider. Applying the screen
             # scale again can select a smaller theme variant on HiDPI outputs.
             image = QIcon.fromTheme(value).pixmap(dimensions, 1.0).toImage()
         else:
