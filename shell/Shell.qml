@@ -3634,6 +3634,8 @@ ApplicationWindow {
                         }
                         GridView {
                             id: appGrid
+                            // Keep icon and label rasters reusable during elastic edge motion.
+                            pixelAligned: true
                             Luma.PixelScroll { id: gridScroll; view: appGrid; reduceMotion: theme.reduceMotion }
                             reuseItems: true
                             Layout.row: 3

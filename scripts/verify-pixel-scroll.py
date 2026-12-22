@@ -62,5 +62,19 @@ Flickable {
     view.setProperty('contentY', 0)
     view.setProperty('contentHeight', 100)
     assert wheel(-18) == 0 and wheel(18) == 0
+    # The launcher grid snaps its elastic displacement to whole pixels
+    # so software-rendered icons keep the same raster during reversals.
+    view.setProperty('contentHeight', 640)
+    assert view.setProperty('pixelAligned', True)
+    for edge, direction in ((0, 1), (400, -1)):
+        view.setProperty('contentY', edge)
+        for amount in (9, 12, 6, 18, 7):
+            y = wheel(direction * amount)
+            assert y == round(y) and 0 < (edge - y) * direction <= 40, y
+        assert wheel(-direction * 9) == edge + direction * 9, position()
+        view.setProperty('contentY', edge)
+        wheel(direction * 9)
+        QTest.qWait(700)
+        assert position() == edge, position()
     print('edge resistance, return, reversal, notches and reduced motion passed')
     window.close()
