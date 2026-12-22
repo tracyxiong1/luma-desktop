@@ -50,6 +50,7 @@ Rectangle {
             revealPointer.point.position.x - controls.x, revealPointer.point.position.y - controls.y))
         : controlsHover.hovered
     property bool sectionHeading: false
+    property int sectionLeadingWidth: 0
     // A custom header can reserve both ends for interactive controls.
     property int minimumControlCenter: 22
     property real dragStart: controls.x + controls.width + 8
@@ -906,7 +907,7 @@ Rectangle {
         id: captionLabel
         Accessible.role: chrome.sectionHeading ? Accessible.Heading : Accessible.StaticText
         // Keep width independent of x when crossing the centred/section breakpoint.
-        readonly property int sectionInset: chrome.sidebarSize.width + 24
+        readonly property int sectionInset: chrome.sidebarSize.width + 24 + chrome.sectionLeadingWidth
         readonly property int stackedInset: 10
         x: chrome.stackedCaption ? stackedInset : chrome.sectionHeading ? sectionInset
             : chrome.compactCaption ? dragZone.x : (parent.width - width) / 2

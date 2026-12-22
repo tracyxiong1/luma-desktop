@@ -253,6 +253,40 @@ def exercise_menu(desk, args, record):
     record('View follows available sections, preserves the selected page and switches from live search')
     wait(lambda: ui()['chrome']['displayCaption'] == localized('Wallpaper') and ui()['native_focused'],
          'Wallpaper heading replaces the search caption')
+    if not args.installed_bundle:
+        def history_page(key, back, forward):
+            return wait(lambda: state if (state := ui())['section'] == key and state['history_visible']
+                        and not state['history_open'] and state['history_back']['enabled'] == back
+                        and state['history_forward']['enabled'] == forward else None,
+                        'Settings history at ' + key)
+
+        state = history_page('wallpaper', True, False)
+        desk.click(desk.window(APP_ID), state['history_back'])
+        state = history_page('appearance', True, True)
+        desk.click(desk.window(APP_ID), state['history_forward'])
+        state = history_page('wallpaper', True, False)
+        desk.send('mousemove', *desk.hit_point(desk.window(APP_ID), state['history_back']), 'mousedown', 1)
+        try:
+            wait(lambda: ui()['history_open'], 'holding Back opens the list of recent sections')
+            x, y = desk.hit_point(desk.window(APP_ID), state['history_back'])
+            desk.send('mousemove', x + 30, y + 68)
+            time.sleep(.2)
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'settings-history.png',
+                    desk.session['host_window'])
+        finally:
+            desk.send('mouseup', 1)
+        history_page('displays', False, True)
+        desk.send('key', 'ctrl+bracketright')
+        state = history_page('appearance', True, True)
+        desk.click(desk.window(APP_ID), state['displays_navigation'])
+        history_page('displays', True, False)
+        desk.send('key', 'ctrl+bracketleft')
+        history_page('appearance', True, True)
+        select('View', 'Wallpaper', 'Appearance')
+        desk.send('key', 'Return')
+        history_page('wallpaper', True, False)
+        record('Settings history supports clicks, hold, direct jumps, keyboard and replacing the forward branch')
+
     def wallpaper_frame():
         # The exported caption can change before the first frame reaches the host.
         box = ui()['wallpaper']['preview']
@@ -261,7 +295,10 @@ def exercise_menu(desk, args, record):
         y = round(window['y'] + box['y'])
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
         preview = frame.crop((x, y, x + round(box['width']), y + round(box['height']))).convert('L')
-        if sum(preview.histogram()[:150]) > preview.width * preview.height / 4:
+        # The dark scheme thumbnails on Appearance can meet the same
+        # brightness threshold. Wait for the preview bezel as well.
+        if (sum(preview.histogram()[:150]) > preview.width * preview.height / 4
+                and frame.convert('L').getpixel((x - 3, y + round(box['height']/2))) < 50):
             return frame
 
     frame = wait(wallpaper_frame, 'Wallpaper preview replaces search results')
@@ -397,6 +434,9 @@ def exercise(desk, args, record, orca, qt_libraries=None):
         return wait(current, 'the result opens the real ' + section + ' page')
 
     initial = page('displays')
+    if not args.installed_bundle:
+        assert initial['history_visible'] == (not initial['compact_width'])
+        assert not initial['history_back']['enabled'] and not initial['history_forward']['enabled']
     # The first page snapshot can arrive before the Wayland keyboard enter.
     wait(lambda: view().get('native_focused'), 'Settings has native keyboard focus before search')
     if orca:
@@ -640,6 +680,7 @@ def exercise(desk, args, record, orca, qt_libraries=None):
         query('dark mode', ['Dark appearance'])
         desk.send('key', 'Return')
         compact = page('appearance', 'dark')
+        assert not compact['history_visible']
         assert compact['mode'] == initial['mode']
         buttons = [compact[name] for name in ('light', 'dark', 'automatic')]
         assert all(button['height'] == 32 for button in buttons), buttons
@@ -684,7 +725,7 @@ def main():
     identities = [path_identity(path) for path in refs]
     sources = [Path(__file__), ROOT/'shell/panel_translations.py', ROOT/'shell/GtkApplicationMenu.qml', *sorted((ROOT/'settings').glob('*.qml')),
                ROOT/'settings/default_applications.py', ROOT/'settings/main.py',
-               ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
+               ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py', ROOT/'ui/Luma/WindowTitleBar.qml',
                ROOT/'scripts/validation_orca.py', ROOT/'scripts/verify-shell-accessibility.py',
                ROOT/'scripts/atspi_announcements.py', ROOT/'scripts/validation.py', ROOT/'scripts/run-session.py',
                ROOT/'tests/clients/atspi_probe.py']

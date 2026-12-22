@@ -52,6 +52,7 @@ class PanelTranslator(QTranslator):
             'Allow supported Wayland apps to blur the background through their translucent regions. Increase contrast turns this off.':
                 '允许支持此功能的 Wayland 应用模糊半透明区域的背景。增强对比度时关闭此功能。',
             'System Settings': '系统设置', 'File': '文件', 'View': '显示', 'Close Window': '关闭窗口',
+            'Back': '后退', 'Forward': '前进',
             'Find a Setting': '搜索设置', 'Search Results': '搜索结果',
             'Displays': '显示器', 'Appearance': '外观', 'Wallpaper': '墙纸', 'Search': '搜索',
             'Default Apps': '默认应用', 'Default Applications': '默认应用', 'Recovery': '恢复',

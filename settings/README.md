@@ -2,6 +2,8 @@
 
 从 Launcher 搜索 **System Settings**。Displays 调整当前独立会话的输出，Appearance 选择 Luma 的明暗外观，Default Apps 管理文件、网页和邮件链接的默认应用。
 
+标题栏的 **后退** 和 **前进** 按钮可切换最近访问的分类。长按按钮，移到目标分类后松开，或右键打开列表。窄窗可用 `Ctrl+[` 和 `Ctrl+]`。返回后选择新分类会替换原来的前进路径。历史只保存在当前窗口，最多 32 项。
+
 窗口窄于 580 像素时，点 **Sections** 打开分类，按 Esc 返回。显示页使用整窗宽度，可查看主副屏尺寸与缩放。在支持调整副屏的本机会话中，搜索 **Secondary display scale** 可直接聚焦缩放控件，按 Tab 可到 **Reset** 和 **Apply**。
 
 焦点在分类栏时，按 ↑ 或 ↓ 浏览，按 Home 或 End 跳到首项或末项。分类会滚入视野，按空格打开对应页面。窄窗的 **Sections** 分类抽屉也支持这些按键。[键盘与读屏验证](../docs/verification/2026-12-02-m1-settings-category-keys.md)

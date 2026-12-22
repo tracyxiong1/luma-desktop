@@ -16,6 +16,22 @@ ApplicationWindow {
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
+    // Store section keys only. Search queries and individual controls stay out of history.
+    property var sectionTrail: ["displays"]
+    property int trailIndex: 0
+    function canVisit(step) {
+        const target = trailIndex + step
+        return !sectionsDrawer.visible && !finder.searching && target >= 0 && target < sectionTrail.length
+    }
+    function visitSection(step) {
+        if (!canVisit(step)) return
+        trailIndex += step
+        openSection(sectionTrail[trailIndex])
+        focusNavigation(compactNavigation ? finder.sectionsButton : selectedNavigation())
+        Qt.callLater(record)
+    }
+    Shortcut { sequence: "Ctrl+["; enabled: window.canVisit(-1); onActivated: window.visitSection(-1) }
+    Shortcut { sequence: "Ctrl+]"; enabled: window.canVisit(1); onActivated: window.visitSection(1) }
     readonly property bool compactWidth: width < 580
     property bool compactNavigation: false
     property Item resumeNavigation: null
@@ -324,6 +340,10 @@ ApplicationWindow {
     function openSection(name) {
         resumeNavigation = null
         finder.clearSearch()
+        if (sectionTrail[trailIndex] !== name) {
+            sectionTrail = sectionTrail.slice(0, trailIndex + 1).concat(name).slice(-32)
+            trailIndex = sectionTrail.length - 1
+        }
         section = name
         sectionsDrawer.close()
         if (name === "applications") preferences.activate()
@@ -558,6 +578,8 @@ ApplicationWindow {
             virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
             rotation: box(rotationChoice), rotation_popup: rotationChoice.popup.visible,
             secondary_toggle: box(secondaryToggle),
+            history_back: box(historyBack), history_forward: box(historyForward),
+            history_visible: historyControls.visible, history_open: historyBack.listing || historyForward.listing,
             close: box(chrome.closeButton), chrome:chrome.diagnostics(), resizeFrame:chrome.resizeFrame.diagnostics(), appearance: box(appearanceNavigation), light: box(lightAppearance), dark: box(darkAppearance), section: section, scheme: theme.scheme, viewport: box(activePage()), applications: box(applicationsNavigation), defaults: defaultApplicationsPage.diagnostics(), window_height: window.height,
             scroll_limit: Math.max(0, activePage().contentItem.contentHeight - activePage().contentItem.height),
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
@@ -712,12 +734,145 @@ ApplicationWindow {
             }
         }
     }
+    component HistoryButton: ToolButton {
+        id: historyButton
+        required property int direction
+        readonly property bool listing: historyMenu.visible
+        width: 30
+        height: 28
+        focusPolicy: Qt.NoFocus
+        enabled: window.canVisit(direction)
+        text: direction < 0 ? qsTr("Back") : qsTr("Forward")
+        Accessible.name: text
+        ToolTip.text: text
+        ToolTip.visible: hovered && !pressed && !historyMenu.visible
+        ToolTip.delay: 800
+        background: Rectangle {
+            radius: 14
+            color: historyButton.down ? theme.tokens.colors.selection
+                : historyButton.hovered && historyButton.enabled ? theme.tokens.colors.sidebar : "transparent"
+        }
+        contentItem: Item {
+            Repeater {
+                model: 2
+                Rectangle {
+                    required property int index
+                    x: (parent.width - width) / 2
+                    y: (parent.height - height) / 2 + (index ? 3 : -3)
+                    width: 10
+                    height: 2
+                    radius: 1
+                    rotation: historyButton.direction * (index ? -45 : 45)
+                    color: historyButton.enabled ? chrome.captionInk : theme.tokens.colors.disabled
+                }
+            }
+        }
+        onClicked: window.visitSection(direction)
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            property bool holding: false
+            onPressed: mouse => {
+                holding = false
+                if (mouse.button === Qt.RightButton) historyButton.showHistory()
+            }
+            onPressAndHold: mouse => {
+                if (mouse.button !== Qt.LeftButton) return
+                holding = true
+                historyButton.showHistory()
+            }
+            function rowAt(x, y) {
+                const list = historyMenu.contentItem
+                if (!list.contains(list.mapFromItem(this, x, y))) return -1
+                for (let i = 0; i < historyMenu.count; ++i) {
+                    const row = historyMenu.itemAt(i)
+                    if (row?.contains(row.mapFromItem(this, x, y))) return i
+                }
+                return -1
+            }
+            onPositionChanged: mouse => {
+                if (holding && historyMenu.visible) historyMenu.currentIndex = rowAt(mouse.x, mouse.y)
+            }
+            onReleased: mouse => {
+                if (mouse.button !== Qt.LeftButton) return
+                if (!holding) {
+                    if (contains(Qt.point(mouse.x, mouse.y))) historyButton.click()
+                } else if (historyMenu.visible) {
+                    const index = rowAt(mouse.x, mouse.y)
+                    if (index >= 0) {
+                        historyMenu.close()
+                        window.visitSection(historyMenu.entries[index].step)
+                    }
+                }
+                holding = false
+            }
+            onCanceled: holding = false
+        }
+        function showHistory() {
+            const items = []
+            for (let step = direction; window.canVisit(step); step += direction) {
+                const key = window.sectionTrail[window.trailIndex + step]
+                const entry = finder.entries.find(candidate => candidate.section === key)
+                if (entry) items.push({step, label: entry.navigation.Accessible.name || entry.navigation.text})
+            }
+            historyMenu.entries = items
+            if (items.length) historyMenu.open()
+        }
+        Menu {
+            id: historyMenu
+            y: historyButton.height + 4
+            popupType: Popup.Item
+            property var entries: []
+            padding: 6
+            margins: 10
+            width: 212
+            height: Math.min(implicitHeight, window.height - 2 * margins)
+            background: Luma.MenuSurface { appearance: theme }
+            onVisibleChanged: Qt.callLater(window.record)
+            Repeater {
+                model: historyMenu.entries
+                MenuItem {
+                    required property var modelData
+                    id: historyRow
+                    text: modelData.label
+                    implicitHeight: 30
+                    background: Rectangle {
+                        radius: 10
+                        color: historyRow.highlighted ? theme.tokens.colors.accent : "transparent"
+                    }
+                    contentItem: Label {
+                        text: historyRow.text
+                        leftPadding: 6
+                        verticalAlignment: Text.AlignVCenter
+                        color: historyRow.highlighted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                        elide: Text.ElideRight
+                    }
+                    onTriggered: window.visitSection(modelData.step)
+                }
+            }
+        }
+    }
     header: Luma.WindowTitleBar {
         id: chrome
         targetWindow: window
         appearance: theme
         modalBlocked: sectionsDrawer.visible
         sectionHeading: !window.compactNavigation
+        sectionLeadingWidth: historyControls.visible ? historyControls.width + 10 : 0
+        Rectangle {
+            id: historyControls
+            visible: chrome.sectionHeading && chrome.height >= 36
+            x: chrome.sidebarSize.width + 24
+            anchors.verticalCenter: parent.verticalCenter
+            z: 2
+            width: 62
+            height: 30
+            radius: 15
+            color: theme.tokens.colors.surface
+            border.color: theme.tokens.colors.border
+            HistoryButton { id: historyBack; direction: -1; x: 1; y: 1 }
+            HistoryButton { id: historyForward; direction: 1; x: 31; y: 1 }
+        }
         blendIntoContent: sectionHeading
         readonly property var selectedPage: window.selectedNavigation()
         displayCaption: !sectionHeading ? caption : finder.searching ? qsTr("Search Results")
