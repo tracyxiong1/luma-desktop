@@ -231,12 +231,46 @@ static void check_grid_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
     }
 }
 
+// Marks in separate 32-row bands should merge only for medium Tight JPEG updates.
+static void check_tight_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    static uint32_t frame[385][512];
+    const int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    frame[2][5] = 1;
+    frame[46][8] = 2;
+    const int heights[] = {256, 257, 316, 384, 385};
+    for (int mode = 0; mode < 3; ++mode) {
+        client->preferredEncoding = mode == 2 ? rfbEncodingRaw : rfbEncodingTight;
+        client->tightQualityLevel = mode == 1 ? -1 : 7;
+        for (size_t i = 0; i < sizeof(heights)/sizeof(*heights); ++i) {
+            int height = heights[i];
+            memset(backing, 0, sizeof(backing));
+            refresh(screen, (const char *)frame, 512, height, X, Y, 1);
+            for (int row = 0; row < height; ++row)
+                assert(!memcmp(frame[row], &backing[Y + row][X], sizeof(frame[row])));
+            sraRegion *bounds;
+            if (mode == 0 && height > 256 && height <= 384) {
+                bounds = sraRgnCreateRect(X + 5, Y + 2, X + 9, Y + 47);
+            } else {
+                bounds = sraRgnCreateRect(X + 5, Y + 2, X + 6, Y + 3);
+                sraRegion *other = sraRgnCreateRect(X + 8, Y + 46, X + 9, Y + 47);
+                sraRgnOr(bounds, other);
+                sraRgnDestroy(other);
+            }
+            check_damage_and_clear(client, bounds);
+            sraRgnDestroy(bounds);
+        }
+    }
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     rfbClientPtr client = rfbNewClient(screen, sockets[0]);
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
+    check_tight_bands(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));
     memset(expected, 0, sizeof(expected));
