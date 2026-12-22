@@ -88,13 +88,24 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             if (!memcmp(line, old + row * pitch, bytes)) continue;
         }
         int match = 0;
-        for (int src = row > limit ? row - limit : 0; src <= row + limit && src < height; ++src) {
-            const char *candidate = old + src * pitch;
-            if (!memcmp(line + bytes / 3, candidate + bytes / 3, 32) &&
-                !memcmp(line, candidate, bytes)) {
-                if (match) { match = 0; break; }
-                match = row - src;
+        for (int probe = 0; probe < 2; ++probe) {
+            int ambiguous = 0;
+            for (int src = row > limit ? row - limit : 0; src <= row + limit && src < height; ++src) {
+                const char *candidate = old + src * pitch;
+                if (!memcmp(line + bytes / 3, candidate + bytes / 3, 32) &&
+                    !memcmp(line, candidate, bytes)) {
+                    if (match) { match = 0; ambiguous = 1; break; }
+                    match = row - src;
+                }
             }
+            // Repeated blank rows can match at several offsets. Vary the
+            // second probe across bands so it doesn't repeat the same phase.
+            if (!ambiguous || probe) break;
+            int index = (band - height / 4) / step;
+            row += 1 + (index * 3) % step;
+            if (row >= height) break;
+            line = pixels + row * stride;
+            if (!memcmp(line, old + row * pitch, bytes)) break;
         }
         if (match && ++votes[256 + match] > votes[256 + best]) best = match;
         if (votes[256 + best] >= 3) break;

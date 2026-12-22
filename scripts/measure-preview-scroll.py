@@ -317,11 +317,11 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
-    article{line-height:36px;padding-left:12px}article:nth-child(even){background:#edf2fa}</style>
+    article{line-height:ROW_HEIGHTpx;padding-left:12px}article:nth-child(even){background:#edf2fa}</style>
     <header></header><main></main><script>
     document.querySelector('main').innerHTML=Array.from({length:1000},(_,i)=>
         '<article>Document '+i+' &nbsp; Project notes for meeting '+(i%31)+'</article>').join('');
@@ -345,6 +345,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     });
     </script>"""
 
+    html = html.replace(b"ROW_HEIGHT", str(row_height).encode())
     if sidebar:
         rail = f"""<aside style="position:fixed;top:28px;bottom:0;width:{sidebar}px;
             background:#eef0f4;line-height:34px;text-indent:16px">
@@ -474,6 +475,8 @@ def main():
     parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
     parser.add_argument('--sidebar', action='store_const', const=176, default=0,
                         help='add a fixed navigation column alongside the browser list')
+    parser.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
+                        help='browser list line height in CSS pixels (default 36)')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
@@ -482,6 +485,8 @@ def main():
     if args.mbps <= 0:
         parser.error('--mbps must be positive')
     use_browser = args.chrome or args.chromium or args.tab
+    if args.row_height and not use_browser:
+        parser.error('--row-height requires --tab, --chrome or --chromium')
     if args.grid and args.tab:
         parser.error('--grid cannot be used with --tab')
     if (args.idle or args.sidebar or args.large_window or args.trace_frames or args.trace_pointer) and not use_browser:
@@ -527,7 +532,8 @@ def main():
         time.sleep(1)
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
-            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable, args.sidebar, args.large_window)
+            chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
+                         args.sidebar, args.large_window, args.row_height or 36)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -552,6 +558,7 @@ def main():
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['sidebar_px'] = args.sidebar
                 if use_browser:
+                    results[name]['row_height'] = args.row_height or 36
                     results[name]['requested_window'] = [1080, 640] if args.large_window else [720, 500]
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)

@@ -34,7 +34,7 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
 }
 
 // An 18-pixel probe stride can miss every 36-pixel list label.
-static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase, int height) {
+static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase, int height, int period) {
     enum { HEIGHT = 583 };
     assert(height <= HEIGHT);
     static uint32_t list[HEIGHT][W];
@@ -42,10 +42,10 @@ static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase, int 
     for (int row = 0; row < HEIGHT; ++row) {
         // A whole-row shift changes every blank line too, so the
         // half-stride retry for identical lines alone cannot help.
-        if (abs(dy) >= 36 && (row / 36) % 2)
+        if (abs(dy) >= period && (row / period) % 2)
             memset(&backing[Y + row][X], 0xee, sizeof(list[row]));
         // A large jump may leave just one distinctive scanline in the sample.
-        const int line = (row + phase) % 36;
+        const int line = (row + phase) % period;
         if (abs(dy) == 155 ? row == 142 : line >= 6 && line < 15)
             backing[Y + row][X + 160] = row + 1;
     }
@@ -430,14 +430,19 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
-    check_repeated_rows(screen, 155, 0, 583);
-    check_repeated_rows(screen, -2, 0, 583);
-    check_repeated_rows(screen, 2, 0, 583);
-    for (int phase = 0; phase < 36; ++phase) {
-        check_repeated_rows(screen, -36, phase, 583);
-        check_repeated_rows(screen, -36, phase, 557);
-        check_repeated_rows(screen, 36, phase, 557);
-        check_repeated_rows(screen, 36, phase, 583);
+    check_repeated_rows(screen, 155, 0, 583, 36);
+    check_repeated_rows(screen, -2, 0, 583, 36);
+    check_repeated_rows(screen, 2, 0, 583, 36);
+    const int periods[] = {30, 34, 36, 38};
+    for (size_t i = 0; i < sizeof(periods)/sizeof(*periods); ++i) {
+        int period = periods[i];
+        for (int phase = 0; phase < period; ++phase) {
+            for (int dy = -period; dy <= period; dy += 2 * period) {
+                check_repeated_rows(screen, dy, phase, 417, period);
+                check_repeated_rows(screen, dy, phase, 557, period);
+                check_repeated_rows(screen, dy, phase, 583, period);
+            }
+        }
     }
     check_damage(screen);
     rfbScreenCleanup(screen);
