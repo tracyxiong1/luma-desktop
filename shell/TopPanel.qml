@@ -16,6 +16,8 @@ Window {
     readonly property Item fileAnchor: fileButton
     readonly property Item viewAnchor: viewButton
     readonly property int viewIndex: 16
+    readonly property int batteryIndex: 17
+    readonly property int networkIndex: 18
     readonly property Item goAnchor: goButton
     readonly property Item spacesAnchor: desktopButton
     readonly property Item windowAnchor: windowButton
@@ -112,7 +114,9 @@ Window {
         : appMenuButton.namedHeader && appMenuButton.hovered && appMenuButton.contentItem.truncated ? appMenuButton
         : startupHover.hovered && statusLabel.visible && statusLabel.truncated ? statusLabel
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
-    readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
+    readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel
+        : batteryButton.visualFocus ? batteryButton : networkButton.visualFocus ? networkButton
+        : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
@@ -289,6 +293,8 @@ Window {
         return count
     }
     function headerAt(index) {
+        if (index === batteryIndex) return batteryButton
+        if (index === networkIndex) return networkButton
         if (index === clockIndex) return timeLabel
         if (index === desktopTitleIndex) return desktopTitle
         if (index === systemIndex) return systemButton
@@ -322,7 +328,7 @@ Window {
             menu.selectCatalogHeader(headers[(index + direction + headers.length) % headers.length])
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, viewIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2, clockIndex]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, viewIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, batteryIndex, networkIndex, 5, 3, 2, clockIndex]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -340,6 +346,8 @@ Window {
         // Closing a native popup can return focus after its header disappeared.
         if (selectedMenu === viewIndex && !viewButton.visible)
             focusHeader(goButton.visible ? goIndex : 0, Qt.TabFocusReason)
+        else if ((selectedMenu === batteryIndex || selectedMenu === networkIndex) && !headerAt(selectedMenu).visible)
+            focusHeader(networkButton.visible ? networkIndex : searchButton.visible ? 5 : 3, Qt.TabFocusReason)
         else if (selectedMenu === 5 && !searchButton.visible)
             focusHeader(3, Qt.TabFocusReason)
         else if (selectedMenu === 4 && !appMenuButton.visible)
@@ -382,16 +390,17 @@ Window {
             window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, clock_date: clock.fullDate, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: title === currentApp ? Math.max(0, title.width - 2 * currentApp.leftPadding) : title.width},
-            network: {visible: networkButton.visible, kind: networkButton.kind, strength: networkButton.strength,
+            network: {visible: networkButton.visible, focused: networkButton.activeFocus, kind: networkButton.kind, strength: networkButton.strength,
                 x: networkButton.x + networkButton.parent.x, width: networkButton.width},
-            battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
+            battery: {visible: batteryButton.visible, focused: batteryButton.activeFocus, percentage: batteryButton.supply.percentage ?? -1,
                 x: batteryButton.x + batteryButton.parent.x, width: batteryButton.width},
             clock_geometry: {x: clockPoint.x, y: clockPoint.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height, focused: timeLabel.activeFocus},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: selectedMenu === clockIndex ? "clock" : selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === viewIndex ? "view" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: selectedMenu === batteryIndex ? "battery" : selectedMenu === networkIndex ? "network"
+                : selectedMenu === clockIndex ? "clock" : selectedMenu === desktopTitleIndex ? "desktop" : selectedMenu === viewIndex ? "view" : selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -561,6 +570,39 @@ Window {
     }
     // Keep the same baseline and contrast before and after an app exports its menus.
     readonly property color glyphShadow: "#60000b1c"
+    component StatusHeader: MenuHeader {
+        id: status
+        required property int menuIndex
+        required property string destination
+        Layout.leftMargin: 0
+        Layout.rightMargin: -parent.spacing
+        focusPolicy: Qt.TabFocus
+        hoverEnabled: true
+        leftPadding: 0
+        rightPadding: 0
+        PopupTrigger { id: trigger; bridge: panel.bridge }
+        onPressed: trigger.begin()
+        onCanceled: trigger.cancel()
+        onClicked: controlButton.openControls(trigger, destination)
+        Accessible.onPressAction: { trigger.cancel(); controlButton.ensurePopup()?.openAccessible(destination) }
+        onOpenFromKeyboard: controlButton.ensurePopup()?.openKey(destination)
+        onActiveFocusChanged: {
+            if (activeFocus) panel.selectedMenu = menuIndex
+            else trigger.cancel()
+            panel.record()
+        }
+        onVisibleChanged: {
+            if (!visible) {
+                trigger.cancel()
+                if (panel.selectedMenu === menuIndex) Qt.callLater(panel.restoreAvailableHeader)
+            }
+            Qt.callLater(panel.record)
+        }
+        Keys.onLeftPressed: panel.selectMenu(-1)
+        Keys.onRightPressed: panel.selectMenu(1)
+        Keys.onTabPressed: panel.selectMenu(1)
+        Keys.onBacktabPressed: panel.selectMenu(-1)
+    }
     component PanelLabel: Label {
         style: panel.glass && enabled ? Text.Raised : Text.Normal
         styleColor: panel.glyphShadow
@@ -1043,32 +1085,20 @@ Window {
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(statusLabel.text, Accessible.Polite)
         }
-        ToolButton {
+        StatusHeader {
             id: batteryButton
-            Layout.rightMargin: -parent.spacing
+            menuIndex: panel.batteryIndex
+            destination: "power"
             readonly property var supply: panel.bridge.panelPower.view
             readonly property bool charging: supply.state === 1
             visible: panel.width >= 720 && supply.status === "ready" && supply.percentage >= 0
             Layout.preferredWidth: 34
-            Layout.fillHeight: true
-            focusPolicy: Qt.NoFocus
-            hoverEnabled: true
-            padding: 0
             Accessible.name: (supply.ups ? qsTr("UPS %1%") : qsTr("Battery %1%")).arg(supply.percentage ?? 0)
             Accessible.description: charging ? qsTr("Charging") : supply.warning ? qsTr("Low power") : qsTr("Open Control Center")
             readonly property string hintText: Accessible.name + (charging || supply.warning ? " · " + Accessible.description : "")
-            PopupTrigger { id: batteryPress; bridge: panel.bridge }
-            onPressed: batteryPress.begin()
-            onCanceled: batteryPress.cancel()
-            onClicked: controlButton.openControls(batteryPress, "power")
-            Accessible.onPressAction: { batteryPress.cancel(); controlButton.ensurePopup()?.openAccessible("power") }
             onSupplyChanged: Qt.callLater(panel.record)
-            onVisibleChanged: {
-                if (!visible) batteryPress.cancel()
-                Qt.callLater(panel.record)
-            }
             background: HeaderHighlight {
-                color: batteryButton.down || panel.controlCenter?.powerOpen ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
+                color: batteryButton.down || batteryButton.visualFocus || panel.controlCenter?.powerOpen ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
             }
             component BatteryInk: BatterySymbol {
                 anchors.centerIn: parent
@@ -1080,8 +1110,10 @@ Window {
             BatteryInk { visible: panel.glass; shadow: true }
             BatteryInk {}
         }
-        ToolButton {
+        StatusHeader {
             id: networkButton
+            menuIndex: panel.networkIndex
+            destination: kind
             readonly property bool ownsPopup: visible && panel.controlCenter?.visible === true
                 && panel.controlCenter.panelShortcut === kind
             readonly property bool unavailable: panel.controlCenter?.visible === true
@@ -1091,11 +1123,6 @@ Window {
             onStrengthChanged: Qt.callLater(panel.record)
             visible: panel.width >= 800 && kind !== ""
             Layout.preferredWidth: 32
-            Layout.rightMargin: -parent.spacing
-            Layout.fillHeight: true
-            focusPolicy: Qt.NoFocus
-            hoverEnabled: true
-            padding: 0
             Accessible.name: kind === "wifi" ? qsTr("Wi-Fi connected") : qsTr("Ethernet connected")
             readonly property string hintText: kind !== "wifi" ? Accessible.name
                 : strength >= 0 ? qsTr("Wi-Fi connected · Signal %1%").arg(strength)
@@ -1103,18 +1130,9 @@ Window {
             Accessible.description: kind === "wifi"
                 ? (strength >= 0 ? qsTr("Wi-Fi Networks · Signal %1%").arg(strength) : qsTr("Wi-Fi Networks · Signal unavailable"))
                 : qsTr("Open Control Center")
-            PopupTrigger { id: networkPress; bridge: panel.bridge }
-            onPressed: networkPress.begin()
-            onCanceled: networkPress.cancel()
-            onClicked: controlButton.openControls(networkPress, kind)
-            Accessible.onPressAction: { networkPress.cancel(); controlButton.ensurePopup()?.openAccessible(kind) }
             onKindChanged: Qt.callLater(panel.record)
-            onVisibleChanged: {
-                if (!visible) networkPress.cancel()
-                Qt.callLater(panel.record)
-            }
             background: HeaderHighlight {
-                color: networkButton.down || networkButton.ownsPopup ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
+                color: networkButton.down || networkButton.visualFocus || networkButton.ownsPopup ? panel.selectedTint : networkButton.hovered ? panel.hoverTint : "transparent"
             }
             NetworkSymbol {
                 visible: panel.glass

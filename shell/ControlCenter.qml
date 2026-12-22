@@ -87,8 +87,10 @@ Popup {
         panelShortcut = shortcut
         open()
     }
-    function openKey() {
-        if (bridge.beginPopupInput(controls, 1, bridge.capturePopupInput(), "")) open()
+    function openKey(shortcut = "") {
+        if (!bridge.beginPopupInput(controls, 1, bridge.capturePopupInput(), "")) return
+        panelShortcut = shortcut
+        open()
     }
     function openAccessible(shortcut = "") {
         if (!bridge.beginPopupAccessible(controls)) return

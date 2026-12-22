@@ -144,6 +144,13 @@ def exercise(desk, a11y, power, record, radio=None, wifi=None):
         send('key', 'Escape')
         wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'original Notes focus restored')
 
+    def focus_battery():
+        send('key', 'Super_L+F2')
+        wait(lambda: panel().get('native_focused') and panel()['desktop_focused'], 'menu bar focus')
+        send('key', 'Right', 'key', 'Right')
+        wait(lambda: panel()['battery']['focused'] and panel()['header_hint'].get('text') == 'Battery 50%',
+             'Window leads to the battery and its keyboard hint')
+
     notes = wait(lambda: desk.window('org.luma.Probe'), 'real Notes window')
     activate_window_menu(desk.control, run, notes['id'], send)
     wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'original Notes editing focus')
@@ -184,7 +191,15 @@ def exercise(desk, a11y, power, record, radio=None, wifi=None):
                     return state
         wired = wait(lambda: connected('ethernet'), 'battery, Ethernet and Search form a continuous strip')
         record('adding Ethernet moves the battery left without shifting Search')
+        focus_battery()
+        send('key', 'Tab')
+        wait(lambda: panel()['network']['focused'] and panel()['header_hint'].get('text') == 'Ethernet connected',
+             'Tab moves from battery to Ethernet')
         radio.stop_service()
+        wait(lambda: panel()['selected_menu'] == 'search' and panel()['native_focused'], 'Search takes focus when Ethernet disappears')
+        send('key', 'Escape')
+        wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'Notes regains focus after link loss')
+        record('keyboard focus follows the status strip when the selected network disappears')
         wait(lambda: not panel()['network']['visible'], 'Ethernet leaves the panel')
         radio.serve('wifi', primary_type='802-11-wireless', **wifi['wifi_topology']())
         for level in (42, 19, 82):
@@ -208,6 +223,22 @@ def exercise(desk, a11y, power, record, radio=None, wifi=None):
         if colored >= 6*scale*scale:
             return frame
 
+    focus_battery()
+    if radio:
+        send('key', 'Right')
+        wait(lambda: panel()['network']['focused'] and '82%' in panel()['header_hint'].get('text', ''),
+             'keyboard focus reveals the current wireless signal')
+        send('key', 'Down')
+        a11y.node('Wi-Fi Networks', 'heading')
+        send('key', 'Escape')
+        wait(lambda: panel()['native_focused'] and panel()['network']['focused'], 'Escape returns to Wi-Fi')
+        send('key', 'Shift_L+Tab')
+        wait(lambda: panel()['battery']['focused'], 'Backtab returns to battery')
+        record('Down opens the network list and Escape restores the Wi-Fi header')
+    send('key', 'Return')
+    a11y.node('Running on battery power', 'label')
+    close_controls()
+    record('Return opens battery details and Escape restores the original editor')
     activate_status(desk, panel, 'battery', 'Battery 50%')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'battery opens Controls')
     a11y.node('Running on battery power', 'label')
