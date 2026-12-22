@@ -155,7 +155,35 @@ def measure(page, proxy, url, password, screenshot, chrome, tab):
     result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=max(result['gaps'][1:]),
                   changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
                   bytes=ws['sent_down']-start)
-    return result
+    return result, canvas, point
+
+
+def idle_scroll(canvas, point, log, start_y):
+    # Keep isolated wheel notches out of the continuous-motion statistics.
+    samples = []
+    for delta in (60, -60) * 4:
+        sample = canvas.evaluate("""async (c, [x, y, deltaY]) => {
+            const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
+            const read = () => ctx.getImageData(x-110, y-110, 240, 68).data;
+            const initial = read();
+            const start = performance.now();
+            c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
+                clientY:rect.top+y, deltaY}));
+            while (performance.now() - start < 2000) {
+                await new Promise(requestAnimationFrame);
+                const row = read();
+                let changed = 0;
+                for (let i=0; i<row.length; i+=4)
+                    if (Math.abs(row[i]-initial[i]) > 32) changed++;
+                if (changed >= 32) return Math.round(performance.now()-start);
+            }
+            throw Error('No visible response to isolated wheel input');
+        }""", [*point, delta])
+        canvas.page.wait_for_timeout(900)
+        offset = int(log.read_text().splitlines()[-1]) - start_y
+        assert abs(offset - (120 if delta > 0 else 0)) <= 1, (delta, offset)
+        samples.append(dict(first_ms=sample, offset=offset))
+    return samples
 
 
 def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome):
@@ -247,8 +275,11 @@ def main():
     browsers.add_argument('--chrome', action='store_true', help='compare the installed Google Chrome')
     browsers.add_argument('--chromium', action='store_true', help='compare Debian Chromium')
     parser.add_argument("--tab", action="store_true", help="open the webpage in a normal Chrome tab")
+    parser.add_argument('--idle', action='store_true', help='measure isolated wheel responses in Chrome')
     args = parser.parse_args()
     use_browser = args.chrome or args.chromium or args.tab
+    if args.idle and not use_browser:
+        parser.error('--idle requires --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
@@ -303,7 +334,7 @@ def main():
                                        ('luma', urlsplit(url).port, '/websocket', None)]:
             with closing(FaultProxy(target, delay=.045, bits_per_second=4000000, path=path)) as proxy:
                 page = browser.new_page(viewport={"width": 1120, "height": 800})
-                results[name] = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab)
+                results[name], canvas, point = measure(page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab)
                 positions = [int(v) for v in (base/f'{name}-scroll.txt').read_text().splitlines()]
                 assert positions and min(positions) < max(positions)
                 if use_browser:
@@ -313,6 +344,12 @@ def main():
                 else:
                     assert positions == reference, 'the lists did not receive identical scroll steps'
                 results[name].update(scroll_events=len(positions), span=max(positions)-min(positions))
+                if args.idle:
+                    connection = proxy.latest()
+                    if name == "luma":
+                        results[name]["pull_only"] = page.locator("#continuous-updates-control").evaluate("c => c.hidden")
+                    results[name]['idle'] = idle_scroll(canvas, point, base/f'{name}-scroll.txt', positions[-1])
+                    assert proxy.latest() is connection
                 if use_browser and name == 'luma':
                     # A single sub-notch movement must reach an unmodified
                     # Wayland browser without accumulating a full wheel step.
