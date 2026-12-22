@@ -101,6 +101,35 @@ def exercise(desk, home, record, screenshot):
     row = next(row for row in view()['visibleRows'] if row['name'] == beta)
     click(row['geometry'])
     wait(lambda: selected(state()) == [beta], 'the original file is selected through its row')
+    for index, delta in [(1, 24), (2, -18), (3, 16)]:
+        before = columns()
+        left, right = [item['geometry'] for item in before[index-1:index+1]]
+        edge = (left['x'] + left['width'] + right['x']) / 2
+        x, y = desk.hit_point(desk.window(FILES), dict(right, x=edge, width=0))
+        scale = desk.state()['outputs'][0]['scale']
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            if index == 1:
+                desk.send('mousemove', x + round(140*scale), y)
+                wait(lambda: column(3)['geometry']['width'] == 76, 'Kind stops at its minimum width')
+            desk.send('mousemove', x + round(delta*scale), y)
+            wait(lambda: abs(columns()[index]['geometry']['x'] - right['x'] - delta) <= 1,
+                 f'divider {index} follows the pointer')
+        finally:
+            desk.send('mouseup', 1)
+        updated = view()
+        after = updated['sortColumns']
+        cells = next(row['detailCells'] for row in updated['visibleRows'] if row['name'] == beta)
+        for j, item in enumerate(after):
+            box = item['geometry']
+            shift = delta if j == index-1 else -delta if j == index else 0
+            assert abs(box['width'] - before[j]['geometry']['width'] - shift) <= 1, after
+            if j:
+                assert all(abs(cells[j][k] - box[k]) <= 1 for k in ('x', 'width')), (cells, after)
+        assert selected(ready(0, False, name_order)) == [beta]
+    resized = [item['geometry']['width'] for item in columns()]
+    record('dragging all three dividers resizes adjacent columns without sorting or losing selection')
+
     select_column(1)
     by_size = ready(1, False, (folder, beta, alpha, gamma))
     assert selected(by_size) == [beta]
@@ -141,6 +170,7 @@ def exercise(desk, home, record, screenshot):
     key('ctrl+2')
     wait(lambda: not view().get('iconView') and len(columns()) == 4, 'returning to list restores the headings')
     assert column(3)['mark'] == '↑'
+    assert [item['geometry']['width'] for item in columns()] == resized
     key('ctrl+t')
     APP['expect_tabs'](desk.run, [directory, directory], 1)
     ready(0, False, name_order)

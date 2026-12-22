@@ -5011,14 +5011,6 @@ ApplicationWindow {
         Accessible.name: qsTr("Sort by %1").arg(text)
         Accessible.description: sorted ? (browser.descending ? qsTr("Sorted descending") : qsTr("Sorted ascending")) : ""
         onClicked: browser.sortByColumn(sortField)
-        Rectangle {
-            visible: columnButton.sortField !== 0
-            anchors.verticalCenter: parent.verticalCenter
-            x: -listing.columnGap / 2
-            width: 1
-            height: 14
-            color: theme.tokens.colors.border
-        }
         contentItem: Label {
             text: columnButton.text
             rightPadding: columnButton.sorted ? 16 : 0
@@ -7178,6 +7170,47 @@ ApplicationWindow {
                             Layout.fillHeight: true
                         }
                     }
+                    Repeater {
+                        model: [sortKindColumn, sortModifiedColumn, sortSizeColumn]
+                        delegate: MouseArea {
+                            id: divider
+                            required property int index
+                            required property var modelData
+                            width: listing.columnGap
+                            height: parent.height
+                            x: listing.columnPadding + modelData.x - width
+                            enabled: root.canChangeView
+                            cursorShape: Qt.SplitHCursor
+                            hoverEnabled: true
+                            preventStealing: true
+                            property real startX
+                            property var startWidths
+                            onPressed: mouse => {
+                                startX = mapToItem(sortHeadings, mouse.x, mouse.y).x
+                                startWidths = [sortNameColumn.width, sortKindColumn.width,
+                                               sortModifiedColumn.width, sortSizeColumn.width]
+                            }
+                            onPositionChanged: mouse => {
+                                if (!pressed || !startWidths) return
+                                const dx = Math.round(mapToItem(sortHeadings, mouse.x, mouse.y).x - startX)
+                                const widths = startWidths.slice()
+                                const minimum = listing.minimumWidths
+                                const shift = Math.max(minimum[index] - widths[index],
+                                    Math.min(dx, widths[index + 1] - minimum[index + 1]))
+                                widths[index] += shift
+                                widths[index + 1] -= shift
+                                listing.metadataWidths = widths.slice(1)
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: divider.pressed || divider.containsMouse ? 2 : 1
+                                height: divider.pressed || divider.containsMouse ? 20 : 14
+                                radius: 1
+                                color: divider.pressed || divider.containsMouse
+                                    ? theme.tokens.colors.accent : theme.tokens.colors.border
+                            }
+                        }
+                    }
                 }
                 GridView {
                     id: listing
@@ -7237,9 +7270,23 @@ ApplicationWindow {
                             }
                         }
                     }
-                    readonly property int kindColumnWidth: 142
-                    readonly property int modifiedColumnWidth: 154
-                    readonly property int sizeColumnWidth: 82
+                    // Keep user widths while the window temporarily narrows.
+                    // Name fills the space left by the three metadata columns.
+                    readonly property var minimumWidths: [112, 76, 94, 64]
+                    property var metadataWidths: [142, 154, 82]
+                    readonly property real columnScale: {
+                        const room = width - 2 * columnPadding - 3 * columnGap
+                            - minimumWidths.reduce((a, b) => a + b, 0)
+                        const extra = metadataWidths.reduce((sum, w, i) => sum + w - minimumWidths[i + 1], 0)
+                        return extra > 0 ? Math.max(0, Math.min(1, room / extra)) : 1
+                    }
+                    function metadataWidth(index) {
+                        const minimum = minimumWidths[index + 1]
+                        return minimum + Math.floor((metadataWidths[index] - minimum) * columnScale)
+                    }
+                    readonly property int kindColumnWidth: metadataWidth(0)
+                    readonly property int modifiedColumnWidth: metadataWidth(1)
+                    readonly property int sizeColumnWidth: metadataWidth(2)
                     readonly property int iconSize: fileWindows.iconSize
                     readonly property var iconMetrics: [
                         { columnWidth: 94, iconWidth: 34, rowHeight: 78, shortIconWidth: 24, shortRowHeight: 56 },
@@ -7818,6 +7865,7 @@ ApplicationWindow {
                                 visible: !listing.iconView
                                 Layout.preferredWidth: listing.detailedColumns ? listing.sizeColumnWidth : 70
                                 text: row.entryInfo.size_label
+                                elide: Text.ElideRight
                                 font: row.font
                                 horizontalAlignment: Text.AlignRight
                                 color: row.metadataInk
