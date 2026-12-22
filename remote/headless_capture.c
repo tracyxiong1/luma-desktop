@@ -67,12 +67,20 @@ static void track_scroll_damage(rfbClientPtr client) {
     sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
     sraRgnOr(pending, client->copyRegion);
     if (!sraRgnEmpty(pending)) {
-        sraRegion *bounds = sraRgnBBox(pending);
         if (!refine) refine = sraRgnCreate();
-        sraRgnOr(refine, bounds);
-        sraRgnDestroy(bounds);
+        // Keep sparse updates separate so a distant hover and scroll do
+        // not force a lossless repaint of the whole area between them.
+        // Use bounds for fragmented updates the encoder may coalesce.
+        int count = sraRgnCountRects(pending);
+        if (sraRgnEmpty(client->copyRegion) && count <= 8 && count <= client->screen->maxRectsPerUpdate) {
+            sraRgnOr(refine, pending);
+        } else {
+            sraRegion *bounds = sraRgnBBox(pending);
+            sraRgnOr(refine, bounds);
+            sraRgnDestroy(bounds);
+        }
         if (sraRgnCountRects(refine) > 128) {
-            bounds = sraRgnBBox(refine);
+            sraRegion *bounds = sraRgnBBox(refine);
             clear_refinement();
             refine = bounds;
         }
