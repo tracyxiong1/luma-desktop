@@ -132,7 +132,7 @@ def browser_detail(run, control, record, chrome):
 
 
 def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color,
-             live_reduced_motion, neighbors, worktree, large_hidpi):
+             live_reduced_motion, neighbors, worktree, large_hidpi, relogin):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -539,6 +539,48 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         move(*hover)
         wait(lambda: entry()['icon_scale'] == 1, 'the icon returns to its normal size with the setting off')
         record('the same setting disables magnification again')
+        if relogin:
+            toggle('dock_indicators_control')
+            wait(lambda: SESSION['read'](preference).get('dock_indicators') is False
+                 and not running_mark()['geometry']['visible'], 'save hidden indicators before logout')
+
+
+def check_relogin(desk, preference, record):
+    def settings():
+        return SESSION['read'](desk.run/'display-settings.json').get('ui', {})
+
+    def running_control(desktop_id, visible):
+        dock = next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock'
+                     and w['visible'] and w['buffer'] and not w.get('layout_pending')), None)
+        ui = SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+        if not dock or (dock['width'], dock['height']) != (ui.get('dock_width'), ui.get('dock_height')):
+            return None
+        row = next((r for r in ui['dock_buttons'] if r['desktop_id'] == desktop_id), None)
+        if not row or row['status_mark']['kind'] != 'running' or row['status_mark']['geometry']['visible'] is not visible:
+            return None
+        return next(((dock, c['geometry']) for c in ui['dock_controls'] if c['key'] == row['key']
+                     and c['geometry']['visible'] and c['geometry']['enabled']), None)
+
+    assert SESSION['read'](preference)['dock_indicators'] is False
+    notes = wait(lambda: desk.window('org.luma.Probe'), 'Notes is mapped in the next session')
+    wait(lambda: running_control('org.luma.Notes.desktop', False), 'fresh Shell hides the running dot')
+    original = desk.open_app('Settings', SETTINGS)
+    desk.appearance_click(SETTINGS, 'appearance')
+    wait(lambda: settings().get('section') == 'appearance' and settings().get('dock_indicators') is False,
+         'new Settings process reads the saved preference')
+    desk.click(*wait(lambda: running_control('org.luma.Notes.desktop', False), 'Notes remains available in the Dock'))
+    wait(lambda: (w := desk.window('org.luma.Probe')) and w['active'] and w['id'] == notes['id'],
+         'clicking Notes activates its existing window without an indicator')
+    record('hidden indicators survive login and the original Notes window activates from the Dock')
+    desk.click(*wait(lambda: running_control(SETTINGS+'.desktop', False), 'Settings remains available in the Dock'))
+    wait(lambda: (w := desk.window(SETTINGS)) and w['active'] and w['id'] == original['id'],
+         'the Dock restores the same Settings window')
+    desk.appearance_click(SETTINGS, 'dock_indicators_control')
+    wait(lambda: settings()['dock_indicators'] and 'dock_indicators' not in SESSION['read'](preference)
+         and running_control('org.luma.Notes.desktop', True) and running_control(SETTINGS+'.desktop', True),
+         'both open apps regain indicators and the saved override is removed')
+    record('re-enabling indicators restores both dots on the existing windows')
+
 
 
 def main():
@@ -548,6 +590,7 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--remote-input', action='store_true')
     inputs.add_argument('--browser-hd', action='store_true', help='check the large Dock through the HD browser viewer')
+    parser.add_argument('--relogin', action='store_true', help='reopen the same profile after hiding running indicators in Settings')
     parser.add_argument('--chrome', action='store_true', help='also inspect the installed Chrome pin in --browser-hd')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
@@ -560,6 +603,8 @@ def main():
     parser.add_argument('--neighbors', action='store_true', help='measure the two neighboring icons as the pointer moves')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.relogin and not args.settings:
+        parser.error('--relogin requires --settings')
     if args.chrome and not args.browser_hd:
         parser.error('--chrome requires --browser-hd')
     if args.browser_hd:
@@ -647,11 +692,22 @@ def main():
                         exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
                                  record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
                                  compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion,
-                                 neighbors=args.neighbors, worktree=not bundle, large_hidpi=args.large_hidpi)
+                                 neighbors=args.neighbors, worktree=not bundle, large_hidpi=args.large_hidpi, relogin=args.relogin)
                     finally:
                         if remote:
                             remote.close(control)
             assert proc.returncode == 0
+            if args.relogin:
+                run = base/'relogin'
+                with launch(run, home, profile, remote=args.remote_input, demo=True,
+                            extra_args=extra_args) as (proc, session), ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    try:
+                        check_relogin(SESSION['Desktop'](run, session, control, remote), preference, record)
+                    finally:
+                        if remote:
+                            remote.close(control)
+                assert proc.returncode == 0
         assert tuple(map(path_identity, references)) == before
         result['passed'] = True
     except Exception as error:
