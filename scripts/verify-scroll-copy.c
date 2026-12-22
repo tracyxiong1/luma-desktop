@@ -443,9 +443,13 @@ static void check_damage(rfbScreenInfoPtr screen) {
     };
     client->useCopyRect = TRUE;
     for (size_t i = 0; i < sizeof(panes) / sizeof(*panes); ++i) {
-        int width = panes[i].width, sidebar = panes[i].sidebar, rows = panes[i].rows;
+        int width = panes[i].width, sidebar = panes[i].sidebar;
         awaiting_pull = panes[i].waiting;
-        for (int dy = -36; dy <= 36; dy += 72) {
+        const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481};
+        const size_t count = width == 2144 ? sizeof(shifts) / sizeof(*shifts) : 2;
+        for (size_t j = 0; j < count; ++j) {
+            int dy = shifts[j];
+            int rows = j < 2 ? panes[i].rows : abs(dy) <= LARGE / 2 ? LARGE - abs(dy) : 0;
             sraRgnMakeEmpty(client->modifiedRegion);
             sraRgnMakeEmpty(client->copyRegion);
             for (int row = 0; row < ROWS; ++row)

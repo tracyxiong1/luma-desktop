@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import groupby
 import json
 import os
 import re
@@ -816,7 +817,9 @@ def main():
         if args.check_refinement:
             assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
             if args.from_dock and args.check_refinement == 3:
-                assert results['luma']['quality_levels'][-2:] == ['6', '3'], results['luma']['quality_levels']
+                # Renegotiation can repeat the current quality during a gesture.
+                levels = results['luma']['quality_levels']
+                assert [level for level, _ in groupby(levels)] == ['6', '3'], levels
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
         assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 

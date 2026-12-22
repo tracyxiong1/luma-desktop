@@ -173,8 +173,12 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     const size_t stride = width * 4, pitch = screen->width * 4;
     const char *old = screen->frameBuffer + y * pitch + (x + inset) * 4;
     pixels += inset * 4;
-    int votes[513] = {0}, best = 0;
-    int limit = height / 2 < 256 ? height / 2 : 256;
+    // On a 2x browser pane a few coalesced wheel steps can move more
+    // than 256 physical rows. Keep the smaller search on compact views.
+    enum { max_shift = 512 };
+    int votes[2 * max_shift + 1] = {0}, best = 0;
+    const int cap = width * height > 1024 * 1024 ? max_shift : 256;
+    int limit = height / 2 < cap ? height / 2 : cap;
     // Bound the search even on a large output with no reusable lines.
     const int step = height > 416 ? height / 32 : 13;
     // Vary the offset to avoid repeatedly sampling whitespace between
@@ -211,8 +215,8 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             line = pixels + row * stride;
             if (!memcmp(line, old + row * pitch, bytes)) break;
         }
-        if (match && ++votes[256 + match] > votes[256 + best]) best = match;
-        if (votes[256 + best] >= 3) break;
+        if (match && ++votes[max_shift + match] > votes[max_shift + best]) best = match;
+        if (votes[max_shift + best] >= 3) break;
     }
     // Three votes end the search early. Even one unique match is worth
     // checking on sparse lists: the full run is still verified below.

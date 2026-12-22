@@ -351,7 +351,7 @@ class ClearRFB extends RFB {
         const bytes = this.health.receivedBytes - frame.bytes;
         const now = performance.now();
         const overlap = this.scrollPreviewQuality === SLOW_SCROLL_QUALITY
-          ? bytes >= 48 * 1024 && now - this.lastWheelAt < 120
+          ? bytes >= 64 * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
         if (overlap) frame.pulled = this.requestInputFrame();
