@@ -98,6 +98,33 @@ def check_monograms():
     print('Monogram colors and folds match the first frame at 36 and 48 px')
 
 
+def check_notes_rules():
+    # Sample settled Canvas artwork at the actual fitted Dock sizes.
+    for dark in (False, True):
+        for size in (22, 26, 29, 32, 33, 37):
+            view = open_tile('Notes', dark, True, size)
+            try:
+                QTest.qWait(60)
+                frame = view.grabWindow()
+                scale = view.devicePixelRatio()
+                center = round((12 + size / 2) * scale)
+                # A thin rule can cover adjacent rows on fractional outputs.
+                start = round((12 + size * 0.41) * scale)
+                end = round((12 + size * 0.85) * scale)
+                values = [frame.pixelColor(center, y).green() for y in range(start, end)]
+                ink = [v if dark else 255-v for v in values]
+                lines = [i for i in range(1, len(ink)-1)
+                         if ink[i] > ink[i-1] and ink[i] >= ink[i+1]
+                         and ink[i] - min(ink[max(0, i-2):i]) >= 18]
+                assert len(lines) == 3, (size, scale, dark, values)
+                if scale == 1:
+                    assert lines[1] - lines[0] == lines[2] - lines[1], (size, lines)
+                    assert all(ink[i] - max(ink[i-1], ink[i+1]) >= 35 for i in lines), values
+            finally:
+                view.close()
+    print('Notes shows three distinct rules in both schemes')
+
+
 def check_compact_icons():
     # Include fitted desktop widths as well as both sides of detail changes.
     cases = [('launcher', n) for n in (24, 32, 36, 39)]
@@ -220,6 +247,7 @@ def main():
                 assert image.save(str(path)), path
                 print(path.name)
     if args.check:
+        check_notes_rules()
         check_compact_icons()
         check_resize()
         check_monograms()

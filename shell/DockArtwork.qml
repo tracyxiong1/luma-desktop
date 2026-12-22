@@ -468,12 +468,24 @@ Item {
                 binding.addColorStop(0.55,"#ffd127")
                 rect(2,2,60,19,0,binding)
                 rect(2,21,60,5,0,dark ? gradient("#090c12","#242933",21,26) : gradient("#c4bca8","#ffffff",21,26))
-                for (let i=0; i<12; ++i) {
-                    const x = 3.5 + i*5
-                    line(x,16,x+2,16,"#a6bd7100",1.6)
-                    line(x,17,x+2,17,"#fff9dc",1.3)
+                const paperPixels = Math.max(1, artwork.physicalSize)
+                const stitches = paperPixels < 34 ? 7 : 12
+                const step = 60 / stitches
+                for (let i = 0; i < stitches; ++i) {
+                    const x = 2 + (i + 0.3) * step
+                    line(x,16,x+0.4*step,16,"#a6bd7100",1.6)
+                    line(x,17,x+0.4*step,17,"#fff9dc",1.3)
                 }
-                for (let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,dark ? "#666e7c" : "#b4b9c1",1)
+                // Keep the fine rules off pixel boundaries on small tiles.
+                const unit = 64 / paperPixels
+                const ruleWidth = paperPixels < 40 && Screen.devicePixelRatio > 1 ? 0.95 : 0.7
+                // Canvas is centered on an integer logical coordinate even for odd sizes.
+                const middle = Math.floor(8 / unit) + 0.5
+                const spacing = Math.round(9.5 / unit)
+                for (let i = -1; i <= 1; ++i) {
+                    const row = paperPixels < 40 ? 32 + (middle + i * spacing) * unit : 39 + 10*i
+                    line(3, row, 61, row, dark ? "#666e7c" : "#b4b9c1", Math.max(1, ruleWidth * unit))
+                }
                 p.restore()
                 break
             case "Terminal": {
