@@ -139,6 +139,19 @@ Rectangle {
     bottomLeftRadius: 0
     bottomRightRadius: 0
 
+    // Continue the inset frame into the translucent toolbar without a hard seam.
+    Rectangle {
+        visible: chrome.materialActive && chrome.blended && chrome.sidebarInset > 0
+        x: chrome.sidebarSize.width
+        width: Math.min(14, Math.max(0, parent.width - x - chrome.radius))
+        height: parent.height
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: chrome.appearance.tokens.colors.window }
+            GradientStop { position: 1; color: Qt.alpha(chrome.appearance.tokens.colors.window, 0) }
+        }
+    }
+
     // Frame the continuous surface across the title and the places column.
     // The frame has no input handlers and leaves the list geometry intact.
     Loader {

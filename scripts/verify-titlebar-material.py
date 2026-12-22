@@ -182,6 +182,11 @@ def main():
 
         x, y, width, height = bounds(SETTINGS)
         before = shot('settings-before-wallpaper')
+        # Settings reserves 160 logical pixels for the inset sidebar.
+        seam = [before.getpixel((x+160+dx, y+8))[1] for dx in (-1, 0, 6, 13, 18)]
+        assert abs(seam[0]-seam[1]) <= 3 and seam[1] > seam[2] > seam[3], seam
+        assert abs(seam[3]-seam[4]) <= 3, seam
+        record('the sidebar rim fades into the translucent toolbar before the title', green=seam)
         # On both halves of the test wallpaper green is 65 before shading.
         # A 20px arc crosses the diagonal between the 4px and 7px probes.
         corners = []
@@ -236,7 +241,8 @@ def main():
                     # Focus can arrive before the first frame. Check for the
                     # menu surface over the blue wallpaper above Settings.
                     box = desk.control.request('metrics').get('shell_popup_geometry')
-                    if not box or image.getpixel((box['x']+30, box['y']+16))[1] < 130:
+                    # Sample the clear end of the heading, away from the application name.
+                    if not box or image.getpixel((box['x']+box['width']-30, box['y']+16))[1] < 130:
                         return None
                 return image
             image = wait(presented, name+' painted')
