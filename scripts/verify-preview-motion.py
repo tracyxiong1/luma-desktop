@@ -81,6 +81,10 @@ def measure(page, proxy, control, base, action):
     assert all(0 < area <= limit for area, limit in zip(areas, full))
     result['partial_exports'] = sum(area < limit for area, limit in zip(areas, full))
     result['readback_fraction'] = sum(areas) / sum(full)
+    direct = [area < limit for frame, area, limit in zip(exports, areas, full)
+              if frame.get('backdrop_filters', {}).get('direct_layers')]
+    result['direct_material_exports'] = len(direct)
+    result['partial_material_exports'] = sum(direct)
     for key in ('readback_us', 'publish_us', 'other_bind_render_us'):
         values = []
         for frame in exports:

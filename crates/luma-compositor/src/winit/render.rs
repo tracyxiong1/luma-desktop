@@ -315,9 +315,10 @@ impl Canvas {
             && state.dock_thumbnail.is_none();
         // The single offscreen framebuffer retains its pixels. Reuse it
         // only when no protected scene or intermediate capture intervened.
-        let reuse = host.previous_frame
-            && ordinary
-            && backdrop_filters.as_ref().is_none_or(|filters| filters.direct_layers == 0);
+        // Direct material layers get fresh texture IDs on every draw. The
+        // damage tracker invalidates both their old and new bounds, including
+        // transitions to and from the cached texture.
+        let reuse = host.previous_frame && ordinary;
         if self.retain_host && ordinary && backdrop_filters.is_none() {
             let split = state
                 .host_output_regions()

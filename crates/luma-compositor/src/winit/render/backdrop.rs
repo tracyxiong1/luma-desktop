@@ -356,7 +356,9 @@ impl Backdrop {
             },
         };
         let program = self.program.as_ref().unwrap();
-        let changed = changed || target.shape.replace(filter) != Some(filter);
+        // Record geometry even when source damage already invalidated the cache.
+        let shape_changed = target.shape.replace(filter) != Some(filter);
+        let changed = changed || shape_changed;
         if let Some(cache) = target.filtered.as_mut() {
             if changed {
                 // Changed scenes use the original direct draw. An animating
