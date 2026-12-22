@@ -634,6 +634,36 @@ def main():
 
                 wait(matching_seam, 'remote Settings sidebar and toolbar pixels match the compositor', 8)
                 record('Settings sidebar transition survives RFB transport', scale=factor, pixels=expected)
+                if factor == 2:
+                    # Move Settings out of the sampled scene before checking Files.
+                    close(SETTINGS)
+                    desk.open_app('Files', FILES)
+                    wallpaper(FILES)
+                    files_header = samples('files-title-2x', FILES, list_header)
+                    fx, fy, fw, fh = bounds(FILES)
+                    wallpaper(FILES, split=170)
+                    offsets = (-60, -3, 3, 60)
+                    def files_ramp(image):
+                        return [image.getpixel((170+dx, 0)) for dx in offsets]
+
+                    def dense_sidebar():
+                        frame = shot('files-sidebar-2x')
+                        values = files_ramp(frame.crop((fx, fy+fh-160, fx+240, fy+fh-159)))
+                        return values if gradient(values) else None
+
+                    expected_sidebar = wait(dense_sidebar, 'Files sidebar keeps a soft edge at 2×')
+                    def remote_sidebar():
+                        strip = menu['remote_strip'](remote, fx, 240, 1, y=fy+fh-160)
+                        strip.save(run/'files-sidebar-2x-rfb.png')
+                        return files_ramp(strip) == expected_sidebar
+
+                    wait(remote_sidebar, 'Files sidebar matches the 2× remote framebuffer', 8)
+                    record('Files keeps both filtered bands at 2×', size=[fw, fh],
+                           header=files_header, sidebar=expected_sidebar)
+                    close(FILES)
+                    desk.open_app('System Settings', SETTINGS)
+                    setting('appearance')
+                    wait(settings_ready, 'Appearance after checking Files at 2×')
         setting('application_blur_control')
         samples('after-disable', SETTINGS, lambda p: p == [header]*4)
         solid_sidebar('settings-unified-restored', SETTINGS)
