@@ -157,6 +157,9 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
                                        pixels + row * stride, stride))
             ++row;
         if (row == bottom) continue;
+        while (bottom > row + 1 && !memcmp(base + (bottom - 1) * pitch,
+                                           pixels + (bottom - 1) * stride, stride))
+            --bottom;
         int start = -1;
         for (int left = 0; left < width; left += tile_width) {
             int right = left + tile_width < width ? left + tile_width : width;
@@ -171,11 +174,11 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             }
             if (changed && start < 0) start = left;
             if (!changed && start >= 0) {
-                rfbMarkRectAsModified(screen, x + start, y0 + top, x + left, y0 + bottom);
+                rfbMarkRectAsModified(screen, x + start, y0 + row, x + left, y0 + bottom);
                 start = -1;
             }
         }
-        if (start >= 0) rfbMarkRectAsModified(screen, x + start, y0 + top, x + width, y0 + bottom);
+        if (start >= 0) rfbMarkRectAsModified(screen, x + start, y0 + row, x + width, y0 + bottom);
     }
 }
 
