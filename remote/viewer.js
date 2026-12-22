@@ -62,6 +62,62 @@ const CONNECTION_END_MESSAGES = {
 const isNarrowDownload = bitsPerSecond =>
   bitsPerSecond !== null && bitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND;
 
+// Decode before both the receipt counter and the RFB client. A reconnect
+// always gets a fresh dictionary, and credit counts reconstructed bytes.
+function installImageCache(socket) {
+  const slots = [];
+  let cursor = 0, decoding = false, failed = false;
+  socket.binaryType = 'arraybuffer';
+  socket.addEventListener('message', event => {
+    if (decoding || typeof event.data === 'string') return;
+    event.stopImmediatePropagation();
+    if (failed) return;
+    try {
+      const bytes = new Uint8Array(event.data);
+      const view = new DataView(event.data);
+      const count = view.getUint8(0);
+      if (count > 32 || bytes.length > 16385 + 4 * count) throw new Error();
+      if (!count) {
+        decoding = true;
+        socket.dispatchEvent(new MessageEvent('message', {data: event.data.slice(1)}));
+        return;
+      }
+      let pos = 1 + 4 * count;
+      const output = new Uint8Array(16384);
+      let offset = 0;
+      for (let i = 0; i < count; i++) {
+        const prefix = view.getUint16(1 + 4 * i);
+        const code = view.getUint16(3 + 4 * i);
+        output.set(bytes.subarray(pos, pos + prefix), offset);
+        pos += prefix;
+        offset += prefix;
+        let block;
+        if (code & 0x8000) {
+          block = slots[code & 0x7fff];
+        } else {
+          if (code < 256 || pos + code > bytes.length) throw new Error();
+          block = bytes.slice(pos, pos + code);
+          slots[cursor] = block;
+          cursor = (cursor + 1) % 512;
+          pos += code;
+        }
+        output.set(block, offset);
+        offset += block.length;
+      }
+      if (pos > bytes.length) throw new Error();
+      output.set(bytes.subarray(pos), offset);
+      const length = offset + bytes.length - pos;
+      decoding = true;
+      socket.dispatchEvent(new MessageEvent('message', {data: output.buffer.slice(0, length)}));
+    } catch {
+      failed = true;
+      socket.close(4002, 'invalid image cache frame');
+    } finally {
+      decoding = false;
+    }
+  });
+}
+
 function startupDownloadRate() {
   const rates = [];
   for (const resource of performance.getEntriesByType('resource')) {
@@ -1376,11 +1432,15 @@ async function connect(recovering = false) {
     const parameters = new URLSearchParams({lease});
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
+    if (interactive && hd.checked && parameters.has('receipt') && session.transport.browser.image_cache === 1) {
+      parameters.set('images', '1');
+    }
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
     sessionFailures = 0;
     const socket = new WebSocket(socketUrl);
+    if (parameters.has('images')) installImageCache(socket);
     let closeDetails;
     // noVNC reports server-side closes as clean after its RFB handshake.
     // Keep the WebSocket status before noVNC publishes its disconnect event.

@@ -41,6 +41,7 @@ BROWSER_LIMITS = {
     'layout_frame_limit_s': 24.0,
     'receipt_window_bytes': LIMITS['receipt_window_bytes'],
     'send_bytes': 64 * 1024,
+    'image_cache': 1,
     'send_age_s': 1.0,
 }
 CHUNK = 64 * 1024
@@ -219,7 +220,54 @@ def next_credit(credit, elapsed):
     return credit
 
 
-def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None):
+class ImageCache:
+    """Connection-local FIFO. Markers choose boundaries, never establish equality."""
+    def __init__(self):
+        self.slots = [None] * 512
+        self.index = {}
+        self.cursor = 0
+        self.saved = 0
+
+    def encode(self, data):
+        # Commands carry a literal prefix length and either a new block
+        # length or a high-bit reference. The final literal tail is implicit.
+        if b'\xff\xd8\xff' not in data:
+            self.saved -= 1
+            return b'\x00' + data
+        commands = bytearray()
+        literals = bytearray()
+        start = pos = 0
+        while len(commands) < 128:
+            left = data.find(b'\xff\xd8\xff', pos)
+            if left < 0:
+                break
+            end = data.find(b'\xff\xd9', left + 3)
+            if end < 0:
+                break
+            pos = end + 2
+            if pos - left < 256:
+                continue
+            block = data[left:pos]
+            slot = self.index.get(block)
+            literals.extend(data[start:left])
+            if slot is None:
+                slot = self.cursor
+                self.index.pop(self.slots[slot], None)
+                self.slots[slot] = block
+                self.index[block] = slot
+                self.cursor = (slot + 1) % len(self.slots)
+                commands.extend(struct.pack('!HH', left - start, len(block)))
+                literals.extend(block)
+            else:
+                commands.extend(struct.pack('!HH', left - start, 0x8000 | slot))
+            start = pos
+        literals.extend(data[start:])
+        encoded = bytes([len(commands) // 4]) + commands + literals
+        self.saved += len(data) - len(encoded)
+        return encoded
+
+
+def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None, image_cache=False):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -233,6 +281,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     # Grow only after a busy window drains promptly. Control frames never
     # wait for credit and the byte stream is never discarded or reordered.
     adaptive = interactive and receipts
+    images = ImageCache() if adaptive and image_cache else None
     credit = 64 * 1024 if adaptive else LIMITS['receipt_window_bytes']
     chunk = 16 * 1024 if adaptive else CHUNK
     sample = None
@@ -296,7 +345,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     pending = ('health', websocket.health_replies[0][0])
                 elif outgoing and (not receipts or websocket.sent_bytes - websocket.received_bytes
                                    + len(outgoing[0][0]) <= credit):
-                    pending = ('data', outgoing[0][0])
+                    pending = ('data', images.encode(outgoing[0][0]) if images else outgoing[0][0])
             reads = [websocket]
             output_limit = output_budget
             if forwarded_release_waiting:
@@ -365,9 +414,10 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     {'data': websocket.sendmsg, 'ping': websocket.ping, 'pong': websocket.pong,
                      'health': websocket.send_health}[kind](data)
                     if kind == 'data':
-                        output_size -= len(outgoing.popleft()[0])
+                        size = len(outgoing.popleft()[0])
+                        output_size -= size
                         if receipts:
-                            websocket.sent_bytes += len(data)
+                            websocket.sent_bytes += size
                             pending_bytes = websocket.sent_bytes - websocket.received_bytes
                             if adaptive and sample is None and pending_bytes >= credit * 3 // 4:
                                 sample = (websocket.sent_bytes, time.monotonic())
@@ -408,6 +458,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             # frame observation separate and omit the peer's free-form text.
             stats['peer_close'] = dict(frame_received=websocket.peer_close_frame,
                                        code=websocket.close_code)
+        if images:
+            stats['image_cache_saved'] = images.saved
         stats.update(lifetime_s=round(time.monotonic() - started, 4),
                      pong_count=websocket.pong_count,
                      browser_probe_count=websocket.health_reply_count,

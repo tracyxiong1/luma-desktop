@@ -171,8 +171,29 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix=''):
             for key in ('motion', 'axis')}
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False):
+def repeated_images(messages):
+    """Estimate exact reuse on the isolated fixture, without retaining desktop bytes."""
+    stream = b''.join(messages)
+    images = re.findall(rb'\xff\xd8\xff.*?\xff\xd9', stream, re.S)
+    seen = set()
+    repeated = 0
+    for image in images:
+        if image in seen:
+            repeated += len(image)
+        seen.add(image)
+    return dict(payload=len(stream), candidates=len(images), unique=len(seen),
+                image_bytes=sum(map(len, images)), repeated_bytes=repeated)
+
+
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False):
     stock = password is not None
+    messages = []
+    recording = False
+    if trace_images:
+        def capture(payload):
+            if recording and isinstance(payload, bytes):
+                messages.append(payload)
+        page.on('websocket', lambda socket: socket.on('framereceived', capture))
     if stock:
         page.goto(proxy.url('') + 'core/')
         page.evaluate("""async ([password, scale]) => {
@@ -263,6 +284,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             page.wait_for_timeout(28)
         page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     start = ws['sent_down']
+    recording = True
     result = canvas.evaluate("""(c,[x,y,sidebar,fromDock]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
@@ -326,6 +348,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         }
         tick();
     })""", [*point, sidebar, from_dock])
+    recording = False
+    if trace_images:
+        result['reuse'] = repeated_images(messages)
+        messages.clear()
     if pointer_log:
         counts = pointer_events(pointer_log, start_byte, check_wheel=True)
         result['wheel_pointer_events'] = counts
@@ -655,6 +681,7 @@ def main():
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
+    parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
     if args.trace_reversals:
@@ -737,7 +764,8 @@ def main():
                 results[name], canvas, point = measure(
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
-                    cards=args.cards, scale=scale, from_dock=args.from_dock)
+                    cards=args.cards, scale=scale, from_dock=args.from_dock,
+                    trace_images=args.trace_images and name == 'luma')
                 if args.from_dock:
                     results[name]['from_dock'] = True
                     if name == 'luma':
