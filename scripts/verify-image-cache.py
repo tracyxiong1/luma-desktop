@@ -18,13 +18,20 @@ def block(i):
 
 
 def check_motion_timing():
-    summarize = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['summarize_timeline']
+    metrics = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))
+    summarize = metrics['summarize_timeline']
+    delivery = metrics['summarize_delivery']
     timeline = dict(inputs=[0, 250, 500, 800], changes=[50, 200, 510, 590, 900],
                     writes=[(100, 128), (420, 256), (850, 512)])
     # Without an explicit pause a slow input dispatch must still count.
     assert summarize(timeline)['active_pauses']['count'] == 2
+    frames = [dict(start=100, end=450), dict(start=490, end=530)]
+    assert delivery(timeline, frames)['count'] == 2
     timeline['input_break'] = [250, 500]
+    assert delivery(timeline, frames) == dict(count=1, duration_ms=150, fragmented_ms=100, remaining_ms=50)
+    timeline['ticks'] = [0, 50, 70, 200, 510, 590, 900]
     report = summarize(timeline)
+    assert report['active_pauses']['longest']['max_tick_ms'] == 130
     assert report['active_pauses']['bytes'] == 128
     assert report['continuous_motion'] == dict(intervals=2, input_ms=550, p95_ms=150,
                                                unchanged_beyond_100ms=160)

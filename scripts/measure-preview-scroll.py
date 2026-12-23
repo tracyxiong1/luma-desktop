@@ -120,11 +120,26 @@ def check_grid(canvas, point):
     return minimum
 
 
+def continuous_motion(timeline):
+    changes = timeline['changes']
+    start, end = timeline['inputs'][0], timeline['inputs'][-1]
+    # Preserve the raw gaps, but separate complete intervals within each
+    # input burst from the deliberate pause and post-input refinement.
+    # Do not infer breaks from slow dispatch: those stalls count.
+    spans = [(start, end)]
+    if 'input_break' in timeline:
+        before, after = timeline['input_break']
+        assert start <= before < after <= end
+        spans = [(start, before), (after, end)]
+    continuous = [(a, b) for a, b in zip(changes, changes[1:])
+                  if any(lo <= a and b <= hi for lo, hi in spans)]
+    return spans, continuous
+
+
 def summarize_delivery(timeline, frames):
     """Intersect visible stalls with incomplete RFB updates on the viewer clock."""
-    changes = timeline['changes']
-    pauses = [(a, b) for a, b in zip(changes, changes[1:])
-              if b <= timeline['inputs'][-1] and b - a >= 150]
+    _, continuous = continuous_motion(timeline)
+    pauses = [(a, b) for a, b in continuous if b - a >= 150]
     # Updates are decoded serially. A fragment interval can include both
     # network waits and browser work. Its complement need not be idle time.
     overlap = sum(max(0, min(b, f['end']) - max(a, f['start']))
@@ -165,22 +180,18 @@ def summarize_timeline(timeline):
     def pause(start, end):
         writes = [(t, size) for t, size in timeline['writes'] if start < t <= end]
         edges = [start, *(t for t, _ in writes), end]
+        # No sample can observe a new canvas while the viewer callback
+        # itself is stalled. Report the gap without attributing its cause.
+        ticks = [t for t in timeline.get('ticks', []) if start <= t <= end]
+        longest_tick = max((b-a for a, b in zip(ticks, ticks[1:])), default=None)
         return dict(start_ms=round(start, 2), duration_ms=round(end - start, 2),
+                    max_tick_ms=round(longest_tick, 2) if longest_tick is not None else None,
                     bytes=sum(size for _, size in writes),
                     max_without_write_ms=round(max(b-a for a, b in zip(edges, edges[1:])), 2))
 
     if onset:
         summary['early_pause'] = pause(*max(onset, key=lambda pair: pair[1] - pair[0]))
-    # Preserve the raw gaps, but separate complete intervals within each
-    # input burst from the deliberate pause and post-input refinement.
-    # Do not infer breaks from slow dispatch: those stalls count.
-    spans = [(start, end)]
-    if 'input_break' in timeline:
-        before, after = timeline['input_break']
-        assert start <= before < after <= end
-        spans = [(start, before), (after, end)]
-    continuous = [(a, b) for a, b in zip(changes, changes[1:])
-                  if any(lo <= a and b <= hi for lo, hi in spans)]
+    spans, continuous = continuous_motion(timeline)
     durations = sorted(b - a for a, b in continuous)
     # Include clipped gaps here so a burst with no visible updates cannot
     # look smooth merely because it contains no complete intervals.
