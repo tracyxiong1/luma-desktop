@@ -523,7 +523,7 @@ ApplicationWindow {
         readonly property string source: dragAnchor ? "drag" : fileDropAnchor
             ? (fileDropAnchor.rejectsFileDrop ? "file-rejected" : "file-drop")
             : keyboardAnchor ? "keyboard" : gripAnchor ? "grip" : trashResult ? "trash-result" : "pointer"
-        readonly property bool requested: !resettingForOutput && !applicationMenu
+        readonly property bool requested: !resettingForOutput && !applicationMenu && !trashMenuLoader.item?.visible
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
                 || gripAnchor !== null || trashResult || (pointerAnchor !== null && pointerSettled))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))

@@ -746,6 +746,37 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert activate('org.luma.Notes.desktop', NOTES) == notes['id']
         assert activate(LONG[0], STUDIO) == studio
         record('launch and switch dismiss the parked pointer hint without replacing either window')
+        panel = dock()
+
+        def tool_center(key):
+            box = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
+            return panel['x']+box['x']+box['width']/2, panel['y']+box['y']+box['height']/2
+
+        edge = tool_center('trash')
+        adjacent = tool_center('top-menus')
+        move(*adjacent)
+        wait(lambda: hint().get('text') == 'Spaces Menu' and hint().get('name_presented'),
+             'the last utility has a painted label')
+        move(*edge)
+        wait(lambda: hint().get('text', '').startswith('Trash'), 'the end of the Dock shows Trash')
+        desk.send('click', 3)
+        wait(lambda: ui()['trash_menu'].get('native_focused') and not hint(), 'Trash opens its menu')
+        move(*adjacent)
+        time.sleep(.6)
+        frame(report/'trash-menu-crossing.png')
+        assert ui()['trash_menu'].get('native_focused') and not hint(), hint()
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['trash_menu'].get('visible'), 'Escape closes Trash')
+        move(*edge)
+        wait(lambda: hint().get('text', '').startswith('Trash'), 'Trash restores its label')
+        move(*adjacent)
+        wait(lambda: hint().get('text') == 'Spaces Menu', 'moving back restores the neighboring name')
+        move(*edge)
+        move(width/2, height/2)
+        wait(lambda: not hint(), 'leaving the Dock dismisses the edge label')
+        time.sleep(.45)
+        assert not hint() and desk.window(STUDIO)['active']
+        record('Trash and adjacent labels stay out of the menu and clear on a fast exit')
         if position != 'bottom':
             panel = dock()
             row = entry(LONG[0])
