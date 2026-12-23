@@ -997,6 +997,21 @@ narrow.scrollTailPull.fn();
 assert.equal(tails, 1);
 narrow.trackHDScroll(1110, 12);
 assert.equal(timers.size, 0);
+// A cache hit during a slow transfer must not queue an extra frame.
+// Preserve the regular pull and resume speculation once the link drains.
+for (const [elapsed, age, expected, initRoundTripMs] of [
+  [90,89,0], [90,90,1], [89,20,1], [80,79,0,80], [80,80,1,80],
+  [59,20,1,8], [60,59,0,8], [121,119,0,230], [121,120,1,230],
+]) {
+  let requests = 0;
+  const probe = {...narrow, health:{limits:{...limits,fast_scroll_quality:0}},
+    imageReuse:{until:2000}, fastWheel:true, lastNotch:true, lastWheelAt:960,
+    lastFragmentMs:elapsed, lastFragmentEnd:1000-age, scrollTravel:240, initRoundTripMs,
+    previewMotion(){}, requestInputFrame(){ requests++; return true; }};
+  probe.trackHDScroll(1000,120,true);
+  assert.equal(requests,expected);
+  clearTimeout(probe.scrollTailPull);
+}
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:2240, _fbHeight:1408, previewMotion(q, hold) { assert.equal(hold, 240); }, requestInputFrame() {pulls++; return true;}});

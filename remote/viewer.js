@@ -970,7 +970,12 @@ class ClearRFB extends RFB {
     }
     // When repeated images fit in a few packets, waiting for completion
     // before each pull leaves the downlink idle for a full round trip.
-    const reused = now < this.imageReuse?.until;
+    // A cache hit can still leave a large uncached strip. If the last
+    // transfer took a full round trip, let its regular pull make progress
+    // before adding speculative requests for rapid wheel motion.
+    const drainMs = Math.min(120, Math.max(60, this.initRoundTripMs || 90));
+    const draining = this.fastWheel && this.lastFragmentMs >= drainMs && now - this.lastFragmentEnd < drainMs;
+    const reused = !draining && now < this.imageReuse?.until;
     const smallCopy = magnitude <= 24 && now < this.smallCopyUntil;
     // A brief pause resets travel before the HD preview expires. Once
     // small copies resume, avoid waiting another 180 px to overlap pulls.
