@@ -638,6 +638,18 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
 
     page.on('response', response_seen)
     page.on('request', observe)
+    if results['output_glitch'] or results['output_failure']:
+        # Fail the presentation check after the HD frame has arrived.
+        checks = results['output_checks'] = []
+
+        def glitch(route):
+            assert route.request.method == 'GET'
+            checks.append(round(time.monotonic() - started, 3))
+            if len(checks) == 2 or (len(checks) > 2 and results['output_failure']):
+                route.fulfill(status=results['output_failure'] or 503, body='Output unavailable')
+            else:
+                route.continue_()
+        page.route('**/output?*', glitch)
     if results['disconnect_failure']:
         page.route('**/disconnect', lambda route: route.fulfill(status=503, body='Unavailable'), times=1)
     if results['offline']:
@@ -785,6 +797,16 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     if manual:
         restored = time.monotonic()
         page.locator('#reconnect').click()
+    if results['output_failure']:
+        page.locator('body[data-state=failed]').wait_for(timeout=12000)
+        page.wait_for_timeout(500)
+        code = results['output_failure']
+        assert [status for path, _, _, status in stages if path == '/output'] == (
+            [200, 409] if code == 409 else [200, 503, 503]), stages
+        assert page.locator('#desktop').evaluate('el=>el.inert')
+        assert page.locator('#reconnect').is_enabled()
+        assert responses == [202, 202] and not errors, (responses, errors)
+        return
     connected.wait_for(timeout=20000 if results['outage'] else 12000)
     if manual or results['outage']:
         key = 'manual_to_connected_s' if manual else 'available_to_connected_s'
@@ -798,7 +820,11 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     # This fixture keeps the same presented HD geometry across leases.
     # Require a fresh check after decoding even without a resize request.
     output = [(method, status) for path, method, _, status in stages if path == '/output']
-    assert output == [('GET', 200), ('GET', 200)], stages
+    if results['output_glitch']:
+        page.unroute('**/output?*', glitch)
+        assert output == [('GET', 200), ('GET', 503), ('GET', 200)], stages
+    else:
+        assert output == [('GET', 200), ('GET', 200)], stages
     page.remove_listener('response', response_seen)
     page.remove_listener('request', observe)
     if results['disconnect_failure']:
@@ -902,6 +928,8 @@ def main():
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
     fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
+    fault.add_argument('--output-failure', type=int, choices=[409, 503], help='reject presentation checks during recovery')
+    fault.add_argument('--output-glitch', action='store_true', help='interrupt the HD presentation check during recovery')
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
@@ -921,6 +949,7 @@ def main():
     results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    skip_repeat=args.skip_repeat,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+                   output_glitch=args.output_glitch, output_failure=args.output_failure,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    truncated_session=args.truncated_session,
                    outage=args.outage or args.truncated_session or args.exhaust or args.retry_now,

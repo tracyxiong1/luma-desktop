@@ -2080,13 +2080,26 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
   const controller = new AbortController();
   outputAbort = controller;
   const current = () => rfb === client && generation === outputGeneration;
+  // Share one retry across all geometry polls. Never replay a layout
+  // mutation or retry an explicit lease rejection.
+  let retriedOutputRead = false;
   async function request(path, options = {}) {
-    const response = await fetch(path, { ...options,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]) });
-    if (!response.ok) throw new Error('Output request failed');
-    const value = await response.json();
-    if (!current()) throw new Error('Superseded output request');
-    return value;
+    let response;
+    try {
+      response = await fetch(path, { ...options,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]) });
+      if (!response.ok) throw new Error('Output request failed');
+      const value = await response.json();
+      if (!current()) throw new Error('Superseded output request');
+      return value;
+    } catch (error) {
+      if (retriedOutputRead || options.method || !current() || controller.signal.aborted ||
+          (response && !response.ok && ![502, 503, 504].includes(response.status))) throw error;
+      retriedOutputRead = true;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      if (!current() || controller.signal.aborted) throw error;
+      return request(path, options);
+    }
   }
   try {
     // A secondary change owns layout settlement from its first capability
