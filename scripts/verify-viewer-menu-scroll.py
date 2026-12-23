@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Sample GTK menu movement in the browser over a rate-limited desktop socket."""
+import argparse
+from contextlib import closing
+import json
+from pathlib import Path
+import runpy
+import tempfile
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright
+
+from control_client import ControlClient
+from network_fault import FaultProxy
+from validation import wait
+from validation_dock import activate_window
+from validation_remote import ViewerInput
+
+ROOT = Path(__file__).resolve().parents[1]
+session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+
+
+def exercise(page, run, control, result):
+    def menu():
+        return session['read'](run/'shell-state.json')['top_panel']['application_menu']
+
+    def window():
+        return next((w for w in control.state()['state']['windows']
+                     if w['app_id'] == 'org.luma.Gtk4MenuProbe' and w['active']), None)
+
+    adapter = ViewerInput(page)
+    canvas = adapter.canvas
+    page.wait_for_function("""() => {
+        const c = document.querySelector('#desktop canvas');
+        return c.width === 1280 && c.height === 800;
+    }""")
+    if not window():
+        target = wait(lambda: next((w for w in control.state()['state']['windows']
+                                    if w['app_id'] == 'org.luma.Gtk4MenuProbe'), None), 'mapped probe')
+        activate_window(control, run, target['id'], adapter.input)
+    original = wait(window, 'active GTK 4 menu probe')
+    button = wait(lambda: menu()['visible'] and menu()['button'], 'exported menu button')
+    adapter.input('mousemove', button['x'] + button['width']/2, button['y'] + button['height']/2, 'click', 1)
+    wait(lambda: menu()['opened'] and menu()['focused'], 'menu receives focus')
+    page.keyboard.press('ArrowDown')
+    wait(lambda: menu()['selection'] == 1, 'Commands selected')
+    page.keyboard.press('ArrowRight')
+    wait(lambda: menu()['title'] == 'Commands' and not menu()['preparing'], 'long submenu')
+    box = wait(lambda: (b if (b := control.request('metrics').get('shell_popup_geometry'))
+                        and b['height'] == 330 else None), 'scrollable popup')
+    x, y = box['x'] + box['width']//2, box['y'] + 189
+    adapter.input('mousemove', x, y)
+    wait(lambda: menu()['selection'] == 4, 'Command 02 selected')
+    page.wait_for_timeout(900)
+    result['motion'] = canvas.evaluate("""async (c, [box,x,y]) => {
+        const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
+        const frames = [], inputs = [];
+        const start = performance.now();
+        let prior = 0, previousHash;
+        while (true) {
+            await new Promise(requestAnimationFrame);
+            const t = Math.round(performance.now()-start);
+            // Two full round trips followed by a 96 px move to Command 05.
+            const target = t < 3200 ? Math.round((800-Math.abs(t%1600-800))*.24)
+                                    : Math.min(96,Math.round((t-3200)*.24));
+            if (target !== prior) {
+                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, deltaY:target-prior,
+                    clientX:rect.x+x*rect.width/c.width, clientY:rect.y+y*rect.height/c.height}));
+                inputs.push([t,target-prior]);
+                prior = target;
+            }
+            const column = ctx.getImageData(box.x+box.width-42,box.y+50,1,box.height-57).data;
+            let sum=0, n=0;
+            for (let i=0;i<column.length;i+=4) {
+                if (column[i+2]-column[i]>100 && column[i+2]>140) {
+                    sum += box.y+50+i/4-y;
+                    n++;
+                }
+            }
+            // Include text as well as the highlight to distinguish adjacent rows.
+            const pixels = ctx.getImageData(box.x+24,box.y+50,122,box.height-57).data;
+            let hash=0;
+            for (let i=0;i<pixels.length;i+=16) hash = (31*hash+pixels[i])|0;
+            if (hash !== previousHash) frames.push([t,n ? Math.round(sum/n) : null,n]);
+            previousHash = hash;
+            if (t>=4600) return {inputs,frames};
+        }
+    }""", [box, x, y])
+    frames = result['motion']['frames']
+    inputs = result['motion']['inputs']
+    assert sum(dy for _, dy in inputs) == 96
+    assert sum(abs(dy) for _, dy in inputs) >= 800
+    assert all(offset is not None and abs(offset) <= 17 and 22 <= rows <= 32
+               for _, offset, rows in frames), 'highlight outside the parked pointer row'
+    # The first sample is the stationary baseline. Report the initial round
+    # trip separately and exclude any later JPEG refinement from motion.
+    times = [t for t, _, _ in frames[1:] if t <= inputs[-1][0]]
+    assert len(times) >= 10, 'too few distinct updates'
+    gaps = sorted(b-a for a, b in zip(times, times[1:]))
+    result['interval_ms'] = dict(first=times[0]-inputs[0][0], p95=gaps[int(.95*len(gaps))],
+                                 longest=max(gaps), tail=inputs[-1][0]-times[-1])
+    wait(lambda: menu()['selection'] == 7, 'Command 05 after reversing scroll')
+    adapter.input('click', 1)
+    wait(lambda: (w := window()) and w['id'] == original['id'] and w['title'] == 'GTK 4 command 05',
+         'parked pointer activates Command 05')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--standard', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='viewer-menu-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'session'
+    home.mkdir()
+    result = dict(passed=False, standard=args.standard)
+    try:
+        with (session['launch'](run, home, None, demo=False, remote=True,
+                               extra_args=['--headless', '--desktop-preview', '--with-gtk4', '--profile', 'release']) as (_, live),
+              ControlClient(live['runtime']) as control):
+            url = (run/'remote-url').read_text().strip()
+            with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=4000000,
+                                    path='/websocket')) as proxy, sync_playwright() as driver:
+                browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+                page = browser.new_page(viewport=dict(width=1280, height=896))
+                sockets = []
+                page.on('websocket', lambda ws: sockets.append(ws) if urlsplit(ws.url).path == '/websocket' else None)
+                query = '/?lite=1#' if args.standard else '/?lite=1&hd=1#'
+                page.goto(proxy.url(url).replace('/#', query))
+                page.locator('body[data-state=connected]').wait_for(timeout=25000)
+                exercise(page, run, control, result)
+                assert len(sockets) == 1 and not sockets[0].is_closed()
+                browser.close()
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

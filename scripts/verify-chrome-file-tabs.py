@@ -11,7 +11,7 @@ import tempfile
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
-from validation_remote import RemoteInput
+from validation_remote import RemoteInput, ViewerInput
 
 fixture = runpy.run_path(str(Path(__file__).with_name('verify-chromium-document-recovery.py')))
 helpers = fixture['helpers']
@@ -20,37 +20,6 @@ DOWNLOADS = 'Received files 中文 #1'
 NAME = 'Luma 下载 #1.txt'
 TEXT = 'Official Chrome · 下载内容'
 ORIGINAL = 'Existing file · 保留'
-
-
-class ViewerInput:
-    def __init__(self, page):
-        self.page = page
-        self.canvas = page.locator('#desktop canvas').first
-        self.canvas.wait_for()
-        self.canvas.focus()
-
-    def input(self, *args):
-        keys = {'ctrl': 'Control', 'shift': 'Shift', 'alt': 'Alt', 'Super_L': 'Meta',
-                'Return': 'Enter', 'space': 'Space', 'BackSpace': 'Backspace',
-                'Down': 'ArrowDown', 'Right': 'ArrowRight', 'Left': 'ArrowLeft', 'Up': 'ArrowUp'}
-        keyboard = self.page.keyboard
-        commands = iter(args)
-        for op in commands:
-            if op == 'mousemove':
-                box = self.canvas.bounding_box()
-                self.page.mouse.move(box['x'] + next(commands)*box['width']/1280,
-                                     box['y'] + next(commands)*box['height']/800)
-            elif op == 'click':
-                assert next(commands) == 1
-                self.page.mouse.down()
-                self.page.mouse.up()
-            elif op == 'type':
-                assert (next(commands), next(commands)) == ('--clearmodifiers', '--')
-                for char in next(commands):
-                    keyboard.press('Shift+' + char.lower() if char.isupper() else char, delay=15)
-            else:
-                key = '+'.join(keys.get(k, k) for k in next(commands).split('+'))
-                {'key': keyboard.press, 'keydown': keyboard.down, 'keyup': keyboard.up}[op](key)
 
 
 def exercise(desk, home, report, video_session=None, viewer=None):
