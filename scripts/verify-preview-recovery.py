@@ -650,7 +650,10 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
 
         def outage(route):
             checks.append(round(time.monotonic() - started, 3))
-            if len(failures) < 2:
+            if results['truncated_session']:
+                failures.append('truncated-json')
+                route.fulfill(status=200, content_type='application/json', body='{"authenticated":')
+            elif len(failures) < 2:
                 failures.append('connectionrefused')
                 route.abort('connectionrefused')
             else:
@@ -894,6 +897,7 @@ def main():
     fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
     fault.add_argument('--brief-outages', action='store_true', help='resume three short downlink stalls on the same socket')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
+    fault.add_argument('--truncated-session', action='store_true', help='interrupt three session JSON responses after HTTP headers')
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
@@ -918,7 +922,8 @@ def main():
                    skip_repeat=args.skip_repeat,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
-                   outage=args.outage or args.exhaust or args.retry_now,
+                   truncated_session=args.truncated_session,
+                   outage=args.outage or args.truncated_session or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)

@@ -1864,8 +1864,11 @@ async function connect(recovering = false) {
       sessionUnavailable = true;
       const response = await request(sessionPath);
       if ([502, 503, 504].includes(response.status)) throw new Error('Session temporarily unavailable');
-      sessionUnavailable = false;
+      // fetch resolves on headers. A truncated successful response is
+      // still a session outage and has not attempted a desktop socket.
+      sessionUnavailable = response.ok;
       session = await response.json();
+      sessionUnavailable = false;
       if (!current()) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
       document.body.dataset.inputReady = String(session.input_ready === true);
