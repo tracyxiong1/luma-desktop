@@ -100,13 +100,14 @@ def check_grid(canvas, point):
     # lightest icon. Missing artwork must not make the workload cheaper.
     minimum = canvas.evaluate("""(c, [x, y]) => {
         const ctx = c.getContext('2d');
+        const scale = c.width / 1120;
         function ink(left, top, height) {
-            const data = ctx.getImageData(left, top, 54, height).data;
+            const data = ctx.getImageData(left*scale, top*scale, 54*scale, height*scale).data;
             let count = 0;
             for (let p = 0; p < data.length; p += 4)
                 if (Math.max(Math.abs(data[p]-237), Math.abs(data[p+1]-241),
                              Math.abs(data[p+2]-248)) > 32) count++;
-            return count;
+            return count / (scale*scale);
         }
         let icon = Infinity, caption = Infinity;
         for (let i = 0; i < 18; i++) {
@@ -810,10 +811,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert not result['deadline_diff']['full'], result['deadline_diff']
     if grid and control:
         result['grid_repaint_diff'] = canvas.evaluate(
-            '(c,[x,y]) => window.checkGridPixels(c,x-80,y-110,520,260)', point)
+            '(c,[x,y,s]) => window.checkGridPixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
         screenshot.with_suffix('.grid.json').write_text(json.dumps({'grid_repaint_diff': result['grid_repaint_diff']})+'\n')
         if proxy.bits_per_second >= 4_000_000:
-            assert result['grid_repaint_diff'] == 0, 'standard grid retained lossy pixels'
+            assert result['grid_repaint_diff'] == 0, 'grid retained lossy pixels'
     return result, canvas, point
 
 
@@ -1136,7 +1137,7 @@ def main():
                         help='browser list line height in CSS pixels (default 36)')
     parser.add_argument('--check-refinement', type=int, choices=(0, 1, 3, 6), nargs='?', const=3,
                         help='require temporary HD compression and exact RGB recovery on the Chrome cards')
-    parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
+    parser.add_argument('--hd', action='store_true', help='compare Chrome or the Qt Quick grid at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--two-axis', action='store_true',
@@ -1185,8 +1186,8 @@ def main():
         parser.error('--check-refinement requires --hd --cards')
     if args.two_axis and not use_browser:
         parser.error('--two-axis requires a browser')
-    if args.hd and not use_browser:
-        parser.error('--hd requires a browser')
+    if args.hd and not (use_browser or args.grid):
+        parser.error('--hd requires a browser or --grid')
     if (args.cards or args.row_height) and not use_browser:
         parser.error('--cards and --row-height require --tab, --chrome or --chromium')
     if args.grid and args.tab:
@@ -1240,7 +1241,7 @@ def main():
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
-                  QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='xcb', DISPLAY=display, XAUTHORITY=auth)
+                  QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='xcb', QT_SCALE_FACTOR=str(scale), DISPLAY=display, XAUTHORITY=auth)
             start(app + [base/'luma-scroll.txt'], QT_QUICK_BACKEND='software', QT_QPA_PLATFORM='wayland', XDG_RUNTIME_DIR=session['runtime'],
                   WAYLAND_DISPLAY=session['wayland_display'])
         driver = stack.enter_context(sync_playwright())
