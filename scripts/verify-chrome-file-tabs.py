@@ -116,6 +116,22 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
 
+    if report['reorder_tabs']:
+        # Moving the selected tab keeps its title. Select the opposite slot
+        # after each move to prove the order changed before checking edits.
+        for move, other, back in [('Page_Up', 'ctrl+2', 'ctrl+1'), ('Page_Down', 'ctrl+1', 'ctrl+2')]:
+            if viewer:
+                move = move.replace('_', '')  # Playwright uses PageUp and PageDown.
+            desk.send('key', 'ctrl+shift+' + move, 'key', other)
+            focused('Alpha | a')
+            desk.send('key', back)
+            focused('Beta | b')
+        desk.send('key', 'k')
+        focused('Beta | bk')
+        desk.send('key', 'BackSpace')
+        focused('Beta | b')
+        report['steps'].append('Moved Beta left and right without losing either edit or keyboard focus')
+
     if report.get('multi_open'):
         names, titles = zip(*report['multi_open'])
         open_pair(list(names), titles)
@@ -978,6 +994,8 @@ def main():
     parser.add_argument('--mixed', action='store_true', help='explicitly open HTML and PNG together in Chrome')
     parser.add_argument('--cold-open', action='store_true',
                         help='start a fresh browser profile by opening the first two HTML files together')
+    parser.add_argument('--reorder-tabs', action='store_true',
+                        help='move the edited tab left and right and check both tab positions and focus')
     parser.add_argument('--multi-open', action='store_true',
                         help='open two selected HTML files together alongside two edited Chrome tabs')
     parser.add_argument('--require-visible', action='store_true',
@@ -1051,6 +1069,7 @@ def main():
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['cold_open'] = args.cold_open
+    report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
     report['reopen_download'] = args.reopen_download
