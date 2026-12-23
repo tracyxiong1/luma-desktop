@@ -1076,10 +1076,10 @@ class ClearRFB extends RFB {
           this.awaitingDockPixels = true;
         } else if (sweeping && advanced && this.bottomTravel > 0 &&
                    this.dockEntryTimer === this.scrollEnd) {
-          // Two 20px steps at 60ms intervals cross the sweep threshold
-          // after the entry timer. Bridge just the first horizontal step,
-          // never replacing a longer timer from another gesture.
+          // Steps as small as 8px can take several intervals to reach
+          // the sweep threshold. Only renew our own short entry timer.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
+          this.dockEntryTimer = this.scrollEnd;
         }
         this.bottomMoveAt = now;
       } else {

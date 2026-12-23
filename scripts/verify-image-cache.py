@@ -347,6 +347,30 @@ pointer._sendMouse(150,950,0);
 assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
 pointer.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
 const entry = pointer.scrollEnd;
+// Four small steps spaced 60 ms apart reach the sweep threshold after
+// the first extension would have expired. Never shorten another gesture.
+for (const interrupted of [false, true]) {
+  const slow = Object.assign(new PointerProbe(), pointer);
+  for (let i = 1; i <= 3; i++) {
+    now += 60;
+    if (interrupted && i === 2) slow.previewMotion(MEDIUM_SCROLL_QUALITY, 430);
+    const previous = slow.scrollEnd;
+    slow._sendMouse(150 + 8*i, 950, 0);
+    if (interrupted && i >= 2) {
+      assert.equal(slow.scrollEnd, previous);
+      assert.deepEqual(slow.preview, [MEDIUM_SCROLL_QUALITY,430]);
+    } else {
+      assert.notEqual(slow.scrollEnd, previous);
+      assert.deepEqual(slow.preview, [MEDIUM_SCROLL_QUALITY,90]);
+    }
+  }
+  if (!interrupted) {
+    now += 60;
+    slow._sendMouse(182,950,0);
+    assert.deepEqual(slow.preview, [MEDIUM_SCROLL_QUALITY]);
+  }
+  now = pointer.bottomMoveAt;
+}
 now += 60;
 pointer._sendMouse(170,950,0);
 assert.notEqual(pointer.scrollEnd, entry);

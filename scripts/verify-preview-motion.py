@@ -892,26 +892,27 @@ window.markSettings = name => {
                 assert reversal['continued'][0] > reversal['delayed'][0] and reversal['continued'][1] == 6, reversal
                 assert not reversal['idle'][1], reversal
                 check_strip('reversal')
-                # At 2x each step moves 20 physical pixels. The third
-                # input crosses 32px after the original entry timer.
-                page.mouse.move(310, box['y'] + 370)
-                check_strip('before-steps')
-                count = log.read_text().count(quality)
-                steps = results['dock']['entry_steps'] = canvas.evaluate('''async c => {
-                    const box = c.getBoundingClientRect();
-                    const samples = [];
-                    const start = performance.now();
-                    for (const x of [310,320,330]) {
-                        c.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,
-                            clientX:box.x+x, clientY:box.bottom-42}));
-                        await new Promise(resolve => setTimeout(resolve, 60));
-                        samples.push([performance.now()-start, window.dockTravel(), window.motionQuality()]);
-                    }
-                    return samples;
-                }''')
-                assert [row[1:] for row in steps] == [[0,6], [20,6], [40,6]], steps
-                check_strip('steps')
-                assert log.read_text().count(quality) == count + 1, steps
+                # Reach the sweep threshold after one or three timer renewals.
+                for key, positions in [('entry_steps', [310,320,330]),
+                                       ('slow_entry_steps', [314,318,322,326,330])]:
+                    page.mouse.move(310, box['y'] + 370)
+                    check_strip('before-steps')
+                    count = log.read_text().count(quality)
+                    steps = results['dock'][key] = canvas.evaluate('''async (c, positions) => {
+                        const box = c.getBoundingClientRect();
+                        const samples = [];
+                        const start = performance.now();
+                        for (const x of positions) {
+                            c.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,
+                                clientX:box.x+x, clientY:box.bottom-42}));
+                            await new Promise(resolve => setTimeout(resolve, 60));
+                            samples.push([performance.now()-start, window.dockTravel(), window.motionQuality()]);
+                        }
+                        return samples;
+                    }''', positions)
+                    assert [row[1:] for row in steps] == [[2*(x-positions[0]), 6] for x in positions], steps
+                    check_strip('steps')
+                    assert log.read_text().count(quality) == count + 1, steps
                 # A high-rate pointer can cross a whole cell without a
                 # single sample reaching eight framebuffer pixels.
                 fine = results['dock']['fine_steps'] = canvas.evaluate('''async c => {
