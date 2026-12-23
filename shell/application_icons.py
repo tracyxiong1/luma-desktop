@@ -63,14 +63,22 @@ def application_tile(image, edge, dark):
         # Measure the existing padding at the four edge midpoints before
         # probing corners. A padded square should not get a second frame.
         # Ignore one protruding detail such as a badge on the right edge.
-        for inset in range(min(w, h) // 5 + 1):
-            if sum(image.pixelColor(x, y).alpha() >= 192 for x, y in (
-                    (inset, h // 2), (w - 1 - inset, h // 2),
-                    (w // 2, inset), (w // 2, h - 1 - inset))) >= 2:
-                break
-        corner = inset + round((min(w, h) - 2 * inset) * .1)
-        if all(image.pixelColor(x, y).alpha() >= 192
-               for x in (corner, w - 1 - corner) for y in (corner, h - 1 - corner)):
+        edge_size = min(w, h)
+        limit = edge_size // 5 + 1
+
+        def padding(x, y, dx, dy):
+            return next((i for i in range(limit)
+                         if image.pixelColor(x + i * dx, y + i * dy).alpha() >= 192), limit)
+
+        # Use the middle pair to tolerate a single badge or cutout. Two
+        # recessed sides indicate rectangular artwork on a square canvas.
+        _, inset, opposite, _ = sorted((
+            padding(0, h // 2, 1, 0), padding(w - 1, h // 2, -1, 0),
+            padding(w // 2, 0, 0, 1), padding(w // 2, h - 1, 0, -1)))
+        corner = inset + round((edge_size - 2 * inset) * .1)
+        if opposite - inset <= round(edge_size * .05) and all(
+                image.pixelColor(x, y).alpha() >= 192
+                for x in (corner, w - 1 - corner) for y in (corner, h - 1 - corner)):
             return image
 
     tile = QImage(edge, edge, QImage.Format_ARGB32_Premultiplied)
