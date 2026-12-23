@@ -2,7 +2,7 @@
 """Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
 from contextlib import ExitStack, closing
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 import math
 import json
 from pathlib import Path
@@ -624,6 +624,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--decoded-sibling', action='store_true',
+                        help='place another real HTML page at the path produced by decoding the filename twice')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
     parser.add_argument('--keep-both', action='store_true',
@@ -666,6 +668,8 @@ def main():
     report = dict(passed=False, remote=args.remote_input or args.viewer, viewer=args.viewer, steps=[],
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
+    if args.decoded_sibling:
+        report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['numbered_download'] = args.numbered_download
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
@@ -682,6 +686,13 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    if args.decoded_sibling:
+        # One extra URL decode would turn the literal %2F into a path separator.
+        sibling = unquote(report['pages'][1][0])
+        (home/sibling).parent.mkdir()
+        originals[sibling] = b'<title>Wrong file | decoded twice</title>'
+        (home/sibling).write_bytes(originals[sibling])
+        report['decoded_sibling'] = sibling
     for name, title, _ in report['pages']:
         fixture['local_page'](home/name, title)
         if title == 'Beta':
