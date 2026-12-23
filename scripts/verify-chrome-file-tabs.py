@@ -116,6 +116,42 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
 
+    if report.get('pick_file'):
+        desk.send('key', 'o')
+
+        def chooser():
+            return next((w for w in desk.state()['windows'] if w['app_id'] == 'org.luma.FileChooser'
+                         and w['visible'] and w['active'] and w['buffer']), None)
+
+        dialog = wait(chooser, 'Chrome opens the active portal chooser', 15)
+        assert dialog['backend'] == 'wayland'
+        log = wait(lambda: next(desk.run.glob('*-chooser.json'), None), 'chooser diagnostics')
+
+        def ui():
+            return helpers.read(log)
+
+        folder = home/'pick'
+        if report['pick_by_path']:
+            desk.send('key', 'ctrl+l')
+            wait(lambda: ui()['ui']['addressFocused'], 'Chooser address focus')
+            desk.send('key', 'ctrl+a')
+            desk.send('type', '--clearmodifiers', '--', str(folder))
+            desk.send('key', 'Return')
+        else:
+            wait(lambda: ui()['path'] == str(home) and not ui()['browser_busy'] and ui()['ui']['listingFocused'],
+                 'Chooser opens with the home folder focused')
+            index = [row['name'] for row in ui()['rows']].index(folder.name)
+            desk.send('key', 'Home', *(['key', 'Down'] * index), 'key', 'Return')
+        wait(lambda: ui()['path'] == str(folder) and not ui()['browser_busy'] and ui()['ui']['listingFocused'],
+             'Chooser lists the selection folder')
+        assert [row['name'] for row in ui()['rows']] == [report['pick_file']]
+        desk.send('key', 'Home', 'key', 'Return')
+        focused('Browser read | ' + report['pick_file'] + ' | ' + TEXT)
+        desk.send('key', 'k')
+        focused('Beta | bk')
+        desk.send('key', 'BackSpace')
+        focused('Beta | b')
+
     if report['reorder_tabs']:
         # Moving the selected tab keeps its title. Select the opposite slot
         # after each move to prove the order changed before checking edits.
@@ -1046,6 +1082,10 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
+    parser.add_argument('--pick-by-path', action='store_true',
+                        help='type the full folder path in the Chrome file chooser before selecting')
+    parser.add_argument('--pick-file', action='store_true',
+                        help='read a local file through the native chooser in a Chrome page')
     parser.add_argument('--reorder-tabs', action='store_true',
                         help='move the edited tab left and right and check both tab positions and focus')
     parser.add_argument('--multi-open', action='store_true',
@@ -1089,6 +1129,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.pick_by_path:
+        args.pick_file = True
     if args.live_default or args.mixed_paths:
         args.mixed = True
     if args.undo_restore:
@@ -1144,6 +1186,13 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    if args.pick_file:
+        report['pick_by_path'] = args.pick_by_path
+        report['pick_file'] = '测试 文件 #1 + %2F.txt'
+        selected = home/'pick'/report['pick_file']
+        selected.parent.mkdir()
+        selected.write_text(TEXT, encoding='utf-8')
+        originals[selected.relative_to(home)] = selected.read_bytes()
     report['refocus_visible'] = args.refocus_visible
     report['require_visible'] = args.require_visible
     report['one_minimized'] = args.one_minimized or args.refocus_visible or args.require_visible
@@ -1252,6 +1301,21 @@ addEventListener('pageshow', () => {
     requestAnimationFrame(ready);
 });
 </script>""")
+        if args.pick_file and title == 'Beta':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write('''<input type="file" hidden><script>
+const picker = document.querySelector('input[type=file]');
+document.querySelector('input').addEventListener('keydown', event => {
+    if (event.key === 'o' && event.isTrusted) {
+        event.preventDefault();
+        picker.click();
+    }
+});
+picker.onchange = async () => {
+    const file = picker.files[0];
+    document.title = 'Browser read | ' + file.name + ' | ' + await file.text();
+};
+</script>''')
         if args.video and title == 'Beta':
             with (home/name).open('a', encoding='utf-8') as page:
                 page.write("""<button>Play fullscreen</button><video muted loop src="video.mp4"></video>
@@ -1284,7 +1348,7 @@ document.querySelector('a').addEventListener('click', e => {{
         originals[name] = (home/name).read_bytes()
     try:
         options = ('--profile', 'release', '--chromium-executable', str(chrome))
-        if args.show_download:
+        if args.show_download or args.pick_file:
             options += ('--with-portal',)
             report['show_download'] = True
         if args.viewer:
