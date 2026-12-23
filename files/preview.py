@@ -248,6 +248,13 @@ class Preview(QObject):
     def multipleFiles(self):
         return len(self.preview_selection()) > 1
 
+    @Property(str, notify=fileNavigationChanged)
+    def selectionPosition(self):
+        selected = self.preview_selection()
+        if len(selected) < 2:
+            return ''
+        return f'{selected.index(self.selected_index()) + 1} / {len(selected)}'
+
     def adjacent_file(self, direction):
         if self.browser.busy:
             return -1

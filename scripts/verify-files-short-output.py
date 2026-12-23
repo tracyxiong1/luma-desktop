@@ -394,10 +394,21 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
     wait(lambda: not ui().get('previewToolsOpen'), 'the PDF viewport is visible')
     click('previewTools')
     wait(lambda: ui().get('previewToolsViewport', {}).get('focused'), 'opening Tools focuses its scroll viewport')
-    desk.send('key', 'Page_Down')
-    wait(lambda: ui()['previewPageNumber']['y'] < ui()['previewToolsViewport']['y'] + ui()['previewToolsViewport']['height'] / 2,
-         'the keyboard scroll reaches the document row')
-    click('previewPageNumber')
+    def scroll_to_document_tool(control):
+        initial_y = ui()[control]['y']
+        desk.send('key', 'Page_Down')
+
+        def document_row_scrolled():
+            view = ui()
+            field, viewport = view[control], view['previewToolsViewport']
+            center = field['y'] + field['height'] / 2
+            return (field['y'] < initial_y and viewport['y'] <= center < viewport['y'] + viewport['height']
+                    and field['y'] < viewport['y'] + viewport['height'] / 2)
+
+        wait(document_row_scrolled, f'the keyboard scroll reaches {control}')
+        click(control)
+
+    scroll_to_document_tool('previewPageNumber')
     wait(lambda: tool_in_view('previewPageNumber') and ui()['previewPageNumber']['focused'],
          'the document row scrolls the focused page field entirely into view')
     desk.send('key', 'Tab')
@@ -456,10 +467,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         def focus_rotation():
             click('previewTools')
             wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus')
-            desk.send('key', 'Page_Down')
-            wait(lambda: (view := ui())['previewFit']['y'] < view['previewToolsViewport']['y']
-                 + view['previewToolsViewport']['height'] / 2, 'the document tools scroll into view')
-            click('previewFit')
+            scroll_to_document_tool('previewFit')
             desk.send('key', 'Tab')
             wait(lambda: ui()['previewRotate']['focused'] and tool_in_view('previewRotate'),
                  'Tab scrolls the focused Rotate button fully into view')
@@ -493,10 +501,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         def choose_fit():
             click('previewTools')
             wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus before changing fit')
-            desk.send('key', 'Page_Down')
-            wait(lambda: (view := ui())['previewPageNumber']['y'] < view['previewToolsViewport']['y']
-                 + view['previewToolsViewport']['height'] / 2, 'the page controls scroll into view')
-            click('previewPageNumber')
+            scroll_to_document_tool('previewPageNumber')
             wait(lambda: ui()['previewPageNumber']['focused'], 'the page number receives focus')
             for _ in range(8):
                 if ui()['previewPdfFit']['focused']:
@@ -616,7 +621,8 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
     desk.send('key', 'Home', 'space')
     ready('01-text.txt', 'text')
     fits(client, 'previewViewport', 'previewClose')
-    assert desk.window(FILES)['buffer']['height'] == 92
+    buffer = desk.window(FILES)['buffer']
+    assert all(buffer[key] == client[key] for key in ('width', 'height')), (buffer, client)
     desk.send('key', 'Escape')
     wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'Escape returns to the short Files list')
     record('Space and Escape open and close Quick Preview directly on the 320×240 output')
@@ -625,10 +631,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         def focus_pdf_tool(control):
             click('previewTools')
             wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools focuses its scroll viewport')
-            desk.send('key', 'Page_Down')
-            wait(lambda: (view := ui())['previewPageNumber']['y'] < view['previewToolsViewport']['y']
-                 + view['previewToolsViewport']['height'] / 2, 'the document toolbar scrolls into view')
-            click('previewPageNumber')
+            scroll_to_document_tool('previewPageNumber')
             wait(lambda: ui()['previewPageNumber']['focused'], 'the page field is focused')
             for _ in range(16):
                 if ui()[control]['focused']:
@@ -699,10 +702,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         ready('25-labelled-pages.pdf', 'pdf', page=1)
         click('previewTools')
         wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus before page entry')
-        desk.send('key', 'Page_Down')
-        wait(lambda: (view := ui())['previewPageNumber']['y'] < view['previewToolsViewport']['y']
-             + view['previewToolsViewport']['height'] / 2, 'the compact page field scrolls into view')
-        click('previewPageNumber')
+        scroll_to_document_tool('previewPageNumber')
         wait(lambda: ui()['previewPageNumber']['focused'] and tool_in_view('previewPageNumber')
              and ui()['previewPageNumberText'] == 'i', 'the focused compact field shows the Roman page label')
         desk.send('key', 'ctrl+a', '1', 'Return')

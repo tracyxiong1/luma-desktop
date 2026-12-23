@@ -2377,9 +2377,13 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     return [value['rows'][i]['name'] for i in value['selected_rows']] == ['a.txt', 'c.txt']
                 wait(pair_selected, 'select two nonadjacent documents')
                 ev('key', 'space')
-                assert not preview_file('c.txt')['ui']['previewNext']['enabled']
+                last = preview_file('c.txt')['ui']
+                assert not last['previewNext']['enabled'] and last['previewPosition'] == '2 / 2'
+                time.sleep(0.25)  # Allow the selected document to paint before saving the screenshot.
+                capture(session['display'], session['xauthority'], run/'preview-selected.png', session['host_window'])
                 ev('key', 'Left')
-                assert not preview_file('a.txt')['ui']['previewPrevious']['enabled']
+                first_pair = preview_file('a.txt')['ui']
+                assert not first_pair['previewPrevious']['enabled'] and first_pair['previewPosition'] == '1 / 2'
                 ev('key', 'Right')
                 preview_file('c.txt')
                 click('previewPrevious')

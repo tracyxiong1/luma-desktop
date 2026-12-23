@@ -1496,8 +1496,48 @@ ApplicationWindow {
                 filePreview.showSelected()
         }
     }
+    component PreviewButton: Button {
+        hoverEnabled: true
+        background: Rectangle {
+            implicitWidth: 64
+            implicitHeight: root.height < 240 ? 22 : 26
+            radius: height / 2
+            color: parent.down ? theme.tokens.colors.selection
+                : parent.hovered && parent.enabled ? theme.tokens.colors.sidebar : theme.tokens.colors.surface
+            border.width: parent.visualFocus ? 2 : 1
+            border.color: parent.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+    }
+    component PreviewArrow: Item {
+        required property string symbol
+        ToolbarGlyph {
+            anchors.centerIn: parent
+            symbol: parent.symbol
+            ink: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+            cutout: theme.tokens.colors.surface
+        }
+    }
     FileTaskDialog {
         id: previewDialog
+        readonly property string positionLabel: visible ? filePreview.selectionPosition : ""
+        padding: shortPanel ? 3 : width < 500 ? 6 : 12
+        background: Rectangle {
+            radius: previewDialog.shortPanel ? 8 : theme.tokens.radius.window
+            color: theme.tokens.colors.window
+            border.width: theme.highContrast ? 2 : 1
+            border.color: theme.tokens.colors.border
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -3
+                z: -1
+                radius: parent.radius + 3
+                color: "transparent"
+                border.width: 3
+                border.color: "#15000000"
+                visible: !previewDialog.shortPanel && !theme.highContrast
+            }
+        }
+        header: Item { implicitHeight: 0 }
         property real zoom: 1
         property int pdfRotation: 0
         property string pdfFitMode: "auto"
@@ -1552,8 +1592,8 @@ ApplicationWindow {
         onPdfRotationChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onFitWidthRequestedChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onRenderScaleChanged: if (visible) Qt.callLater(updatePreviewViewport)
-        shortPanelLimit: 240
-        shortHeading: filePreview.name || title
+        shortPanelLimit: root.width < 400 ? 300 : 240
+        shortHeading: (positionLabel ? positionLabel + "   " : "") + (filePreview.name || title)
         showShortHeading: !findReplacesHeading
         regularWidth: Math.max(0, Math.min(840, root.contentItem.width - 24))
         regularHeight: Math.max(0, Math.min(640, root.contentItem.height - 24))
@@ -1569,7 +1609,10 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnPressOutside
         standardButtons: Dialog.Close
         footer: DialogButtonBox {
-            Button {
+            background: Item {}
+            delegate: PreviewButton {}
+            padding: previewDialog.shortPanel ? 2 : 10
+            PreviewButton {
                 id: previewTools
                 visible: previewDialog.shortPanel
                 text: previewDialog.outlineOpen ? "Back" : previewDialog.toolsOpen ? "Hide tools" : "Tools"
@@ -1580,7 +1623,7 @@ ApplicationWindow {
                     else previewDialog.setTools(!previewDialog.toolsOpen)
                 }
             }
-            Button {
+            PreviewButton {
                 id: previewOpenWith
                 text: qsTr("Open With…")
                 enabled: !browser.busy && filePreview.canOpenWith
@@ -1788,7 +1831,45 @@ ApplicationWindow {
                     event.accepted = true
                 }
             }
-            Label { visible: !previewDialog.shortPanel; Layout.row: 0; Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
+            RowLayout {
+                visible: !previewDialog.shortPanel
+                Layout.row: 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                Layout.minimumHeight: 32
+                Layout.maximumHeight: 32
+                spacing: 8
+                ToolbarGlyph {
+                    symbol: "visible"
+                    ink: theme.tokens.colors.muted
+                    cutout: theme.tokens.colors.window
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: filePreview.name
+                    textFormat: Text.PlainText
+                    font.pixelSize: theme.tokens.font.body + 2
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideMiddle
+                    color: theme.tokens.colors.text
+                    Accessible.name: previewDialog.title + " — " + text
+                }
+                Label {
+                    id: previewPosition
+                    Layout.preferredHeight: 24
+                    visible: !!text
+                    text: previewDialog.positionLabel
+                    leftPadding: 10
+                    rightPadding: 10
+                    verticalAlignment: Text.AlignVCenter
+                    color: theme.tokens.colors.muted
+                    background: Rectangle {
+                        implicitHeight: 24
+                        radius: height / 2
+                        color: theme.tokens.colors.sidebar
+                    }
+                }
+            }
             GridLayout {
                 id: previewToolbar
                 parent: previewDialog.shortPanel ? shortToolsBody : previewPane
@@ -1808,8 +1889,30 @@ ApplicationWindow {
                     Layout.minimumHeight: 28
                     Layout.preferredHeight: 28
                     Layout.maximumHeight: 28
-                    Button { id: previewPrevious; text: "Previous file"; enabled: previewDialog.opened && filePreview.canPreviewPrevious; onClicked: filePreview.stepFile(-1) }
-                    Button { id: previewNext; text: "Next file"; enabled: previewDialog.opened && filePreview.canPreviewNext; onClicked: filePreview.stepFile(1) }
+                    PreviewButton {
+                        id: previewPrevious
+                        text: "Previous file"
+                        implicitWidth: 34
+                        Accessible.name: text
+                        ToolTip.text: text
+                        ToolTip.delay: 500
+                        ToolTip.visible: hovered
+                        enabled: previewDialog.opened && filePreview.canPreviewPrevious
+                        contentItem: PreviewArrow { symbol: "back" }
+                        onClicked: filePreview.stepFile(-1)
+                    }
+                    PreviewButton {
+                        id: previewNext
+                        text: "Next file"
+                        implicitWidth: 34
+                        Accessible.name: text
+                        ToolTip.text: text
+                        ToolTip.delay: 500
+                        ToolTip.visible: hovered
+                        enabled: previewDialog.opened && filePreview.canPreviewNext
+                        contentItem: PreviewArrow { symbol: "forward" }
+                        onClicked: filePreview.stepFile(1)
+                    }
                 }
                 RowLayout {
                     id: documentTools
@@ -1820,7 +1923,7 @@ ApplicationWindow {
                     Layout.minimumHeight: 28
                     Layout.preferredHeight: 28
                     Layout.maximumHeight: 28
-                    Button {
+                    PreviewButton {
                         id: previewPagePrevious
                         implicitWidth: 28
                         visible: previewDialog.paged && !filePreview.passwordRequired
@@ -1921,7 +2024,7 @@ ApplicationWindow {
                         text: previewPageNumber.labelMode ? "(" + filePreview.page + "/" + filePreview.pages + ")" : "of " + filePreview.pages
                         color: theme.tokens.colors.muted
                     }
-                    Button {
+                    PreviewButton {
                         id: previewPageNext
                         implicitWidth: 28
                         visible: previewPagePrevious.visible
@@ -1930,9 +2033,9 @@ ApplicationWindow {
                         enabled: filePreview.canTurnPage && !browser.busy && filePreview.page < filePreview.pages
                         onClicked: filePreview.stepPage(1)
                     }
-                    Button { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.canZoom; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
-                    Button { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
-                    Button {
+                    PreviewButton { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.canZoom; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
+                    PreviewButton { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
+                    PreviewButton {
                         id: previewFit
                         visible: previewZoomOut.visible
                         enabled: previewZoomOut.enabled
@@ -1943,7 +2046,7 @@ ApplicationWindow {
                         implicitWidth: 36
                         onClicked: previewDialog.fit("auto")
                     }
-                    Button {
+                    PreviewButton {
                         id: previewRotate
                         visible: filePreview.kind === "pdf" && previewDialog.showZoomTools
                         enabled: filePreview.canZoom
@@ -1963,14 +2066,14 @@ ApplicationWindow {
                     Layout.columnSpan: previewToolbar.pdfActionsOnFirstRow ? 1 : (previewToolbar.stacked ? 2 : 3)
                     Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
                     visible: filePreview.kind === "pdf" && previewDialog.showZoomTools
-                    Button {
+                    PreviewButton {
                         id: previewPdfFit
                         enabled: filePreview.canZoom
                         implicitWidth: 84
                         text: previewDialog.fitPdfWidth ? "Fit Page" : "Fit Width"
                         onClicked: previewDialog.fit(previewDialog.fitPdfWidth ? "page" : "width")
                     }
-                    Button {
+                    PreviewButton {
                         id: previewContents
                         enabled: previewDialog.outlineOpen || (filePreview.pages > 0 && filePreview.status === "ready")
                         text: "Contents"
@@ -1978,7 +2081,7 @@ ApplicationWindow {
                         checked: previewDialog.outlineOpen
                         onClicked: previewDialog.toggleOutline()
                     }
-                    Button {
+                    PreviewButton {
                         id: previewPdfBack
                         implicitWidth: 28
                         text: "←"
@@ -1988,7 +2091,7 @@ ApplicationWindow {
                         enabled: previewImageScroll.historyReady && previewImageScroll.pageBack.length > 0
                         onClicked: previewImageScroll.moveHistory(true)
                     }
-                    Button {
+                    PreviewButton {
                         id: previewPdfForward
                         implicitWidth: 28
                         text: "→"
@@ -1999,7 +2102,7 @@ ApplicationWindow {
                         onClicked: previewImageScroll.moveHistory(false)
                     }
                 }
-                Button {
+                PreviewButton {
                     id: previewRetry
                     Layout.row: 0
                     Layout.column: previewToolbar.stacked ? 1 : (pdfActions.visible && previewToolbar.pdfActionsOnFirstRow ? 3 : 2)
@@ -2054,7 +2157,7 @@ ApplicationWindow {
                             border.color: theme.tokens.colors.focus
                         }
                     }
-                    Button {
+                    PreviewButton {
                         id: previewAnimation
                         visible: filePreview.canPlayAnimation
                         enabled: !browser.busy
@@ -2062,7 +2165,7 @@ ApplicationWindow {
                         Accessible.name: text + " animation"
                         onClicked: filePreview.toggleAnimation()
                     }
-                    Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
+                    PreviewButton { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
                     CheckBox {
                         id: previewWrap
                         text: "Wrap text"
@@ -2071,7 +2174,7 @@ ApplicationWindow {
                         onToggled: if (checked)
                             previewTextScroll.contentItem.contentX = previewTextScroll.contentItem.originX
                     }
-                    Button {
+                    PreviewButton {
                         id: previewPdfPageText
                         text: "Page Text"
                         visible: filePreview.kind === "pdf" && !filePreview.passwordRequired
@@ -2080,7 +2183,7 @@ ApplicationWindow {
                         checked: previewDialog.pdfPageTextOpen
                         onClicked: previewDialog.togglePdfPageText()
                     }
-                    Button {
+                    PreviewButton {
                         id: previewPdfCopyText
                         text: "Copy Text"
                         visible: previewDialog.pdfPageTextOpen && !previewDialog.pdfPageTextView.canRecognize
@@ -2093,7 +2196,7 @@ ApplicationWindow {
                             if (fullPage) previewText.deselect()
                         }
                     }
-                    Button {
+                    PreviewButton {
                         id: previewPdfRecognize
                         text: previewDialog.pdfPageTextView.recognizing ? "Recognizing…" : "Recognize Text"
                         visible: previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.canRecognize
@@ -2105,7 +2208,7 @@ ApplicationWindow {
                             previewText.forceActiveFocus(Qt.OtherFocusReason)
                         }
                     }
-                    Button {
+                    PreviewButton {
                         id: previewFind
                         text: "Find"
                         Accessible.name: previewDialog.textFindButtonLabel ? "Find in text" : "Find in PDF"
@@ -2147,7 +2250,7 @@ ApplicationWindow {
                             }
                             onTextChanged: findNotice.replaceResult()
                         }
-                        Button {
+                        PreviewButton {
                             id: findPrevious
                             text: "‹"
                             Accessible.name: previewDialog.textFindBarLabels ? "Previous text match" : "Previous PDF match"
@@ -2155,7 +2258,7 @@ ApplicationWindow {
                             enabled: previewDialog.findView.count > 0 && !browser.busy
                             onClicked: filePreview.stepMatch(-1)
                         }
-                        Button {
+                        PreviewButton {
                             id: findNext
                             text: "›"
                             Accessible.name: previewDialog.textFindBarLabels ? "Next text match" : "Next PDF match"
@@ -2164,7 +2267,7 @@ ApplicationWindow {
                                 && !browser.busy
                             onClicked: previewDialog.submitFind()
                         }
-                        Button {
+                        PreviewButton {
                             text: "×"
                             Accessible.name: previewDialog.textFindBarLabels ? "Close text search" : "Close PDF search"
                             implicitWidth: 28
@@ -2326,7 +2429,7 @@ ApplicationWindow {
                             onActiveFocusChanged: if (activeFocus) pdfPassword.forceActiveFocus()
                         }
                     }
-                    Button {
+                    PreviewButton {
                         text: "Unlock"
                         enabled: !pdfPassword.readOnly && pdfPassword.length > 0
                         onClicked: passwordPrompt.submit()
@@ -8775,6 +8878,7 @@ ApplicationWindow {
             previewContents: box(previewContents), previewOutlineOpen: previewDialog.outlineOpen,
             previewOutline: box(pdfOutline), previewOutlineIndex: pdfOutline.currentIndex,
             previewOutlineEntry: pdfOutline.currentItem ? box(pdfOutline.currentItem) : ({}), previewOutlineStatus: outlineNotice.text,
+            previewPosition: previewPosition.visible ? previewPosition.text : "",
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
