@@ -458,7 +458,16 @@ static void track_scroll_damage(rfbClientPtr client) {
             sraRgnOr(refine, pending);
         } else {
             sraRegion *bounds = sraRgnBBox(pending);
-            sraRgnOr(refine, bounds);
+            // A panel tick and a browser scroll can share one update.
+            // The union may hide many adjacent pieces, so check both
+            // input regions against the encoder limit before using it.
+            size_t pieces = sraRgnCountRects(client->modifiedRegion) +
+                            sraRgnCountRects(client->copyRegion);
+            int sparse = constrained_scroll && count <= 8 &&
+                client->screen->maxRectsPerUpdate > 0 &&
+                pieces <= (size_t)client->screen->maxRectsPerUpdate &&
+                region_pixels(bounds) > region_pixels(pending) * 3 / 2;
+            sraRgnOr(refine, sparse ? pending : bounds);
             sraRgnDestroy(bounds);
         }
         if (trace_enabled && count > 8) fprintf(stderr, "fragments %d %zu\n", count, region_pixels(refine));
@@ -1140,10 +1149,10 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // than 256 physical rows. Keep the smaller search on compact views.
     enum { max_shift = 768 };
     int votes[2 * max_shift + 1] = {0}, best = 0;
-    // Fast HD scrolls can leave only the outer fifth of the pane.
+    // A fixed header can leave only an eighth of a fast HD scroll reusable.
     const int large_pane = width * height > MAX_GRID_PIXELS;
     const int cap = large_pane ? max_shift : 256;
-    const int min_rows = height / (large_pane ? 5 : 3);
+    const int min_rows = height / (large_pane ? 8 : 3);
     const int range = large_pane ? height - min_rows : height / 2;
     const int limit = range < cap ? range : cap;
     // Bound the search even on a large output with no reusable lines.
@@ -1154,7 +1163,8 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // otherwise samples just two positions in every 36-row list item.
     int offset = 0;
     const int wide_search = large_pane && limit >= height * 3 / 4;
-    const int margin = wide_search ? height / 6 : height / 4;
+    // Leave space for the staggered probe and its half-step fallback.
+    const int margin = wide_search ? height / (height > 416 ? 12 : 6) : height / 4;
     const int stop = wide_search ? height - margin : height * 3 / 4;
     for (int band = margin; band < stop; band += step) {
         int row = band + offset;

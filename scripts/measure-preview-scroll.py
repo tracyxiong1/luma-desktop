@@ -1282,7 +1282,7 @@ def main():
     home.mkdir(mode=0o700)
     with ExitStack() as stack:
         _, session = stack.enter_context(launch(run, home, None, demo=False, remote=True,
-            extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.feed and args.trace_frames else None,
+            extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.trace_frames else None,
             extra_args=['--headless', '--desktop-preview', '--profile', 'release']))
         url = (run/'remote-url').read_text().strip()
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -1339,9 +1339,11 @@ def main():
                     cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
                     resume_wheel=args.resume_wheel, steps=steps)
-                if args.feed and control:
+                if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
+                    (base/'luma.capture.log').write_text(''.join(line for line in log.splitlines(True)
+                        if line.startswith(("capture ", "refresh_ms ", "damage ", "encode_start ", "encode_end ", "send "))))
                     results[name]['timing']['capture_to_send'] = summarize_capture(timeline, log)
                 if args.check_cursor and name == 'luma':
                     box = canvas.bounding_box()

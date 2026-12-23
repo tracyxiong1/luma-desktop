@@ -676,6 +676,37 @@ static void check_distant_refinement(rfbClientPtr client, int limit) {
     client->preferredEncoding = encoding;
 }
 
+static void check_panel_and_scroll(rfbClientPtr client) {
+    int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    int limit = client->screen->maxRectsPerUpdate;
+    client->preferredEncoding = rfbEncodingTight;
+    client->tightQualityLevel = 1;
+    sraRegion *panel = sraRgnCreateRect(2100, 16, 2208, 40);
+    sraRegion *edge = sraRgnCreateRect(592, 370, 1944, 490);
+    sraRegion *copy = sraRgnCreateRect(592, 490, 1944, 990);
+    sraRgnOr(client->modifiedRegion, panel);
+    sraRgnOr(client->modifiedRegion, edge);
+    sraRgnOr(client->copyRegion, copy);
+    sraRgnOr(edge, copy);
+    sraRgnOr(edge, panel);
+    for (int cap = 2; cap <= 3; ++cap) {
+        client->screen->maxRectsPerUpdate = cap;
+        track_scroll_damage(client);
+        sraRegion *wanted = cap == 2 ? sraRgnBBox(edge) : sraRgnCreateRgn(edge);
+        check_region(refine, wanted);
+        clear_refinement();
+        sraRgnDestroy(wanted);
+    }
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnDestroy(copy);
+    sraRgnDestroy(edge);
+    sraRgnDestroy(panel);
+    client->screen->maxRectsPerUpdate = limit;
+    client->tightQualityLevel = quality;
+    client->preferredEncoding = encoding;
+}
+
 static void check_partial_lossless_pull(rfbClientPtr client) {
     int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     client->preferredEncoding = rfbEncodingTight;
@@ -1443,6 +1474,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
     check_flat_strips(client);
+    check_panel_and_scroll(client);
     check_partial_lossless_pull(client);
     check_distant_refinement(client, 50);
     check_distant_refinement(client, 128);
@@ -1533,6 +1565,29 @@ static void check_damage(rfbScreenInfoPtr screen) {
         {WIDE, 0, 1, 0},
     };
     client->useCopyRect = TRUE;
+    // A 2x browser damage rectangle includes a stationary 56-row header.
+    // Only 109 rows of the 818-row viewport survive a 709-row jump.
+    const int jumps[] = {-710, -709, 709, 710};
+    for (size_t j = 0; j < sizeof(jumps) / sizeof(*jumps); ++j) {
+        int dy = jumps[j];
+        enum { PW = 1376, PH = 874, HEADER = 56 };
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->copyRegion);
+        for (int row = 0; row < PH; ++row)
+            for (int col = 0; col < PW; ++col)
+                backing[Y + row][X + col] = row * PW + col;
+        memcpy(expected, backing, sizeof(backing));
+        for (int row = 0; row < PH; ++row) {
+            int src = row < HEADER ? row : row - dy;
+            for (int col = 0; col < PW; ++col)
+                shifted[row * PW + col] = expected[Y + row][X + col] =
+                    row >= HEADER && (src < HEADER || src >= PH) ? UINT32_MAX : backing[Y + src][X + col];
+        }
+        refresh(screen, (const char *)shifted, PW, PH, X, Y, PARTIAL_FRAME);
+        assert(!memcmp(expected, backing, sizeof(backing)));
+        assert(region_pixels(client->copyRegion) == (abs(dy) == 709 ? PW * 109 : 0));
+        if (abs(dy) == 709) assert(client->copyDY == dy);
+    }
     for (size_t i = 0; i < sizeof(panes) / sizeof(*panes); ++i) {
         int width = panes[i].width, sidebar = panes[i].sidebar;
         awaiting_pull = panes[i].waiting;
