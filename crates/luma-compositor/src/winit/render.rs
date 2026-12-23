@@ -59,12 +59,18 @@ const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 // indices for every window below the menu, including the wallpaper.
 static MENU_SLOTS: LazyLock<[Id; 3]> = LazyLock::new(|| std::array::from_fn(|_| Id::new()));
 
-fn reserve_menu_slots(
+// A passive Dock name contributes a surface and a filtered backdrop.
+// Keep the placeholder damage local to the Dock, including on side edges.
+static DOCK_HINT_SLOTS: LazyLock<[Id; 2]> = LazyLock::new(|| std::array::from_fn(|_| Id::new()));
+
+fn reserve_slots(
+    slots: &[Id],
+    position: Point<i32, Physical>,
     clip: Rectangle<i32, Physical>,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
-    let pixel = Rectangle::new(clip.loc, (1, 1).into());
-    for id in MENU_SLOTS.iter() {
+    let pixel = Rectangle::new(position, (1, 1).into());
+    for id in slots {
         elements.extend(CropRenderElement::from_element(
             DesktopElement::Tile(SolidColorRenderElement::new(
                 id.clone(),
@@ -779,6 +785,21 @@ fn output_elements(
                 }
             }
         };
+        let reserve_popup_slots = |elements: &mut Vec<_>| {
+            if state.is_menu_bar(window) {
+                reserve_slots(&*MENU_SLOTS, clip.loc, clip, elements);
+            } else if state.is_dock(window)
+                && dock_fit.is_none()
+                && state.dock_material_radius.is_some()
+            {
+                let dock = state.space.element_geometry(window).unwrap();
+                let pixels = output_pixels(dock, logical.loc, clip.loc, scale);
+                if let Some(area) = pixels.intersection(clip) {
+                    let center = area.loc + Point::from((area.size.w / 2, area.size.h / 2));
+                    reserve_slots(&*DOCK_HINT_SLOTS, center, clip, elements);
+                }
+            }
+        };
         let window_start = elements.len();
         let start;
         if desktop_popup.is_some_and(|(root, _)| root == window) {
@@ -927,8 +948,8 @@ fn output_elements(
                     }
                 }
             }
-            if elements.len() == window_start && state.is_menu_bar(window) {
-                reserve_menu_slots(clip, elements);
+            if elements.len() == window_start {
+                reserve_popup_slots(elements);
             }
             start = elements.len();
             paint_dock_previews(renderer, elements);
@@ -943,9 +964,7 @@ fn output_elements(
             );
             append_surfaces(surfaces, scale, clip, elements);
         } else {
-            if state.is_menu_bar(window) {
-                reserve_menu_slots(clip, elements);
-            }
+            reserve_popup_slots(elements);
             start = elements.len();
             paint_thumbnail(renderer, elements);
             paint_dock_previews(renderer, elements);
