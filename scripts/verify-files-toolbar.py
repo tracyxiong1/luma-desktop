@@ -840,7 +840,22 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 if sum(footer[145:] if dark else footer[:145]) >= 90:
                     return image
 
-            wait(fractional_actions, 'Actions glyph at 1.5x').save(desk.run/'toolbar-fractional.png')
+            image = wait(fractional_actions, 'Actions glyph at 1.5x')
+            image.save(desk.run/'toolbar-fractional.png')
+            ui = view()
+            if contrast:
+                assert not ui['emptyBands']
+            else:
+                # Avoid the hovered third row. Compare the second file and
+                # the first empty stripe against the wide list palette.
+                assert ui['emptyBands'] and ui['rowHeight'] == 48
+                x, y = (window[k] - window['geometry_offset'][k] + ui['listing'][k] for k in ('x', 'y'))
+                for row in (1, 3):
+                    py = round((y + (row + .5) * ui['rowHeight']) * 1.5)
+                    for dx, expected in ((1, base_color), (260, alternate)):
+                        actual = image.getpixel((round((x + dx)*1.5), py))[:3]
+                        assert actual == expected, (row, dx, actual, expected)
+                record('compact list stripes match the wide palette beyond the final file at 1.5x')
             record('Actions remains visible at the button center after fractional resizing')
         if check_hints:
             ui = view()

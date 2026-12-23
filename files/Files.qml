@@ -7723,6 +7723,7 @@ ApplicationWindow {
                     keyNavigationEnabled: false
                     readonly property bool iconView: fileWindows.iconView
                     readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
+                    readonly property bool bandedRows: !iconView && !theme.highContrast
                     readonly property bool roundedRows: !iconView && (detailedColumns || !theme.highContrast)
                     readonly property int columnPadding: 8
                     readonly property int columnGap: 10
@@ -7741,7 +7742,7 @@ ApplicationWindow {
                         parent: listing
                         anchors.fill: parent
                         z: -1
-                        visible: listing.detailedColumns && !theme.highContrast
+                        visible: listing.bandedRows
                         color: listing.listBase
                         // Continue odd rows below the model without adding selectable items.
                         readonly property int firstOddRow: listing.count % 2 ? listing.count : listing.count + 1
@@ -8194,7 +8195,7 @@ ApplicationWindow {
                             color: row.iconSelection ? "transparent"
                                 : row.accented ? theme.tokens.colors.accent : row.highlighted ? root.passiveSelection
                                 : row.hovered && !listingScroll.active && !listing.moving ? theme.tokens.colors.sidebar
-                                : !listing.detailedColumns || theme.highContrast ? "transparent"
+                                : !listing.bandedRows ? "transparent"
                                 : row.index % 2 ? listing.alternateRow : listing.listBase
                             border.width: row.dropTarget || (!row.accented && (row.visualFocus
                                 || (listing.activeFocus && browser.selectedRow === row.index))) ? 2 : 0
