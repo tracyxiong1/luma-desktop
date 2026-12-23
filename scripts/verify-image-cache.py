@@ -731,15 +731,16 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   RFB.messages.fbUpdateRequest = (_, ...args) => events.push(args);
   const start = now;
   hd.checked = false;
-  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued','menu','retry','resume','queued']) {
+  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued','menu','upperEdge','lowerEdge','retry','resume','queued']) {
     now = start;
-    const menu = ['menu','retry','resume'].includes(scenario);
+    const menu = ['menu','upperEdge','lowerEdge','retry','resume'].includes(scenario);
+    const top = scenario === 'upperEdge' ? 4 : scenario === 'lowerEdge' ? 432 : 20;
     const gesture = {time:now - (menu ? 120.5 : 0)};
     rfb = Object.assign(new PointerProbe(), {
       standardJPEG:true, transportConnected:true, fullFrameReady:true, rectComplete:true,
       health:{limits:{recovery_quality:6}}, inputConnected:()=>true,
       _display:{pending:()=>false}, _fbWidth:1280, _fbHeight:800,
-      _FBU:{x:40,y:20,width:menu ? 320 : 600,height:300,encoding:encodings.encodingCopyRect},
+      _FBU:{x:40,y:top,width:menu ? 320 : 600,height:300,encoding:encodings.encodingCopyRect},
       wheelAxes:{y:gesture}, pixelCarry:scenario==='pixel' ? gesture : null,
       _sendEncodings(){ events.push(this.restoreTextTimer ? 'lossless' : 'standard'); },
     });
@@ -755,7 +756,7 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
       rfb.standardJPEG = true;
       rfb.scrollPreviewQuality = 0;
     }
-    rfb._FBU.y = scenario === 'large' ? 430 : 80;
+    rfb._FBU.y = scenario === 'large' ? 430 : top + 60;
     rfb._handleDataRect();
     assert.ok(!timers.has(first));
     const timer = rfb.copyRepaint;
@@ -789,10 +790,13 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
       }
       assert.ok(!timers.has(rfb.copyRepaint));
     }
-    if (['wheel','pixel','menu','retry','queued'].includes(scenario)) {
+    if (['wheel','pixel','menu','upperEdge','lowerEdge','retry','queued'].includes(scenario)) {
       clearTimeout(rfb.restoreTextTimer);
       rfb.restoreTextTimer.fn();
-      assert.deepEqual(events.splice(0), ['lossless',[false,40,20,menu ? 320 : 600,360],'standard']);
+      const area = scenario === 'upperEdge' ? [false,40,0,320,376]
+        : scenario === 'lowerEdge' ? [false,40,420,320,380]
+        : menu ? [false,40,8,320,384] : [false,40,20,600,360];
+      assert.deepEqual(events.splice(0), ['lossless',area,'standard']);
     }
     assert.deepEqual(events,[]);
   }

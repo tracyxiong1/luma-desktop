@@ -1518,30 +1518,32 @@ static void check_flat_strips(rfbClientPtr client) {
     client->copyDY = 0;
     // A flat popup in the upper half can arrive in a launch preview.
     // A photo, a wider combined repaint and the Dock keep their encoding.
-    client->tightQualityLevel = 4;
-    sraRegion *popup = sraRgnCreateRect(8, 28, 430, 394);
-    sraRgnOr(client->modifiedRegion, popup);
-    track_scroll_damage(client);
-    assert(refine && client->turboQualityLevel == -1);
-    finish_delivery(client, 1);
-    assert(client->turboQualityLevel == 79);
-    clear_refinement();
-    sraRegion *far = sraRgnCreateRect(620, 28, 640, 48);
-    sraRgnOr(client->modifiedRegion, far);
-    assert(!flat_scroll_strips(client));
-    sraRgnSubtract(client->modifiedRegion, far);
-    for (int row = 28; row < 394; ++row)
-        for (int col = 8; col < 430; ++col) backing[row][col] = col;
-    assert(!flat_scroll_strips(client));
-    memset(backing, 0, sizeof(backing));
-    sraRgnMakeEmpty(client->modifiedRegion);
-    sraRegion *dock = sraRgnCreateRect(8, ROWS-100, 430, ROWS);
-    sraRgnOr(client->modifiedRegion, dock);
-    assert(!flat_scroll_strips(client));
-    sraRgnMakeEmpty(client->modifiedRegion);
-    sraRgnDestroy(dock);
-    sraRgnDestroy(far);
-    sraRgnDestroy(popup);
+    for (int popup_level = 4; popup_level <= 7; popup_level += 3) {
+        client->tightQualityLevel = popup_level;
+        sraRegion *popup = sraRgnCreateRect(8, 28, 430, 394);
+        sraRgnOr(client->modifiedRegion, popup);
+        track_scroll_damage(client);
+        assert(!!refine == (popup_level == 4) && client->turboQualityLevel == -1);
+        finish_delivery(client, 1);
+        assert(client->turboQualityLevel == 79);
+        clear_refinement();
+        sraRegion *far = sraRgnCreateRect(620, 28, 640, 48);
+        sraRgnOr(client->modifiedRegion, far);
+        assert(!flat_scroll_strips(client));
+        sraRgnSubtract(client->modifiedRegion, far);
+        for (int row = 28; row < 394; ++row)
+            for (int col = 8; col < 430; ++col) backing[row][col] = col;
+        assert(!flat_scroll_strips(client));
+        memset(backing, 0, sizeof(backing));
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRegion *dock = sraRgnCreateRect(8, ROWS-100, 430, ROWS);
+        sraRgnOr(client->modifiedRegion, dock);
+        assert(!flat_scroll_strips(client));
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnDestroy(dock);
+        sraRgnDestroy(far);
+        sraRgnDestroy(popup);
+    }
     client->tightCompressLevel = compression;
     client->turboQualityLevel = quality;
     client->tightQualityLevel = level;

@@ -711,9 +711,14 @@ class ClearRFB extends RFB {
       }
       const w = box.right - box.left, h = box.bottom - box.top;
       if (w * h > 384 * 1024 || box.right > this._fbWidth || box.bottom > this._fbHeight) return;
+      // A menu copy omits the newly exposed glyph rows. Include the
+      // edges on both sides so reversing the gesture also restores them.
+      const margin = w >= 256 && w <= 384 && h >= 200 && w*h <= 128*1024 ? 12 : 0;
+      const top = Math.max(0, box.top - margin);
+      const bottom = Math.min(this._fbHeight, box.bottom + margin);
       this.holdLosslessPane();
       this._sendEncodings();
-      RFB.messages.fbUpdateRequest(this._sock, false, box.left, box.top, w, h);
+      RFB.messages.fbUpdateRequest(this._sock, false, box.left, top, w, bottom - top);
     };
     this.copyRepaint = setTimeout(() => repaint(budget - delay), delay);
   }

@@ -115,16 +115,17 @@ static int trace_enabled, saved_jpeg_quality = -1, saved_tight_compression;
 static int flat_scroll_strips(rfbClientPtr client) {
     int level = client->tightQualityLevel;
     if (client->turboQualityLevel < 0) return 0;
-    // A panel menu may open before the Dock launch preview expires.
-    // Preserve its text without forcing a repaint of the whole launch.
-    if (level != 4 && ((level != 6 && level != 7) || !client->copyDY)) return 0;
+    // A newly opened menu has no copy yet. Preserve flat upper-screen
+    // text during both the launch preview and ordinary standard JPEG.
+    int popup = (level == 4 || level == 7) && sraRgnEmpty(client->copyRegion);
+    if (!popup && ((level != 6 && level != 7) || !client->copyDY)) return 0;
     size_t copied = region_pixels(client->copyRegion);
     size_t changed = region_pixels(client->modifiedRegion);
     if (!changed || changed > 160 * 1024 ||
         sraRgnCountRects(client->modifiedRegion) > (size_t)client->screen->maxRectsPerUpdate) return 0;
     int merged = level == 7 && changed >= 64 * 1024;
-    int compact = level == 4 || merged;
-    if (level == 7) {
+    int compact = popup || merged;
+    if (level == 7 && !popup) {
         if (copied < 32 * 1024 || copied > 128 * 1024) return 0;
         if (merged) {
             // Several scrolls without a pull can invalidate an entire
@@ -138,7 +139,7 @@ static int flat_scroll_strips(rfbClientPtr client) {
             // A moving highlight separates two copied bands.
             return 0;
         }
-    } else if (level == 4 ? copied != 0 : copied <= MAX_GRID_PIXELS) return 0;
+    } else if (!popup && copied <= MAX_GRID_PIXELS) return 0;
     if (!compact && changed > 48 * 1024) return 0;
     rfbScreenInfoPtr s = client->screen;
     size_t edges = 0, pixels = 0;
@@ -148,7 +149,7 @@ static int flat_scroll_strips(rfbClientPtr client) {
     while (sraRgnIteratorNext(it, &r)) {
         if (r.x1 < left) left = r.x1;
         if (r.x2 > right) right = r.x2;
-        if ((level == 4 && r.y2 > s->height / 2) || (compact && right - left > 512)) {
+        if ((popup && r.y2 > s->height / 2) || (compact && right - left > 512)) {
             sraRgnReleaseIterator(it);
             return 0;
         }
