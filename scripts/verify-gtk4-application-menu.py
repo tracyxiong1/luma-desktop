@@ -367,10 +367,32 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
                     desk.send('mousemove', x, y)
                     wait(lambda: menu()['selection'] == before, 'the pointer reselects Command 02')
                 record('disabled rows and headings clear hover without activating the previous command')
+                # Probe a text-free column through the 32 px rows. A correct
+                # final selection alone can hide a stale highlight during motion.
+                colors = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
+                accent = tuple(bytes.fromhex(colors['accent'].removeprefix('#')))
+
+                def highlight_center():
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    column = box['x'] + box['width'] - 42
+                    rows = [i for i in range(box['y'] + 50, box['y'] + box['height'] - 7)
+                            if frame.getpixel((column, i)) == accent]
+                    return round((rows[0] + rows[-1]) / 2) - y if rows else None
+
+                wait(lambda: highlight_center() is not None, 'Command 02 highlight is painted')
+                motion = compact_result['wheel_highlight'] = [[0, highlight_center()]]
                 desk.send('click', 5)
+                start = time.monotonic()
+                while time.monotonic() - start < .55:
+                    center = highlight_center()
+                    motion.append([round((time.monotonic()-start)*1000), center])
+                    time.sleep(.005)
                 wait(lambda: menu()['selection'] > before,
                      'scrolling moves the highlight under the stationary pointer')
-                time.sleep(.5)
+                centers = [offset for _, offset in motion]
+                assert all(offset is not None and abs(offset) <= 17 for offset in centers), motion
+                assert len(set(centers)) >= 3, motion
                 selected = menu()['selection']
                 command = menu()['entries'][1]['children'][selected]['label']
                 assert (before, selected, command) == (4, 6, 'Command 04'), (before, selected, command)

@@ -718,8 +718,9 @@ Popup {
             Layout.fillHeight: true
             clip: true
             onHeightChanged: Qt.callLater(menu.revealSelection)
-            // Scrolling moves rows under a stationary pointer. Recheck once
-            // after the list settles, without tracking every animated frame.
+            // Keep the hovered command under the pointer during wheel animation.
+            // Keyboard navigation and explicit positioning also change contentY.
+            onContentYChanged: if (moving && listPointer.hovered) listPointer.followPointer(true)
             onMovementEnded: if (listPointer.hovered) listPointer.followPointer(true)
             // Pixel deltas already carry the intended displacement. A MouseArea
             // can pass ordinary notches back to the list's animated wheel path.
@@ -765,7 +766,7 @@ Popup {
                     if (!afterScroll && pos.x === lastPosition.x && pos.y === lastPosition.y) return
                     lastPosition = pos
                     if (!menu.opened || menu.preparing || !list.enabled
-                            || point.pressedButtons !== Qt.NoButton || list.moving) return
+                            || point.pressedButtons !== Qt.NoButton || (list.moving && !afterScroll)) return
                     const index = rowAtPointer()
                     if (branchDelay.index !== index) branchDelay.stop()
                     if (index < 0 || index >= menu.rowCount) return
@@ -781,7 +782,7 @@ Popup {
                         list.forceActiveFocus()
                         return
                     }
-                    if (menu.page.rows[index].kind === "submenu" && !branchDelay.running
+                    if (!list.moving && menu.page.rows[index].kind === "submenu" && !branchDelay.running
                             && 2 * Math.max(menu.singleWidth, menu.columnSize(menu.page.rows[index].children ?? []))
                                 + 24 <= menu.bridge.outputWidth
                             && Math.max(menu.rowCount, menu.page.rows[index].children?.length ?? 0)
