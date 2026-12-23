@@ -7794,6 +7794,9 @@ ApplicationWindow {
                         ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : detailedColumns ? (theme.highContrast ? 34 : 26) : 48)
                     cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
                     cellHeight: rowHeight
+                    // Split the trailing gutter and the remainder of integer cell widths.
+                    leftMargin: iconView ? Math.floor((width - columnCount * cellWidth + tileGutter) / 2) : 0
+                    rightMargin: -leftMargin
                     readonly property bool thumbnailsEnabled: iconView && root.visible && root.visibility !== Window.Minimized
                     readonly property int firstVisibleIndex: Math.max(0, Math.floor((contentY - originY) / rowHeight)) * columnCount
                     readonly property int endVisibleIndex: Math.min(count, Math.ceil((contentY - originY + height) / rowHeight) * columnCount)

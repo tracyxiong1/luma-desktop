@@ -22,7 +22,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, profile, record, *, screenshot):
+def exercise(desk, home, profile, record, *, screenshot, worktree):
     config = profile/'config/luma'
     config.mkdir(parents=True, exist_ok=True)
     view_path, size_path = (config/name for name in ('files-view.json', 'files-icon-size.json'))
@@ -69,9 +69,27 @@ def exercise(desk, home, profile, record, *, screenshot):
         desk.send('key', 'Home', *(['key', 'Down']*index), 'key', 'Return')
         return icon_size(index, slot)
 
+    def check_margins(size):
+        if not worktree:
+            return
+        def margins():
+            ui = view()
+            area = ui['listing']
+            last = ui['columns'] - 1
+            tiles = {r['index']: r['geometry'] for r in ui['visibleRows']}
+            if 0 not in tiles or last not in tiles or tiles[0]['y'] != tiles[last]['y']:
+                return None
+            left = tiles[0]['x'] - area['x']
+            right = area['x'] + area['width'] - tiles[last]['x'] - tiles[last]['width']
+            return left, right
+        left, right = wait(margins, 'the first row of the icon grid is laid out')
+        record(f'{size} grid margins are {left} and {right} logical pixels')
+        assert abs(left - right) <= 1, (size, left, right)
+
     medium = icon_size(1)
     assert medium['iconView'] and not size_path.exists()
     middle_width = wait(picture, 'the medium thumbnail is ready')['paintedWidth']
+    check_margins('medium')
     record('the original icon-view preference opens the grid at its default medium size')
 
     desk.send('key', 'Home', 'key', 'shift+Right')
@@ -79,6 +97,7 @@ def exercise(desk, home, profile, record, *, screenshot):
     large = set_size(2)
     big_width = wait(lambda: (box := picture()) and box['paintedWidth'] > middle_width and box['paintedWidth'],
                      'the thumbnail paints larger at Large size')
+    check_margins('large')
     assert large['columns'] < medium['columns'] and large['rowHeight'] > medium['rowHeight']
     assert selection() == [0, 1] and json.loads(size_path.read_text()) == {'size': 'large'}
     if screenshot:
@@ -87,15 +106,21 @@ def exercise(desk, home, profile, record, *, screenshot):
     small = set_size(0)
     small_width = wait(lambda: (box := picture()) and box['paintedWidth'] < middle_width and box['paintedWidth'],
                        'the smaller thumbnail has also repainted')
+    check_margins('small')
     assert small_width < middle_width < big_width and small['columns'] > medium['columns']
     assert small['rowHeight'] < medium['rowHeight'] and selection() == [0, 1]
     record('the toolbar changes thumbnail dimensions and columns while preserving the selected range')
 
     # A wheel pulse over the viewport bypasses selection paging and preserves the selected row.
     desk.send('mousemove', *point(small['listing']), *(['click', 5]*7))
+    # PixelScroll publishes intermediate positions without setting GridView.moving.
+    # Read the anchor only once all seven 48 px wheel pulses have arrived.
+    target = (7 * 48 // small['rowHeight']) * small['columns']
     anchor = wait(lambda: (ui := view()).get('firstVisibleIndex', 0) > 1
+                  and (not worktree or ui['firstVisibleIndex'] == target)
                   and not ui['listingMoving'] and ui['firstVisibleIndex'],
                   'the grid scrolls past the selected items')
+    record(f'the top visible file before reflow is index {anchor}')
     assert selection() == [0, 1]
     set_size(2)
     wait(lambda: (ui := view())['firstVisibleIndex'] <= anchor < ui['endVisibleIndex'] and ui['firstVisibleIndex'] > 0,
@@ -134,6 +159,9 @@ def exercise(desk, home, profile, record, *, screenshot):
         try:
             wait(lambda: view()['resizeFrame']['lastRequest'] == {'edges': corner['edges'], 'sent': True},
                  'Files requests an interactive resize through the real window handle')
+            if worktree:
+                wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == window['id'],
+                     'the compositor accepts the resize before pointer motion')
             desk.send('mousemove', x - round((frame['width'] - width) * scale),
                       y if height is None else y - round((frame['height'] - height) * scale))
             wait(lambda: abs(view()['resizeFrame']['width'] - width) <= 2, 'the real Files window reaches the requested width')
@@ -240,7 +268,7 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, profile, record,
-                         screenshot=args.screenshot)
+                         screenshot=args.screenshot, worktree=not bundle)
             finally:
                 if remote:
                     remote.close(control)
