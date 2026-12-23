@@ -748,6 +748,7 @@ class ClearRFB extends RFB {
       const bottom = !this.previewRegions[this.previewView] &&
         this._display.absY(pos.y) >= this._fbHeight - 160;
       const afterLaunch = !bottom && now < this.launchUntil;
+      this.launchEntryAt = -Infinity;
       this.launchUntil = bottom ? now + 3000 : 0;
       const large = this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024;
       // A small lossless scroll strip can fit while a window-sized update
@@ -830,7 +831,10 @@ class ClearRFB extends RFB {
   finishPreview() {
     const now = performance.now();
     const remaining = this.transitionUntil - now;
-    if (remaining > 0 && (this.frameStart || now - this.transitionFrameAt < 240)) {
+    // A pointer entering a newly opened pane often precedes a wheel
+    // gesture. Avoid queueing a full lossless repaint ahead of that input.
+    const entering = now < this.launchUntil && now - this.launchEntryAt < 650;
+    if (remaining > 0 && (entering || this.frameStart || now - this.transitionFrameAt < 240)) {
       this.scrollEnd = setTimeout(() => this.finishPreview(), Math.min(remaining, 120));
       return;
     }
@@ -969,6 +973,9 @@ class ClearRFB extends RFB {
       // A compressed icon arriving quickly does not end an active sweep.
       const bottom = this._fbHeight - 160;
       const now = performance.now();
+      if (!mask && now < this.launchPreviewUntil && now < this.transitionUntil &&
+          this.lastPointer?.[1] >= bottom && point[1] < bottom)
+        this.launchEntryAt = now;
       // Keep the stricter entry threshold, but tolerate a late pointer
       // sample during a sweep before the 240 ms lossless timer expires.
       const activeSweep = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.bottomTravel >= 32;

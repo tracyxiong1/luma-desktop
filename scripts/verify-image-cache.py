@@ -241,6 +241,31 @@ for (const change of [{fullFrameReady:false}, {waitingForOutputBoundary:true},
 assert.equal(previews.length, 3);
 // A late first window gets time to finish. An idle window still settles
 // immediately, and continuous traffic cannot defer restoration indefinitely.
+// Only the crossing from the Dock into a pane starts the grace period.
+// Subsequent pointer jitter cannot refresh it or bypass the launch cap.
+const pane = Object.assign(new PointerProbe(), pointer, finish, {
+  transitionUntil:3400, launchUntil:4000, launchPreviewUntil:7000,
+  transitionFrameAt:2000, endHDScroll() { this.ended = true; },
+});
+now = 2500;
+pane._sendMouse(300,500,0);
+assert.equal(pane.launchEntryAt, 2500);
+now = 3050;
+pane._sendMouse(301,500,0);
+pane.finishPreview();
+assert.equal(pane.ended, undefined);
+assert.equal(pane.scrollEnd.delay, 120);
+clearTimeout(pane.scrollEnd);
+now = 3170;
+pane.finishPreview();
+assert.equal(pane.ended, true);
+pane.ended = false;
+pane._sendMouse(300,950,0);
+pane._sendMouse(300,500,0);
+assert.equal(pane.launchEntryAt, 3170);
+now = 3400;
+pane.finishPreview();
+assert.equal(pane.ended, true);
 const busy = {...finish, transitionUntil:3400, transitionFrameAt:2800,
   endHDScroll() { this.ended = true; }};
 now = 3000;

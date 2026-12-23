@@ -33,6 +33,9 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
     with ControlClient(runtime) as control:
         dock = next(w for w in control.state()['state']['windows'] if w['shell_panel'] == 'dock')
         button = ui()['buttons']['launcher']
+        tracing = results['trace_grid'] and mode == 'hd'
+        if tracing:
+            page.evaluate('window.gridTrace = []; window.gridMark("launch")')
         page.mouse.click(*(box[k] + dock[k] - dock['geometry_offset'][k] + button[k] + button[size]/2
                            for k, size in [('x', 'width'), ('y', 'height')]))
         page.wait_for_timeout(1500)
@@ -53,6 +56,18 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             connection['downlink_trace'] = []
         before = connection['sent_down']
         initial_queue = connection['queued_down']
+        if tracing and not samples:
+            with ControlClient(runtime) as control:
+                assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+            connection['delivery_trace'] = []
+            frames = {}
+
+            def capture_onset():
+                with ControlClient(runtime) as control:
+                    frames.update(control.request('metrics')['frame_trace'])
+                    control.request('trace_frames', enabled=False)
+
+            page.expose_function('captureGridOnset', capture_onset)
         changes, gap, p95, gap_start, pauses, rgb = canvas.evaluate("""async (c, [x, y]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
@@ -66,6 +81,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 return hash;
             };
             let previous = patch();
+            window.gridMark?.('wheel');
             const started = performance.now(), gaps = [];
             let firstRGB = null, lastRGB = started, maxRGB = 0, rgbChanges = 0;
             let last, changes = 0, maxGap = 0, lastChange = started, gapStart = 0;
@@ -73,6 +89,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
                     clientX:box.x+x, clientY:box.y+y, deltaY:i%50 < 25 ? 12 : -12}));
                 await new Promise(resolve => setTimeout(resolve, 40));
+                if (i === 25 && window.gridTrace) window.captureGridOnset();
                 const data = ctx.getImageData(x*scale, (y-75)*scale, 1, 150*scale).data;
                 let hash = 0;
                 for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
@@ -101,6 +118,12 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                     Math.round(gapStart), gaps.filter(g => g > 150).length,
                     {first_ms:firstRGB, max_gap_ms:Math.round(maxRGB), changes:rgbChanges}];
         }""", [x, y])
+        if tracing and not samples:
+            events = page.evaluate('() => {const t = window.gridTrace; delete window.gridTrace; return t}')
+            writes = connection.pop('delivery_trace').copy()
+            onset = dict(events=events, frames=frames, writes_us=writes)
+            (run.parent/'grid-onset.json').write_text(json.dumps(onset)+'\n')
+            assert writes and any('headless_export' in f for f in frames['samples'])
         samples.append(dict(rgb=rgb, initial_queue_bytes=initial_queue, changes=changes, max_gap_ms=gap, p95_ms=p95, gap_start_ms=gap_start,
                             pauses_over_150_ms=pauses, bytes=connection['sent_down']-before,
                             bps=connection['bits_per_second'], queued=connection['queued_down']))
@@ -146,6 +169,17 @@ def exercise(run, runtime, page, proxy, results):
             socket.on('framesent', sent)
 
         page.on('websocket', track)
+    if results['trace_grid']:
+        source = (ROOT/'remote/viewer.js').read_text()
+        for marker, name in [('this.health?.frameDecoded(fullFrame);', 'decoded'),
+                             ('  _sendEncodings(outputBoundary = false) {', 'encoding')]:
+            assert source.count(marker) == 1
+            source = source.replace(marker, marker + f"\n    window.gridMark?.('{name}');")
+        source += """
+window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.receivedBytes,
+    rfb.scrollPreviewQuality, rfb._display.pending(), rfb.losslessBitsPerMs]);
+"""
+        page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
     page.goto(link.geturl())
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=20000)
@@ -683,6 +717,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
+    parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument('--vary-link', action='store_true', help='cycle bandwidth on one socket without a forced outage')
@@ -700,6 +735,8 @@ def main():
     if args.vary_link:
         args.hd_soak_seconds = args.hd_soak_seconds or 12
         args.grid_seconds = args.grid_seconds or 12
+    if args.trace_grid and not args.grid_seconds:
+        parser.error('--trace-grid requires --grid-seconds or --vary-link')
     if args.interrupt_grid and not args.grid_seconds:
         parser.error('--interrupt-grid requires --grid-seconds')
     if min(args.soak_seconds, args.hd_soak_seconds, args.grid_seconds) < 0:
@@ -708,7 +745,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
+    results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    outage=args.outage or args.exhaust or args.retry_now,
