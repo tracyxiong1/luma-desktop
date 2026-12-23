@@ -32,9 +32,17 @@ def short_label(position, worktree):
     return 'Q' if position == 'bottom' and worktree else SHORT[1]
 
 
+def long_label(position, width, worktree):
+    if worktree and position != 'bottom' and width == 320:
+        # Keep the purple SR monogram used in the side artwork checks.
+        return 'Studio Notebook for Location Sound and Remote Audio Restoration'
+    return LONG[1]
+
+
 def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, worktree, check_shadow, glass):
     width, height = size
     short_name = short_label(position, worktree)
+    long_name = long_label(position, width, worktree)
 
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
@@ -193,14 +201,21 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert not hint() and not ui()['dock_name_hint_instantiated']
     started = time.monotonic()
     hover(LONG[0])
-    shown = wait(lambda: box if (box := hint()).get('text') == LONG[1] else None, 'hover shows the full application name')
+    shown = wait(lambda: box if (box := hint()).get('text') == long_name else None, 'hover shows the full application name')
     elapsed = time.monotonic() - started
     if scan:
         assert elapsed < .28, elapsed
     record('first name hint follows the current pointer target', seconds=elapsed, crossed=scan)
+    if shown['truncated']:
+        time.sleep(.3)
+        frame(report/'truncated-name.png')
     assert not shown['truncated'], shown
     if width == 320 and position != 'bottom':
         assert shown['lines'] >= 2, shown
+        if worktree:
+            box = entry(LONG[0])['geometry']
+            assert shown['lines'] == 4 and not shown['clipped_frames'], shown
+            assert abs(shown['y'] + shown['height']/2 - box['y'] - box['height']/2) <= 1, (shown, box)
     crop = sample_logical(shown)
 
     def painted():
@@ -274,7 +289,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert desk.control.request('metrics')['pointer_window'] == panel['id']
         # Leave time for the compositor and Qt to apply the new popup role.
         time.sleep(.9)
-        layout = wait(lambda: box if (box := hint()).get('text') == LONG[1] else None,
+        layout = wait(lambda: box if (box := hint()).get('text') == long_name else None,
                       'the hovered name stays visible after the output is widened')
         crop = sample_logical(layout)
         with_hint = frame()
@@ -445,13 +460,13 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                        and not ui()['dock_sweeping'] else None, 'native 2x sweep settles on its last icon')
         assert settled['settle_ms'] == 160, settled
         hover(LONG[0])
-        corrected = wait(lambda: value if (value := hint()).get('text') == LONG[1]
+        corrected = wait(lambda: value if (value := hint()).get('text') == long_name
                          else None, 'native 2x correction selects the previous icon')
         assert corrected['settle_ms'] == 72, corrected
         record('native 2x sweep keeps the original delay and resets after rest')
 
     original_point = hover(LONG[0])
-    wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')
+    wait(lambda: hint().get('text') == long_name, 'the original icon can show its hint again')
     if worktree and position == 'bottom' and width == 640:
         # A quick excursion into Notes is not an inter-icon gap.
         left = time.monotonic()
@@ -460,7 +475,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
              'the visible name closes on entering the application window')
         entered = time.monotonic()
         move(*original_point)
-        wait(lambda: hint().get('text') == LONG[1], 'a new dwell can show the original name')
+        wait(lambda: hint().get('text') == long_name, 'a new dwell can show the original name')
         dwell = time.monotonic() - entered
         record('leaving the Dock resets the initial name delay', away=entered-left, dwell=dwell)
         assert dwell >= .25, (entered-left, dwell)
@@ -499,7 +514,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         scroll = layout['dock_scroll']['position']
         assert scroll == scroll_before_menu, (scroll_before_menu, scroll)
         shown = layout['dock_name_hint']
-        return shown if shown.get('text') == LONG[1] and shown.get('source') == 'pointer' else None
+        return shown if shown.get('text') == long_name and shown.get('source') == 'pointer' else None
 
     move(*original_point)
     returned = wait(returned_hint, 're-entering at the original coordinates restores the pointer hint')
@@ -516,7 +531,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         time.sleep(.65)
         parked_name = hint()
         record('Escape over the opener restores the stationary pointer name', geometry=parked_name)
-        assert parked_name.get('text') == LONG[1] and parked_name['source'] == 'pointer', parked_name
+        assert parked_name.get('text') == long_name and parked_name['source'] == 'pointer', parked_name
         assert parked_name['name_presented'] and parked_name['presented_names'] == painted_again['presented_names']+1
         assert not desk.control.request('metrics')['pointer_grabbed']
     record('closing the pointer menu preserves the scroll position and original hover target',
@@ -560,7 +575,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         sample_logical(keyboard_hint(short_name))
     before_keyboard_hint = frame()
     key = focus_entry(LONG[0])
-    shown = keyboard_hint(LONG[1])
+    shown = keyboard_hint(long_name)
     crop = sample_logical(shown)
 
     def keyboard_painted():
@@ -613,7 +628,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert changed is None and covered is None, (bounds, changed, tip, covered)
         assert focus_control(key)
         hover(SHORT[0])
-        keyboard_hint(LONG[1])
+        keyboard_hint(long_name)
     assert focus_control(key)
     assert not desk.control.request('metrics')['pointer_grabbed']
     record('the passive, fully visible name follows keyboard focus with the pointer over another entry', geometry=shown)
@@ -621,7 +636,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     desk.send('key', 'Tab')
     chooser_key = 'chooser:' + key.split(':', 1)[1]
     wait(lambda: focus_control(chooser_key), 'Tab reaches the focused app menu button')
-    keyboard_hint(LONG[1])
+    keyboard_hint(long_name)
     if worktree and width == 640:
         # Keep the pointer on the other app's grip for both entry paths.
         # Menus temporarily move focus out of the Dock window.
@@ -634,7 +649,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         desk.send('key', 'Escape')
         wait(lambda: focus_control(chooser_key) and not current_menu().get('visible'),
              'Escape restores the original chooser with the pointer over a different grip')
-        keyboard_hint(LONG[1])
+        keyboard_hint(long_name)
         time.sleep(.75)
         assert focus_control(chooser_key) and hint().get('source') == 'keyboard', hint()
         assert not desk.control.request('metrics')['pointer_grabbed']
@@ -646,7 +661,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert current_menu().get('native_focused') and not hint(), hint()
     desk.send('key', 'Escape')
     wait(lambda: focus_control(key), 'Escape returns to the original keyboard-focused app')
-    keyboard_hint(LONG[1])
+    keyboard_hint(long_name)
     record('the same app label covers both controls and returns after closing its window menu')
 
     desk.send('key', 'Home')
@@ -658,7 +673,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         record('the grip stays silent after Escape from Shift+F10 and Home')
         hover(SHORT[0])
     focus_entry(LONG[0])
-    keyboard_hint(LONG[1])
+    keyboard_hint(long_name)
     record('dismissing the hint with Home preserves Applications focus and Tab can return')
 
     if cycle_output:
@@ -671,7 +686,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                  'the same Dock control keeps keyboard focus across output reconfiguration')
             # The Core publishes output presentation before Qt processes its new surface scale.
             time.sleep(.25)
-            layout = keyboard_hint(LONG[1])
+            layout = keyboard_hint(long_name)
             assert focus_control(key) and ui()['dock_keyboard']['generation'] == generation
             pixels = sample_logical(layout)
             with_hint = frame()
@@ -697,7 +712,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                    configuration=output['presented_configuration_id'], generation=generation, scale=scale,
                    size=(width, height), geometry=layout, pixels=pixels, changed_pixels_box=delta)
             focus_entry(LONG[0])
-            keyboard_hint(LONG[1])
+            keyboard_hint(long_name)
 
     notes = desk.window(NOTES)
     assert notes['id'] == window['id']
@@ -732,10 +747,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         time.sleep(.12)
         for identity in (LONG[0], SHORT[0], LONG[0]):
             hover(identity)
-        wait(lambda: hint().get('text') == LONG[1], 'the sweep settles on Studio')
+        wait(lambda: hint().get('text') == long_name, 'the sweep settles on Studio')
         time.sleep(.7)
         settled = hint()
-        assert settled.get('source') == 'pointer' and settled['text'] == LONG[1], settled
+        assert settled.get('source') == 'pointer' and settled['text'] == long_name, settled
         record('a pending grip delay cannot replace the last icon name after a sweep')
 
         move(gx + grip['width']/2, gy + grip['height']/2)
@@ -1089,7 +1104,7 @@ def main():
                 write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
                 for identity, name in ((SHORT[0], short_label(args.dock_position, not bundle)), LONG):
                     if identity == LONG[0] and not bundle:
-                        install_fixture_entry(profile/'data', identity, name,
+                        install_fixture_entry(profile/'data', identity, long_label(args.dock_position, size[0], True),
                                               [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py'],
                                               visible=True, app_ids=(STUDIO,))
                     else:

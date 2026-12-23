@@ -681,7 +681,9 @@ ApplicationWindow {
                 text: dockHint.text
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                maximumLineCount: 3
+                // A narrow side Dock leaves less than a full line of
+                // usable width. Keep room for the final distinguishing word.
+                maximumLineCount: shellWindow.verticalDock && hintWindow.layoutWidth < hintWindow.faceWidth ? 4 : 3
                 elide: Text.ElideRight
                 font.pixelSize: theme.tokens.font.body
                 font.weight: Font.Medium
