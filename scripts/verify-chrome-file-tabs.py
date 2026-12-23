@@ -624,13 +624,31 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Alpha', count=2, expected=second)
         desk.send('key', 'j')
         focused('Alpha | j', count=2, expected=second)
-        # Files was last active after launching this page. Switch between
-        # the two browser windows so closing one returns focus to the other.
-        activate_window_menu(desk.control, desk.run, original, desk.send)
-        focused('Alpha | a', count=2)
-        activate_window_menu(desk.control, desk.run, second[0], desk.send)
-        focused('Alpha | j', count=2, expected=second)
+        if not report['close_to_files']:
+            # Files was last active after launching this page. Switch between
+            # the two browser windows so closing one returns focus to the other.
+            activate_window_menu(desk.control, desk.run, original, desk.send)
+            focused('Alpha | a', count=2)
+            activate_window_menu(desk.control, desk.run, second[0], desk.send)
+            focused('Alpha | j', count=2, expected=second)
     desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
+    if report['close_to_files']:
+        def files_after_close():
+            windows = [w for w in desk.state()['windows'] if w['mapped'] and
+                       w['id'] in (files['id'], original, second[0])]
+            report['after_close'] = [{k: w[k] for k in ('id', 'app_id', 'active', 'title')} for w in windows]
+            return ({w['id'] for w in windows} == {original, files['id']}
+                    and any(w['id'] == files['id'] and w['active'] for w in windows))
+
+        wait(files_after_close, 'Closing the browser returns focus to the launching Files window')
+        desk.send('key', 'ctrl+l')
+        wait(lambda: state()['ui']['address']['focused'], 'Files receives the first shortcut after close')
+        desk.send('key', 'ctrl+a', 'key', 'z')
+        wait(lambda: state()['ui']['addressText'] == 'z', 'Files receives text after close')
+        desk.send('key', 'Escape')
+        wait(lambda: state()['ui']['listingFocused'], 'Files cancels the address draft')
+        report['steps'].append('Files received Ctrl+L and z after the launched Chrome window closed')
+        activate_window_menu(desk.control, desk.run, original, desk.send)
     focused('Alpha | a')
     if report['reopen_window']:
         desk.send('key', 'ctrl+shift+T' if desk.remote else 'ctrl+shift+t')
@@ -1024,6 +1042,8 @@ def main():
     parser.add_argument('--mixed', action='store_true', help='explicitly open HTML and PNG together in Chrome')
     parser.add_argument('--cold-open', action='store_true',
                         help='start a fresh browser profile by opening the first two HTML files together')
+    parser.add_argument('--close-to-files', action='store_true',
+                        help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
     parser.add_argument('--reorder-tabs', action='store_true',
@@ -1101,7 +1121,8 @@ def main():
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['cold_open'] = args.cold_open
-    report['reopen_window'] = args.reopen_window
+    report['close_to_files'] = args.close_to_files
+    report['reopen_window'] = args.reopen_window or args.close_to_files
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
