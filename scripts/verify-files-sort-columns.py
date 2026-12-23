@@ -248,6 +248,52 @@ def exercise(desk, home, profile, record, screenshot, worktree):
     click(first['geometry'])
     wait(lambda: selected(state()) == [names[0]], 'first file selected')
     assert names[-1] not in [r['name'] for r in view()['visibleRows']]
+    if worktree:
+        key('ctrl+End')
+        for icons in (False, True):
+            if icons:
+                key('ctrl+1')
+                wait(lambda: view()['iconView'], 'icon view for the long name')
+            def clipped_name():
+                ui = view()
+                area = ui['listing']
+                if ui['listingMoving'] or ui['iconView'] != icons:
+                    return None
+                for r in ui['visibleRows']:
+                    if r['name'] != names[-1] or not r['nameTruncated']:
+                        continue
+                    # The model switches before the grid lays out its last row.
+                    tile = r['geometry']
+                    label = r['nameBox']
+                    if (abs(tile['y'] + ui['rowHeight'] - area['y'] - area['height']) <= 1
+                            and tile['x'] <= label['x'] < tile['x'] + tile['width']
+                            and (not icons or label['y'] > tile['y'] + tile['height']/2)):
+                        return r
+            row = wait(clipped_name, 'long name is visible and abbreviated')
+            cx, cy = desk.hit_point(window, row['nameBox'])
+            desk.send('mousemove', cx, cy)
+            wait(lambda: view()['detailHintText'] == names[-1], 'hover reveals the full filename')
+            if screenshot:
+                def painted_name():
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    # This final-row hint flips above the label. Its repeated W glyphs
+                    # form a dense line that the short filenames behind it cannot fill.
+                    area = frame.crop((cx-125, cy-64, cx+125, cy-23)).convert('L')
+                    for y in range(area.height):
+                        if sum(area.crop((0, y, area.width, y+1)).histogram()[:155]) > 75:
+                            return frame
+                wait(painted_name, 'filename hint painted above the last row').save(
+                    desk.run/('icon-name.png' if icons else 'list-name.png'))
+            desk.send('mousemove', *desk.hit_point(window, view()['fileActionsButton']))
+            wait(lambda: not view()['detailHintText'], 'leaving the name hides its hint')
+            assert selected(state()) == [names[0]]
+        key('ctrl+2')
+        wait(lambda: not view()['iconView'] and len(columns()) == 4, 'restore the Name column')
+        key('ctrl+Home')
+        wait(lambda: selected(state()) == [names[0]] and names[-1] not in
+             [r['name'] for r in view()['visibleRows']], 'return to the original row')
+        record('clipped list and icon names reveal the entire filename without changing selection')
     right = column(3)['geometry']
     x, y = desk.hit_point(desk.window(FILES), dict(right, x=right['x']-5, width=0))
     desk.send('mousemove', x, y, 'click', 1, 'sleep', .06, 'click', 1)

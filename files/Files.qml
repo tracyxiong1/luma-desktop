@@ -5390,6 +5390,7 @@ ApplicationWindow {
         parent: target?.parent ?? root.contentItem
         appearance: theme
         text: target?.label ?? ""
+        lineLimit: Math.max(3, Math.min(10, Math.floor(root.height / 40)))
         visible: !!target && target.hovered && target.enabled && root.active && root.menuAvailable
             && !goPanel.visible && !fileMenu.visible && !listing.moving && !listingScroll.active
     }
@@ -8276,6 +8277,7 @@ ApplicationWindow {
                                 columnSpacing: 6
                                 Text {
                                     id: fileName
+                                    DetailHover {}
                                     Layout.fillWidth: true
                                     text: row.entryInfo.name
                                     textFormat: Text.PlainText
@@ -8919,6 +8921,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
+                        nameBox: item.nameLabel.truncated ? box(item.nameLabel) : null,
                         typeTruncated: item.typeLabel.truncated, nameTruncated: item.nameLabel.truncated,
                         modifiedLabel: item.detailCells[2].text, modifiedTruncated: item.detailCells[2].truncated,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
