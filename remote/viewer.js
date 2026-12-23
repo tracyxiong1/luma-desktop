@@ -213,6 +213,8 @@ class ClearRFB extends RFB {
     this.slowRoundTrips = 0;
     this.slowFrameUntil = 0;
     this.dockPullPauseUntil = 0;
+    this.copyScrollUntil = 0;
+    this.losslessStripBudget = false;
     this.hdScrollQuality = 0;
     this.scrollPreviewQuality = 0;
     this.recoveredRoundTrips = 0;
@@ -378,6 +380,9 @@ class ClearRFB extends RFB {
             // or the end of this sweep restores speculative requests.
             this.dockPullPauseUntil = slow && bytes * 8 < elapsed * DOCK_PULL_BITS_PER_MS ? now + 240 : 0;
           }
+          if (hd.checked && !this.scrollPreviewQuality) {
+            this.losslessStripBudget = bytes * 8 >= elapsed * 3000;
+          }
           if (hd.checked && bytes >= 96 * 1024 && !this.scrollPreviewQuality) {
             // Keep the selected level stable for the gesture. Compressed
             // frames are poor predictors of lossless repaint time.
@@ -449,6 +454,11 @@ class ClearRFB extends RFB {
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
+    if (complete && this._FBU.encoding === encodings.encodingCopyRect &&
+        this._FBU.width * this._FBU.height >= 384 * 1024 && !this.scrollPreviewQuality) {
+      const now = performance.now();
+      if (now - this.lastWheelAt < 120) this.copyScrollUntil = now + 160;
+    }
     if (complete && !this.waitingForOutputBoundary && this.unpaintedFrame?.length &&
         this._FBU.encoding !== encodings.encodingCopyRect) {
       // RFB may split the fresh pixels over several updates. Remove only the
@@ -655,11 +665,17 @@ class ClearRFB extends RFB {
     const compact = this._fbWidth * this._fbHeight <= 2 * 1024 * 1024;
     if (compact && this.hdScrollQuality !== SLOW_SCROLL_QUALITY) return;
     const continuing = now - this.lastWheelAt < 120;
+    if (!continuing) this.copyScrollUntil = 0;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     this.lastWheelAt = now;
     const sustained = continuing && this.scrollTravel >= 180;
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !sustained)) return;
     this.transitionUntil = 0;
+    // With repeated large CopyRects, small exposed strips can stay lossless.
+    // Avoid repainting the entire grid after the gesture. A stalled copy
+    // stream or a larger wheel step still activates the normal preview.
+    if (compact && !this.scrollPreviewQuality && this.losslessStripBudget &&
+        magnitude <= 24 && now < this.copyScrollUntil) return;
     // A Dock sweep or click may already be using quality 6. Once the
     // wheel gesture is sustained, switch large slow views to quality 3.
     const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;

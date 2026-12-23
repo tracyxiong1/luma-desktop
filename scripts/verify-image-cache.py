@@ -108,6 +108,22 @@ compact.scrollPreviewQuality = 6;
 compact.trackHDScroll(179, 4);
 compact.trackHDScroll(299, 4);
 assert.deepEqual(previews, [[6,160], [6,160], [6,240]]);
+// A fresh large copy keeps small deltas lossless only within this gesture.
+const strips = {...compact, scrollPreviewQuality:0, losslessStripBudget:true,
+                lastWheelAt:100, copyScrollUntil:260, scrollTravel:180};
+strips.trackHDScroll(150,24);
+strips.trackHDScroll(259,12);
+assert.equal(previews.length, 3);
+for (const change of [{copyScrollUntil:260}, {losslessStripBudget:false},
+                      {scrollPreviewQuality:6}, {magnitude:25}]) {
+  const probe = {...strips, copyScrollUntil:400, ...change};
+  probe.trackHDScroll(260, change.magnitude || 8);
+  assert.deepEqual(previews.pop(), [6,160]);
+}
+strips.copyScrollUntil = 400;
+strips.trackHDScroll(379, 8);
+assert.equal(strips.copyScrollUntil, 0);
+assert.equal(previews.length, 3);
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:2240, _fbHeight:1408, previewMotion(q, hold) { assert.equal(hold, 240); }, requestInputFrame() {pulls++; return true;}});

@@ -564,6 +564,14 @@ window.motionReady = () => {
     return rfb.fullFrameReady && !rfb._display.pending();
 };
 """
+                if args.check_grid_refinement:
+                    marker = 'now < this.copyScrollUntil) return;'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, """
+        now < this.copyScrollUntil) {
+      window.losslessStripSteps = (window.losslessStripSteps || 0) + 1;
+      return;
+    }""")
                 if args.check_dock_refinement:
                     marker = 'if (!deferDockPull && !this._display.pending())'
                     assert original.count(marker) == 1
@@ -613,13 +621,28 @@ window.markSettings = name => {
                     const elapsed = () => Math.round(performance.now() - window.lastMotionInput);
                     let prior = read();
                     const baseline_ms = elapsed();
-                    const changes = [];
+                    const changes = [], damage = [];
                     let reference, restart_ms, response_ms;
                     const stride = region[2], shift = 96 * stride;
                     while (elapsed() < 3000) {
                         await new Promise(resolve => setTimeout(resolve, 50));
                         const current = read();
-                        if (current.some((p,i) => p !== prior[i])) changes.push(elapsed());
+                        if (current.some((p,i) => p !== prior[i])) {
+                            changes.push(elapsed());
+                            let pixels = 0, left = stride, right = 0, top = region[3], bottom = 0;
+                            for (let y = 0, i = 0; y < region[3]; ++y) {
+                                for (let x = 0; x < stride; ++x, ++i) {
+                                    if (current[i] === prior[i]) continue;
+                                    ++pixels;
+                                    left = Math.min(left, x);
+                                    right = Math.max(right, x);
+                                    top = Math.min(top, y);
+                                    bottom = y;
+                                }
+                            }
+                            damage.push({pixels, bounds:[left,top,right+1,bottom+1],
+                                         quality:window.motionQuality()});
+                        }
                         prior = current;
                         if (resume && !reference && elapsed() >= 520) {
                             reference = current;
@@ -640,7 +663,7 @@ window.markSettings = name => {
                         }
                     }
                     window.regionDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
-                    return {region, baseline_ms, changes, settled_ms:changes.at(-1) ?? null,
+                    return {region, baseline_ms, changes, damage, settled_ms:changes.at(-1) ?? null,
                             ...(resume ? {restart_ms, response_ms} : {})};
                   };
                 }""", [region, resume])
@@ -952,6 +975,7 @@ window.markSettings = name => {
                 log = run/'remote-exporter-1.log'
                 quality = 'Using image quality level 6 '
                 prior_count = log.read_text().count(quality)
+                page.evaluate('window.losslessStripSteps = 0')
                 # Exclude the blinking search caret above the first tile.
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 top = grid['y'] * scale
@@ -963,11 +987,12 @@ window.markSettings = name => {
             if args.check_grid_refinement:
                 settle = check_refinement()
                 settle['quality6_intervals'] = log.read_text().count(quality) - prior_count
+                settle['lossless_strip_steps'] = page.evaluate('window.losslessStripSteps')
                 results['grid_refinement'] = settle
                 (base/'grid-refinement.json').write_text(json.dumps(settle)+'\n')
                 assert not settle['different_pixels'], settle
                 if args.mbps == 4 and args.frame_input and args.grid_travel == 432:
-                    assert settle['quality6_intervals'] > 0, settle
+                    assert settle['quality6_intervals'] > 0 or settle['lossless_strip_steps'] > 0, settle
             if args.motion_jpeg:
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 results['region'] = region
