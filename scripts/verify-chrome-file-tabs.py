@@ -870,7 +870,24 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             focused('Alpha | a', count=2)
             activate_window_menu(desk.control, desk.run, second[0], desk.send)
             focused('Alpha | j', count=2, expected=second)
-    desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
+    if report['close_minimized']:
+        activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
+        wait(lambda: minimized(second[0]), 'Beta is minimized before closing from the Dock')
+        activate_window_menu(desk.control, desk.run, original, desk.send)
+        focused('Alpha | a', count=2)
+        desk.send('key', 'x')
+        focused('Alpha | ax', count=2)
+        assert minimized(second[0])
+        action = activate_window_menu(desk.control, desk.run, second[0], desk.send,
+                                      operation='close', pointer=not desk.remote)['window_action']
+        assert action['action_state'] == 'submitted', action
+        focused('Alpha | ax')
+        desk.send('key', 'BackSpace')
+        focused('Alpha | a')
+        report['closed_minimized'] = dict(closed=second[0], focused=original, action=action['action_state'])
+        report['steps'].append('Closing minimized Beta from the Dock leaves Alpha editable')
+    else:
+        desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
     if report['close_to_files']:
         def files_after_close():
             windows = [w for w in desk.state()['windows'] if w['mapped'] and
@@ -1290,6 +1307,8 @@ def main():
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--close-to-files', action='store_true',
                         help='close Chrome immediately after opening from Files and check focus before restoring')
+    parser.add_argument('--close-minimized', action='store_true',
+                        help='close the minimized Chrome window from the Dock while editing the other window')
     parser.add_argument('--cycle-windows', action='store_true',
                         help='cancel and confirm same-app window switches while editing in Chrome')
     parser.add_argument('--reopen-window', action='store_true',
@@ -1353,6 +1372,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.close_minimized and (args.close_to_files or args.reopen_window):
+        parser.error('--close-minimized requires a single page in the second window')
     if args.replace_selection:
         args.pick_multiple = args.click_cancel = True
     if args.pick_multiple:
@@ -1398,6 +1419,7 @@ def main():
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['cold_open'] = args.cold_open
     report['cycle_windows'] = args.cycle_windows
+    report['close_minimized'] = args.close_minimized
     report['close_to_files'] = args.close_to_files
     report['reopen_window'] = args.reopen_window or args.close_to_files
     report['cut_between_tabs'] = args.cut_between_tabs
