@@ -160,11 +160,8 @@ Window {
                 const button = panel.hintHeader
                 if (!button) return 0
                 // The clock reserves the widest date and extends its hit area to the screen edge.
-                if (button === timeLabel) {
-                    const span = clock.showDate ? Math.ceil(clock.widestTime) + clockDate.contentWidth
-                                                : clockFace.contentWidth
-                    return clockFace.mapToItem(panel.contentItem, clockFace.width - span / 2, 0).x
-                }
+                if (button === timeLabel)
+                    return button.mapToItem(panel.contentItem, button.width - button.rightPadding - timeLabel.textSpan / 2, 0).x
                 return button.mapToItem(panel.contentItem, button.width / 2, 0).x
             }
             readonly property int tipCenter: Math.round(Math.max(18 + face.shadowInset, Math.min(width - 18 - face.shadowInset,
@@ -548,6 +545,7 @@ Window {
     component HeaderHighlight: Item {
         id: highlight
         required property color color
+        property real leadingInset: 0
         property real trailingInset: 0
         // Give pointer exit a short release, but never trail the active menu
         // or delay feedback for a new hover, press or keyboard selection.
@@ -572,6 +570,7 @@ Window {
             anchors.fill: parent
             anchors.topMargin: 2
             anchors.bottomMargin: 2
+            anchors.leftMargin: parent.leadingInset
             anchors.rightMargin: parent.trailingInset
             radius: panel.glass ? Math.min(width, height) / 2
                 : theme.highContrast ? theme.tokens.radius.medium : theme.tokens.radius.control
@@ -1370,6 +1369,8 @@ Window {
         }
         MenuHeader {
             id: timeLabel
+            readonly property real textSpan: clock.showDate ? Math.ceil(clock.widestTime) + clockDate.contentWidth
+                                                            : clockFace.contentWidth
             Layout.leftMargin: 0
             Layout.rightMargin: 0
             Layout.preferredWidth: clock.reservedWidth + leftPadding + rightPadding
@@ -1425,7 +1426,10 @@ Window {
                 }
             }
             background: HeaderHighlight {
-                trailingInset: Math.max(0, timeLabel.rightPadding - 6)
+                readonly property real emptySpace: Math.max(0, timeLabel.width - timeLabel.rightPadding - timeLabel.textSpan)
+                readonly property real sideGap: Math.min(6, emptySpace, timeLabel.rightPadding)
+                leadingInset: Math.round(emptySpace - sideGap)
+                trailingInset: Math.round(timeLabel.rightPadding - sideGap)
                 color: timeLabel.down || timeLabel.visualFocus || (notificationButton.fromClock && panel.notificationCenterOpen)
                     ? panel.selectedTint : timeLabel.hovered ? panel.hoverTint : "transparent"
             }

@@ -1330,6 +1330,44 @@ def exercise_header_hints(desk, record, result):
         desk.send('mousemove', 4, 105)
         wait(lambda: not hint(), 'leaving the wide clock retires its date')
         record('wide clock stays in place through hover and leaves Notes focused')
+        if 'bundle' not in result and not desk.remote:
+            for scale in (1, 1.25, 2):
+                width, height = 960, 540
+                if scale != 1:
+                    change = desk.control.request('configure_output', width=width, height=height, scale=scale)
+                    assert change['status'] == 'accepted', change
+                    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == change['configuration_id'],
+                         'the compositor presents the scaled panel')
+                wait(lambda: panel()['width'] == width, 'the panel follows the new output')
+                clock_box = panel()['clock_geometry']
+                desk.send('mousemove', *(round(v * scale) for v in point(clock_box)))
+                wait(lambda: hint().get('text') == wide['clock_date'], 'the scaled clock shows its date')
+
+                def highlight():
+                    frame = screenshot(f'clock-highlight-{scale}.png').convert('L')
+                    if frame.size != (round(width * scale), round(height * scale)):
+                        return None
+                    start = round(clock_box['x'] * scale)
+                    end = round((clock_box['x'] + clock_box['width']) * scale)
+                    ink = [x for x in range(start, end)
+                           if any(frame.getpixel((x, y)) > 160 for y in range(round(6 * scale), round(22 * scale)))]
+                    if not ink:
+                        return None
+                    # The glass outline is brightest on each side above the text.
+                    y = round(4 * scale)
+                    row = [frame.getpixel((x, y)) for x in range(start, frame.width)]
+                    half = len(row) // 2
+                    if min(max(row[:half]), max(row[half:])) < 60:
+                        return None
+                    left = start + row.index(max(row[:half]))
+                    right = start + row.index(max(row[half:]), half)
+                    return ((ink[0]+ink[-1]+1)/(2*scale), (left+right+1)/(2*scale))
+
+                ink_x, face_x = wait(highlight, 'the clock and glass outline are painted')
+                assert abs(ink_x - face_x) <= 1.5, (scale, ink_x, face_x)
+                record(f'clock highlight centers on visible text at {scale}x', ink_x=ink_x, face_x=face_x)
+                desk.send('mousemove', 4, 105)
+                wait(lambda: not hint(), 'leaving the clock clears its hint')
 
 
 def main():
@@ -1393,6 +1431,8 @@ def main():
         flags = ('--profile', manifest['profile'] if manifest else args.profile)
         if manifest:
             result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
+        if args.header_hints and not manifest and not args.remote_input:
+            flags += ('--max-output-size', '3200x2400')
         if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         profile = base/'profile'
