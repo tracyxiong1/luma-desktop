@@ -733,7 +733,7 @@ impl Luma {
                 window
                     .toplevel()
                     .is_some_and(|top| top.wl_surface() == surface)
-                    && self.is_desktop_items(window)
+                    && (self.is_desktop_items(window) || self.is_dock(window))
             }))
         .then_some(event.selection_modifiers);
         self.shell_input

@@ -61,7 +61,7 @@ def exercise(desk, result, record):
         return next((menu for menu in ui().get('window_menus', []) if menu['visible'] and menu['native_focused']
                      and menu['opening'] and any(item['window'] == str(note['id']) for item in menu['items'])), None)
 
-    def open_pointer_menu():
+    def open_pointer_menu(control_click=False):
         state = desk.state()
         dock = next(window for window in state['windows'] if window.get('shell_panel') == 'dock')
         original = next(window for window in state['windows'] if window['id'] == note['id'])
@@ -70,18 +70,21 @@ def exercise(desk, result, record):
         scale, offset = state['outputs'][0]['scale'], dock['geometry_offset']
         x = round((dock['x']-offset['x']+button['x']+button['width']/2)*scale)
         y = round((dock['y']-offset['y']+button['y']+button['height']/2)*scale)
-        desk.send('mousemove', x, y, 'click', 3)
+        if control_click:
+            desk.send('mousemove', x, y, 'keydown', 'Control_L', 'click', 1, 'keyup', 'Control_L')
+        else:
+            desk.send('mousemove', x, y, 'click', 3)
 
     note = desk.open_app('Luma Notes', NOTES, desktop_id='org.luma.Notes.desktop')
     wait(lambda: desk.window(NOTES)['active'], 'the original Notes window starts in the foreground')
     result['cases'] = cases = {}
-    for mode in ('undisturbed', 'keyboard', 'pointer'):
+    for mode in ('control_click', 'undisturbed', 'keyboard', 'pointer'):
         child, directory, launch_id, accepted = prepare_launch()
         entry = None
         if mode == 'keyboard':
             open_window_menu(desk.control, desk.run, note['id'], desk.send)
-        elif mode == 'pointer':
-            open_pointer_menu()
+        elif mode in ('pointer', 'control_click'):
+            open_pointer_menu(mode == 'control_click')
         if mode != 'undisturbed':
             entry = wait(note_menu, f'the {mode} opens the original Notes menu')
         before = launch_state(launch_id)
@@ -117,6 +120,13 @@ def exercise(desk, result, record):
         finally:
             os.close(descriptor)
         wait(lambda: desk.window(PROBE) is None, 'the original window clears before starting a fresh process')
+        # A windowless process can still occupy its running slot. Wait
+        # for the service and Shell to retire the original instance.
+        wait(lambda: any(row['instance'] == child['instance'] and row['state'] == 'exited'
+                         for row in SESSION['read'](desk.run/'application-service-state.json')['launches']),
+             'the original probe process has exited in the service')
+        wait(lambda: not any(row['application'] == mapped['application']
+                             for row in ui()['dock_buttons']), 'Dock retires the previous probe instance')
 
 
 def exercise_withdrawn_focus(desk, result, record):

@@ -386,10 +386,10 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
     def tile():
         return next((row for row in switcher()['dock_controls'] if row['key'] == 'trash' and row['in_view']), None)
 
-    def invoke(*, menu=False):
+    def invoke(*, menu=False, control_click=False):
         button = wait(tile, 'the independent Trash control is visible')
         assert button['name'] == 'Trash'
-        if desk.remote:
+        if desk.remote and not control_click:
             if not (desk.state()['dock_keyboard']['active'] and switcher()['dock_focus'] == 'trash'):
                 desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
                 wait(lambda: desk.state()['dock_keyboard']['active'] and switcher()['dock_focus'] == 'launcher',
@@ -443,17 +443,21 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                     capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-hint.png',
                             desk.session['host_window'])
                 record('the compact Trash hint stays above the Dock and allows a right click')
-            button = 3 if menu else 1
+            button = 3 if menu and not control_click else 1
+            if control_click:
+                desk.send('keydown', 'Control_L')
             desk.send('mousedown', button)
             try:
                 if menu:
                     wait(lambda: desk.control.request('metrics')['pointer_internal_pressed_count'] == 1,
-                         'the physical right press reaches the Dock')
+                         'the physical menu press reaches the Dock')
                 else:
                     wait(lambda: shell()['launch_actions']['presses'] == 1 or shell()['dock_actions']['pending'] == 1,
                          'the dedicated Trash button captures the physical press')
             finally:
                 desk.send('mouseup', button)
+                if control_click:
+                    desk.send('keyup', 'Control_L')
 
         if menu:
             opened = wait(lambda: (value := switcher().get('trash_menu', {})).get('visible') and value.get('opening')
@@ -565,6 +569,12 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
         return window
 
     wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'Dock observes the empty isolated Trash')
+    if worktree:
+        assert not invoke(menu=True, control_click=True)['review_enabled']
+        desk.send('key', 'Escape')
+        wait(lambda: not switcher()['trash_menu']['visible'], 'Escape closes the Control-click menu')
+        assert not showing_trash(desk.state())
+        record('Control-click opens the Trash menu without opening Files')
     assert not invoke(menu=True)['review_enabled']
     if worktree and screenshot:
         def open_painted(selected):

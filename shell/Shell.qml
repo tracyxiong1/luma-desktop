@@ -1173,6 +1173,23 @@ ApplicationWindow {
             }
         }
     }
+    component DockControlClick: MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton
+        signal beginMenu()
+        signal cancelMenu()
+        signal openMenu()
+        onPressed: mouse => {
+            mouse.accepted = mouse.modifiers === Qt.ControlModifier
+            if (mouse.accepted) beginMenu()
+        }
+        onCanceled: cancelMenu()
+        onReleased: mouse => {
+            if (containsMouse && mouse.modifiers === Qt.ControlModifier) openMenu()
+            else cancelMenu()
+        }
+    }
+
     component PopupPress: QtObject {
         property string value: ""
         function begin() {
@@ -5638,6 +5655,11 @@ ApplicationWindow {
                                     if (menu) menu.openHeld(press)
                                     else desktop.releasePopupCapture(press)
                                 }
+                                DockControlClick {
+                                    onBeginMenu: { applicationButton.cancelActivation(); rightPopupPress.begin() }
+                                    onCancelMenu: rightPopupPress.cancel()
+                                    onOpenMenu: contextTap.openMenu()
+                                }
                                 TapHandler {
                                     id: contextTap
                                     acceptedButtons: Qt.RightButton
@@ -5653,7 +5675,8 @@ ApplicationWindow {
                                         }
                                     }
                                     onCanceled: rightPopupPress.cancel()
-                                    onTapped: {
+                                    onTapped: openMenu()
+                                    function openMenu() {
                                         const press = rightPopupPress.take()
                                         applicationButton.cancelActivation()
                                         if (applicationEntry.hasMenu)
@@ -7324,6 +7347,11 @@ ApplicationWindow {
                     launchHandle = ""
                 }
                 PopupPress { id: trashMenuPress }
+                DockControlClick {
+                    onBeginMenu: { trashButton.cancelAction(); trashMenuPress.begin() }
+                    onCancelMenu: trashMenuPress.cancel()
+                    onOpenMenu: trashContextTap.openMenu()
+                }
                 TapHandler {
                     id: trashContextTap
                     acceptedButtons: Qt.RightButton
@@ -7337,7 +7365,8 @@ ApplicationWindow {
                         }
                     }
                     onCanceled: trashMenuPress.cancel()
-                    onTapped: {
+                    onTapped: openMenu()
+                    function openMenu() {
                         const press = trashMenuPress.take()
                         const menu = trashButton.ensureMenu()
                         if (!menu) desktop.releasePopupCapture(press)
