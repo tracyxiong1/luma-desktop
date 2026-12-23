@@ -52,10 +52,22 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             vary_link(connection, len(samples))
             connection['downlink_trace'] = []
         before = connection['sent_down']
-        changes, gap, p95, gap_start, pauses = canvas.evaluate("""async (c, [x, y]) => {
+        initial_queue = connection['queued_down']
+        changes, gap, p95, gap_start, pauses, rgb = canvas.evaluate("""async (c, [x, y]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
+            // Compare a patch spanning both sides of the original probe.
+            // Capture its baseline before dispatch to retain the first response.
+            const patch = () => {
+                const data = ctx.getImageData((x-64)*scale, (y-75)*scale, 128*scale, 150*scale).data;
+                let hash = 0;
+                for (let j=0; j<data.length; j+=4*7)
+                    hash = Math.imul(31,hash) + (data[j]<<16 | data[j+1]<<8 | data[j+2]) | 0;
+                return hash;
+            };
+            let previous = patch();
             const started = performance.now(), gaps = [];
+            let firstRGB = null, lastRGB = started, maxRGB = 0, rgbChanges = 0;
             let last, changes = 0, maxGap = 0, lastChange = started, gapStart = 0;
             for (let i = 0; i < 100; i++) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
@@ -65,6 +77,14 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 let hash = 0;
                 for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
                 const now = performance.now();
+                const current = patch();
+                maxRGB = Math.max(maxRGB, now - lastRGB);
+                if (current !== previous) {
+                    firstRGB ??= Math.round(now - started);
+                    lastRGB = now;
+                    previous = current;
+                    rgbChanges++;
+                }
                 if (now - lastChange > maxGap) {
                     maxGap = now - lastChange;
                     gapStart = lastChange - started;
@@ -78,15 +98,17 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             }
             gaps.sort((a,b) => a-b);
             return [changes, Math.round(maxGap), Math.round(gaps[Math.ceil(.95*gaps.length)-1] || 0),
-                    Math.round(gapStart), gaps.filter(g => g > 150).length];
+                    Math.round(gapStart), gaps.filter(g => g > 150).length,
+                    {first_ms:firstRGB, max_gap_ms:Math.round(maxRGB), changes:rgbChanges}];
         }""", [x, y])
-        samples.append(dict(changes=changes, max_gap_ms=gap, p95_ms=p95, gap_start_ms=gap_start,
+        samples.append(dict(rgb=rgb, initial_queue_bytes=initial_queue, changes=changes, max_gap_ms=gap, p95_ms=p95, gap_start_ms=gap_start,
                             pauses_over_150_ms=pauses, bytes=connection['sent_down']-before,
                             bps=connection['bits_per_second'], queued=connection['queued_down']))
         if results['vary_link']:
             waits = sorted(round(ahead * 1000) for _, _, ahead, _ in connection.pop('downlink_trace').copy())
             samples[-1]['backlog_p95_ms'] = waits[int(.95 * len(waits))] if waits else None
         assert proxy.latest() is connection and page.locator('body[data-state=connected]').is_visible(), samples
+        assert rgb['changes'] > 1, samples
         assert changes > 1 and samples[-1]['bytes'] > 0 and not errors, (samples, errors)
         assert ui()['catalog_actions']['grid_columns'] == grid['grid_columns']
     connection['bits_per_second'] = results['bits_per_second']
@@ -108,6 +130,22 @@ def exercise(run, runtime, page, proxy, results):
     link = urlsplit(url)._replace(netloc=urlsplit(proxy.url(url)).netloc)
     if not results['repeated'] and not results['cold_hd']:
         link = link._replace(query='lite=1')
+    if results['interrupt_input']:
+        # Count button events separately from heartbeat traffic on each socket.
+        masks = results['pointer_masks'] = []
+
+        def track(socket):
+            if urlsplit(socket.url).path != '/websocket':
+                return
+            buttons = []
+            masks.append(buttons)
+
+            def sent(frame):
+                if isinstance(frame, bytes) and len(frame) == 6 and frame[0] == 5:
+                    buttons.append(frame[1])
+            socket.on('framesent', sent)
+
+        page.on('websocket', track)
     page.goto(link.geturl())
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=20000)
@@ -356,6 +394,18 @@ def exercise(run, runtime, page, proxy, results):
                 (n, pixel, i) => n + (pixel !== expected[i]), 0);
         }""")
         results['wallpaper_changes'] = []
+    if results['interrupt_input']:
+        # Stay past a minute boundary so idle probes and the panel clock
+        # share the existing socket before we lose only the input direction.
+        page.mouse.move(100, 100)
+        page.wait_for_timeout(1500)
+        sent = first['sent_up']
+        page.wait_for_timeout(65000)
+        results['idle_up_bytes'] = first['sent_up'] - sent
+        assert results['idle_up_bytes'] > 0
+        assert first is proxy.latest() and connected.is_visible()
+        with ControlClient(runtime) as control:
+            assert not control.request('metrics')['shell_popup_geometry']
     # Locator polling can lag a transition by hundreds of milliseconds.
     page.evaluate('''() => {
         const times = window.recoveryTimes = [];
@@ -430,7 +480,21 @@ def exercise(run, runtime, page, proxy, results):
         results['steps_at_cut'] = page.evaluate('window.gridSteps')
         assert results['steps_at_cut'] < 20
         started = time.monotonic()
-    first['blocked'].add('down')
+    if results['interrupt_input']:
+        assert len(masks) == 1
+        masks[0].clear()
+        first['blocked'].add('up')
+        page.wait_for_timeout(50)
+        sent, queued = first['sent_up'], first['queued_up']
+        page.mouse.click(box['x'] + 26, box['y'] + 14)
+        page.wait_for_timeout(300)
+        results['queued_input_bytes'] = first['queued_up'] - queued
+        assert first['sent_up'] == sent and results['queued_input_bytes'] > 0
+        assert masks[0][-2:] == [1, 0], masks
+        with ControlClient(runtime) as control:
+            assert not control.request('metrics')['shell_popup_geometry']
+    else:
+        first['blocked'].add('down')
     if results['interrupt_grid']:
         offsets = results['interrupted_offsets'] = []
         # A settled offset beyond the pre-cut input proves later packets
@@ -556,6 +620,14 @@ def exercise(run, runtime, page, proxy, results):
         assert results['popup_after_recovery'] is None, results
         with ControlClient(runtime) as control:
             assert not control.request('metrics')['shell_popup_geometry']
+    if results['interrupt_input']:
+        # Releasing the stalled relay must not replay a click on the new seat.
+        page.wait_for_timeout(500)
+        results['late_write_bytes'] = first['late_write_attempted']
+        assert first['closed'] or results['late_write_bytes']
+        assert len(masks) == 2 and 1 not in masks[1], masks
+        with ControlClient(runtime) as control:
+            assert not control.request('metrics')['shell_popup_geometry']
     results['additional_recoveries_s'] = []
     for cycle in range(4 if results['repeated'] else 1):
         if cycle:
@@ -580,6 +652,10 @@ def exercise(run, runtime, page, proxy, results):
             const c = document.querySelector('#desktop canvas');
             return c.getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135;
         }""", timeout=5000)
+        if results['interrupt_input']:
+            assert masks[1][-2:] == [1, 0], masks
+            with ControlClient(runtime) as control:
+                assert control.request('metrics')['shell_popup_geometry']
         page.keyboard.press('Escape')
         if results['repeated']:
             page.wait_for_timeout(6500)
@@ -610,6 +686,7 @@ def main():
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument('--vary-link', action='store_true', help='cycle bandwidth on one socket without a forced outage')
+    fault.add_argument('--interrupt-input', action='store_true', help='stall HD input after 65 seconds idle and verify a fresh click after recovery')
     fault.add_argument('--interrupt-grid', action='store_true', help='cut the HD downlink during a grid gesture')
     fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
@@ -631,7 +708,8 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, cold_hd=args.cold_hd, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+    results = dict(passed=False, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
+                   vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,
