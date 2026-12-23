@@ -86,6 +86,14 @@ class PointerProbe extends class {
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
 let now = 1000;
+let rfb;
+const timers = new Set();
+function setTimeout(fn, delay) {
+  const timer = {fn, delay};
+  timers.add(timer);
+  return timer;
+}
+function clearTimeout(timer) { timers.delete(timer); }
 const performance = {now: () => now};
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
@@ -183,6 +191,20 @@ const narrow = {...compact, health:{limits}, losslessBitsPerMs:1500, lastWheelAt
 narrow.trackHDScroll(1000, 120);
 narrow.trackHDScroll(1040, 60);
 assert.deepEqual(previews.pop(), [3,430]);
+let tails = 0;
+narrow.requestInputFrame = () => ++tails;
+narrow.scrollPreviewQuality = 3;
+assert.equal(timers.size, 1);
+assert.equal(narrow.scrollTailPull.delay, 265);
+narrow.scrollTailPull.fn();
+assert.equal(tails, 0);
+rfb = narrow;
+narrow.trackHDScroll(1080, 120);
+assert.equal(timers.size, 1);
+narrow.scrollTailPull.fn();
+assert.equal(tails, 1);
+narrow.trackHDScroll(1110, 12);
+assert.equal(timers.size, 0);
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:2240, _fbHeight:1408, previewMotion(q, hold) { assert.equal(hold, 240); }, requestInputFrame() {pulls++; return true;}});

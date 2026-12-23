@@ -865,12 +865,15 @@ def main():
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
+    parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
+    if args.check_text_webp:
+        args.check_webp = True
     if args.check_webp and not (args.feed and args.check_refinement == 1):
         parser.error('--check-webp requires --feed --check-refinement 1')
     if args.feed:
@@ -965,6 +968,10 @@ def main():
                     sizes = re.findall(r'^dense \d+ \d+ (\d+) 1$', log, re.M)
                     assert sizes, 'no lossless WebP rectangle sent'
                     results[name]['webp_bytes'] = list(map(int, sizes))
+                    tiles = re.findall(r'^text (\d+) (\d+) 1$', log, re.M)
+                    results[name]['text_webp'] = [dict(tiles=int(n), bytes=int(size)) for n, size in tiles]
+                    if args.check_text_webp:
+                        assert tiles, 'no lossless WebP text tiles sent'
                 if args.from_dock:
                     results[name]['from_dock'] = True
                     if name == 'luma':

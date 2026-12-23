@@ -651,6 +651,44 @@ static void check_column_refinement(rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_text_snapshot(rfbClientPtr client) {
+    sraRegion *pane = sraRgnCreateRect(128, 8, 1840, 968);
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    memset(backing, 0, sizeof(backing));
+    assert(!start_text(client->screen, pane));
+    dense_pending = 1;
+    assert(start_text(client->screen, pane));
+    text_pending = pane;
+    assert(!pthread_join(text_job.thread, NULL));
+    text_job.running = 0;
+    assert(text_job.count == 4);
+    sraRegion *partial = sraRgnCreateRect(128, 8, 1840, 967);
+    sraRgnOr(client->requestedRegion, partial);
+    sraRgnDestroy(partial);
+    assert(!send_text(client));
+    sraRgnOr(client->requestedRegion, pane);
+    backing[967][1839] ^= 1;
+    assert(!send_text(client));
+    backing[967][1839] ^= 1;
+    assert(send_text(client) && sraRgnEmpty(client->requestedRegion));
+    clear_refinement();
+    discard_text();
+    assert(!text_job.count && !text_pending);
+    // A new gesture must invalidate both encodes without losing damage.
+    pane = sraRgnCreateRect(128, 8, 1840, 968);
+    refine = sraRgnCreateRgn(pane);
+    dense_pending = 1;
+    assert(start_text(client->screen, pane));
+    text_pending = pane;
+    forget_focus();
+    assert(!text_pending && region_pixels(refine) == 1712*960);
+    assert(!pthread_join(text_job.thread, NULL));
+    text_job.running = 0;
+    discard_text();
+    clear_refinement();
+}
+
 static void check_dense_snapshot(rfbClientPtr client) {
     register_webp();
     if (!encode_rgb || !free_webp) return; // Optional system library.
@@ -661,6 +699,9 @@ static void check_dense_snapshot(rfbClientPtr client) {
     start_dense(client->screen);
     assert(!dense_pending);
     assert(enable_webp(client, NULL, LUMA_WEBP));
+    clear_refinement();
+    check_text_snapshot(client);
+    refine = sraRgnCreateRect(32, 8, 128, 72);
     start_dense(client->screen);
     assert(dense_pending && dense.running);
     // The worker must only read its snapshot, and never restore stale pixels.

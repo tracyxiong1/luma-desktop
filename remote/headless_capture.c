@@ -53,7 +53,7 @@ static int scroll_quality(rfbClientPtr client) {
     return client->tightQualityLevel == 1 || client->tightQualityLevel == 3 || client->tightQualityLevel == 6;
 }
 
-static sraRegion *refine, *scroll_focus;
+static sraRegion *refine, *scroll_focus, *text_pending;
 static int dense_pending, dense_retried;
 static int awaiting_refinement, next_band, constrained_scroll;
 static int64_t background_due;
@@ -67,6 +67,8 @@ static int64_t monotonic_ms(void) {
 static void forget_focus(void) {
     if (scroll_focus) sraRgnDestroy(scroll_focus);
     scroll_focus = NULL;
+    if (text_pending) sraRgnDestroy(text_pending);
+    text_pending = NULL;
     dense_pending = dense_retried = 0;
     next_band = 0;
     constrained_scroll = 0;
@@ -317,7 +319,7 @@ static void register_webp(void) {
     else dlclose(lib);
 }
 
-// At most one worker owns a private snapshot. Only the capture thread
+// Each worker owns a private snapshot. Only the capture thread
 // touches the socket, damage regions and live pixels.
 static struct {
     pthread_t thread;
@@ -327,15 +329,19 @@ static struct {
     int running;
 } dense;
 
+static size_t encode_snapshot(const uint8_t *pixels, sraRect r, uint8_t **data) {
+    int w = r.x2 - r.x1, h = r.y2 - r.y1;
+    uint8_t *rgb = malloc(3*w*h);
+    if (!rgb) return 0;
+    for (int i = 0; i < w*h; ++i) memcpy(rgb + 3*i, pixels + 4*i, 3);
+    size_t length = encode_rgb(rgb, w, h, 3*w, data);
+    free(rgb);
+    return length;
+}
+
 static void *encode_dense(void *unused) {
     (void)unused;
-    int w = dense.rect.x2 - dense.rect.x1, h = dense.rect.y2 - dense.rect.y1;
-    uint8_t *rgb = malloc(3*w*h);
-    if (rgb) {
-        for (int i = 0; i < w*h; i++) memcpy(rgb + 3*i, dense.pixels + 4*i, 3);
-        dense.length = encode_rgb(rgb, w, h, 3*w, &dense.data);
-        free(rgb);
-    }
+    dense.length = encode_snapshot(dense.pixels, dense.rect, &dense.data);
     return NULL;
 }
 
@@ -408,12 +414,133 @@ static int send_dense(rfbClientPtr client) {
     return 1;
 }
 
+// Capture the sparse columns separately so the downlink can carry text
+// while the dense image is encoding. Each tile fits the viewer's pixel cap.
+enum { TEXT_TILES = 40 };
+struct text_tile {
+    sraRect rect;
+    uint8_t *pixels, *data;
+    size_t length;
+};
+static struct {
+    pthread_t thread;
+    int running, count;
+    struct text_tile tiles[TEXT_TILES];
+} text_job;
+
+static void *encode_text(void *unused) {
+    (void)unused;
+    for (int i = 0; i < text_job.count; ++i) {
+        struct text_tile *tile = &text_job.tiles[i];
+        tile->length = encode_snapshot(tile->pixels, tile->rect, &tile->data);
+        if (!tile->length) break;
+    }
+    return NULL;
+}
+
+static void discard_text(void) {
+    if (text_job.running && pthread_tryjoin_np(text_job.thread, NULL)) return;
+    for (int i = 0; i < text_job.count; ++i) {
+        free(text_job.tiles[i].pixels);
+        if (text_job.tiles[i].data) free_webp(text_job.tiles[i].data);
+    }
+    memset(&text_job, 0, sizeof(text_job));
+}
+
+static int start_text(rfbScreenInfoPtr s, sraRegion *region) {
+    if (s->displayFinishedHook) fprintf(stderr, "early %zu %zu\n", region_pixels(region), sraRgnCountRects(region));
+    if (!webp_enabled || !dense_pending || region_pixels(region) > 2 * 1024 * 1024 || sraRgnCountRects(region) > 32)
+        return 0;
+    discard_text();
+    if (text_job.running) return 0;
+    sraRectangleIterator *it = sraRgnGetIterator(region);
+    sraRect r;
+    while (sraRgnIteratorNext(it, &r)) {
+        int w = r.x2 - r.x1;
+        if (w <= 0 || r.x1 < 0 || r.x2 > s->width || r.y1 < 0 || r.y2 > s->height) goto fail;
+        int rows = 512 * 1024 / w;
+        for (int y = r.y1; y < r.y2; y += rows) {
+            if (text_job.count == TEXT_TILES) goto fail;
+            int h = r.y2 - y < rows ? r.y2 - y : rows;
+            struct text_tile *tile = &text_job.tiles[text_job.count++];
+            tile->rect = (sraRect){r.x1, y, r.x2, y+h};
+            tile->pixels = malloc(4*w*h);
+            if (!tile->pixels) goto fail;
+            for (int j = 0; j < h; ++j)
+                memcpy(tile->pixels + 4*w*j, s->frameBuffer + (y+j)*s->paddedWidthInBytes + 4*r.x1, 4*w);
+        }
+    }
+    if (!text_job.count || pthread_create(&text_job.thread, NULL, encode_text, NULL)) goto fail;
+    text_job.running = 1;
+    sraRgnReleaseIterator(it);
+    return 1;
+fail:
+    sraRgnReleaseIterator(it);
+    discard_text();
+    return 0;
+}
+
+static int send_text(rfbClientPtr client) {
+    rfbScreenInfoPtr s = client->screen;
+    if (!webp_enabled || !sraRgnEmpty(client->modifiedRegion) || !sraRgnEmpty(client->copyRegion)) return 0;
+    sraRegion *rest = sraRgnCreateRgn(text_pending);
+    sraRgnSubtract(rest, client->requestedRegion);
+    int covered = sraRgnEmpty(rest);
+    sraRgnDestroy(rest);
+    if (!covered) return 0;
+    size_t bytes = 0;
+    for (int i = 0; i < text_job.count; ++i) {
+        struct text_tile *tile = &text_job.tiles[i];
+        sraRect r = tile->rect;
+        if (!tile->length || tile->length > 1024*1024 || r.x2 > s->width || r.y2 > s->height) return 0;
+        int w = r.x2 - r.x1;
+        for (int y = r.y1; y < r.y2; ++y)
+            if (memcmp(tile->pixels + 4*w*(y-r.y1), s->frameBuffer + y*s->paddedWidthInBytes + 4*r.x1, 4*w))
+                return 0;
+        bytes += tile->length;
+        if (bytes > 1024*1024) return 0;
+    }
+    uint16_t header[] = {0, htons(text_job.count)};
+    int ok = rfbWriteExact(client, (char *)header, sizeof(header)) > 0;
+    for (int i = 0; ok && i < text_job.count; ++i) {
+        struct text_tile *tile = &text_job.tiles[i];
+        sraRect r = tile->rect;
+        uint16_t rect[] = {htons(r.x1), htons(r.y1), htons(r.x2-r.x1), htons(r.y2-r.y1),
+            htons(LUMA_WEBP >> 16), htons(LUMA_WEBP & 65535), htons(tile->length >> 16), htons(tile->length & 65535)};
+        ok = rfbWriteExact(client, (char *)rect, sizeof(rect)) > 0 &&
+             rfbWriteExact(client, (char *)tile->data, tile->length) > 0;
+    }
+    if (s->displayFinishedHook) fprintf(stderr, "text %d %zu %d\n", text_job.count, bytes, ok);
+    if (!ok) rfbCloseClient(client);
+    else sraRgnMakeEmpty(client->requestedRegion);
+    return 1;
+}
+
 static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
         if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;
         background_due = 0;
+        if (text_pending) {
+            if (sraRgnEmpty(client->requestedRegion)) return;
+            if (text_job.running && pthread_tryjoin_np(text_job.thread, NULL)) {
+                background_due = monotonic_ms() + 10;
+                return;
+            }
+            text_job.running = 0;
+            if (!send_text(client)) {
+                sraRgnAnd(text_pending, refine);
+                if (!sraRgnEmpty(text_pending)) {
+                    rfbMarkRegionAsModified(client->screen, text_pending);
+                    awaiting_refinement = 1;
+                } else background_due = monotonic_ms() + 10;
+            }
+            sraRgnSubtract(refine, text_pending);
+            sraRgnDestroy(text_pending);
+            text_pending = NULL;
+            return;
+        }
         int resplit = 0;
         if (dense_pending && webp_enabled) {
             if (sraRgnEmpty(client->requestedRegion)) return;
@@ -447,14 +574,21 @@ static void refine_after_scroll(rfbClientPtr client) {
             size_t area = region_pixels(early);
             if (area >= 512 * 1024 && region_pixels(refine) - area >= 128 * 1024 &&
                 sraRgnCountRects(early) <= 32) {
-                rfbMarkRegionAsModified(client->screen, early);
                 sraRgnSubtract(refine, early);
-                sraRgnDestroy(early);
                 forget_focus();
                 dense_retried = resplit;
                 start_dense(client->screen);
                 next_band = 4; // The dense remainder needs only one pull.
-                awaiting_refinement = 1;
+                if (!resplit && start_text(client->screen, early)) {
+                    text_pending = early;
+                    // Interrupted jobs leave every unsent pixel in refine.
+                    sraRgnOr(refine, early);
+                    background_due = monotonic_ms() + 10;
+                } else {
+                    rfbMarkRegionAsModified(client->screen, early);
+                    sraRgnDestroy(early);
+                    awaiting_refinement = 1;
+                }
                 return;
             }
             sraRgnDestroy(early);
@@ -1158,7 +1292,8 @@ int main(int argc, char **argv) {
             {supervisor, POLLIN, 0},
         };
         if (!dense_pending && dense.pixels) discard_dense();
-        int timeout = !dense_pending && dense.running ? 50 : -1;
+        if (!text_pending && text_job.count) discard_text();
+        int timeout = ((!dense_pending && dense.running) || (!text_pending && text_job.running)) ? 50 : -1;
         if (background_due && screen->clientHead && !scroll_quality(screen->clientHead)) {
             int64_t remaining = background_due - monotonic_ms();
             timeout = remaining > 0 ? (int)remaining : 0;

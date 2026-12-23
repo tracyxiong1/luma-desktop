@@ -782,6 +782,15 @@ class ClearRFB extends RFB {
     const constrained = sustained && scrollWireQuality(quality, this.health?.limits, this.losslessBitsPerMs) === 1;
     const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
+    // Let the last smooth-scroll commit drain before switching back to
+    // lossless updates, even if a large frame is still in flight.
+    clearTimeout(this.scrollTailPull);
+    if (constrained && magnitude >= 50) {
+      this.scrollTailPull = setTimeout(() => {
+        if (rfb === this && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY)
+          this.requestInputFrame();
+      }, 265);
+    }
     // When repeated images fit in a few packets, waiting for completion
     // before each pull leaves the downlink idle for a full round trip.
     const reused = now < this.imageReuse?.until;
@@ -810,6 +819,7 @@ class ClearRFB extends RFB {
     this.endHDScroll();
   }
   endHDScroll() {
+    clearTimeout(this.scrollTailPull);
     this.resizePreviewUntil = 0;
     this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
