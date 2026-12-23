@@ -8153,7 +8153,7 @@ ApplicationWindow {
                             function resumeDrag() {
                                 if (!resumeReady) return
                                 awaitingRefresh = false
-                                if (pressed && root.active && sourceKey && sourceKey === browser.singleDragKey(index))
+                                if (pressed && root.active && sourceKey && sourceKey === browser.copyDragKey(index))
                                     listing.startFileDrag(false)
                             }
                             property point pressPoint
@@ -8174,7 +8174,7 @@ ApplicationWindow {
                                 if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
                                     browser.pick(index,mouse.modifiers)
                                 listing.forceActiveFocus()
-                                sourceKey = mouse.modifiers === Qt.NoModifier ? browser.singleDragKey(index) : ""
+                                sourceKey = mouse.modifiers === Qt.NoModifier ? browser.copyDragKey(index) : ""
                                 activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
                             }
                             onPositionChanged: mouse => {

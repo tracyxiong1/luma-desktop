@@ -122,11 +122,18 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     activate_box(tile(archive.name)['geometry'])
     wait(lambda: selection() == {archive.name}, 'the original row is selected')
     activate_box(ui()['changeView'])
-    view = check_mode(True)
+    check_mode(True)
+
+    def grid_ready():
+        view = ui()
+        boxes = {row['name']: row['geometry'] for row in view.get('visibleRows', ())}
+        left, right = boxes.get(archive.name), boxes.get(inbox.name)
+        return (left and right and left['y'] == right['y'] and left['x'] < right['x']
+                and view['columns'] >= 3 and view)
+
+    view = wait(grid_ready, 'the two folders share the first grid row after layout')
     pixel_scroll()
-    assert view['columns'] >= 3 and selection() == {archive.name} and focus() == archive.name
-    assert tile(archive.name)['geometry']['y'] == tile(inbox.name)['geometry']['y']
-    assert tile(archive.name)['geometry']['x'] < tile(inbox.name)['geometry']['x']
+    assert selection() == {archive.name} and focus() == archive.name
     assert json.loads(config.read_text()) == {'view': 'icons'}
     record('the toolbar switches list to a real multicolumn grid without losing the selected folder')
 
@@ -205,8 +212,8 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     wait(lambda: focus() == archive.name and ui()['contentY'] == 0, 'Home brings the first row into view')
     record('grid arrows, selection modifiers and page navigation use the shared Files selection model')
 
-    def start_drag(*, refresh=False):
-        x, y = point(tile(raw_label)['geometry'])
+    def start_drag(name=raw_label, *, refresh=False):
+        x, y = point(tile(name)['geometry'])
         generation = state()['generation']
         desk.send('mousemove', x, y, 'mousedown', 1)
         if refresh:
@@ -269,6 +276,38 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         finally:
             desk.send('mouseup', 1)
         record('a held press cannot start a drag of a replacement with the same raw name')
+
+        first, second = 'Meeting Notes.txt', 'Notes.txt'
+        pair = {first, second}
+        activate_box(tile(first)['geometry'])
+        desk.send('key', 'shift+Right')
+        wait(lambda: selection() == pair, 'two documents are selected for a single copy')
+        try:
+            start_drag(first, refresh=True)
+            desk.send('mousemove', *point(tile(archive.name)['geometry']))
+            wait(lambda: tile(archive.name)['dropTarget'], 'the new folder accepts the pair')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: all((archive/name).is_file() for name in pair) and not state()['task_busy']
+             and not ui()['fileDragActive'], 'both documents arrive after the refresh')
+        assert set(archive.iterdir()) == {archive/name for name in pair}
+        assert all((archive/name).read_bytes() == (workspace/name).read_bytes() for name in pair)
+        record('a refresh during the press preserves the entire copy selection')
+
+        x, y = point(tile(first)['geometry'])
+        try:
+            desk.send('mousemove', x, y, 'mousedown', 1)
+            wait(lambda: selection() == pair, 'both documents remain selected')
+            generation = state()['generation']
+            (workspace/second).write_text('updated in place')
+            desk.send('key', 'F5')
+            wait(lambda: (current := state())['generation'] > generation and not current['busy'],
+                 'the scanner observes the edited second document')
+            desk.send('mousemove', x + 28, y, 'sleep', .15)
+            assert not ui()['fileDragActive'] and selection() == pair
+        finally:
+            desk.send('mouseup', 1)
+        record('changing an unpressed member of the selection cancels the entire held drag')
 
     desk.send('key', 'ctrl+n')
     second = wait(lambda: next((row for row in desk.state()['windows']

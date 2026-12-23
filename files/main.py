@@ -38,7 +38,7 @@ from tab_session import (
     SelectionState, TabSession, TabState, bounded_history, read_selected_entry, valid_path,
 )
 from tasks import FileTasks
-from file_clipboard import FileClipboard
+from file_clipboard import FileClipboard, MAX_FILES
 from favorites import Favorites
 from preview import Preview
 from thumbnails import ThumbnailImages, Thumbnails, thumbnail_request
@@ -855,17 +855,33 @@ class Browser(QAbstractListModel):
         return None
 
     @Slot(int, result=str)
-    def singleDragKey(self, index):
-        # Only resume a single, still selected source at the same position.
-        # Preserve raw names and full stat identities outside QML number conversion.
+    def copyDragKey(self, index):
         tab = self.current
-        if not tab.directory_identity or not 0 <= index < len(tab.rows):
+        if (not tab.directory_identity or not 0 <= index < len(tab.rows)
+                or len(tab.selection) > MAX_FILES):
             return ''
-        entry = self.selection_entry(tab.rows[index])
-        if not entry or tab.selection != {entry[0]}:
+        pressed = self.selection_entry(tab.rows[index])
+        if not pressed or pressed[0] not in tab.selection:
             return ''
-        return repr((tab.identity, self._navigation_revision, self._selection_revision,
-                     tuple(sorted(tab.directory_identity.items())), index, entry))
+        # Preserve raw names and full stat identities outside QML number conversion.
+        # A normal single-file press never has to walk the directory.
+        context = (tab.identity, self._navigation_revision, self._selection_revision,
+                   tuple(sorted(tab.directory_identity.items())), index, pressed)
+        if len(tab.selection) == 1:
+            return repr(context)
+        digest = sha256(repr(context).encode())
+        remaining = len(tab.selection)
+        for position, row in enumerate(tab.rows):
+            if row['_name'] not in tab.selection:
+                continue
+            entry = self.selection_entry(row)
+            if not entry:
+                return ''
+            digest.update(repr((position, entry)).encode())
+            remaining -= 1
+            if not remaining:
+                return digest.hexdigest()
+        return ''
 
     def checkpoint_selection(self, tab):
         if not self._tab_session or self._closing:
