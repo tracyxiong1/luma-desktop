@@ -709,15 +709,15 @@ static int listen_local(const char *path) {
 struct copied_area { int left, top, right, bottom; };
 
 // Copy the two longest disjoint runs together, in LibVNCServer's scroll
-// order. Verify the full width here, including the usual probe margins.
+// order. Verify both runs across the proposed copy width.
 static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const char *old,
-                           int x, int y, int width, int height, int dy) {
-    const size_t stride = width * 4, pitch = screen->width * 4;
+                           int x, int y, int width, int height, int dy, size_t stride) {
+    const size_t bytes = width * 4, pitch = screen->width * 4;
     const int end = dy < 0 ? height + dy : height;
     int top = 0, length = 0, other = 0, second = 0;
     for (int row = dy > 0 ? dy : 0; row < end; ++row) {
         int start = row;
-        while (row < end && !memcmp(pixels + row * stride, old + (row - dy) * pitch, stride))
+        while (row < end && !memcmp(pixels + row * stride, old + (row - dy) * pitch, bytes))
             ++row;
         int count = row - start;
         if (count > length) {
@@ -897,7 +897,13 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // Keep copied empty in this case so the damage pass checks all rows.
     if (length >= height / 4 && length < height * 2 / 3 &&
         width * height > 512 * 1024 && width * height <= 576 * 1024 &&
-        copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best))
+        copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best, stride))
+        return 1;
+    // A hover change can interrupt an otherwise reusable HD pane.
+    // Exclude stationary margins and recheck both bands at the original stride.
+    if (width * height > 768 * 1024 && length >= height / 3 && length < height * 2 / 3 &&
+        copy_split_rows(screen, pixels + (left - inset) * 4, old + (left - inset) * 4,
+                        x + left, y, right - left, height, best, stride))
         return 1;
     if (length < min_rows) return 0;
 

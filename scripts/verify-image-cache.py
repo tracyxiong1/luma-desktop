@@ -102,6 +102,8 @@ def verify(version):
     decoder += '\n' + viewer[start:viewer.index('\n}', start)+2]
     start = viewer.index('  trackHDScroll(')
     decoder += '\nconst wheel = {\n' + viewer[start:viewer.index('  previewMotion(', start)] + '};\n'
+    start = viewer.index('  finishPreview(')
+    decoder += '\nconst finish = {\n' + viewer[start:viewer.index('  endHDScroll(', start)] + '};\n'
     start = viewer.index('  extendLaunchPreview(')
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     start = viewer.index('  _sendMouse(')
@@ -229,6 +231,7 @@ for (const [rate, budget, y, enabled] of [
   });
   probe._handleMouse({type:'mousedown', button:0, clientY:y});
   assert.equal(probe.launchPreviewUntil, enabled ? 7000 : 0);
+  if (enabled) assert.equal(probe.transitionUntil, 3400);
   if (enabled) assert.deepEqual(previews.pop(), [6,1800]);
 }
 for (const change of [{fullFrameReady:false}, {waitingForOutputBoundary:true},
@@ -236,6 +239,24 @@ for (const change of [{fullFrameReady:false}, {waitingForOutputBoundary:true},
   ({...menu, ...change}).extendLaunchPreview();
 }
 assert.equal(previews.length, 3);
+// A late first window gets time to finish. An idle window still settles
+// immediately, and continuous traffic cannot defer restoration indefinitely.
+const busy = {...finish, transitionUntil:3400, transitionFrameAt:2800,
+  endHDScroll() { this.ended = true; }};
+now = 3000;
+busy.finishPreview();
+assert.equal(busy.scrollEnd.delay, 120);
+assert.equal(busy.ended, undefined);
+clearTimeout(busy.scrollEnd);
+now = 3040;
+busy.finishPreview();
+assert.equal(busy.ended, true);
+busy.ended = false;
+busy.frameStart = {};
+now = 3400;
+busy.finishPreview();
+assert.equal(busy.ended, true);
+now = 1000;
 menu.extendLaunchPreview();
 assert.deepEqual(previews.pop(), [6,1800]);
 assert.equal(menu.transitionUntil, 3000);

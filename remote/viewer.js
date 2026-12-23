@@ -1020,7 +1020,9 @@ class ClearRFB extends RFB {
     const now = performance.now();
     if (now < this.launchPreviewUntil && hd.checked && this.inputConnected() &&
         !this.waitingForOutputBoundary && this.fullFrameReady) {
-      this.transitionUntil = now + 2000;
+      // A busy launch can still be delivering the first window at 2 s.
+      // Allow it to drain without extending the idle or section-click timer.
+      this.transitionUntil = now + (now < this.launchUntil ? 2400 : 2000);
       this.transitionFrameAt = now;
       this.previewMotion(MEDIUM_SCROLL_QUALITY, 1800);
     }

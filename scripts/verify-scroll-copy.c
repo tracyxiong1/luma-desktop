@@ -198,6 +198,29 @@ static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client)
     }
 }
 
+// A fixed scrollbar and a small hover change interrupt the first HD scroll.
+static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 1056, HEIGHT = 920, LEFT = 13, RIGHT = WIDTH - 27 };
+    static uint32_t frame[HEIGHT][WIDTH];
+    for (int dy = -24; dy <= 24; dy += 48) {
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x) {
+                backing[Y + y][X + x] = y * WIDTH + x;
+                frame[y][x] = x < LEFT || x >= RIGHT ? backing[Y + y][X + x]
+                    : y == 460 && x == 420 ? UINT32_MAX : (uint32_t)((y - dy) * WIDTH + x);
+            }
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(!memcmp(frame[y], &backing[Y + y][X], sizeof(frame[y])));
+        assert(client->copyDY == dy);
+        assert(sraRgnCountRects(client->copyRegion) == 2);
+    }
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+}
+
 static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
     enum { WIDTH = 892, HEIGHT = 632, GAP = 313, END = 319 };
     static uint32_t frame[HEIGHT][WIDTH];
@@ -972,6 +995,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     }
     awaiting_pull = 0;
     check_split_scroll(screen, client);
+    check_hd_bands(screen, client);
     check_grid_hover(screen, client);
     check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);
