@@ -577,6 +577,7 @@ def main():
                 modified += """
 window.motionQuality = () => rfb.scrollPreviewQuality;
 window.dockTravel = () => rfb.bottomTravel;
+window.scrollTravel = () => rfb.scrollTravel;
 window.setMotionJPEG = (enabled, box) => {
     window.motionJPEG = enabled;
     rfb._sendEncodings();
@@ -1288,6 +1289,34 @@ window.markSettings = name => {
             assert masks == [8, 0], masks
             assert abs(before_notch - after_notch - 48) <= 1, (before_notch, after_notch)
             results['appearance']['wheel_notch_delta'] = after_notch - before_notch
+            # One page-mode wheel detent should reach the hovered panel
+            # immediately, without borrowing keyboard focus for PageDown.
+            masks.clear()
+            pixels.clear()
+            dispatch_wheel([[0, 1]], mode=2)
+            page.wait_for_timeout(500)
+            page_down = settings_ready('appearance')['content_y']
+            assert masks == [16, 0] and not pixels, ('page down', masks, pixels)
+            assert abs(page_down - before_notch) <= 1, (page_down, before_notch)
+            dispatch_wheel([[0, -1]], mode=2)
+            page.wait_for_timeout(500)
+            page_up = settings_ready('appearance')['content_y']
+            assert masks == [16, 0, 8, 0] and not pixels, ('page up', masks, pixels)
+            assert abs(page_up - after_notch) <= 1, (page_up, after_notch)
+            results['appearance']['page_wheel_offsets'] = [after_notch, page_down, page_up]
+            masks.clear()
+            dispatch_wheel([[1, 0], [-1, 0]], mode=2)
+            page.wait_for_timeout(100)
+            assert masks == [64, 0, 32, 0] and not pixels, ('page horizontal', masks, pixels)
+            if args.check_dock_refinement and scale == 2:
+                page.wait_for_timeout(300)
+                masks.clear()
+                dispatch_wheel([[0, -3]] * 4, mode=1)
+                page.wait_for_timeout(100)
+                assert masks == [8, 0] * 4, masks
+                travel = page.evaluate('window.scrollTravel()')
+                results['appearance']['line_travel'] = travel
+                assert travel == 4 * 3 * 19, travel
             # Drive past the top and check the real page settles there,
             # then verify a new gesture has no residual displacement.
             wheel([[0, -40]] * 24, [], ctrl=False)

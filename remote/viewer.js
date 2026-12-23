@@ -852,7 +852,13 @@ class ClearRFB extends RFB {
     if (!interactive || !this.inputConnected()) return super._handleWheel(event);
     stopEvent(event);
     const now = performance.now();
-    const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY));
+    // Use the same distance for HD motion detection and wheel rounding.
+    // RFB has no page unit. Send one wheel notch to the hovered surface
+    // instead of redirecting a PageDown key to the focused application.
+    const mode = event.deltaMode;
+    const unit = mode === WheelEvent.DOM_DELTA_PIXEL ? 1 :
+      mode === WheelEvent.DOM_DELTA_PAGE ? 50 : 19;
+    const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) * unit;
     if (!event.ctrlKey && magnitude) this.trackHDScroll(now, magnitude);
     const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
     // Match the compositor's finger timeout. A trackpad can accelerate past
@@ -860,7 +866,7 @@ class ClearRFB extends RFB {
     let carry = this.pixelCarry;
     const continuing = carry && now - carry.time < 120 && posKey.every((v, i) => v === carry.key[i]);
     if (this.pixelScroll && !this.previewRegions[this.previewView] &&
-        event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
+        mode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
         magnitude < (continuing ? 100 : 50)) {
       // Qt Wayland can turn each fractional sample into a whole pixel.
       // Carry signed fractions across the gesture, including reversals.
@@ -906,11 +912,10 @@ class ClearRFB extends RFB {
     // A large mouse detent still produces just one press and release.
     // Keep partial notches local to the same pointer position, modifiers
     // and wheel unit. A new target must not inherit a pending zoom step.
-    const key = [...posKey, event.ctrlKey, event.deltaMode];
+    const key = [...posKey, event.ctrlKey, mode];
     if (!this.wheelAxes || !key.every((v, i) => v === this.wheelAxes.key[i])) {
       this.wheelAxes = {key, x: {}, y: {}};
     }
-    const unit = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 19;
     const step = (axis, delta) => {
       if (!delta) return 0;
       const direction = Math.sign(delta);
