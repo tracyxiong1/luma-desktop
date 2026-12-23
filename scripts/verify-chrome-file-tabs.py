@@ -320,6 +320,70 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     wait(lambda: {r['name'] for r in state().get('rows', [])} == {NAME, target.name},
          'background Files lists both final names without temporary rows')
     report['download'] = dict(directory=downloads.name, original=NAME, saved=target.name, bytes=target.stat().st_size)
+    if report.get('show_download'):
+        from capture import capture
+
+        desk.send('key', 'Escape', 'ctrl+j')
+        focused('Download history')
+        browser = desk.window('google-chrome')
+        # Chrome 151 centers a fixed-width card. Check that the folder
+        # outline has actually painted before clicking its center.
+        scale = desk.state()['outputs'][0]['scale']
+        x = round((browser['x'] + browser['width']/2 + 268)*scale)
+        y = round((browser['y'] + 236)*scale)
+
+        def folder_button():
+            shot = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            radius = round(12*scale)
+            crop = shot.crop((x-radius, y-radius, x+radius, y+radius)).convert('L')
+            hist = crop.histogram()
+            if sum(hist[:150]) > 25 and sum(hist[225:]) > radius*radius*2:
+                return shot
+
+        wait(folder_button, 'Chrome paints Show in folder').save(desk.run/'downloads.png')
+        desk.send('mousemove', x, y, 'click', 1)
+
+        def located():
+            window = next((w for w in desk.state()['windows'] if w['mapped'] and w['active']
+                           and w['app_id'] == fixture['recovery'].FILES and w['id'] != files['id']), None)
+            if not window:
+                return None
+            current = state()
+            if (current.get('path') == str(downloads) and not current.get('busy')
+                    and current.get('ui', {}).get('listingFocused')
+                    and [current['rows'][i]['name'] for i in current['selected_rows']] == [target.name]):
+                return window
+
+        revealed = wait(located, 'Show in folder focuses Files and selects the renamed download', 20)
+        report['download']['revealed_window'] = revealed['id']
+        def selection_frame():
+            # The worker reports selection before the compositor presents
+            # the row. Check the light-theme highlight at the real row.
+            row = visible('visibleRows', 'name', target.name)
+            if not row:
+                return None
+            cx, cy = desk.hit_point(revealed, row)
+            shot = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            radius = round(row['width'] * scale / 3)
+            stripe = shot.crop((cx-radius, cy-1, cx+radius, cy+1))
+            pixels = stripe.get_flattened_data() if hasattr(stripe, 'get_flattened_data') else stripe.getdata()
+            if sum(b > r + 80 and b > g + 40 for r, g, b in pixels) > radius*2:
+                return shot
+
+        wait(selection_frame, 'the downloaded row is visibly selected').save(desk.run/'located.png')
+        desk.send('key', 'space')
+        wait(lambda: (s := state())['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT,
+             'the revealed selection previews the new download without a click')
+        desk.send('key', 'Escape')
+        wait(lambda: not state()['ui']['previewVisible'], 'close the downloaded text preview')
+        desk.send('key', 'ctrl+w')
+        focused('Download history')
+        wait(lambda: not any(w['id'] == revealed['id'] and w['mapped'] for w in desk.state()['windows']),
+             'the reveal window closes')
+        assert target.read_bytes() == TEXT.encode() and (downloads/NAME).read_bytes() == ORIGINAL.encode()
+        desk.send('key', 'ctrl+w')
+        focused('Alpha | downloaded')
+        report['steps'].append('Chrome Show in folder selects the new file and closing Files returns to Chrome')
     activate_window_menu(desk.control, desk.run, files['id'], desk.send)
     row = wait(lambda: visible('visibleRows', 'name', target.name), 'Files shows the renamed download')
     desk.click(desk.window(fixture['recovery'].FILES), row)
@@ -408,6 +472,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--show-download', action='store_true',
+                        help='exercise Show in folder in the Chrome 151 download history via the system portal')
     parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
     parser.add_argument("--mouse-exit", action="store_true", help="click fullscreen video to exit")
     parser.add_argument('--viewer', action='store_true', help='sample video motion in the browser viewer')
@@ -415,6 +481,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.show_download and args.viewer:
+        parser.error('--show-download uses the fixed native test viewport, with optional --remote-input')
     if args.mouse_exit and not args.video:
         parser.error("--mouse-exit requires --video")
     if args.mbps is not None and not (args.viewer and math.isfinite(args.mbps) and 0.01 <= args.mbps <= 1000):
@@ -486,6 +554,9 @@ document.querySelector('a').addEventListener('click', e => {{
         originals[name] = (home/name).read_bytes()
     try:
         options = ('--profile', 'release', '--chromium-executable', str(chrome))
+        if args.show_download:
+            options += ('--with-portal',)
+            report['show_download'] = True
         if args.viewer:
             options += ('--remote-fixed-size',)
         with helpers.launch(run, home, profile, remote=args.remote_input or args.viewer, demo=False,
