@@ -794,11 +794,14 @@ class ClearRFB extends RFB {
       // On a slow link the first lossless icon can fill the downlink
       // before a sweep is detected. Arm on edge entry, then extend only
       // during fast horizontal motion. Skip held buttons and touch.
+      // Icon updates can fall below the large-frame bandwidth sample.
+      // A compressed icon arriving quickly does not end an active sweep.
       const bottom = this._fbHeight - 160;
+      const now = performance.now();
+      const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 90;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
-          !this.waitingForOutputBoundary && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
-          point[1] >= bottom) {
-        const now = performance.now();
+          !this.waitingForOutputBoundary && point[1] >= bottom &&
+          (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || sweeping)) {
         const dx = this.lastPointer ? Math.abs(point[0] - this.lastPointer[0]) : 0;
         this.bottomTravel = now - this.bottomMoveAt < 90 && dx >= 8 &&
           dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;

@@ -174,6 +174,38 @@ try:
     assert next_credit(512 * 1024, .1) == 512 * 1024
     record('moderate links grow to 96 KiB and back off on slow receipts', {})
 
+    with connection(receipts=True, interactive=True, capture_input=lambda events: None) as (
+            client, backend, target, stats, thread):
+        initialize_capture(client, backend)
+        target.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        backend.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+        # A synchronous capture cannot read more pulls until it finishes
+        # this update. Hold browser receipts while the Unix socket fills.
+        pixels = b'x' * (3 * LIMITS['receipt_window_bytes'])
+        request = struct.pack('>BBHHHH', 3, 1, 0, 0, 320, 200)
+        written = threading.Event()
+
+        def publish():
+            try:
+                backend.sendall(pixels)
+                written.set()
+            except OSError:
+                pass
+
+        writer = threading.Thread(target=publish)
+        writer.start()
+        assert not written.wait(.2)
+        for _ in range(32):
+            client.sendall(frame(request))
+        assert written.wait(.8), 'capture could not drain before the input deadline'
+        writer.join()
+        assert read_exact(backend, 32 * len(request)) == request * 32
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert LIMITS['receipt_window_bytes'] < stats['peak_output_bytes'] <= LIMITS['output_bytes']
+        assert stats['peak_unconfirmed_bytes'] <= 64 * 1024
+        record('blocked capture pulls drain in order without enlarging browser credit', stats)
+
     with connection(receipts=True, interactive=True) as (client, backend, _, stats, thread):
         # Delay acknowledgements across the first full window. The probe
         # must still arrive ahead of the remaining framebuffer bytes.

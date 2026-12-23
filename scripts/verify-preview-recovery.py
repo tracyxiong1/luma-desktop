@@ -18,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
 
 
+def vary_link(connection, index):
+    # Limit both directions on the existing socket without dropping packets.
+    connection['bits_per_second'] = (30_000_000, 1_500_000, 4_000_000)[index % 3]
+
+
 def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, mode):
     def ui():
         return json.loads((run/'shell-state.json').read_text())['switcher_ui']
@@ -41,12 +46,15 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
     page.wait_for_timeout(500)
     samples = results[mode + '_grid'] = []
     start = time.monotonic()
-    while time.monotonic() - start < results['grid_seconds']:
+    while (time.monotonic() - start < results['grid_seconds'] or
+           (results['vary_link'] and len(samples) < 3)):
+        if results['vary_link']:
+            vary_link(connection, len(samples))
         before = connection['sent_down']
-        changes = canvas.evaluate("""async (c, [x, y]) => {
+        changes, gap = canvas.evaluate("""async (c, [x, y]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
-            let last, changes = 0;
+            let last, changes = 0, maxGap = 0, lastChange = performance.now();
             for (let i = 0; i < 100; i++) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
                     clientX:box.x+x, clientY:box.y+y, deltaY:i%50 < 25 ? 12 : -12}));
@@ -54,15 +62,22 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 const data = ctx.getImageData(x*scale, (y-75)*scale, 1, 150*scale).data;
                 let hash = 0;
                 for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
-                if (i && last !== hash) changes++;
+                const now = performance.now();
+                maxGap = Math.max(maxGap, now - lastChange);
+                if (i && last !== hash) {
+                    changes++;
+                    lastChange = now;
+                }
                 last = hash;
             }
-            return changes;
+            return [changes, Math.round(maxGap)];
         }""", [x, y])
-        samples.append(dict(changes=changes, bytes=connection['sent_down']-before))
+        samples.append(dict(changes=changes, max_gap_ms=gap, bytes=connection['sent_down']-before,
+                            bps=connection['bits_per_second'], queued=connection['queued_down']))
         assert proxy.latest() is connection and page.locator('body[data-state=connected]').is_visible(), samples
         assert changes > 1 and samples[-1]['bytes'] > 0 and not errors, (samples, errors)
         assert ui()['catalog_actions']['grid_columns'] == grid['grid_columns']
+    connection['bits_per_second'] = results['bits_per_second']
     results[mode + '_grid_elapsed_s'] = time.monotonic() - start
     if mode == 'hd' and results['interrupt_grid']:
         results['grid_position'] = [x, y]
@@ -79,7 +94,8 @@ def exercise(run, runtime, page, proxy, results):
     page.goto(proxy.url(url).replace('/#', '/?lite=1#'))
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=20000)
-    results['startup_s'] = time.monotonic() - started
+    connected_at = time.monotonic()
+    results['startup_s'] = connected_at - started
     canvas = page.locator('#desktop canvas').first
     assert canvas.evaluate("c=>getComputedStyle(c).cursor === 'default' && c.width <= innerWidth")
     first = proxy.latest()
@@ -127,29 +143,63 @@ def exercise(run, runtime, page, proxy, results):
         changes = results['hd_sweep_changes'] = []
         started = time.monotonic()
         previous = canvas.evaluate(sample)
-        while time.monotonic() - started < results['hd_soak_seconds']:
+        while (time.monotonic() - started < results['hd_soak_seconds'] or
+               (results['vary_link'] and len(changes) < 3)):
+            if results['vary_link']:
+                vary_link(first, len(changes))
             count = 0
+            last_change = time.monotonic()
+            max_gap = 0
             for i in range(40):
                 step = i if len(changes) % 2 == 0 else 39-i
                 page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
                                 box['y'] + box['height'] - 36)
                 page.wait_for_timeout(36)
                 current = canvas.evaluate(sample)
-                count += current != previous
+                now = time.monotonic()
+                max_gap = max(max_gap, now - last_change)
+                if current != previous:
+                    count += 1
+                    last_change = now
                 previous = current
             changes.append(count)
+            if results['vary_link']:
+                results.setdefault('hd_link', []).append(dict(bps=first['bits_per_second'],
+                                                               queued=first['queued_down'],
+                                                               max_gap_ms=round(max_gap * 1000)))
             assert connected.is_visible() and proxy.latest() is first, 'HD connection replaced'
             assert canvas.evaluate('c=>c.width') == results['hd_width']
             assert count > 0, 'no visible Dock updates during an HD sweep'
             assert not errors, errors
             if len(changes) % 10 == 0:
                 print('HD sweeps on the same connection:', len(changes), flush=True)
+        first['bits_per_second'] = results['bits_per_second']
         results['hd_elapsed_s'] = time.monotonic() - started
         results['hd_peak_queue_bytes'] = first['peak_queued_down']
         page.mouse.move(box['x'] + 100, box['y'] + 100)
         page.wait_for_timeout(1500)
     if results['grid_seconds']:
         scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'hd')
+    if results['vary_link']:
+        results['idle_s'] = 12
+        page.wait_for_timeout(results['idle_s'] * 1000)
+        results['sockets'] = sum(c['websocket'] for c in proxy.connections)
+        assert results['sockets'] == 1 and proxy.latest() is first and connected.is_visible()
+        assert not errors, errors
+        with ControlClient(runtime) as control:
+            assert not control.request('metrics')['shell_popup_geometry']
+            page.mouse.click(box['x'] + 26, box['y'] + 14)
+            for _ in range(50):
+                page.wait_for_timeout(50)
+                if control.request('metrics')['shell_popup_geometry']:
+                    break
+            else:
+                raise AssertionError('menu did not open after idle')
+        page.wait_for_function("""() => document.querySelector('#desktop canvas')
+            .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135""", timeout=5000)
+        assert proxy.latest() is first and connected.is_visible() and not errors
+        results['connected_s'] = time.monotonic() - connected_at
+        return
     # Locator polling can lag a transition by hundreds of milliseconds.
     page.evaluate('''() => {
         const times = window.recoveryTimes = [];
@@ -397,6 +447,7 @@ def main():
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
+    fault.add_argument('--vary-link', action='store_true', help='cycle bandwidth on one socket without a forced outage')
     fault.add_argument('--interrupt-grid', action='store_true', help='cut the HD downlink during a grid gesture')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
@@ -406,6 +457,9 @@ def main():
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
+    if args.vary_link:
+        args.hd_soak_seconds = args.hd_soak_seconds or 12
+        args.grid_seconds = args.grid_seconds or 12
     if args.interrupt_grid and not args.grid_seconds:
         parser.error('--interrupt-grid requires --grid-seconds')
     if min(args.soak_seconds, args.hd_soak_seconds, args.grid_seconds) < 0:
@@ -414,7 +468,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+    results = dict(passed=False, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,

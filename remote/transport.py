@@ -379,6 +379,14 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                 # in the gateway or remains unread in the Unix socket.
                 if forwarded_release_waiting or any(release for _, _, release in incoming):
                     output_limit = LIMITS['output_bytes']
+            # In control mode actual seat events bypass this socket. A
+            # synchronous capture can block writing a large frame and stop
+            # reading RFB requests when browser receipts slow down. Drain
+            # within the existing hard cap, without extending input age or
+            # increasing the viewer's unacknowledged byte window.
+            if (adaptive and capture is not None and incoming and
+                    now - incoming[0][1] >= LIMITS['input_age_s'] / 4):
+                output_limit = LIMITS['output_bytes']
             if output_size < output_limit and len(outgoing) < LIMITS['queue_chunks']:
                 reads.append(target)
             writes = ([websocket] if pending else []) + ([target] if incoming else [])
