@@ -276,7 +276,7 @@ def replay_image_cache(messages, cache_type):
                 cold_v2_aligned=total)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False):
     stock = password is not None
     messages = []
     recording = False
@@ -439,7 +439,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
-    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed,lineWheel]) => new Promise(resolve => {
+    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -460,7 +460,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             const t = performance.now() - start;
             if (window.sampleFrame) viewer.push(window.sampleFrame());
             ticks.push(t);
-            if (next < 120 && t >= next*40) {
+            // Pause longer than the gesture timeout but shorter than refinement.
+            const pause = resumeWheel && next >= 60 ? 160 : 0;
+            if (next < 120 && t >= next*40 + pause) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                     clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,
                     deltaY:(feed || next%40<20 ? 1 : -1) * (lineWheel ? 3 : 60)}));
@@ -482,7 +484,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 last=t;
             }
             previous=hash;
-            if (t<5400) requestAnimationFrame(tick);
+            if (t<5400 + pause) requestAnimationFrame(tick);
             else {
                 setTimeout(() => {
                     const end = snapshot();
@@ -506,7 +508,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed, line_wheel])
+    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel])
+    if resume_wheel:
+        inputs = result['timeline']['inputs']
+        result['resume_gap_ms'] = inputs[60] - inputs[59]
+        assert 120 <= result['resume_gap_ms'] < 430, result['resume_gap_ms']
     result['wheel_unit'] = 'line' if line_wheel else 'pixel'
     recording = False
     if trace_images:
@@ -922,6 +928,8 @@ def main():
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--resume-wheel', action='store_true',
+                        help='pause halfway through a rapid line-wheel feed and verify quality re-entry')
     parser.add_argument('--line-wheel', action='store_true',
                         help='send three-line wheel steps to both viewers instead of 60 pixel steps')
     parser.add_argument('--changing-title', action='store_true',
@@ -936,6 +944,8 @@ def main():
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in scroll comparisons')
     args = parser.parse_args()
+    if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement == 0):
+        parser.error('--resume-wheel requires --feed --line-wheel --from-dock --check-refinement 0')
     if args.changing_title and not (args.tab and args.feed):
         parser.error('--changing-title requires --tab --feed')
     if args.check_text_webp:
@@ -1030,7 +1040,8 @@ def main():
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
-                    trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel)
+                    trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
+                    resume_wheel=args.resume_wheel)
                 if args.check_cursor and name == 'luma':
                     box = canvas.bounding_box()
                     shapes = results[name]['cursors'] = []
@@ -1205,7 +1216,10 @@ def main():
             if args.from_dock and args.check_refinement in (0, 1, 3):
                 # Renegotiation can repeat the current quality during a gesture.
                 levels = results['luma']['quality_levels']
-                assert [level for level, _ in groupby(levels)] == ['6', str(args.check_refinement)], levels
+                expected = ['6', str(args.check_refinement)]
+                if args.resume_wheel:
+                    expected.extend(['1', '0'])
+                assert [level for level, _ in groupby(levels)] == expected, levels
             if args.feed:
                 assert all(row['rgbDiff'] > 10000 for row in results.values())
                 assert not results['luma']['feed_repaint_diff'], results['luma']

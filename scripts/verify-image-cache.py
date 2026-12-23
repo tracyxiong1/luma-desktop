@@ -458,7 +458,7 @@ for (const [capable, rate, interval, discrete, expected] of [
   [true, 1500, 40, false, false],
 ]) {
   let restores = 0;
-  const probe = {...narrow, losslessBitsPerMs:rate,
+  const probe = {...narrow, fastWheel:false, losslessBitsPerMs:rate,
     health:{limits:capable ? {...limits,fast_scroll_quality:0} : limits},
     previewMotion(q) { this.scrollPreviewQuality = q; },
     _sendEncodings() { restores++; }};
@@ -469,6 +469,13 @@ for (const [capable, rate, interval, discrete, expected] of [
   probe.trackHDScroll(1010 + interval, 8);
   assert.ok(!probe.fastWheel);
   assert.equal(restores, Number(expected));
+  // The 430 ms refinement timer is still active when a second burst begins.
+  probe.trackHDScroll(1250, 120, discrete);
+  assert.ok(!probe.fastWheel);
+  probe.trackHDScroll(1250 + interval, 120, discrete);
+  assert.equal(probe.fastWheel, expected);
+  probe.trackHDScroll(1250 + 2*interval, 120, discrete);
+  assert.equal(restores, 2 * Number(expected)); // one restore, one re-entry
   clearTimeout(probe.scrollTailPull);
 }
 narrow.trackHDScroll(1000, 120);

@@ -231,6 +231,8 @@ class ClearRFB extends RFB {
     this.losslessStripBudget = false;
     this.losslessBitsPerMs = Infinity;
     this.hdScrollQuality = 0;
+    this.fastWheel = false;
+    this.lastNotch = false;
     this.scrollPreviewQuality = 0;
     this.recoveredRoundTrips = 0;
     this.previewFrame = document.createElement('div');
@@ -814,8 +816,12 @@ class ClearRFB extends RFB {
     // Let the last compressed frame drain to avoid repainting lossless pixels
     // twice during the tail of a browser's native smooth scroll.
     const constrained = sustained && scrollWireQuality(quality, this.health?.limits, this.losslessBitsPerMs) === 1;
-    if (sustained && this.scrollPreviewQuality !== SLOW_SCROLL_QUALITY)
-      this.fastWheel = constrained && rapid && this.health?.limits?.fast_scroll_quality === 0;
+    if (constrained && rapid && !this.fastWheel && this.health?.limits?.fast_scroll_quality === 0) {
+      this.fastWheel = true;
+      // A second burst can arrive before the lossless repaint timer fires.
+      // previewMotion only negotiates when its local quality changes.
+      if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) this._sendEncodings();
+    }
     const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
     // Let the last smooth-scroll commit drain before switching back to
