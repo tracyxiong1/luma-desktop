@@ -546,7 +546,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         else:
             raise AssertionError('initial TigerVNC frame did not settle')
     canvas.screenshot(path=screenshot)
-    point = canvas.evaluate("""(c, scale) => {
+    locate = """(c, scale) => {
         const g = c.getContext('2d');
         if (c.width !== 1120*scale || c.height !== 704*scale) throw Error('unexpected resolution');
         const data = g.getImageData(0,0,c.width,c.height).data;
@@ -558,8 +558,23 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 })) return [x+120,y+180];
             }
         }
-        throw Error('list not visible');
-    }""", scale)
+        return null;
+    }"""
+    point = canvas.evaluate(locate, scale)
+    if not point and chrome:
+        # The update bubble can appear after the first focus click, or
+        # its dismissal may still be in flight on a constrained HD link.
+        screenshot.rename(screenshot.with_suffix('.obscured.png'))
+        page.keyboard.press('Escape')
+        for _ in range(16):
+            page.wait_for_timeout(250)
+            if canvas.evaluate(locate, scale):
+                page.wait_for_timeout(500)
+                point = canvas.evaluate(locate, scale)
+                if point:
+                    break
+        canvas.screenshot(path=screenshot)
+    assert point, 'list not visible'
     if grid:
         initial_grid = check_grid(canvas, point)
     point[0] += sidebar
