@@ -539,8 +539,8 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             click(wide['fileActionsButton'])
             wait(lambda: view()['compactActionsOpen'], 'immediate Actions click after Escape')
             key('Escape')
-            wait(lambda: not (ui := view())['compactActionsOpen'] and ui['fileActionsButton']['focused'],
-                 'dismiss Actions back to its button')
+            wait(lambda: not (ui := view())['compactActionsOpen'] and ui['listingFocused'],
+                 'dismiss pointer-opened Actions back to the list after leaving the editor')
         if check_hints:
             record('Search and Actions stay fixed and three immediate Actions clicks after Escape open the menu')
     simplified = wide.get('singleToolbar') and not wide['newTab']
@@ -873,6 +873,22 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                         and feedback and feedback['height'] > 0 and feedback['x'] >= ui['listing']['x'] + 12
                         and feedback['y'] + feedback['height'] <= ui['resizeFrame']['height'] - 8)
             wait(placed_feedback, 'fresh Open With advice fits the 880px window')
+            def list_restored():
+                ui = view()
+                return (not ui['compactActionsOpen'] and ui['listingFocused']
+                        and (contrast or ui['vividSelection']))
+            wait(list_restored, 'Open With returns focus to the selected folder')
+            if screenshot:
+                wait(painted_header, 'selection color returns after Open With').save(desk.run/'actions-return.png')
+            click(view()['fileActionsButton'])
+            wait(lambda: focused('openWithFiles'), 'Actions reopens above the selection')
+            key('Escape')
+            wait(list_restored, 'Escape returns focus to the selected folder')
+            key('Down')
+            wait(lambda: state()['selected_rows'] == [1], 'Down moves directly to the next file')
+            key('Home')
+            wait(lambda: state()['selected_rows'] == [0], 'Home restores the selected folder')
+            record('pointer Actions preserves list focus after Open With and Escape')
             record('open feedback clears the sidebar and bottom window edge')
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '520', '420'],
                        env=desk.env, check=True, timeout=5)

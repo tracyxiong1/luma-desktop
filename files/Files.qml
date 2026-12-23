@@ -6500,6 +6500,9 @@ ApplicationWindow {
             ToolbarSymbol {
                 glyph: "more"
                 id: actionsButton
+                // Let the popup borrow focus from the list on pointer activation.
+                // Tab users still return to this button when the popup closes.
+                focusPolicy: Qt.TabFocus
                 parent: root.shortBrowser ? addressToolbar : fileActionsSlot
                 anchors.fill: parent === fileActionsSlot ? fileActionsSlot : undefined
                 text: qsTr("Actions ▾")
