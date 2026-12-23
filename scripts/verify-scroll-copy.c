@@ -870,6 +870,33 @@ static void check_strip(rfbClientPtr client) {
     sraRgnDestroy(full);
 }
 
+// A pane one row above the grid limit groups sparse changes into one
+// preview band. A lossless repaint must retain the narrow damage bounds.
+static void check_pane_threshold(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    static uint32_t frame[769][1024];
+    const int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    frame[2][3] = frame[90][3] = 1;
+    for (int height = 768; height <= 769; ++height) {
+        for (int preview = 0; preview <= 1; ++preview) {
+            memset(backing, 0, sizeof(backing));
+            client->tightQualityLevel = preview ? 3 : -1;
+            refresh(screen, (const char *)frame, 1024, height, X, Y, 1);
+            sraRegion *bounds = sraRgnCreateRect(X + 3, Y + 2, X + 4, Y + 91);
+            if (!preview || height == 768) {
+                sraRegion *gap = sraRgnCreateRect(X + 3, Y + 3, X + 4, Y + 90);
+                sraRgnSubtract(bounds, gap);
+                sraRgnDestroy(gap);
+            }
+            check_region(client->modifiedRegion, bounds);
+            sraRgnMakeEmpty(client->modifiedRegion);
+            sraRgnDestroy(bounds);
+        }
+    }
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -884,6 +911,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_column_refinement(client);
     check_tight_bands(screen, client);
     check_dock_bands(screen, client);
+    check_pane_threshold(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));
     memset(expected, 0, sizeof(expected));
@@ -963,7 +991,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
         int width = panes[i].width, sidebar = panes[i].sidebar;
         awaiting_pull = panes[i].waiting;
         const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481, -640, 640, -641, 641, -768, 768, -769, 769, -840, 840, -841, 841};
-        const size_t count = width == 2144 ? sizeof(shifts) / sizeof(*shifts) : 2;
+        const size_t count = (width == 2144 || width == 824) ? sizeof(shifts) / sizeof(*shifts) : 2;
         for (size_t j = 0; j < count; ++j) {
             int dy = shifts[j];
             int rows = j < 2 ? panes[i].rows : abs(dy) <= LARGE - LARGE / 5 ? LARGE - abs(dy) : 0;

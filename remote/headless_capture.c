@@ -22,7 +22,9 @@
 
 // A 1080-wide browser at 2x can damage over two million pixels per
 // scroll. Bound the search and copy to the same viewport budget.
-enum { MAX_SCROLL_PIXELS = 2 * 1024 * 1024 };
+// Above the grid budget, coalesced wheel steps can cross most of a pane.
+// Use the same boundary for matching, copying, JPEG bands and pull pacing.
+enum { MAX_GRID_PIXELS = 768 * 1024, MAX_SCROLL_PIXELS = 2 * 1024 * 1024 };
 
 static int viewer = -1;
 static int awaiting_pull = 0;
@@ -812,7 +814,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     enum { max_shift = 768 };
     int votes[2 * max_shift + 1] = {0}, best = 0;
     // Fast HD scrolls can leave only the outer fifth of the pane.
-    const int large_pane = width * height > 1024 * 1024;
+    const int large_pane = width * height > MAX_GRID_PIXELS;
     const int cap = large_pane ? max_shift : 256;
     const int min_rows = height / (large_pane ? 5 : 3);
     const int range = large_pane ? height - min_rows : height / 2;
@@ -901,7 +903,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         return 1;
     // A hover change can interrupt an otherwise reusable HD pane.
     // Exclude stationary margins and recheck both bands at the original stride.
-    if (width * height > 768 * 1024 && length >= height / 3 && length < height * 2 / 3 &&
+    if (large_pane && length >= height / 3 && length < height * 2 / 3 &&
         copy_split_rows(screen, pixels + (left - inset) * 4, old + (left - inset) * 4,
                         x + left, y, right - left, height, best, stride))
         return 1;
@@ -911,11 +913,10 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // verified moving region to avoid expensive overlapping canvas copies.
     // On a large pane the network cost of repainting the
     // remaining strip dominates the extra canvas copy.
-    const int large = width * height > 768 * 1024;
     // If a whole scroll just exceeds the normal budget, avoid encoding
     // an additional strip of stationary artwork beside the newly exposed row.
     const int fits = length * (right - left) <= 576 * 1024;
-    const int max_rows = (large ? MAX_SCROLL_PIXELS : (fits ? 576 : 512) * 1024) / (right - left);
+    const int max_rows = (large_pane ? MAX_SCROLL_PIXELS : (fits ? 576 : 512) * 1024) / (right - left);
     if (length > max_rows) {
         // Leave the excess beside the newly exposed rows so that the
         // normal damage pass can send both in a single contiguous strip.
@@ -1081,7 +1082,7 @@ static int same_row(const char *base, const char *pixels, size_t pitch, size_t s
 }
 
 static int grid_update(int partial, int area) {
-    return partial && area > 512 * 1024 && area <= 768 * 1024;
+    return partial && area > 512 * 1024 && area <= MAX_GRID_PIXELS;
 }
 
 // Compare small tiles so a caret blink does not encode a whole desktop.
@@ -1119,7 +1120,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         client && client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel >= 0;
     // On pull-paced HD grids, skip more unchanged background between icons.
     const int sparse_grid = grid && awaiting_pull && !artwork && !copied.right;
-    const int jpeg_pane = area > 1024 * 1024 && partial && client &&
+    const int jpeg_pane = area > MAX_GRID_PIXELS && partial && client &&
         client->preferredEncoding == rfbEncodingTight && scroll_quality(client);
     // During bottom-edge magnification, group the height of an HD icon
     // into one Tight rectangle but keep gaps between neighbours intact.
@@ -1265,7 +1266,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         int fast = pipeline_update(requests, (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
         // A single cheap copy can elicit another request on a slow link.
         // Require sustained demand before switching a large pane back.
-        awaiting_pull = !fast || (width * height > 768 * 1024 && fast_intervals < 3);
+        awaiting_pull = !fast || (width * height > MAX_GRID_PIXELS && fast_intervals < 3);
     }
     // A second scroll can invalidate an unsent CopyRect. If no
     // request is available, keep the next frame in the compositor until
