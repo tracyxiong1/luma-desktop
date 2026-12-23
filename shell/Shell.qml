@@ -310,7 +310,9 @@ ApplicationWindow {
     // Stack the two buttons in each group only if two app rows also fit:
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && !spaciousSidebar && height < dockMetric(376)
-    readonly property int dockUtilityHeight: shortTools ? height - 6 : shortSidebar ? 38
+    // Keep the upper edge of magnified artwork inside the stationary hit target.
+    readonly property int dockUtilityHeight: iconStrip && theme.dockMagnification ? dockLayout.height
+        : shortTools ? height - 6 : shortSidebar ? 38
         // The hovered scroll thumb uses all six pixels below the icon row.
         : widthTrimmed ? Math.min(height - (dockLayout.scrollingStrip ? 6 : 4), dockMetric(54)) : dockMetric(54)
     // Preserve full-size tools when the compositor removes unused app rows.

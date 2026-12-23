@@ -193,6 +193,24 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         record('the first painted Dock and Notes have no tooltip window yet')
     if worktree and width == 640 and position == 'bottom' and ui()['dock_magnification'] and not expect_deferred_hint:
         panel = dock()
+        for key, label in [('launcher', 'Applications'), ('apps', 'Switch applications'), ('windows', 'App Windows'),
+                           ('desktops', 'Desktops'), ('top-menus', 'Spaces Menu')]:
+            tool = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
+            x = panel['x'] + tool['x'] + tool['width']/2
+            y = panel['y'] + tool['y'] + tool['height']/2 - 30
+            move(x, y)
+            time.sleep(.55)
+            frame(report/f'{key}-upper-edge.png')
+            assert hint().get('text') == label, (key, tool, hint())
+            record('upper edge of '+key, geometry=tool, point=[x, y], text=label)
+            if key in ('launcher', 'desktops', 'top-menus'):
+                desk.send('click', 1)
+                menu = 'workspace_menu' if key == 'desktops' else 'top_menu'
+                wait(lambda: ui()['catalog_popup_native_focused'] if key == 'launcher' else ui()[menu]['native_focused'],
+                     key+' opens from the magnified upper edge')
+                desk.send('key', 'Escape')
+                wait(lambda: desk.window(NOTES)['active'] and not desk.control.request('metrics')['pointer_grabbed'],
+                     key+' releases the original Notes')
         trash = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == 'trash')
         tx = panel['x'] + trash['x'] + trash['width']/2
         ty = panel['y'] + trash['y'] + trash['height']/2
