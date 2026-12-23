@@ -1335,6 +1335,13 @@ def exercise_header_hints(desk, record, result):
         desk.send('key', 'Escape')
         wait(lambda: not panel()['notification_center']['visible'] and notes()['active'],
              'Escape restores the editor after a clock click')
+        if result['clock_rollover']:
+            old = panel()['clock']
+            deadline = time.monotonic() + 65
+            while panel()['clock'] == old:
+                assert time.monotonic() < deadline, 'clock did not advance'
+                time.sleep(.1)
+            record('the clock advanced with the pointer parked after Escape', before=old, after=panel()['clock'])
         check_dismissed_header('clock', 'clock_geometry', panel()['clock_date'])
         record('the compact clock exposes its full date without borrowing editor focus')
 
@@ -1477,10 +1484,13 @@ def main():
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
     mode.add_argument('--held-resize', action='store_true', help='resize both top menus with a real confirmation held')
     mode.add_argument('--header-hints', action='store_true', help='check hover and keyboard labels for icon-only menu headers')
+    parser.add_argument('--clock-rollover', action='store_true', help='keep the pointer on the dismissed clock through a minute change')
     parser.add_argument('--solid-hints', action='store_true', help='exercise header hints with opaque popup faces')
     mode.add_argument('--keyboard-pages', action='store_true', help='page both top menus and cancel held confirmations')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.clock_rollover and (not args.header_hints or args.remote_input or args.installed_bundle):
+        parser.error('--clock-rollover requires local source --header-hints')
     if args.solid_hints and not args.header_hints:
         parser.error("--solid-hints requires --header-hints")
     base = ROOT/'.local/verification'/f'overview-menu-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -1515,7 +1525,8 @@ def main():
                   long_desktop_labels=args.long_desktop_labels,
                   dock_recovery=args.dock_recovery,
                   live_resize=args.live_resize, held_resize=args.held_resize,
-                  keyboard_pages=args.keyboard_pages, header_hints=args.header_hints, solid_hints=args.solid_hints, source_sha256=source_sha256)
+                  keyboard_pages=args.keyboard_pages, header_hints=args.header_hints, solid_hints=args.solid_hints,
+                  clock_rollover=args.clock_rollover, source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))

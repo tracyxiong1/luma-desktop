@@ -660,7 +660,8 @@ Window {
         id: header
         property bool hintDismissed: false
         onHoveredChanged: if (!hovered) hintDismissed = false
-        onTextChanged: hintDismissed = false
+        // A minute tick updates the same clock under a parked pointer.
+        onTextChanged: if (header !== timeLabel) hintDismissed = false
         function dismissParkedHint() {
             // The native popup may still own pointer focus while closing.
             const pos = panel.bridge.popupCursorPosition()
