@@ -496,14 +496,17 @@ class ClearRFB extends RFB {
       this.health?.frameDecoded(fullFrame);
       if (this.waitingForOutputBoundary && this.outputRefresh.boundaryReceived) {
         this.outputRefresh.startedAt = performance.now();
-        this.outputRefresh.deadline = this.health.startLayoutFrame(this.outputRefresh.startedAt);
+        if (!this.outputRefresh.previewOnly)
+          this.outputRefresh.deadline = this.health.startLayoutFrame(this.outputRefresh.startedAt);
         if (this.encodingsDeferred) {
           this.encodingsDeferred = false;
           this._sendEncodings();
         }
-        this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
-        this.initialPullDeferred = false;
-        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+        if (!this.outputRefresh.previewOnly) {
+          this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
+          this.initialPullDeferred = false;
+          RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+        }
       }
       if (!this.initialUpdateReceived) {
         // ServerInit is followed by SetEncodings on the RFB stream. An
@@ -656,11 +659,13 @@ class ClearRFB extends RFB {
   get waitingForOutputBoundary() {
     return this.outputRefresh?.startedAt === null;
   }
-  requestOutputFrame() {
+  requestOutputFrame(previewOnly = false) {
     if (this.waitingForOutputBoundary) return null;
-    this.outputRefresh = { boundaryReceived: false, startedAt: null };
-    this.fullFrameReady = false;
-    this.unpaintedFrame = null;
+    this.outputRefresh = { boundaryReceived: false, startedAt: null, previewOnly };
+    if (!previewOnly) {
+      this.fullFrameReady = false;
+      this.unpaintedFrame = null;
+    }
     this._sendEncodings(true);
     this.requestHealthFrame();
     return this.outputRefresh;
@@ -2127,6 +2132,19 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     reconnect.disabled = true;
     client.framebufferScale = scale;
     client._updateScale();
+    // The HTTP resize can overtake SetEncodings on the desktop socket.
+    // Confirm the slow-link preview before exposing a full new framebuffer.
+    const frameBudget = 1000 * (client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s);
+    if (shrinking && client.resizePreviewUntil > performance.now() &&
+        client.health.limits.recovery_quality === 6) {
+      const marker = client.requestOutputFrame(true);
+      const deadline = performance.now() + frameBudget;
+      while (marker && marker.startedAt === null) {
+        if (performance.now() >= deadline) throw new Error('Resize preview did not settle');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        if (!current()) return;
+      }
+    }
     const rotating = secondaryChange && 'rotation' in secondaryChange;
     const endpoint = rotating ? '/output/secondary/rotation' : secondaryChange ? '/output/secondary' : '/output';
     const change = secondaryChange ?? { width, height, scale };
@@ -2151,7 +2169,6 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
     const geometryDeadline = performance.now() + 6000;
-    const frameBudget = 1000 * (client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s);
     let frameDeadline = null;
     let refresh = null;
     let presentedWhileDecoding = initialLayoutReady ? capabilities : null;

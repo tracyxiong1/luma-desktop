@@ -854,6 +854,33 @@ static void check_grid_snapshot(rfbClientPtr client) {
         }
         discard_text();
     }
+    // Only a full smaller desktop gets the longer encoding window.
+    rfbScreenInfoPtr s = client->screen;
+    int width = s->width, height = s->height;
+    s->width = 1280;
+    s->height = 960;
+    for (int shrink = 0; shrink <= 1; ++shrink) {
+        shrink_pending = shrink;
+        refine = sraRgnCreateRect(0, 0, s->width, s->height);
+        sraRgnOr(client->requestedRegion, refine);
+        refine_after_scroll(client);
+        if (shrink) {
+            assert(text_pending && text_job.running && text_job.budget_ms == 400);
+            assert(!pthread_join(text_job.thread, NULL));
+            text_job.running = 0;
+            background_due = 0;
+            refine_after_scroll(client);
+            assert(sraRgnEmpty(client->requestedRegion) && sraRgnEmpty(client->modifiedRegion));
+            discard_text();
+        } else {
+            assert(!text_pending && region_pixels(client->modifiedRegion) == 1280*960);
+            sraRgnMakeEmpty(client->modifiedRegion);
+            sraRgnMakeEmpty(client->requestedRegion);
+        }
+        assert(!refine && !shrink_pending);
+    }
+    s->width = width;
+    s->height = height;
     // An overloaded encoder must not consume the next pull or block
     // the capture thread. Hold a worker past a synthetic deadline.
     pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -861,7 +888,7 @@ static void check_grid_snapshot(rfbClientPtr client) {
     refine = sraRgnCreateRect(32, 8, 888, 640);
     text_pending = sraRgnCreateRgn(refine);
     sraRgnOr(client->requestedRegion, refine);
-    text_job.running = text_job.grid = 1;
+    text_job.running = text_job.budget_ms = 1;
     text_job.deadline = monotonic_ms() - 1;
     assert(!pthread_create(&text_job.thread, NULL, hold_grid_worker, &lock));
     refine_after_scroll(client);

@@ -202,6 +202,10 @@ class PointerProbe extends class {
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
+    decoder += '''class ResizeProbe extends PointerProbe {
+  _sendEncodings(marker) { this.marker = marker; }
+  invalidateFrameCoverage() { this.invalidated = true; }
+''' + viewer[viewer.index('  requestHealthFrame() {'):viewer.index('  invalidateFrameCoverage(width, height) {')] + '}\n'
     decoder += '''class KeyProbe extends class {
   _handleKeyEvent(symbol, code, down) { this.events.push([code,down]); }
 } {
@@ -244,6 +248,26 @@ const lowBandwidthPreview = () => !hd.checked;
 const STANDARD_SAMPLE = {bytes:12288, ms:32}, SLOW_FRAME_BITS_PER_MS = 7000, SLOW_FRAME_HOLD_MS = 3000;
 let pullCount = 0;
 const RFB = {messages:{fbUpdateRequest(){ ++pullCount; }}};
+for (const previewOnly of [true,false]) {
+  const resize = Object.assign(new ResizeProbe(), {
+    initialUpdateReceived:true, fullFrameReady:true,
+    health:{frameDecoded(){},startLayoutFrame(){return 12345;}},
+  });
+  const marker = resize.requestOutputFrame(previewOnly);
+  assert.equal(resize.marker,true);
+  assert.equal(resize.requestOutputFrame(),null);
+  assert.equal(pullCount,1);
+  assert.equal(resize.fullFrameReady,previewOnly);
+  resize._framebufferUpdate();
+  assert.equal(marker.startedAt,null);
+  marker.boundaryReceived = true;
+  resize._framebufferUpdate();
+  assert.equal(marker.startedAt,now);
+  assert.equal(!!resize.invalidated,!previewOnly);
+  assert.equal(marker.deadline,previewOnly ? undefined : 12345);
+  assert.equal(pullCount,previewOnly ? 1 : 2);
+  pullCount = 0;
+}
 const stock = Object.assign(new PointerProbe(), {
   inputConnected:()=>true, frameStart:{}, losslessBitsPerMs:1500, health:{limits:{}}
 });

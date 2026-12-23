@@ -69,7 +69,7 @@ static int oversized_scroll(rfbClientPtr client, int area) {
 }
 
 static sraRegion *refine, *scroll_focus, *text_pending;
-static int dense_pending, dense_retried;
+static int dense_pending, dense_retried, shrink_pending;
 static int awaiting_refinement, next_band, constrained_scroll;
 static int64_t background_due;
 
@@ -102,6 +102,7 @@ static size_t region_pixels(sraRegion *region) {
 }
 
 static void clear_refinement(void) {
+    shrink_pending = 0;
     forget_focus();
     if (refine) sraRgnDestroy(refine);
     refine = NULL;
@@ -467,7 +468,7 @@ struct text_tile {
 };
 static struct {
     pthread_t thread;
-    int running, count, grid;
+    int running, count, budget_ms;
     int64_t deadline;
     struct text_tile tiles[TEXT_TILES];
 } text_job;
@@ -489,7 +490,7 @@ static void *encode_text(void *unused) {
     atomic_int next = 0;
     pthread_t helpers[3];
     int count = 0;
-    while (text_job.grid && count < 3 && !pthread_create(&helpers[count], NULL, encode_tiles, &next))
+    while (text_job.budget_ms && count < 3 && !pthread_create(&helpers[count], NULL, encode_tiles, &next))
         ++count;
     encode_tiles(&next);
     while (count) pthread_join(helpers[--count], NULL);
@@ -505,7 +506,7 @@ static void discard_text(void) {
     memset(&text_job, 0, sizeof(text_job));
 }
 
-static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int grid) {
+static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int budget_ms) {
     if (s->displayFinishedHook) fprintf(stderr, "early %zu %zu\n", region_pixels(region), sraRgnCountRects(region));
     if (!webp_enabled || s->serverFormat.redShift != 0 || s->serverFormat.greenShift != 8 ||
         s->serverFormat.blueShift != 16 || region_pixels(region) > 2 * 1024 * 1024 || sraRgnCountRects(region) > 32)
@@ -517,7 +518,7 @@ static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int grid) {
     while (sraRgnIteratorNext(it, &r)) {
         int w = r.x2 - r.x1;
         if (w <= 0 || r.x1 < 0 || r.x2 > s->width || r.y1 < 0 || r.y2 > s->height) goto fail;
-        int rows = grid ? (r.y2 - r.y1 + 15) / 16 : 512 * 1024 / w;
+        int rows = budget_ms ? (r.y2 - r.y1 + 15) / 16 : 512 * 1024 / w;
         for (int y = r.y1; y < r.y2; y += rows) {
             if (text_job.count == TEXT_TILES) goto fail;
             int h = r.y2 - y < rows ? r.y2 - y : rows;
@@ -529,8 +530,8 @@ static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int grid) {
                 memcpy(tile->pixels + 4*w*j, s->frameBuffer + (y+j)*s->paddedWidthInBytes + 4*r.x1, 4*w);
         }
     }
-    text_job.grid = grid;
-    text_job.deadline = monotonic_ms() + 120;
+    text_job.budget_ms = budget_ms;
+    text_job.deadline = monotonic_ms() + budget_ms;
     if (!text_job.count || pthread_create(&text_job.thread, NULL, encode_text, NULL)) goto fail;
     text_job.running = 1;
     sraRgnReleaseIterator(it);
@@ -600,7 +601,7 @@ static void refine_after_scroll(rfbClientPtr client) {
             if (text_job.running && pthread_tryjoin_np(text_job.thread, NULL)) {
                 // A delayed hover can consume the pending request. Use
                 // Tight before that happens if the CPU is still busy.
-                if (text_job.grid && monotonic_ms() >= text_job.deadline) {
+                if (text_job.budget_ms && monotonic_ms() >= text_job.deadline) {
                     rfbMarkRegionAsModified(client->screen, refine);
                     clear_refinement();
                     return;
@@ -609,8 +610,8 @@ static void refine_after_scroll(rfbClientPtr client) {
                 return;
             }
             text_job.running = 0;
-            if (text_job.grid && client->screen->displayFinishedHook)
-                fprintf(stderr, "grid wait %ld ms\n", (long)(monotonic_ms() - text_job.deadline + 120));
+            if (text_job.budget_ms && client->screen->displayFinishedHook)
+                fprintf(stderr, "tile wait %ld ms\n", (long)(monotonic_ms() - text_job.deadline + text_job.budget_ms));
             if (!send_text(client)) {
                 sraRgnAnd(text_pending, refine);
                 if (!sraRgnEmpty(text_pending)) {
@@ -693,14 +694,22 @@ static void refine_after_scroll(rfbClientPtr client) {
             }
             sraRgnDestroy(rest);
         }
-        // A compact grid can slightly exceed the per-image WebP cap.
-        // Split the final repaint without changing the viewer's limits.
-        if (scroll_focus && !next_band && !dense_pending &&
-            sraRgnCountRects(refine) == 1 && region_pixels(refine) <= MAX_GRID_PIXELS &&
-            region_pixels(refine) >= 512 * 1024 && start_tiles(client->screen, refine, 1)) {
-            text_pending = sraRgnCreateRgn(refine);
-            background_due = monotonic_ms() + 10;
-            return;
+        // A compressed shrink leaves the entire smaller desktop to
+        // restore. Allow more encoding time than for a moving icon grid.
+        if (!next_band && !dense_pending && (shrink_pending || scroll_focus) &&
+            sraRgnCountRects(refine) == 1) {
+            size_t area = region_pixels(refine);
+            int budget = 0;
+            if (shrink_pending && area >= 1024 * 1024 &&
+                area == (size_t)client->screen->width * client->screen->height)
+                budget = 400;
+            else if (scroll_focus && area >= 512 * 1024 && area <= MAX_GRID_PIXELS)
+                budget = 120;
+            if (budget && start_tiles(client->screen, refine, budget)) {
+                text_pending = sraRgnCreateRgn(refine);
+                background_due = monotonic_ms() + 10;
+                return;
+            }
         }
         // Leave opportunities for new input between background updates.
         // Bound the number of extra pulls even if new damage arrives.
@@ -1183,6 +1192,8 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     if (!partial && (width != screen->width || height != screen->height)) {
         memcpy(screen->frameBuffer, pixels, stride * height);
         clear_refinement();
+        shrink_pending = width * height < screen->width * screen->height &&
+            screen->clientHead && dock_quality(screen->clientHead);
         rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
         return;
     }
