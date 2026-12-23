@@ -927,6 +927,19 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     return result, canvas, point
 
 
+def page_samples(log, start=0):
+    times = log.with_suffix('.events').read_text().splitlines()
+    positions = log.read_text().splitlines()
+    assert len(times) == len(positions) and len(times) > start, (len(times), len(positions), start)
+    return [[int(t), float(y)] for t, y in zip(times[start:], positions[start:])]
+
+
+def wheel_segments(wheel):
+    """Signed page deltas between direction changes, ignoring zero events."""
+    deltas = (delta for _, _, delta in wheel if delta)
+    return [sum(group) for _, group in groupby(deltas, key=lambda delta: delta > 0)]
+
+
 def trace_reversals(canvas, point, base):
     """Repeat the measured wheel path without changing Chrome's scroll position."""
     wire = base/'process.log'
@@ -934,7 +947,8 @@ def trace_reversals(canvas, point, base):
     rows = []
     for index, interval in enumerate((40, 32, 24, 20, 16)):
         start_byte = wire.stat().st_size
-        before = float(log.read_text().splitlines()[-1])
+        samples = page_samples(log)
+        before = samples[-1][1]
         wheel_start = len(json.loads(log.with_suffix('.wheel').read_bytes()))
         inputs = canvas.evaluate("""async (c, [x,y,interval]) => {
             const rect = c.getBoundingClientRect();
@@ -953,8 +967,10 @@ def trace_reversals(canvas, point, base):
         }""", [*point, interval])
         canvas.page.wait_for_timeout(1000)
         wheel = json.loads(log.with_suffix('.wheel').read_bytes())[wheel_start:]
-        after = float(log.read_text().splitlines()[-1])
-        row = dict(interval_ms=interval, inputs=inputs, wheel=wheel, before=before, after=after, offset=after-before,
+        positions = page_samples(log, len(samples))
+        after = positions[-1][1]
+        row = dict(interval_ms=interval, positions=positions, inputs=inputs, wheel=wheel,
+                   before=before, after=after, offset=after-before, segments=wheel_segments(wheel),
                    total=sum(v for _, _, v in wheel), distance=sum(abs(v) for _, _, v in wheel))
         rows.append(row)
         (base/'reversals.json').write_text(json.dumps(rows) + '\n')
@@ -962,7 +978,7 @@ def trace_reversals(canvas, point, base):
         assert counts == dict(motion=120, axis=120), counts
         assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
         print('wheel return', interval, len(wheel), row['distance'], row['total'], row['offset'], flush=True)
-    return [{k: v for k, v in row.items() if k not in ('inputs', 'wheel')} for row in rows]
+    return [{k: v for k, v in row.items() if k not in ('inputs', 'wheel', 'positions')} for row in rows]
 
 
 def record_scroll(canvas, control, expression, args):
@@ -1036,7 +1052,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis, disable_smooth):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -1163,6 +1179,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         # X11 needs an explicit device scale. Wayland follows the output
         # when the viewer switches to HD, so forcing it would double it.
         start([chrome, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+               *(['--disable-smooth-scrolling'] if disable_smooth else []),
                *(['--force-device-scale-factor=2'] if scale == 2 and platform == 'x11' else []),
                f'--ozone-platform={platform}', f'--user-data-dir={private/name}',
                '--window-size=1080,640' if large_window else '--window-size=720,500',
@@ -1265,6 +1282,8 @@ def main():
     parser.add_argument('--check-cursor', action='store_true', help='verify browser link and text cursor shapes in Luma')
     parser.add_argument('--minute-rollover', action='store_true', help='time the Luma scroll across the next panel minute')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
+    parser.add_argument('--disable-smooth-scrolling', action='store_true',
+                        help='diagnose Chrome return offsets without native smooth scrolling on both endpoints')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
@@ -1287,6 +1306,8 @@ def main():
         if not args.cards or args.trace_reversals or args.check_refinement is None:
             parser.error('--feed requires --cards --check-refinement and excludes --trace-reversals')
         args.trace_pointer = args.trace_frames = True
+    if args.disable_smooth_scrolling and not (args.chrome and args.trace_reversals):
+        parser.error('--disable-smooth-scrolling requires --chrome --trace-reversals')
     if args.trace_reversals:
         args.trace_pointer = True
     if not math.isfinite(args.mbps * 1_000_000) or args.mbps <= 0:
@@ -1352,7 +1373,8 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title, args.two_axis)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title, args.two_axis,
+                         args.disable_smooth_scrolling)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -1437,6 +1459,11 @@ def main():
                     results[name]['offset'] = positions[-1] - positions[0]
                     if args.trace_pointer:
                         wheel = json.loads((base/f'{name}-scroll.wheel').read_bytes())
+                        if args.trace_reversals:
+                            results[name]['disable_smooth_scrolling'] = args.disable_smooth_scrolling
+                            results[name]['wheel_segments'] = wheel_segments(wheel)
+                            samples = page_samples(base/f'{name}-scroll.txt')
+                            (base/f'{name}-positions.json').write_text(json.dumps(samples) + '\n')
                         (base/f'{name}-wheel.json').write_text(json.dumps(wheel) + '\n')
                         assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
                         results[name]['page_wheel'] = dict(count=len(wheel), total=sum(row[2] for row in wheel),

@@ -1,5 +1,6 @@
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 
 
@@ -40,3 +41,19 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(first['sparse'], dict(pieces=10, pixels=80000, bounds=180000))
         self.assertEqual((first['copied_pixels'], first['quality']), (40000, 3))
         self.assertNotIn('copied_pixels', second)
+
+    def test_page_samples_keep_fractional_offsets_and_exclude_previous_burst(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'luma-scroll.txt'
+            log.write_text('16000\n16120\n16000.5')
+            log.with_suffix('.events').write_text('100\n120\n140')
+            self.assertEqual(metrics['page_samples'](log, 1), [[120, 16120], [140, 16000.5]])
+            with self.assertRaises(AssertionError):
+                metrics['page_samples'](log, 3)
+            log.write_text('16000\n16120')
+            with self.assertRaises(AssertionError):
+                metrics['page_samples'](log)
+
+    def test_reverse_segments_expose_cancellation_with_zero_net_input(self):
+        wheel = [[i, 0, dy] for i, dy in enumerate((120, 0, 240, -240, 120, -240))]
+        self.assertEqual(metrics['wheel_segments'](wheel), [360, -240, 120, -240])
