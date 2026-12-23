@@ -174,6 +174,14 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         assert [row['name'] for row in ui()['rows']] == [report['pick_file']]
         desk.send('key', 'Home', 'key', 'Return')
         focused('Browser read | ' + report['pick_file'] + ' | ' + TEXT)
+        if report['cancel_picker']:
+            desk.send('key', 'o')
+            reopened = wait(chooser, 'Chrome reopens the portal chooser', 15)
+            assert reopened['backend'] == 'wayland' and reopened['id'] != dialog['id']
+            report['picker_windows'] = [dialog['id'], reopened['id']]
+            desk.send('key', 'Escape')
+            focused('Cancelled | ' + report['pick_file'] + ' | ' + TEXT)
+            assert not any(w['mapped'] and w['app_id'] == 'org.luma.FileChooser' for w in desk.state()['windows'])
         desk.send('key', 'k')
         focused('Beta | bk')
         desk.send('key', 'BackSpace')
@@ -1109,6 +1117,8 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
+    parser.add_argument('--cancel-picker', action='store_true',
+                        help='cancel a second file selection and verify the page keeps the original file')
     parser.add_argument('--pick-by-path', '--pick-file-path', action='store_true',
                         help='type the full folder path in the Chrome file chooser before selecting')
     parser.add_argument('--pick-file', action='store_true',
@@ -1156,7 +1166,7 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
-    if args.pick_by_path:
+    if args.pick_by_path or args.cancel_picker:
         args.pick_file = True
     if args.live_default or args.mixed_paths:
         args.mixed = True
@@ -1214,6 +1224,7 @@ def main():
                         str(home/'video.mp4')], check=True)
     originals = {}
     if args.pick_file:
+        report['cancel_picker'] = args.cancel_picker
         report['pick_by_path'] = args.pick_by_path
         report['pick_file'] = '测试 文件 #1 + %2F.txt'
         selected = home/'pick'/report['pick_file']
@@ -1338,9 +1349,18 @@ document.querySelector('input').addEventListener('keydown', event => {
         picker.click();
     }
 });
+let chosen;
 picker.onchange = async () => {
+    chosen = picker.files[0];
+    document.title = 'Browser read | ' + chosen.name + ' | ' + await chosen.text();
+};
+picker.oncancel = async event => {
     const file = picker.files[0];
-    document.title = 'Browser read | ' + file.name + ' | ' + await file.text();
+    if (event.isTrusted && picker.files.length === 1 && file === chosen) {
+        document.title = 'Cancelled | ' + file.name + ' | ' + await file.text();
+    } else {
+        document.title = 'Unexpected selection after cancellation';
+    }
 };
 </script>''')
         if args.video and title == 'Beta':
