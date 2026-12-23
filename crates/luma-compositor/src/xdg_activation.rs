@@ -77,8 +77,8 @@ impl Luma {
         let choice = self.launch_intents.choice;
         match edge.phase() {
             EdgePhase::Press => {
-                // GTK can use the last released key of Ctrl+key as its
-                // activation serial. Bind the held Ctrl to this shortcut
+                // GTK may use the Ctrl release serial in either release
+                // order. Bind the held Ctrl to this shortcut
                 // only if both presses went to the same focused surface.
                 let control_press = self
                     .client_activation
@@ -121,7 +121,6 @@ impl Luma {
                         input.release = Some(serial);
                     } else if edge.id().is_some()
                         && edge.id() == input.control_press
-                        && input.release.is_some()
                         && input.edge.origin() == edge.origin()
                         && input.client == client
                         && !input.issued

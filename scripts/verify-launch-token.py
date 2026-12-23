@@ -393,17 +393,20 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
     assert active() == source_id
     record('replaying a consumed token cannot replace a later user choice')
 
-    # GTK may use the last key release in the shortcut as the serial.
+    # GTK may use Ctrl release while the letter is still down or after it.
     # The letter and Ctrl must share one grant even when released apart.
-    for delayed in (True, False):
+    for control_first, delayed in ((False, True), (False, False), (True, True), (True, False)):
         for file in ('control-up', 'key-down', 'key-up'):
             (source/file).unlink(missing_ok=True)
-        desk.send('keydown', 'Control_L', 'key', 'o')
+        desk.send('keydown', 'Control_L', 'keydown' if control_first else 'key', 'o')
         if delayed:
-            serial(source, 'key-up')
+            if not control_first:
+                serial(source, 'key-up')
             time.sleep(.35)
         desk.send('keyup', 'Control_L')
         ctrl = issue(source, serial(source, 'control-up'))
+        if control_first:
+            desk.send('keyup', 'o')
         letter = issue(source, serial(source, 'key-down'))
         stale, current = (ctrl, letter) if delayed else (letter, ctrl)
         send(destination, f'apply 0 {stale}')
@@ -411,7 +414,7 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
         send(destination, f'apply 0 {current}')
         wait(lambda: active() == target_id, 'the shortcut authorizes one activation')
         click_window(desk, source_id)
-    record('Ctrl release shares the shortcut grant only when it follows promptly')
+    record('prompt Ctrl release shares one shortcut grant in either release order')
 
     (source/'button-up').unlink(missing_ok=True)
     click_window(desk, source_id)
