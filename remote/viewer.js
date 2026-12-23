@@ -814,7 +814,10 @@ class ClearRFB extends RFB {
     // before each pull leaves the downlink idle for a full round trip.
     const reused = now < this.imageReuse?.until;
     const smallCopy = magnitude <= 24 && now < this.smallCopyUntil;
-    if (sustained && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy) &&
+    // A brief pause resets travel before the HD preview expires. Once
+    // small copies resume, avoid waiting another 180 px to overlap pulls.
+    const resumed = continuing && smallCopy && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY;
+    if ((sustained || resumed) && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy) &&
         !this.continuousUpdatesSupported && !this.initialPullDeferred && !this.frameStart &&
         now >= (this.nextReusePull || 0) && this.requestInputFrame()) {
       this.nextReusePull = now + (reused ? 32 : 56);

@@ -1026,7 +1026,7 @@ window.markSettings = name => {
                     page.evaluate("window.markSettings('hover')")
                 page.mouse.move(bounds['x'] + x, bounds['y'] + y)
                 page.wait_for_timeout(450)
-                hover = canvas.evaluate("""async (c, [x, y, delta]) => {
+                hover = canvas.evaluate("""async (c, [x, y, delta, pause]) => {
                     const box = c.getBoundingClientRect(), ctx = c.getContext('2d');
                     const green = () => ctx.getImageData(Math.round(x*c.width/box.width),
                         Math.round(y*c.height/box.height), 1, 1).data[1];
@@ -1040,21 +1040,37 @@ window.markSettings = name => {
                     }
                     const before = green(), samples = [];
                     window.markSettings?.('wheel-start');
+                    const step = i => c.dispatchEvent(new WheelEvent('wheel', {
+                        bubbles:true, cancelable:true, clientX:box.x+x, clientY:box.y+y,
+                        deltaY:i%2 ? -delta : delta}));
                     for (let i = 0; i < 16; ++i) {
-                        c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
-                            clientX:box.x+x, clientY:box.y+y, deltaY:i%2 ? -delta : delta}));
+                        step(i);
                         await new Promise(resolve => setTimeout(resolve, 40));
                         samples.push(green());
                     }
+                    // Cross the compositor's 120 ms gesture boundary. Probe
+                    // through the next burst to include delayed hover updates.
+                    const resumed = [];
+                    if (pause) {
+                        await new Promise(resolve => setTimeout(resolve, 120));
+                        for (let i = 0; i < 8; ++i) {
+                            step(i);
+                            for (let j = 0; j < 2; ++j) {
+                                await new Promise(resolve => setTimeout(resolve, 20));
+                                resumed.push(green());
+                            }
+                        }
+                    }
                     await new Promise(resolve => setTimeout(resolve, 800));
                     window.markSettings?.('after');
-                    return {baseline, before, samples, after:green()};
-                }""", [x, y, delta])
+                    return {baseline, before, samples, resumed, after:green()};
+                }""", [x, y, delta, name == "grid" and args.mbps == 4 and args.frame_input])
                 if args.trace_settings:
                     trace = page.evaluate('window.settingsTrace.splice(0)')
                     (base/(name+'-hover.json')).write_text(json.dumps(dict(hover=hover, trace=trace))+'\n')
                 assert len(set(hover['baseline'][-6:])) == 1, (name, hover)
                 assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, (name, hover)
+                assert all(g >= hover['before'] + 8 for g in hover['resumed']), (name, hover)
                 assert abs(hover['after'] - hover['before']) <= 3, (name, hover)
                 return hover
 

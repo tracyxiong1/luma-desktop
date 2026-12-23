@@ -340,6 +340,19 @@ assert.equal(pulls, 3);
 wheel.trackHDScroll(1256, 12);
 wheel.trackHDScroll(1320, 12);
 assert.equal(pulls, 4);
+wheel.scrollPreviewQuality = 3;
+wheel.smallCopyUntil = 1580;
+wheel.trackHDScroll(1470, 12);
+assert.equal(pulls, 4); // first input after a pause
+wheel.trackHDScroll(1510, 12);
+assert.equal(pulls, 5);
+wheel.trackHDScroll(1550, 12);
+wheel.trackHDScroll(1590, 12);
+assert.equal(pulls, 5); // rate limit, then copy expiry
+wheel.smallCopyUntil = 1710;
+wheel.scrollPreviewQuality = 6;
+wheel.trackHDScroll(1630, 12);
+assert.equal(pulls, 5);
 const socket = connect();
 assert.equal(socket.reuse.until, 0);
 for (const [original, encoded] of rows) {

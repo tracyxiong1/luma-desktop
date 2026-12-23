@@ -3759,7 +3759,13 @@ ApplicationWindow {
                             // Keep icon and label rasters reusable during elastic edge motion.
                             pixelAligned: true
                             Luma.PixelScroll { id: gridScroll; view: appGrid; reduceMotion: theme.reduceMotion }
-                            onContentYChanged: if (visible && applicationDirectory.opened) resultScrollSettled.restart()
+                            // Short pauses between wheel bursts can end the Wayland
+                            // gesture while the pointer is still over a moving tile.
+                            Timer { id: gridHoverDelay; interval: 230 }
+                            onContentYChanged: if (visible && applicationDirectory.opened) {
+                                resultScrollSettled.restart()
+                                if (gridScroll.active) gridHoverDelay.restart()
+                            }
                             reuseItems: true
                             Layout.row: 3
                             Layout.columnSpan: 2
@@ -4040,7 +4046,7 @@ ApplicationWindow {
                                 // Keep the hover fill and optional action label in sync.
                                 // Showing the label changes the space available for the title.
                                 readonly property bool showHover: hovered && (tile
-                                    ? !gridScroll.active && !appGrid.moving
+                                    ? !gridScroll.active && !appGrid.moving && !gridHoverDelay.running
                                     : !applicationDirectory.wideSearch || (!listScroll.active && !resultList.moving))
                                 readonly property bool currentResult: tile ? GridView.isCurrentItem : ListView.isCurrentItem
                                 width: tile ? appGrid.cellWidth - 4 : applicationDirectory.cascading
