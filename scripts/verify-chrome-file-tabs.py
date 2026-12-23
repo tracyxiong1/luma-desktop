@@ -289,6 +289,8 @@ def exercise(desk, home, report, video_session=None, viewer=None):
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
     report['steps'].append('Space toggles Quick Look and Back returns to Home')
 
+    retained = downloads/'archive'
+    retained.mkdir()
     # Pass a real path through both Wayland clipboard owners. The browser
     # must provide a fresh selection before Files navigates from Home.
     desk.send('key', 'ctrl+alt+l')
@@ -322,6 +324,14 @@ def exercise(desk, home, report, video_session=None, viewer=None):
 
     activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
     focused('Alpha | ' + str(downloads))
+    # Only Chrome has ever offered this path. A stale Files clipboard or
+    # the preceding Chrome copy must not satisfy the post-exit paste.
+    desk.send('key', 'End', 'type', '--clearmodifiers', '--', '/archive')
+    focused('Alpha | ' + str(retained))
+    desk.send('key', 'ctrl+a')
+    copy_selection('Chrome before exit')
+    wait(lambda: desk.control.request('metrics')['clipboard_snapshot_formats'] > 0,
+         'the compositor captures the final Chrome selection')
     desk.send('key', 'ctrl+w')
 
     def returned_to_files():
@@ -330,9 +340,19 @@ def exercise(desk, home, report, video_session=None, viewer=None):
             w['id'] == files['id'] and w['active'] for w in windows)
 
     wait(returned_to_files, 'closing the last Chrome tab restores Files focus')
+    wait(lambda: state()['ui']['listingFocused'] and state()['ui']['rootActive'],
+         'the Files list has received keyboard focus after Chrome closes')
     desk.send('key', 'ctrl+shift+h')
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
     report['steps'].append('Closing the last Chrome tab returns keyboard focus to Files')
+    chrome_pid = report['window_pid'][1]
+    wait(lambda: not Path(f'/proc/{chrome_pid}').exists(), 'the Chrome clipboard owner exits')
+    desk.send('key', 'ctrl+l', 'key', 'ctrl+v')
+    wait(lambda: state()['ui'].get('addressText') == str(retained),
+         'Files receives the final Chrome path after the browser process exits')
+    desk.send('key', 'Return')
+    fixture['recovery'].expect_tabs(desk.run, [retained], 0)
+    report['steps'].append('Files opens the final clipboard path after the Chrome process exits')
 
 
 def main():
