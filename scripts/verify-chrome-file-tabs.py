@@ -204,14 +204,24 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 desk.send('key', 'Home', *(['key', 'Down'] * index), 'key', 'Return')
         wait(lambda: ui()['path'] == str(folder) and not ui()['browser_busy'] and ui()['ui']['listingFocused'],
              'Chooser lists the selection folder')
-        assert [row['name'] for row in ui()['rows']] == [report['pick_file']]
+        expected = report['selected_files']
+        assert [row['name'] for row in ui()['rows']] == sorted(report['picker_files'])
+        receipt = ' | '.join(name + ' | ' + report['picker_files'][name] for name in expected)
         if report['click_open']:
             click_picker('file', report['pick_file'])
             wait(lambda: ui()['rows'][0]['selected'], 'The file row is selected before confirming')
+            if len(expected) > 1:
+                desk.send('keydown', 'ctrl')
+                try:
+                    click_picker('additional_file', expected[1])
+                finally:
+                    desk.send('keyup', 'ctrl')
+                wait(lambda: [r['name'] for r in ui()['rows'] if r['selected']] == expected,
+                     'Only the two non-adjacent rows are selected')
             click_picker('open')
         else:
             desk.send('key', 'Home', 'key', 'Return')
-        focused('Browser read | ' + report['pick_file'] + ' | ' + TEXT)
+        focused('Browser read | ' + receipt)
         if report['click_open']:
             # Shift+Tab selects the previous field's text. Collapse that selection.
             desk.send('key', 'shift+Tab', 'key', 'End')
@@ -240,7 +250,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 desk.send('mousemove', *report['cancel_click'], 'click', 1)
             else:
                 desk.send('key', 'Escape')
-            focused('Cancelled | ' + report['pick_file'] + ' | ' + TEXT)
+            focused('Cancelled | ' + receipt)
             assert not any(w['mapped'] and w['app_id'] == 'org.luma.FileChooser' for w in desk.state()['windows'])
         desk.send('key', 'k')
         focused('Beta | bk')
@@ -1177,6 +1187,8 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
+    parser.add_argument('--pick-multiple', action='store_true',
+                        help='Ctrl-click non-adjacent files and verify both names and complete contents in Chrome')
     parser.add_argument('--click-open', action='store_true',
                         help='click the page file button, double-click its folder, select the file and click Open')
     parser.add_argument('--click-cancel', action='store_true',
@@ -1230,6 +1242,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.pick_multiple:
+        args.click_open = True
     if args.click_open and args.pick_by_path:
         parser.error('--click-open uses mouse navigation instead of --pick-by-path')
     if args.click_open:
@@ -1298,11 +1312,18 @@ def main():
         report['click_cancel'] = args.click_cancel
         report['cancel_picker'] = args.cancel_picker
         report['pick_by_path'] = args.pick_by_path
-        report['pick_file'] = '测试 文件 #1 + %2F.txt'
-        selected = home/'pick'/report['pick_file']
-        selected.parent.mkdir()
-        selected.write_text(TEXT, encoding='utf-8')
-        originals[selected.relative_to(home)] = selected.read_bytes()
+        report['pick_file'] = ('01 ' if args.pick_multiple else '') + '测试 文件 #1 + %2F.txt'
+        files = report['picker_files'] = {report['pick_file']: TEXT}
+        report['selected_files'] = [report['pick_file']]
+        if args.pick_multiple:
+            files['02 Unselected.txt'] = 'Must not be included'
+            files['03 资料 ?2 %20.txt'] = 'Second · 另一份内容'
+            report['selected_files'].append('03 资料 ?2 %20.txt')
+        (home/'pick').mkdir()
+        for name, text in files.items():
+            selected = home/'pick'/name
+            selected.write_text(text, encoding='utf-8')
+            originals[selected.relative_to(home)] = selected.read_bytes()
     report['refocus_visible'] = args.refocus_visible
     report['require_visible'] = args.require_visible
     report['one_minimized'] = args.one_minimized or args.refocus_visible or args.require_visible
@@ -1416,7 +1437,8 @@ addEventListener('pageshow', () => {
                 if args.click_open:
                     page.write('''<style>input[type=file]::file-selector-button {
     background: #ff00ff; color: black; width: 200px; height: 52px;
-}</style><input type="file">''')
+}</style>''')
+                    page.write('<input type="file" multiple>' if args.pick_multiple else '<input type="file">')
                 else:
                     page.write('<input type="file" hidden>')
                 page.write('''<script>
@@ -1428,14 +1450,18 @@ document.querySelector('input').addEventListener('keydown', event => {
     }
 });
 let chosen;
+async function readFiles(files) {
+    const rows = await Promise.all(files.map(async file => file.name + ' | ' + await file.text()));
+    return rows.join(' | ');
+}
 picker.onchange = async () => {
-    chosen = picker.files[0];
-    document.title = 'Browser read | ' + chosen.name + ' | ' + await chosen.text();
+    chosen = Array.from(picker.files);
+    document.title = 'Browser read | ' + await readFiles(chosen);
 };
 picker.oncancel = async event => {
-    const file = picker.files[0];
-    if (event.isTrusted && picker.files.length === 1 && file === chosen) {
-        document.title = 'Cancelled | ' + file.name + ' | ' + await file.text();
+    const files = Array.from(picker.files);
+    if (event.isTrusted && files.length === chosen.length && files.every((f, i) => f === chosen[i])) {
+        document.title = 'Cancelled | ' + await readFiles(files);
     } else {
         document.title = 'Unexpected selection after cancellation';
     }
