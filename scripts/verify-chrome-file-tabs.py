@@ -118,6 +118,31 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
 
+    if report['nested_scroll']:
+        from capture import capture
+        from PIL import ImageChops
+
+        def scroll_target():
+            shot = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            red, green, blue = shot.convert('RGB').split()
+            mask = ImageChops.subtract(ImageChops.darker(red, blue), green).point(lambda v: 255 if v > 230 else 0)
+            if mask.histogram()[255] > 10000:
+                return mask.getbbox()
+
+        x1, y1, x2, y2 = wait(scroll_target, 'Chrome paints the nested scroll area')
+        point = report['scroll_point'] = [(x1+x2)//2, (y1+y2)//2]
+        desk.send('mousemove', *point)
+        for button, edge in [(5, 'bottom'), (4, 'top'), (5, 'bottom')]:
+            desk.send('click', button)
+            focused('Beta | scroll ' + edge)
+        desk.send('click', 1)
+        focused('Beta | scrolled click')
+        desk.send('key', 'k')
+        focused('Beta | bk')
+        desk.send('key', 'BackSpace')
+        focused('Beta | b')
+        report['steps'].append('Wheel reverses inside the page and the revealed button accepts a click')
+
     if report['page_zoom']:
         for shortcut, state in (('ctrl+equal', 'larger'), ('ctrl+minus', 'original'),
                                 ('ctrl+minus', 'smaller'), ('ctrl+0', 'original')):
@@ -1431,6 +1456,8 @@ def main():
                         help='type the full folder path in the Chrome file chooser before selecting')
     parser.add_argument('--pick-file', action='store_true',
                         help='read a local file through the native chooser in a Chrome page')
+    parser.add_argument('--nested-scroll', action='store_true',
+                        help='reverse a nested wheel scroll and click the revealed button')
     parser.add_argument('--page-zoom', action='store_true',
                         help='zoom the Chrome document in and out and reset while editing a field')
     parser.add_argument('--find-in-page', action='store_true',
@@ -1480,6 +1507,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.nested_scroll and args.viewer:
+        parser.error('--nested-scroll requires local or --remote-input wheel events')
     if args.close_minimized and (args.close_to_files or args.reopen_window):
         parser.error('--close-minimized requires a single page in the second window')
     if args.replace_selection:
@@ -1530,6 +1559,7 @@ def main():
     report['close_minimized'] = args.close_minimized
     report['close_to_files'] = args.close_to_files
     report['reopen_window'] = args.reopen_window or args.close_to_files
+    report['nested_scroll'] = args.nested_scroll
     report['page_zoom'] = args.page_zoom
     report['find_in_page'] = args.find_in_page
     report['cut_between_tabs'] = args.cut_between_tabs
@@ -1683,6 +1713,29 @@ addEventListener('pageshow', () => {
     requestAnimationFrame(ready);
 });
 </script>""")
+        if args.nested_scroll and title == 'Beta':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write('''<div id="pane" style="width:240px;height:80px;overflow:auto;overscroll-behavior:contain">
+<div style="height:80px;background:#ff00ff">Scroll here</div>
+<button style="width:100%;height:80px;display:block">Continue editing</button>
+</div>
+<script>
+{
+    const pane = document.querySelector('#pane');
+    const field = document.querySelector('input');
+    pane.addEventListener('scroll', () => {
+        if (scrollY || document.activeElement !== field || field.value !== 'b') return;
+        if (pane.scrollTop === 0) document.title = 'Beta | scroll top';
+        if (pane.scrollTop === pane.scrollHeight - pane.clientHeight) document.title = 'Beta | scroll bottom';
+    });
+    pane.querySelector('button').addEventListener('click', event => {
+        if (!event.isTrusted || scrollY || pane.scrollTop !== pane.scrollHeight - pane.clientHeight) return;
+        pane.remove();
+        field.focus();
+        document.title = 'Beta | scrolled click';
+    });
+}
+</script>''')
         if args.page_zoom and title == 'Beta':
             with (home/name).open('a', encoding='utf-8') as page:
                 page.write("""<script>
