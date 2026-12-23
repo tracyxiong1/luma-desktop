@@ -797,7 +797,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
     size_t pitch = (size_t)screen->width * 4;
     char *base = screen->frameBuffer + y0 * pitch + x * 4;
-    // Small Dock updates need short bands. For large HiDPI icon grids,
+    // Small lossless updates need short bands. For large HiDPI icon grids,
     // retain narrow columns between icons but group more rows per rectangle
     // to reduce work in the browser's RFB decoder.
     const int area = width * height;
@@ -817,7 +817,12 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     const int sparse_grid = grid && awaiting_pull && !artwork && !copied.right;
     const int jpeg_pane = area > 1024 * 1024 && partial && client &&
         client->preferredEncoding == rfbEncodingTight && scroll_quality(client);
-    const int tile = jpeg_pane ? 192 : sparse_grid ? 8 : small || artwork ? 16 : compact_grid ? 96 : 32;
+    // During bottom-edge magnification, group the height of an HD icon
+    // into one Tight rectangle but keep gaps between neighbours intact.
+    const int dock_preview = small && y0 >= screen->height - 224 && height <= 160 &&
+        !copied.right && client && client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel == 6;
+    const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
+        small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;
     for (int top = 0; top < height; top += tile) {
         int bottom = top + tile < height ? top + tile : height;

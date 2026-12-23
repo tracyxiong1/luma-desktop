@@ -602,6 +602,11 @@ window.motionReady = () => {
       if (deferDockPull && !this.frameStart && !this._display.pending())
         window.deferredDockPulls = (window.deferredDockPulls || 0) + 1;
       ''' + marker)
+                    marker = 'this.motionTimer = setTimeout(pull, narrowDock ?'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, """
+      if (narrowDock) window.narrowDockTicks = (window.narrowDockTicks || 0) + 1;
+      """ + marker)
                 if args.trace_settings:
                     marker = '  _sendEncodings(outputBoundary = false) {'
                     assert modified.count(marker) == 1
@@ -768,6 +773,7 @@ window.markSettings = name => {
             if args.check_dock_refinement:
                 check_strip('hover')
                 results['dock']['exact_hover'] = True
+                results['dock']['narrow_ticks'] = page.evaluate('window.narrowDockTicks || 0')
                 results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')
                 assert 'Using image quality level 6 ' in (run/'remote-exporter-1.log').read_text()
                 # Measure the last visible change after exit separately from

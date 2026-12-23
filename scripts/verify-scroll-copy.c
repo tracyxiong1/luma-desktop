@@ -421,6 +421,35 @@ static void check_tight_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_dock_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    const int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    uint32_t pixels[144][128] = {0};
+    pixels[3][1] = pixels[119][5] = pixels[132][2] = pixels[30][90] = 1;
+    for (int mode = 0; mode < 4; ++mode) {
+        int y = ROWS - (mode == 1 ? 225 : 224);
+        client->preferredEncoding = mode == 2 ? rfbEncodingRaw : rfbEncodingTight;
+        client->tightQualityLevel = mode == 3 ? -1 : 6;
+        memset(backing, 0, sizeof(backing));
+        refresh(screen, (const char *)pixels, 128, 144, X, y, 1);
+        for (int row = 0; row < 144; ++row)
+            assert(!memcmp(pixels[row], &backing[y + row][X], sizeof(pixels[row])));
+        sraRegion *damage = sraRgnCreateRect(X+1, y+3, X+(mode ? 2 : 6), y+(mode ? 4 : 120));
+        sraRegion *lower = sraRgnCreateRect(X+5, y+119, X+6, y+120);
+        sraRegion *next = sraRgnCreateRect(X+2, y+132, X+3, y+133);
+        sraRegion *far = sraRgnCreateRect(X+90, y+30, X+91, y+31);
+        if (mode) sraRgnOr(damage, lower);
+        sraRgnOr(damage, next);
+        sraRgnOr(damage, far);
+        check_damage_and_clear(client, damage);
+        sraRgnDestroy(damage);
+        sraRgnDestroy(lower);
+        sraRgnDestroy(next);
+        sraRgnDestroy(far);
+    }
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_scroll_refinement(rfbClientPtr client, int scroll_level) {
     int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     client->preferredEncoding = rfbEncodingTight;
@@ -703,6 +732,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_focus_refinement(client);
     check_column_refinement(client);
     check_tight_bands(screen, client);
+    check_dock_bands(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));
     memset(expected, 0, sizeof(expected));

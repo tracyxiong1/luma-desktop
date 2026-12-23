@@ -655,7 +655,13 @@ class ClearRFB extends RFB {
       // it waiting for the next pull on fast links during active gestures.
       const carry = this.pixelCarry;
       const fastScroll = carry?.scrolling && now - carry.time < 120 && now >= this.slowFrameUntil;
-      this.motionTimer = setTimeout(pull, fastScroll ? 16 : 32);
+      // At 1.5 Mbps a magnified HD icon can occupy the link longer
+      // than the usual 32 ms timer. Keep completion pulls and the first
+      // pointer sample immediate, spacing only speculative sweep pulls.
+      const narrowDock = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
+        this.bottomTravel >= 32 && now - this.bottomMoveAt < 120 &&
+        this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS;
+      this.motionTimer = setTimeout(pull, narrowDock ? 64 : fastScroll ? 16 : 32);
     };
     pull();
   }
