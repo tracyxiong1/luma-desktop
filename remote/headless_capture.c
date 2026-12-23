@@ -195,7 +195,19 @@ static void restore_strip(rfbClientPtr client) {
 }
 
 static void track_scroll_damage(rfbClientPtr client) {
-    if (client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion)) strip.lossy = 1;
+    if (!strip.pixels && client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion)) {
+        strip.lossy = 1;
+    } else if (strip.lossy && client->tightQualityLevel < 0 && client->preferredEncoding == rfbEncodingTight &&
+               client->screen->height >= STRIP_ROWS && sraRgnEmpty(client->copyRegion) &&
+               full_strip_requested(client)) {
+        // A compressed startup or reconnect can be followed by a complete
+        // lossless repaint. Only trust the strip once every row is covered.
+        rfbScreenInfoPtr s = client->screen;
+        sraRegion *missing = sraRgnCreateRect(0, s->height - STRIP_ROWS, s->width, s->height);
+        sraRgnSubtract(missing, client->modifiedRegion);
+        strip.lossy = !sraRgnEmpty(missing);
+        sraRgnDestroy(missing);
+    }
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A pending pull can send the final scroll position losslessly
         // before refine_after_scroll runs. Only credit requested lossless pixels.

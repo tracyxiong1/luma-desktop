@@ -117,6 +117,37 @@ def exercise(run, runtime, page, proxy, results):
             }''')
             page.wait_for_timeout(6500)
             page.evaluate('() => { window.restoredHD = sampleHD(); }')
+            box = canvas.bounding_box()
+            canvas.evaluate('''c => {
+                window.dockPixels = () => new Uint32Array(c.getContext('2d')
+                    .getImageData(0, c.height-240, c.width, 240).data.buffer);
+                window.restDock = dockPixels();
+                window.dockChanged = () => dockPixels().some((pixel,i) => pixel !== restDock[i]);
+            }''')
+            page.mouse.move(box['x']+310, box['y']+box['height']-36)
+            page.wait_for_function('() => dockChanged()', timeout=3000)
+            page.wait_for_timeout(1500)
+            before_exit = first['sent_down']
+            page.mouse.move(box['x']+310, box['y']+370)
+            page.wait_for_timeout(2000)
+            results['dock_return_bytes'] = first['sent_down'] - before_exit
+            # Refresh at the same geometry. A scale toggle reflows the Dock,
+            # and initial and post-hover icon pixels can differ.
+            page.evaluate('''() => {
+                window.returnedDock = dockPixels();
+                Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+                document.dispatchEvent(new Event('visibilitychange'));
+                delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }''')
+            page.locator('body[data-state=resizing]').wait_for(timeout=3000)
+            connected.wait_for(timeout=15000)
+            results['dock_diff'] = page.evaluate('''() => {
+                const ref = dockPixels();
+                return [restDock, returnedDock].map(frame =>
+                    frame.reduce((n, pixel, i) => n + (pixel !== ref[i]), 0));
+            }''')
+            assert results['dock_diff'][1] == 0, results
         page.locator('#preview-hd').uncheck()
         page.wait_for_function('''() => document.body.dataset.state === 'connected'
             && document.querySelector('#desktop canvas')?.width === innerWidth''', timeout=20000)
