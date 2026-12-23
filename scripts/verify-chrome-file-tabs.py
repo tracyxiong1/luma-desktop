@@ -179,7 +179,26 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             reopened = wait(chooser, 'Chrome reopens the portal chooser', 15)
             assert reopened['backend'] == 'wayland' and reopened['id'] != dialog['id']
             report['picker_windows'] = [dialog['id'], reopened['id']]
-            desk.send('key', 'Escape')
+            if report['click_cancel']:
+                def cancel_target():
+                    window = chooser()
+                    if not window or window['id'] != reopened['id'] or window['layout_pending']:
+                        return None
+                    requests = helpers.read(desk.run/'portal-state.json').get('requests', [])
+                    handle = next((r['handle'] for r in requests if r.get('pid') == window['pid']), None)
+                    if not handle:
+                        return None
+                    current = helpers.read(desk.run/(handle.rsplit('/', 1)[-1] + '-chooser.json')).get('ui', {})
+                    button = current.get('cancel', {})
+                    if (current.get('active') and button.get('enabled')
+                            and (current['width'], current['height']) == (window['width'], window['height'])):
+                        return window, button
+
+                window, button = wait(cancel_target, 'Active second chooser exposes its Cancel button')
+                report['cancel_click'] = desk.hit_point(window, button)
+                desk.send('mousemove', *report['cancel_click'], 'click', 1)
+            else:
+                desk.send('key', 'Escape')
             focused('Cancelled | ' + report['pick_file'] + ' | ' + TEXT)
             assert not any(w['mapped'] and w['app_id'] == 'org.luma.FileChooser' for w in desk.state()['windows'])
         desk.send('key', 'k')
@@ -1117,6 +1136,8 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
+    parser.add_argument('--click-cancel', action='store_true',
+                        help='click Cancel on the reopened chooser and check file retention and focus')
     parser.add_argument('--cancel-picker', action='store_true',
                         help='cancel a second file selection and verify the page keeps the original file')
     parser.add_argument('--pick-by-path', '--pick-file-path', action='store_true',
@@ -1166,6 +1187,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.click_cancel:
+        args.cancel_picker = True
     if args.pick_by_path or args.cancel_picker:
         args.pick_file = True
     if args.live_default or args.mixed_paths:
@@ -1224,6 +1247,7 @@ def main():
                         str(home/'video.mp4')], check=True)
     originals = {}
     if args.pick_file:
+        report['click_cancel'] = args.click_cancel
         report['cancel_picker'] = args.cancel_picker
         report['pick_by_path'] = args.pick_by_path
         report['pick_file'] = '测试 文件 #1 + %2F.txt'
