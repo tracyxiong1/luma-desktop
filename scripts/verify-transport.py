@@ -232,8 +232,11 @@ try:
         with connection(receipts=True, interactive=True, image_cache=version) as (client, backend, _, stats, thread):
             decoder = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
             image = b'\xff\xd8\xff' + b'i' * 4091 + b'\xff\xd9'
-            original = (image + b'p' * 10240 + image + b't' * 14336) * 4
-            backend.sendall(original)
+            block = image + b'p' * 10240 + image + b't' * 14336
+            original = block * 4
+            # Alignment requires a known image. Let the first block reach
+            # the decoder before the exporter queues the repeated blocks.
+            backend.sendall(block)
             received = bytearray()
             packed = 0
             while len(received) < len(original):
@@ -244,6 +247,8 @@ try:
                 assert 0 < len(data) <= 16384
                 received.extend(data)
                 client.sendall(frame(f'luma-received:{len(received):016x}'.encode(), opcode=1))
+                if len(received) == len(block):
+                    backend.sendall(original[len(block):])
             assert received == original
             assert bool(packed) == (version == 3)
             client.shutdown(socket.SHUT_RDWR)
@@ -483,6 +488,58 @@ try:
         assert stats['peak_output_bytes'] == LIMITS['output_bytes'], stats
         assert stats['lifetime_s'] < 4.5
         record('non-reading peer reaches output cap and expires without blocking', stats)
+
+    captured = []
+
+    def slow_seat(events):
+        # A busy compositor may acknowledge each control request two
+        # frames later. The Pong is already behind 99 separate messages.
+        time.sleep(.04)
+        captured.extend(events)
+
+    with connection(capture_input=slow_seat) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        opcode, ping = read_frame(client)
+        assert opcode == 9
+        burst = []
+        expected = []
+        for i in range(99):
+            symbol = ord('a') + i % 26
+            burst.append(frame(b''.join(struct.pack('!BBxxI', 4, down, symbol) for down in (1, 0))))
+            expected.extend([KeyEvent(symbol, True), KeyEvent(symbol, False)])
+        pointer = struct.pack('!BBHH', 5, 0, 77, 101)
+        burst.insert(47, frame(pointer))
+        expected.insert(94, PointerEvent(0, 77, 101))
+        refresh = struct.pack('!BBHHHH', 3, 0, 0, 0, 320, 200)
+        client.sendall(b''.join(burst) + frame(ping, opcode=10) + frame(refresh))
+        assert read_exact(backend, len(refresh)) == refresh
+        assert captured == expected
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        assert stats['pong_count'] == 1 and stats['joined_key_messages'] > 0
+        assert stats['peak_key_batch'] <= 32
+        record('buffered typing preserves key and pointer order without starving Pong', stats)
+
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        client.sendall(frame(b'') * 65)
+        finished(thread, stats, {'frame_queue_limit'})
+        record('capture still bounds non-key frame queues', stats)
+
+    captured = []
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        down = struct.pack('!BBxxI', 4, 1, ord('a'))
+        up = struct.pack('!BBHII', 255, 0, 0, ord('a'), 30)
+        client.sendall(frame(down) + frame(up) + frame(down[:3], final=False)
+                       + frame(b'probe', opcode=9) + frame(down[3:], opcode=0)
+                       + frame(up) + frame(refresh))
+        assert read_exact(backend, len(refresh)) == refresh
+        assert read_frame(client) == (10, b'probe')
+        assert captured == [KeyEvent(ord('a'), True), KeyEvent(ord('a'), False, 30)] * 2
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        record('extended keys preserve fragments and intervening control traffic', stats)
 
     captured = []
     with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):

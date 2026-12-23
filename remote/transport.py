@@ -17,7 +17,7 @@ import zlib
 
 from websockify.websockifyserver import CompatibleWebSocket
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
-from rfb_capture import CaptureProtocol, CaptureProtocolError
+from rfb_capture import CaptureProtocol, CaptureProtocolError, KeyEvent
 
 LIMITS = {
     'heartbeat_interval_s': 1.0,
@@ -56,6 +56,8 @@ class Expired(Exception):
 class BoundedWebSocket(CompatibleWebSocket):
     def __init__(self):
         super().__init__()
+        self.batch_keys = False
+        self.joined_key_messages = 0
         self.pongs = deque()
         self.expected_pong = None
         self.ping_started = None
@@ -157,6 +159,28 @@ class BoundedWebSocket(CompatibleWebSocket):
 
     def _recv_frames(self):
         result = super()._recv_frames()
+        if self.batch_keys and len(self._recv_queue) > 1:
+            # RFB is a byte stream. Combine only adjacent, complete key
+            # messages already read together. Never wait for another key or
+            # cross a control frame, a fragment or a pointer event.
+            frames = []
+            count = 0
+            for frame in self._recv_queue:
+                payload = frame['payload']
+                keys = 0
+                if frame['fin'] and frame['opcode'] == 2:
+                    if len(payload) in (8, 16) and payload[0] == 4 and (len(payload) == 8 or payload[8] == 4):
+                        keys = len(payload) // 8
+                    elif len(payload) == 12 and payload[:2] == b'\xff\x00':
+                        keys = 1
+                if keys and count and count + keys <= 32:
+                    frames[-1]['payload'] += payload
+                    count += keys
+                    self.joined_key_messages += 1
+                else:
+                    frames.append(frame)
+                    count = keys
+            self._recv_queue = frames
         # One upstream recv is 4096 bytes. Bound its decoded object queue too.
         if len(self._recv_queue) > 64:
             raise Expired('frame_queue_limit')
@@ -353,6 +377,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     chunk = 16 * 1024 if adaptive else CHUNK
     sample = None
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
+    websocket.batch_keys = capture is not None
     watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
@@ -458,6 +483,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         if events:
                             check_deadlines(time.monotonic())
                             capture_input(events)
+                            if all(isinstance(e, KeyEvent) for e in events):
+                                stats['peak_key_batch'] = max(stats.get('peak_key_batch', 0), len(events))
+                                stats['key_batches'] = stats.get('key_batches', 0) + 1
                     if data:
                         if input_size + len(data) > LIMITS['input_bytes'] or len(incoming) >= LIMITS['queue_chunks']:
                             raise Expired('input_limit')
@@ -554,6 +582,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     except OSError:
         stats['reason'] = 'socket_error'
     finally:
+        if websocket.batch_keys:
+            stats['joined_key_messages'] = websocket.joined_key_messages
         if stats['reason'] == 'peer_closed':
             # The adapter also reports an abnormal close on EOF. Keep the
             # frame observation separate and omit the peer's free-form text.
