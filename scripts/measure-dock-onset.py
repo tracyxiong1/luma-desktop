@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing
 import json
+import math
 from pathlib import Path
 import runpy
 from statistics import median
@@ -93,12 +94,12 @@ def sample(page, canvas, connection, control, x, y):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mbps", type=int, default=30, help="downlink cap in Mbps")
+    parser.add_argument("--mbps", type=float, default=30, help="downlink cap in Mbps")
     parser.add_argument('--check-entry-quality', action='store_true',
                         help='require one temporary quality 6 interval per entry on slow HD links')
     args = parser.parse_args()
-    if args.mbps <= 0:
-        parser.error("--mbps must be positive")
+    if not math.isfinite(args.mbps * 1000000) or args.mbps <= 0:
+        parser.error("--mbps must be finite and positive")
     base = Path(tempfile.mkdtemp(prefix='dock-onset-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'live', base / 'home'

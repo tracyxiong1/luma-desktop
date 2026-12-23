@@ -158,18 +158,22 @@ impl RemoteInputRedraw {
 }
 
 impl RedrawScheduler {
-    fn schedule(self: &Rc<Self>, state: &mut Luma) {
+    fn schedule(self: &Rc<Self>, state: &mut Luma, min_interval: Duration) {
         if !state.needs_redraw || self.requested.get() || self.timer.get().is_some() {
             return;
         }
 
-        if let Some(deadline) = self.next_frame.get().filter(|time| *time > Instant::now()) {
+        let earliest = self
+            .next_frame
+            .get()
+            .map(|deadline| deadline - (FRAME_INTERVAL - min_interval));
+        if let Some(deadline) = earliest.filter(|time| *time > Instant::now()) {
             let scheduler = self.clone();
             match state.loop_handle.insert_source(
                 Timer::from_deadline(deadline),
                 move |_, _, state| {
                     scheduler.timer.set(None);
-                    if state.needs_redraw {
+                    if state.needs_redraw && !scheduler.requested.get() {
                         scheduler.request(state);
                     }
                     TimeoutAction::Drop
@@ -1801,7 +1805,7 @@ pub fn init_output(
 
     Ok(move |state: &mut Luma| {
         if schedule_after_dispatch {
-            redraw.schedule(state);
+            redraw.schedule(state, FRAME_INTERVAL);
             return;
         }
         if !input_redraw_enabled {
@@ -1853,16 +1857,16 @@ pub fn init_output(
             && state.needs_redraw
             && !state.session_locked()
             && !redraw.requested.get()
-            && redraw.next_frame.get().is_none_or(|deadline| {
-                Instant::now() >= deadline - (FRAME_INTERVAL - INPUT_REDRAW_MIN_INTERVAL)
-            })
+            && redraw.timer.get().is_none()
             && !redraw.expedited_input_this_tick.replace(true)
         {
             // A matching client commit gets one early redraw. Periodic redraws
             // continue to handle animations and commits unrelated to input.
             state.remote_key_redraw.requests += u64::from(key);
             state.remote_pointer_redraw.requests += u64::from(pointer);
-            redraw.request(state);
+            // A commit just after the last frame still gets its early redraw
+            // when the minimum spacing expires, instead of losing a full tick.
+            redraw.schedule(state, INPUT_REDRAW_MIN_INTERVAL);
         }
     })
 }
