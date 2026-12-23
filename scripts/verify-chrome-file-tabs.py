@@ -41,12 +41,22 @@ def exercise(desk, home, report):
 
     for name, title, key in report['pages']:
         fixture['documents'].launch_from_files(desk, files, home/name)
-        focused(title)
+        focused('Beta | ready' if title == 'Beta' else title)
         desk.send('key', key)
         focused(title + ' | ' + key)
     for key, title in [('ctrl+1', 'Alpha | a'), ('ctrl+2', 'Beta | b'), ('ctrl+w', 'Alpha | a')]:
         desk.send('key', key)
         focused(title)
+
+    # Reopen the closed local tab through Chrome's own shortcut. A title
+    # alone can be stale while reloading, so require fresh editable content.
+    desk.send('key', 'ctrl+shift+T' if desk.remote else 'ctrl+shift+t')
+    focused('Beta | ready')
+    desk.send('key', 'ctrl+a', 'key', 'c')
+    focused('Beta | c')
+    desk.send('key', 'ctrl+w')
+    focused('Alpha | a')
+    report['steps'].append('Reopened the closed Beta tab and edited it in the original window')
 
     # Keep the destination open before the transfer, so success depends on
     # Files observing Chrome's rename without navigating or reloading.
@@ -116,6 +126,20 @@ def main():
     originals = {}
     for name, title, _ in report['pages']:
         fixture['local_page'](home/name, title)
+        if title == 'Beta':
+            # Chrome can display the saved title before the reopened page
+            # receives input. Wait for the fixture's own focused frame.
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write("""<script>
+addEventListener('pageshow', () => {
+    function ready() {
+        if (document.activeElement === document.querySelector('input') && document.hasFocus())
+            document.title = 'Beta | ready';
+        else requestAnimationFrame(ready);
+    }
+    requestAnimationFrame(ready);
+});
+</script>""")
         if title == 'Alpha':
             with (home/name).open('a', encoding='utf-8') as page:
                 page.write(f"""<a download="{NAME}" href="data:text/plain;charset=utf-8,{TEXT}">Download</a>
