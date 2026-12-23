@@ -751,6 +751,35 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Beta | ready', count=2, expected=second)
     desk.send('key', 'd')
     focused('Beta | d', count=2, expected=second)
+    if report['cycle_windows']:
+        cycles = report['window_switches'] = []
+        def switch(source, target, title, cancel=False):
+            desk.send('keydown', 'Super_L')
+            try:
+                desk.send('key', 'grave')
+                preview = wait(lambda: (s if (s := desk.state()['switcher'])['active'] else None),
+                               'Chrome same-app window preview')
+                assert preview['mode'] == 'windows'
+                assert {entry['window'] for entry in preview['entries']} == {original, second[0]}
+                selected = next(entry['window'] for entry in preview['entries'] if entry['id'] == preview['selected'])
+                assert selected == target[0]
+                assert any(w['id'] == source[0] and w['active'] for w in desk.state()['windows'])
+                if cancel:
+                    desk.send('key', 'Escape')
+            finally:
+                desk.send('keyup', 'Super_L')
+            wait(lambda: not desk.state()['switcher']['active'], 'Chrome switcher closes')
+            expected = source if cancel else target
+            focused(title, count=2, expected=expected)
+            desk.send('key', 'x')
+            focused(title + 'x', count=2, expected=expected)
+            desk.send('key', 'BackSpace')
+            focused(title, count=2, expected=expected)
+            cycles.append(dict(source=source[0], selected=selected, cancelled=cancel, focused=expected[0]))
+
+        switch(second, report['window_pid'], 'Beta | d', cancel=True)
+        switch(second, report['window_pid'], 'Alpha | a')
+        switch(report['window_pid'], second, 'Beta | d')
     if report['one_minimized']:
         activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
         wait(lambda: minimized(second[0]) and original in desk.control.request('metrics')['presented_windows'],
@@ -1246,6 +1275,8 @@ def main():
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--close-to-files', action='store_true',
                         help='close Chrome immediately after opening from Files and check focus before restoring')
+    parser.add_argument('--cycle-windows', action='store_true',
+                        help='cancel and confirm same-app window switches while editing in Chrome')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
     parser.add_argument('--replace-selection', action='store_true',
@@ -1351,6 +1382,7 @@ def main():
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['cold_open'] = args.cold_open
+    report['cycle_windows'] = args.cycle_windows
     report['close_to_files'] = args.close_to_files
     report['reopen_window'] = args.reopen_window or args.close_to_files
     report['cut_between_tabs'] = args.cut_between_tabs
