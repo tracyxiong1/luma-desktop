@@ -820,6 +820,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             assert not changed, (sample, before.getcolors(), after.getcolors())
             if desk.remote:
                 offsets = []
+                menu_hints = []
                 for screen_height in (height, 1080):
                     if screen_height != height:
                         configure_output(width, screen_height, scale)
@@ -830,6 +831,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                         panel = dock()
                         center = tool_center(key)
                         move(*center)
+                        title = 'Applications' if key == 'launcher' else 'Desktops'
+                        wait(lambda: (h := hint()).get('text') == title and h.get('name_presented'),
+                             'the tool name appears before clicking')
+                        before = desk.state()
                         desk.send('click', 1)
 
                         def focused():
@@ -837,14 +842,35 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                                     else ui()['workspace_menu']['native_focused'])
 
                         wait(focused, key+' receives native focus')
-                        time.sleep(.25)
+                        time.sleep(.45)
                         popup = desk.control.request('metrics')['shell_popup_geometry']
+                        crossing = [hint().get('text', '')]
                         expected = max(28, min(center[1]-popup['height']/2, screen_height-8-popup['height']))
                         offsets.append(popup['y']-expected)
                         frame(report/f'side-{key}-{screen_height}.png')
                         record(key+' placement beside the Dock', icon=center, popup=popup,
                                screen_height=screen_height, offset=offsets[-1])
                         assert 28 <= popup['y'] <= screen_height-8-popup['height'], popup
+                        edge_x = panel['x'] + panel['width'] if position == 'left' else panel['x']
+                        direction = 1 if position == 'left' else -1
+                        # Cross the eight-pixel gap directly on the short output.
+                        # On the tall one, pause on the neighboring tool first.
+                        if screen_height == 1080:
+                            move(*tool_center('apps' if key == 'launcher' else 'top-menus'))
+                            time.sleep(.45)
+                            crossing.append(hint().get('text', ''))
+                            frame(report/f'side-{key}-neighbor.png')
+                        for dx in (-2, 4, 12, 40):
+                            move(edge_x + direction*dx, center[1])
+                            time.sleep(.08)
+                            assert focused(), (key, dx)
+                            crossing.append(hint().get('text', ''))
+                        after = desk.state()
+                        assert before['workspaces']['revision'] == after['workspaces']['revision']
+                        assert before['launch_intents']['total_accepted'] == after['launch_intents']['total_accepted']
+                        menu_hints.extend(crossing)
+                        record('crossing the gap keeps the menu open without triggering commands',
+                               tool=key, hints=crossing, screen_height=screen_height)
                         if key == 'launcher' and screen_height == 1080:
                             desk.send('type', '--clearmodifiers', '--', LONG[0])
                             filtered = wait(lambda: box if (box := desk.control.request('metrics')['shell_popup_geometry'])
@@ -855,6 +881,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                         desk.send('key', 'Escape')
                         wait(lambda: not focused(), key+' closes')
                 assert all(abs(offset) <= 1 for offset in offsets), offsets
+                assert not any(menu_hints), menu_hints
     if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):
