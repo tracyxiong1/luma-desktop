@@ -187,6 +187,13 @@ if (document.activeElement === field) update();
                 chrome('review', second)
                 desk.send('key', 'ctrl+w')
                 chrome('work')
+                # A restored title alone cannot prove the input regained focus.
+                desk.send('type', '--clearmodifiers', '--', 'ing')
+                chrome('working')
+                # If Ctrl+W merely switched tabs, Ctrl+2 would return to Review.
+                desk.send('key', 'ctrl+2')
+                desk.send('type', '--clearmodifiers', '--', 'now')
+                chrome('workingnow')
                 assert PEER['digest'](second) == digest
             desk.send('key', 'ctrl+w')
             focused(other if report['second_tab'] else renamed)
