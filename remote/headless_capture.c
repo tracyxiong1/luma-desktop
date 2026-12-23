@@ -402,20 +402,58 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     return 1;
 }
 
+// Use the ends of an eight-pixel sample only to select a bucket. Repeated
+// background colors and collisions still need the full comparison.
+static unsigned grid_bucket(const char *span) {
+    uint32_t first, last;
+    memcpy(&first, span, 4);
+    memcpy(&last, span + 28, 4);
+    return (first * 2654435761u + last * 2246822519u) >> 24;
+}
+
 // A translucent grid can move opaque artwork without moving its background.
 // Vote on distinctive short spans, then verify every byte of each copy tile.
 static int copy_grid(rfbScreenInfoPtr screen, const char *pixels, int x, int y,
                      int width, int height) {
     const size_t pitch = screen->width * 4, stride = width * 4;
     const char *old = screen->frameBuffer + y * pitch + x * 4;
+    // The source and destination must be disjoint and shifts stop at 512.
+    if (height > 1024) return 0;
+    // A short scroll usually wins on the first few probes. Index only
+    // columns that would otherwise repeat a long scan. The grid area is
+    // bounded to 768 Ki pixels and the capture width to 3200.
+    int16_t columns[width / 37 + 1][256 + height];
+    int probes[3200 / 37 + 1] = {0};
     int votes[1025] = {0}, best = 0;
     for (int row = 8; row < height && votes[512 + best] < 6; row += 23) {
         for (int col = 8; col + 8 <= width; col += 37) {
             const char *line = pixels + row * stride + col * 4;
             if (!memcmp(line, old + row * pitch + col * 4, 32)) continue;
             int match = 0;
-            for (int src = row > 512 ? row - 512 : 0; src <= row + 512 && src < height; ++src) {
-                if (!memcmp(line, old + src * pitch + col * 4, 32)) {
+            const int slot = col / 37;
+            const int start = row > 512 ? row - 512 : 0;
+            if (probes[slot] < 4) {
+                int src = start;
+                for (; src <= row + 512 && src < height; ++src) {
+                    const char *candidate = old + src * pitch + col * 4;
+                    if (memcmp(line, candidate, 4) || memcmp(line + 4, candidate + 4, 28)) continue;
+                    if (match) { match = 0; break; }
+                    match = row - src;
+                }
+                // Repeated colors often terminate after just two rows.
+                if (src - start >= 128) ++probes[slot];
+            } else {
+                int16_t *heads = columns[slot], *next = heads + 256;
+                if (probes[slot]++ == 4) {
+                    for (int i = 0; i < 256; ++i) heads[i] = -1;
+                    for (int i = height - 1; i >= 0; --i) {
+                        unsigned key = grid_bucket(old + i * pitch + col * 4);
+                        next[i] = heads[key];
+                        heads[key] = i;
+                    }
+                }
+                for (int src = heads[grid_bucket(line)]; src >= 0 && src <= row + 512; src = next[src]) {
+                    if (src < start || memcmp(line, old + src * pitch + col * 4, 32)) continue;
                     if (match) { match = 0; break; }
                     match = row - src;
                 }

@@ -303,6 +303,7 @@ static void check_grid_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
     const struct { int dy, waiting, copy; } cases[] = {
         {448, 1, 1}, {-448, 1, 1}, {65, 1, 0}, {-65, 1, 0},
         {32, 1, 0}, {-32, 1, 0}, {448, 0, 0},
+        {416, 1, 1}, {480, 1, 0},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
         int dy = cases[i].dy;
@@ -311,6 +312,15 @@ static void check_grid_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
         for (int y = 0; y < ROWS; ++y)
             for (int x = 0; x < PITCH; ++x)
                 backing[y][x] = y * PITCH + x;
+        // Force all sampled spans into one bucket while retaining distinct
+        // interiors. In the last case, duplicate every valid source too.
+        if (dy == 416 || dy == 480) {
+            for (int y = 0; y < HEIGHT; ++y)
+                for (int col = 8; col + 8 <= W; col += 37)
+                    backing[Y + y][X + col] = backing[Y + y][X + col + 7] = 0;
+            if (dy == 480)
+                memcpy(backing[Y + 160], backing[Y + 32], 96 * sizeof(backing[0]));
+        }
         memcpy(expected, backing, sizeof(backing));
         int top = dy > 0 ? 512 : 64;
         for (int y = 0; y < HEIGHT; ++y) {
@@ -716,6 +726,45 @@ int main(int argc, char **argv) {
     rfbScreenInfoPtr screen = rfbGetScreen(&argc, argv, PITCH, ROWS, 8, 3, 4);
     assert(screen);
     screen->frameBuffer = (char *)backing;
+    if (argc == 2 && !strcmp(argv[1], "--bench-art")) {
+        // Feed a 2x launcher crop as raw RGBA. Model an exact translation
+        // and a translucent redraw with no identical shifted pixels.
+        enum { WIDTH = 892, HEIGHT = 632 };
+        static uint32_t frame[HEIGHT][WIDTH];
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(fread(backing[Y + y] + X, 4, WIDTH, stdin) == WIDTH);
+        for (int redraw = 0; redraw <= 1; ++redraw) {
+            for (int y = 0; y < HEIGHT; ++y)
+                for (int x = 0; x < WIDTH; ++x)
+                    frame[y][x] = backing[Y + (y + 24) % HEIGHT][X + x] ^ redraw;
+            clock_t start = clock();
+            for (int i = 0; i < 400; ++i)
+                assert(!copy_grid(screen, (const char *)frame, X, Y, WIDTH, HEIGHT));
+            printf("art redraw %d: %.1f us/frame\n", redraw,
+                   (clock() - start) * 1e6 / CLOCKS_PER_SEC / 400);
+        }
+        rfbScreenCleanup(screen);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--bench-grid")) {
+        static uint32_t frame[832][W];
+        for (int y = 0; y < ROWS; ++y)
+            for (int x = 0; x < PITCH; ++x)
+                backing[y][x] = y * PITCH + x;
+        // Neither a complete repaint nor a short scroll can use fragmented copies.
+        for (int shift = 0; shift <= 64; shift += 64) {
+            for (int y = 0; y < 832; ++y)
+                for (int x = 0; x < W; ++x)
+                    frame[y][x] = shift && y >= shift ? backing[Y + y - shift][X + x] : UINT32_MAX;
+            clock_t start = clock();
+            for (int i = 0; i < 400; ++i)
+                assert(!copy_grid(screen, (const char *)frame, X, Y, W, 832));
+            printf("grid shift %d: %.1f us/frame\n", shift,
+                   (clock() - start) * 1e6 / CLOCKS_PER_SEC / 400);
+        }
+        rfbScreenCleanup(screen);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--bench")) {
         // Isolate the damage scan from transport and scroll matching.
         static uint32_t frames[2][576][1152];
