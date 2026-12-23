@@ -801,7 +801,7 @@ class Task:
             return 'The destination is or contains another source item in this batch and cannot be replaced.'
         return ''
 
-    def resolve(self, source, target):
+    def resolve(self, source, target, *, replace_error=None):
         try:
             expected = identity(target)
         except FileNotFoundError:
@@ -810,7 +810,7 @@ class Task:
         if (original.st_dev, original.st_ino) == (expected['dev'], expected['ino']):
             raise ValueError('The source and destination are the same item')
         types = (stat.S_IFMT(original.st_mode), stat.S_IFMT(expected['mode']))
-        replace_error = self.replacement_error(source, target, expected)
+        replace_error = replace_error or self.replacement_error(source, target, expected)
         choice = self.conflict_rules.get(types)
         if choice is None or (choice == 'replace' and replace_error):
             item_id = self.value['id']
@@ -991,11 +991,21 @@ class Task:
         if str(destination) != request['destination']:
             raise ValueError(changed)
         opened = self.open_destination_parent(destination.parent, request['target_parent_identity'], changed)
-        if exists(destination):
-            location = 'The selected destination' if folder is not None else 'The original location'
-            raise ValueError(location+' is occupied. The item remains in Trash.')
-
         cross_volume = opened.st_dev != item['identity']['dev']
+        if exists(destination):
+            if folder is not None or cross_volume or not request.get('offer_keep_both'):
+                location = 'The selected destination' if folder is not None else 'The original location'
+                raise ValueError(location+' is occupied. The item remains in Trash.')
+            chosen, _ = self.resolve(item['path'], str(destination),
+                                     replace_error='Keep both to restore under a new name without replacing the existing item.')
+            if chosen is None:
+                self.update('skipped')
+                return
+            if not self.destination_parent_matches(destination.parent):
+                raise ValueError(changed)
+            destination = Path(chosen)
+            self.value['destination'] = chosen
+
         fd = None
         try:
             # Retain the inode across a move or retirement to account for the

@@ -41,6 +41,10 @@ def download_case(numbered, reopen=False):
 def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
     download_name, existing, saved_name, content = download_case(report['numbered_download'], report['reopen_download'])
     files = desk.open_app('Files', fixture['recovery'].FILES)
+    if report['restore_download']:
+        # Existing document helpers use the default state filename. The
+        # Downloads watcher must not overwrite the reveal window's state.
+        (desk.run/'files-state.json').symlink_to(f"files-state-{files['pid']}.json")
 
     def focused(title, *, count=1, expected=None):
         def match():
@@ -256,8 +260,10 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
         wait(changed, app + ' offers a new Wayland clipboard selection')
 
+    files_slot = 1
+
     def state():
-        return fixture['recovery'].files_state(desk.run)
+        return fixture['recovery'].files_state(desk.run, files_slot)
 
     for linked in (False, True):
         if linked:
@@ -428,10 +434,13 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         desk.send('mousemove', x, y, 'click', 1)
 
         def located():
+            nonlocal files_slot
             window = next((w for w in desk.state()['windows'] if w['mapped'] and w['active']
                            and w['app_id'] == fixture['recovery'].FILES and w['id'] != files['id']), None)
             if not window:
                 return None
+            if report['restore_download']:
+                files_slot = window['pid']
             current = state()
             if (current.get('path') == str(target.parent) and not current.get('busy')
                     and current.get('ui', {}).get('listingFocused')
@@ -497,7 +506,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                     old_inode = occupied.stat().st_ino
                     before_move = set(home.iterdir())
                 desk.send('key', 'ctrl+shift+h')
-                fixture['recovery'].expect_tabs(desk.run, [home], 0)
+                fixture['recovery'].expect_tabs(desk.run, [home], 0, slot=files_slot)
                 wait(lambda: state()['ui']['listingFocused'] and state()['ui']['pasteFiles']['enabled'],
                      'Home accepts the cut download')
                 desk.send('key', 'ctrl+v')
@@ -530,11 +539,25 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 desk.click(revealed, confirm)
                 wait(lambda: not target.exists() and not state()['busy'] and not state()['task_busy']
                      and not visible('visibleRows', 'name', target.name), 'the download leaves its folder')
+                if report['restore_keep_both']:
+                    replacement = target
+                    with replacement.open('xb') as old:
+                        old.write(b'<title>Existing | original path</title>')
+                    replacement_inode = replacement.stat().st_ino
+                    before_restore = set(target.parent.iterdir())
                 action('openTrash')
                 restore = wait(lambda: next((row['restore'] for row in state()['ui']['trashRows']
                                             if row['name'] == target.name and row['restore'].get('enabled')), None),
                                'the downloaded page is available to restore')
                 desk.click(revealed, restore)
+                if report['restore_keep_both']:
+                    ui = wait(lambda: ui if (ui := state()['ui']).get('conflictOpened')
+                              and ui['keepBoth']['enabled'] else None, 'Restore offers Keep Both')
+                    assert not ui['replaceTask']['enabled']
+                    desk.click(revealed, ui['keepBoth'])
+                    target, = wait(lambda: set(replacement.parent.iterdir()) - before_restore,
+                                   'Keep Both restores the download with a new name')
+                    report['download']['restored'] = target.name
                 restored = wait(lambda: target.is_file() and not state()['task_busy'] and not state()['busy']
                                 and visible('visibleRows', 'name', target.name), 'the downloaded HTML returns')
                 assert target.stat().st_ino == inode and target.read_bytes() == content.encode()
@@ -543,6 +566,10 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 report['steps'].append('Restore from Trash selects the original downloaded HTML')
             desk.send('key', 'Return')
             focused('Downloaded | 新文件')
+            if report['restore_keep_both']:
+                assert replacement.stat().st_ino == replacement_inode
+                assert replacement.read_bytes() == b'<title>Existing | original path</title>'
+                report['steps'].append('Keep Both preserves the occupied path and Enter opens the restored HTML')
             if report['keep_both']:
                 assert occupied.stat().st_ino == old_inode and occupied.read_bytes() == old_page
                 report['steps'].append('Keep Both preserves the old HTML and Enter opens the new page')
@@ -555,6 +582,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Download history')
         wait(lambda: not any(w['id'] == revealed['id'] and w['mapped'] for w in desk.state()['windows']),
              'the reveal window closes')
+        files_slot = 1
         assert target.read_bytes() == content.encode()
         desk.send('key', 'ctrl+w')
         focused('Alpha | downloaded')
@@ -653,6 +681,8 @@ def main():
                         help='place another real HTML page at the path produced by decoding the filename twice')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--restore-keep-both', action='store_true',
+                        help='restore a download when another HTML page occupies the original path')
     parser.add_argument('--restore-download', action='store_true',
                         help='move the downloaded HTML to Trash and restore it before reopening it')
     parser.add_argument('--keep-both', action='store_true',
@@ -672,6 +702,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.restore_keep_both:
+        args.restore_download = True
     if args.keep_both:
         args.move_download = True
     if args.rename_download or args.move_download or args.restore_download:
@@ -703,6 +735,7 @@ def main():
     report['move_download'] = args.move_download
     report['keep_both'] = args.keep_both
     report['restore_download'] = args.restore_download
+    report['restore_keep_both'] = args.restore_keep_both
     download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():
@@ -793,6 +826,7 @@ document.querySelector('a').addEventListener('click', e => {{
         if args.viewer:
             options += ('--remote-fixed-size',)
         with helpers.launch(run, home, profile, remote=args.remote_input or args.viewer, demo=False,
+                            extra_env={'LUMA_FILES_STATE_PER_PROCESS': '1'} if args.restore_download else None,
                             extra_args=options) as (_, session), ControlClient(session['runtime']) as control, ExitStack() as stack:
             viewer = proxy = link = None
             if args.viewer:

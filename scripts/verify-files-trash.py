@@ -657,7 +657,7 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
              restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None,
-             resize_actions=False, name_filter=False, delete_selection=False, *, menu_clicks):
+             resize_actions=False, name_filter=False, delete_selection=False, *, menu_clicks, worktree=False):
     report, raw, stale = fixture(home, trash, volume, nested=name_filter)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -683,6 +683,11 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         window = desk.window(FILES)
         view = ui()
         frame = view.get('resizeFrame', {})
+        # Undo can appear one layout pass before Actions moves to the left.
+        # A click on the stale Actions rectangle would undo the last task.
+        actions = view.get('fileActionsButton', {})
+        if view.get('undoTaskVisible') and actions.get('x', 0) + actions.get('width', 0) > view['undoTask']['x']:
+            return None
         if (window and window['active'] and not window['layout_pending'] and view.get('rootActive')
                 and (frame.get('width'), frame.get('height')) == (window['width'], window['height'])):
             return window, view
@@ -694,7 +699,21 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
 
     def open_actions():
         menu_clicks.clear()
-        window, view = wait(action_layout, 'the Files controls match its configured window')
+        stable = []
+
+        def settled():
+            layout = action_layout()
+            if not layout or state()['task_busy'] or state()['busy']:
+                stable.clear()
+                return None
+            window, view = layout
+            geometry = (window['width'], window['height'], view['fileActionsButton'], view['undoTaskVisible'])
+            if stable and stable[-1] != geometry:
+                stable.clear()
+            stable.append(geometry)
+            return layout if len(stable) >= 3 else None
+
+        window, view = wait(settled, 'the Files controls settle after the task and toolbar update')
         menu_clicks['button'] = dict(window=window, geometry=view['fileActionsButton'])
         desk.click(window, view['fileActionsButton'])
         return wait(opened_actions, 'the Files action menu opens in the configured window')
@@ -1679,7 +1698,17 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     action('openTrash')
     page(0, 67)
     restore(report.name)
-    error('The original location is occupied')
+    # Historical bundles returned an error instead of asking about the collision.
+    dialog = wait(lambda: 'dialog' if ui().get('conflictOpened') else
+                  not state()['task_busy'] and 'The original location is occupied' in state()['task_message']
+                  and 'occupied', 'the occupied location blocks automatic restoration')
+    if dialog == 'dialog':
+        assert ui()['keepBoth']['enabled'] and not ui()['replaceTask']['enabled']
+        control('cancelConflict')
+        error('Cancelled')
+        record('cancelling the single restore leaves the occupied file and Trash entry untouched')
+    else:
+        assert not worktree or volume is not None
     assert report.read_bytes() == b'existing original location' and (trash/'files/first').read_bytes() == b'trashed report'
     assert (trash/'info/first.trashinfo').is_file()
     preserved = report.with_name('Preserved report.txt')
@@ -1725,6 +1754,8 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         restore(report.name)
         error('Restored from Trash.')
         assert report.read_bytes() == b'trashed report' and not meta.exists()
+        wait(lambda: not state()['busy'] and ui()['listingFocused'] and ui()['undoTask']['enabled'],
+             'the restored folder and toolbar are ready before reopening Trash')
 
     action('openTrash')
     page(0, 66)
@@ -1761,7 +1792,8 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     action('trashTask')
     wait(lambda: ui()['operationVisible'] and ui()['operationKind'] == 'trash', 'the normal Trash confirmation opens')
     control('operationAccept')
-    wait(lambda: not local.exists() and not state()['task_busy'], 'the actual Files worker moves the item to Trash')
+    wait(lambda: not local.exists() and not state()['task_busy'] and not state()['busy']
+         and ui()['undoTaskVisible'], 'the actual Files worker moves the item to Trash')
     action('openTrash')
     page(0, 66)
     restore(local.name)
@@ -1819,7 +1851,7 @@ def main():
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    source.add_argument('--worktree', action='store_true', help='test Dock actions or name filtering from source')
+    source.add_argument('--worktree', action='store_true', help='test Dock actions, name filtering or restore and undo from source')
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
@@ -1829,8 +1861,8 @@ def main():
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
-    if args.worktree and not (args.name_filter or args.dock_trash_tile or args.dock_trash_menu or args.dock_new_window or args.dock_open_trash):
-        parser.error('--worktree requires a Dock scenario or --name-filter')
+    if args.worktree and not (args.undo_restore or args.name_filter or args.dock_trash_tile or args.dock_trash_menu or args.dock_new_window or args.dock_open_trash):
+        parser.error('--worktree requires a Dock scenario, --undo-restore or --name-filter')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
@@ -1862,10 +1894,11 @@ def main():
                   dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window, dock_trash_tile=args.dock_trash_tile,
                   dock_trash_menu=args.dock_trash_menu, dock_compact_edge=args.dock_compact_edge,
                   checks=[], bundle=metadata, worktree=args.worktree)
-    if dock_action or trash_tile or args.name_filter:
+    if dock_action or trash_tile or args.name_filter or args.worktree:
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
+                         ROOT/'files/file_queue.py', ROOT/'files/task_worker.py',
                          ROOT/'scripts/run-session.py', ROOT/'scripts/validation_dock.py',
                          ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml', ROOT/'shell/DockArtwork.qml',
                          ROOT/'shell/launch_owners.py')
@@ -1907,7 +1940,7 @@ def main():
                     exercise(desk, home, profile/'data/Trash', record,
                              args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
                              args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech,
-                             args.resize_actions, args.name_filter, args.delete_selection, menu_clicks=menu_clicks)
+                             args.resize_actions, args.name_filter, args.delete_selection, menu_clicks=menu_clicks, worktree=args.worktree)
             except Exception:
                 # Detaching the remote seat can close popups and clear focus in the diagnostics file.
                 result['menu_clicks_before_failure'] = menu_clicks

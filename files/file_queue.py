@@ -416,6 +416,8 @@ def enqueue(request,channel,directory):
                              trash_entry=dict(item, trash_directories=current['trash_directories']))
                 if folder is not None:
                     child['restore_folder'] = folder
+                elif len(items) == 1:
+                    child['offer_keep_both'] = True
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
         if operation in ('purge_trash', 'purge_selected_trash'):
