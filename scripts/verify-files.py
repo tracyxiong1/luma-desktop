@@ -2343,10 +2343,22 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 ev('key', 'Return')
                 loaded(neighbors)
                 choose('a.txt', False)
-                ev('key', 'space')
-                first = preview_file('a.txt')
-                result['preview_first_has_previous'] = first['ui']['previewPrevious']['enabled']
-                close_preview()
+                # Compare the first panel creation with reopening the same
+                # selection. Include input delivery and state publication.
+                result['preview_open_ms'] = []
+                for attempt in range(3):
+                    start_ns = time.monotonic_ns()
+                    ev('key', 'space')
+                    view = wait(lambda: value if (value := files())['ui']['previewOpened']
+                                and value['preview']['status'] == 'ready' and value['preview']['name'] == 'a.txt'
+                                and value['ui']['previewTextPrefix'] == 'text for a.txt' else None,
+                                'Quick Preview text control contains the selected file')
+                    result['preview_open_ms'].append(round((time.monotonic_ns()-start_ns)/1e6))
+                    if attempt == 0:
+                        result['preview_first_has_previous'] = view['ui']['previewPrevious']['enabled']
+                    assert view['ui']['previewTextLength'] == len('text for a.txt')
+                    close_preview()
+                record(f"Quick Preview opens and reopens a.txt in {result['preview_open_ms']} ms")
 
                 choose('b.txt', False)
                 ev('key', 'ctrl+Down')
