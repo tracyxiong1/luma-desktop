@@ -412,21 +412,25 @@ class Browser(QAbstractListModel):
 
     @Slot(str, QFont, float, result=bool)
     def fitsIconCaption(self, name, font, width):
-        # Use the same Unicode break opportunities as Text.WordWrap, including
-        # CJK names without spaces. Oversized words still need middle elision.
+        # Match Text.Wrap so an unbroken build number can use the second line.
+        # Qt measures offsets in UTF-16 units. Keep the final suffix intact.
         layout = QTextLayout(name, font)
         option = QTextOption()
-        option.setWrapMode(QTextOption.WordWrap)
+        option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         layout.setTextOption(option)
         layout.beginLayout()
         try:
-            for _ in range(2):
+            for index in range(2):
                 line = layout.createLine()
                 if not line.isValid():
                     return True
                 line.setLineWidth(width)
                 if line.naturalTextWidth() > width:
                     return False
+                if index == 1:
+                    dot = name.rfind('.')
+                    if dot > 0 and line.textStart() > len(name[:dot].encode('utf-16-le')) // 2:
+                        return False
             return not layout.createLine().isValid()
         finally:
             layout.endLayout()

@@ -28,7 +28,9 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     archive, inbox = workspace/'Archive', workspace/'Inbox'
     archive.mkdir()
     inbox.mkdir()
-    for name in ('Meeting Notes.txt', 'Notes.txt', 'Q项目年度计划报告.txt', 'Q项目年度计划报告最终修改交付版本附录及财务数据.txt', 'Summary.txt'):
+    for name in ('Meeting Notes.txt', 'Notes.txt', 'Q项目年度计划报告.txt',
+                 'Q项目年度计划报告最终修改交付版本附录及财务数据.txt',
+                 'ProjectBuild20261224.zip', 'ProjectBuild.tarball'):
         (workspace/name).write_text(f'Contents of {name}\n')
     raw = workspace/os.fsdecode(b'draft-\xff.txt')
     raw.write_bytes(b'the original draft\x00')
@@ -184,12 +186,16 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     if worktree:
         wrapped = tile('Meeting Notes.txt')
         assert not wrapped['nameTruncated'] and wrapped['nameLines'] == 2, wrapped
+        build = tile('ProjectBuild20261224.zip')
+        assert not build['nameTruncated'] and build['nameLines'] == 2, build
+        suffix = tile('ProjectBuild.tarball')
+        assert suffix['nameTruncated'] and suffix['nameLines'] == 1, suffix
         chinese = tile('Q项目年度计划报告.txt')
         assert not chinese['nameTruncated'] and chinese['nameLines'] == 2, chinese
         long_name = tile('Q项目年度计划报告最终修改交付版本附录及财务数据.txt')
         assert long_name['nameTruncated'] and long_name['nameLines'] == 1, long_name
         assert tile(archive.name)['nameLines'] == 1
-        record('English and Chinese filenames wrap while overlong captions retain middle elision')
+        record('unbroken build names and Chinese captions wrap without splitting extensions')
 
     names = [row['name'] for row in state()['rows']]
     columns = view['columns']

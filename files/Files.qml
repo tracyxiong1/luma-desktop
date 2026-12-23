@@ -5784,7 +5784,7 @@ ApplicationWindow {
                                         const extent = rowMetrics.advanceWidth(text)
                                         if (extent <= limit || extent > 2 * limit + rowMetrics.advanceWidth(" "))
                                             return Text.NoWrap
-                                        return browser.fitsIconCaption(text, font, limit) ? Text.WordWrap : Text.NoWrap
+                                        return browser.fitsIconCaption(text, font, limit) ? Text.Wrap : Text.NoWrap
                                     }
                                     elide: Text.ElideMiddle
                                     horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
