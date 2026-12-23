@@ -372,13 +372,13 @@ ApplicationWindow {
         const x = Math.max(margin, Math.min(left, desktop.outputWidth - popupWidth - margin))
         return Qt.point(x - dock.x, top - dock.y)
     }
-    function popupAlongDockButton(button, popupWidth, popupHeight, centerSide = false) {
+    function popupAlongDockButton(button, popupWidth, popupHeight) {
         const dock = desktop.dockGeometry
         // Observe layout moves even when the Dock surface keeps its size.
         const point = button.parent === dockLayout
             ? Qt.point(dockLayout.x + button.x, dockLayout.y + button.y)
             : button.parent.mapToItem(shellWindow.contentItem, button.x, button.y)
-        const sideOffset = centerSide ? Math.round((button.height - popupHeight) / 2) : 0
+        const sideOffset = Math.round((button.height - popupHeight) / 2)
         const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y + sideOffset,
             desktop.outputHeight - popupHeight - theme.tokens.space.md))
             : dock.y - popupHeight - theme.tokens.space.md
@@ -7601,7 +7601,7 @@ ApplicationWindow {
                         readonly property var nativeMenuWindow: contentItem.Window.window
                         readonly property bool explicitPosition: true
                         readonly property point parentPosition: shellWindow.popupAlongDockButton(
-                            trashButton, width, Math.ceil(height), true)
+                            trashButton, width, Math.ceil(height))
                         function reposition() { if (opened) desktop.repositionPopup(trashMenu) }
                         onParentPositionChanged: if (opened) Qt.callLater(reposition)
                         readonly property string selectedWindowTarget: trashButton.windowTarget

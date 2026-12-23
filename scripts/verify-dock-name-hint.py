@@ -818,6 +818,43 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             changed = ImageChops.difference(before, after).getbbox()
             record('the running dot stays visible under grip hover', sample=sample, changed=changed)
             assert not changed, (sample, before.getcolors(), after.getcolors())
+            if desk.remote:
+                offsets = []
+                for screen_height in (height, 1080):
+                    if screen_height != height:
+                        configure_output(width, screen_height, scale)
+                        wait(lambda: dock() and not dock()['layout_pending']
+                             and dock()['height'] == ui()['dock_height'] == side_dock_height(desk.state(), screen_height),
+                             'the resized sidebar has its final height')
+                    for key in ('launcher', 'desktops'):
+                        panel = dock()
+                        center = tool_center(key)
+                        move(*center)
+                        desk.send('click', 1)
+
+                        def focused():
+                            return (ui()['catalog_popup_native_focused'] if key == 'launcher'
+                                    else ui()['workspace_menu']['native_focused'])
+
+                        wait(focused, key+' receives native focus')
+                        time.sleep(.25)
+                        popup = desk.control.request('metrics')['shell_popup_geometry']
+                        expected = max(28, min(center[1]-popup['height']/2, screen_height-8-popup['height']))
+                        offsets.append(popup['y']-expected)
+                        frame(report/f'side-{key}-{screen_height}.png')
+                        record(key+' placement beside the Dock', icon=center, popup=popup,
+                               screen_height=screen_height, offset=offsets[-1])
+                        assert 28 <= popup['y'] <= screen_height-8-popup['height'], popup
+                        if key == 'launcher' and screen_height == 1080:
+                            desk.send('type', '--clearmodifiers', '--', LONG[0])
+                            filtered = wait(lambda: box if (box := desk.control.request('metrics')['shell_popup_geometry'])
+                                            and 0 < box['height'] < popup['height'] else None,
+                                            'the launcher contracts to the matching app')
+                            assert filtered['y'] == popup['y'], (filtered, popup)
+                            record('filtering preserves the launcher search field position', popup=filtered)
+                        desk.send('key', 'Escape')
+                        wait(lambda: not focused(), key+' closes')
+                assert all(abs(offset) <= 1 for offset in offsets), offsets
     if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):
