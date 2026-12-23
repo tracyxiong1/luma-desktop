@@ -1054,6 +1054,11 @@ class FileTasks(QObject):
             tab = self.browser.current
             if str(source.parent) == tab.path and tab.selection == {source.name}:
                 self._result_selection = batch_id, self.browser.result_selection_context(), item['source_identity']
+        elif (request.get('file_operation') == 'restore_trash' and len(request['items']) == 1
+              and 'restore_folder' not in request):
+            item = request['items'][0]
+            if item.get('original') and str(Path(item['original']).parent) == self.browser.current.path:
+                self._result_selection = batch_id, self.browser.result_selection_context(), item['identity']
         elif select_move:
             identity = request['items'][0].get('source_identity')
             if identity:

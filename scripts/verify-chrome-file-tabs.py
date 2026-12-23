@@ -14,6 +14,7 @@ import time
 from control_client import ControlClient
 from network_fault import FaultProxy
 from validation import wait
+from validation_files import invoke_file_action
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput, ViewerInput
 
@@ -516,6 +517,30 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 wait(lambda: selection_frame(moved_row), 'the moved row is visibly selected').save(desk.run/'moved.png')
                 report['download']['moved'] = str(target.relative_to(home))
                 report['steps'].append('Cut and paste moves the downloaded HTML to Home and selects it')
+            if report['restore_download']:
+                def action(name):
+                    invoke_file_action(name, lambda: state()['ui'], lambda box: desk.click(revealed, box),
+                                       lambda key: desk.send('key', key))
+
+                inode = target.stat().st_ino
+                action('trashTask')
+                confirm = wait(lambda: ui['operationAccept'] if (ui := state()['ui'])['operationVisible']
+                               and ui['operationKind'] == 'trash' and ui['operationAccept']['enabled'] else None,
+                               'Files asks to move the download to Trash')
+                desk.click(revealed, confirm)
+                wait(lambda: not target.exists() and not state()['busy'] and not state()['task_busy']
+                     and not visible('visibleRows', 'name', target.name), 'the download leaves its folder')
+                action('openTrash')
+                restore = wait(lambda: next((row['restore'] for row in state()['ui']['trashRows']
+                                            if row['name'] == target.name and row['restore'].get('enabled')), None),
+                               'the downloaded page is available to restore')
+                desk.click(revealed, restore)
+                restored = wait(lambda: target.is_file() and not state()['task_busy'] and not state()['busy']
+                                and visible('visibleRows', 'name', target.name), 'the downloaded HTML returns')
+                assert target.stat().st_ino == inode and target.read_bytes() == content.encode()
+                wait(located, 'the restored download is ready to open without another click', 5)
+                wait(lambda: selection_frame(restored), 'the restored row is selected').save(desk.run/'restored.png')
+                report['steps'].append('Restore from Trash selects the original downloaded HTML')
             desk.send('key', 'Return')
             focused('Downloaded | 新文件')
             if report['keep_both']:
@@ -628,6 +653,8 @@ def main():
                         help='place another real HTML page at the path produced by decoding the filename twice')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--restore-download', action='store_true',
+                        help='move the downloaded HTML to Trash and restore it before reopening it')
     parser.add_argument('--keep-both', action='store_true',
                         help='move the download over a same-named HTML file and choose Keep Both')
     parser.add_argument('--move-download', action='store_true',
@@ -647,7 +674,7 @@ def main():
     args = parser.parse_args()
     if args.keep_both:
         args.move_download = True
-    if args.rename_download or args.move_download:
+    if args.rename_download or args.move_download or args.restore_download:
         args.reopen_download = True
     if args.reopen_download:
         args.show_download = True
@@ -675,6 +702,7 @@ def main():
     report['rename_download'] = args.rename_download
     report['move_download'] = args.move_download
     report['keep_both'] = args.keep_both
+    report['restore_download'] = args.restore_download
     download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():
