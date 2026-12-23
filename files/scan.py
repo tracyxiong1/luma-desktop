@@ -212,6 +212,8 @@ def file_type(row, database):
         return row['kind']
     mode = (row.get('_target_identity') or row['_identity'])['mode']
     label = SPECIAL_TYPES.get(stat.S_IFMT(mode))
+    if stat.S_ISREG(mode) and not row['link'] and row['_name'].endswith('.crdownload'):
+        return 'Incomplete download'
     if stat.S_ISREG(mode) and database is not None:
         try:
             mime, uncertain = database.content_type(row['_name'], None)

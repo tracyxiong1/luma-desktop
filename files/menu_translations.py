@@ -4,6 +4,7 @@ from PySide6.QtCore import QTranslator
 
 class FilesTranslator(QTranslator):
     kinds = {
+        'Incomplete download': '未完成的下载',
         'Folder': '文件夹', 'File': '文件', 'Folder link': '文件夹链接', 'File link': '文件链接',
         'Unavailable': '不可用', 'Broken link': '失效的链接', 'Inaccessible link': '无法访问的链接',
         'Unavailable link': '不可用的链接', 'Socket': '套接字', 'Character device': '字符设备',
