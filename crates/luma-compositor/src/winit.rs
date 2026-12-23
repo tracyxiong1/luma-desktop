@@ -97,10 +97,19 @@ struct InputResponse {
     source: InputSource,
     expires: Instant,
     committed: bool,
+    scroll: bool,
 }
 
 impl RemoteInputRedraw {
     pub fn pressed(&mut self, surface: &WlSurface, origin: Option<InputSource>) {
+        self.arm(surface, origin, false);
+    }
+
+    pub fn scroll_started(&mut self, surface: &WlSurface, origin: Option<InputSource>) {
+        self.arm(surface, origin, true);
+    }
+
+    fn arm(&mut self, surface: &WlSurface, origin: Option<InputSource>, scroll: bool) {
         if !self.enabled {
             return;
         }
@@ -110,8 +119,15 @@ impl RemoteInputRedraw {
                 source,
                 expires: Instant::now() + INPUT_REDRAW_VALIDITY,
                 committed: false,
+                scroll,
             });
         }
+    }
+
+    pub fn scrolling(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|response| response.scroll)
     }
 
     pub fn committed(&mut self, surface: &WlSurface) {
@@ -1793,6 +1809,7 @@ pub fn init_output(
         }
         let source = state.remote_input.input_source();
         let key = state.remote_key_redraw.take_ready(source);
+        let scroll = state.remote_pointer_redraw.scrolling();
         let pointer = state.remote_pointer_redraw.take_ready(source);
         if key.is_none() && pointer.is_none() {
             return;
@@ -1809,21 +1826,29 @@ pub fn init_output(
             })
         };
         let key = focused(key);
-        // The Dock does not take keyboard focus on hover.
-        let dock_hover = pointer.as_ref().is_some_and(|surface| {
+        // Scrolling an inactive window does not transfer keyboard focus.
+        // Match the actual pointer recipient, including child surfaces.
+        let pointer_target = pointer.as_ref().is_some_and(|surface| {
             state
                 .seat
                 .get_pointer()
                 .and_then(|p| p.current_focus())
-                .is_some_and(|target| &target.surface == surface)
-                && state.space.elements().any(|window| {
-                    window
-                        .toplevel()
-                        .is_some_and(|top| top.wl_surface() == surface)
-                        && state.is_dock(window)
+                .is_some_and(|target| {
+                    let mut root = target.surface;
+                    while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+                        root = parent;
+                    }
+                    &root == surface
                 })
+                && (scroll
+                    || state.space.elements().any(|window| {
+                        window
+                            .toplevel()
+                            .is_some_and(|top| top.wl_surface() == surface)
+                            && state.is_dock(window)
+                    }))
         });
-        let pointer = dock_hover || focused(pointer);
+        let pointer = pointer_target || focused(pointer);
         if (key || pointer)
             && state.needs_redraw
             && !state.session_locked()

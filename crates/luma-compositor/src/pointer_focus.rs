@@ -240,7 +240,7 @@ impl PointerTarget<Luma> for PointerFocus {
             }
             if onset {
                 data.remote_pointer_redraw
-                    .pressed(&root, data.remote_input.input_source());
+                    .scroll_started(&root, data.remote_input.input_source());
             }
             // Chromium maps a continuous Wayland unit to twelve CSS pixels.
             // DOM wheel events already include momentum. Avoid a second fling.

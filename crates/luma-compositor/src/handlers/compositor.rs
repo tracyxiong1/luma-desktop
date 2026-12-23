@@ -87,6 +87,18 @@ impl CompositorHandler for Luma {
                 };
                 self.frame_trace.commit(started, source);
             }
+            // The launcher commits to an xdg_popup, outside the toplevel map.
+            // Only its own new buffer can satisfy a pending scroll response.
+            if window.is_none()
+                && buffer_attached
+                && *surface == root
+                && self.remote_pointer_redraw.scrolling()
+                && self
+                    .active_shell_popup()
+                    .is_some_and(|(_, popup)| popup == surface)
+            {
+                self.remote_pointer_redraw.committed(surface);
+            }
             if let Some(window) = window.filter(|_| !synchronized) {
                 let previous_extent = window.bbox().size;
                 window.on_commit();
