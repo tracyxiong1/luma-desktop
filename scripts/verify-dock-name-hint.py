@@ -1044,7 +1044,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         record('all four compact side tools show their display labels on the matching row')
 
 
-def minimized_apps(desk, scale, report, record):
+def minimized_apps(desk, scale, report, record, *, portrait=False, dark=False):
     from validation_dock import activate_window_menu
 
     if desk.remote:
@@ -1052,8 +1052,23 @@ def minimized_apps(desk, scale, report, record):
         wait(lambda: (out := desk.state()['outputs'][0])['scale'] == scale
              and out['width'] == 1280, 'scaled desktop')
 
-    windows = [desk.open_app('Files', 'org.luma.Files'),
-               desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')]
+    files = desk.open_app('Files', 'org.luma.Files')
+    if portrait:
+        frame = wait(lambda: SESSION['read'](desk.run/'files-state.json').get('ui', {}).get('resizeFrame'),
+                     'Files publishes its resize handles')
+        handle = next(h for h in frame['handles'] if h['name'] == 'right')
+        x, y = [round((files[k] - files['geometry_offset'][k] + frame['origin'][k] + handle[k] + handle[size]/2)*scale)
+                for k, size in [('x', 'w'), ('y', 'h')]]
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            wait(lambda: desk.control.request('metrics')['pointer_resize_window'] == files['id'], 'Files resize grab')
+            desk.send('mousemove', x - round((files['width'] - 360)*scale), y)
+            files = wait(lambda: w if (w := desk.window('org.luma.Files')) and w['width'] < w['height']
+                         and not w['layout_pending'] else None, 'portrait Files')
+        finally:
+            desk.send('mouseup', 1)
+        record('narrow Files window', width=files['width'], height=files['height'])
+    windows = [files, desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')]
     for window in reversed(windows):
         activate_window_menu(desk.control, desk.run, window['id'], desk.send, operation='minimize')
         wait(lambda: not desk.window(window['app_id']), 'window minimized')
@@ -1079,11 +1094,15 @@ def minimized_apps(desk, scale, report, record):
         # Sample once after the title appears, including after Dock resize.
         frame = capture(desk.session['display'], desk.session['xauthority'], None,
                         desk.session['host_window'])
-        # Check the real badge beside the live viewport, excluding the window itself.
+        # Sample beside the painted edge, excluding any unused space in the viewport.
         left, bottom = x+width, y+height
+        if portrait and window['app_id'] != NOTES:
+            left = x + (width + height*window['width']/window['height'])/2
         badge = frame.crop(tuple(round(n*scale) for n in (left, bottom-18, left+22, bottom+2))).convert('RGB')
         colors = badge.getcolors(badge.width*badge.height)
-        paper = sum(n for n, rgb in colors if min(rgb) > 205)
+        # Both icons switch their white surfaces to dark neutral fills in dark mode.
+        paper = (sum(n for n, rgb in colors if max(rgb) < 64 and max(rgb) - min(rgb) < 24)
+                 if dark else sum(n for n, rgb in colors if min(rgb) > 205))
         if window['app_id'] == NOTES:
             accent = sum(n for n, (r, g, b) in colors if r > 230 and g > 160 and b < 150)
         else:
@@ -1138,7 +1157,10 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--magnify', action='store_true', help='exercise the magnified bottom icon strip')
     parser.add_argument('--minimized-apps', action='store_true')
+    parser.add_argument('--portrait-files', action='store_true', help='minimize a narrow Files window beside Notes')
     args = parser.parse_args()
+    if args.portrait_files and not args.minimized_apps:
+        parser.error('--portrait-files requires --minimized-apps')
     if args.magnify and (args.dock_position != 'bottom' or args.minimized_apps or args.installed_bundle):
         parser.error('--magnify needs the worktree bottom icon strip')
     if args.minimized_apps and (args.dock_position != 'bottom' or args.narrow or args.pointer_resize
@@ -1209,7 +1231,8 @@ def main():
                     desk = SESSION['Desktop'](run, session, control, remote)
                     if args.minimized_apps:
                         try:
-                            minimized_apps(desk, args.scale, base, record)
+                            minimized_apps(desk, args.scale, base, record,
+                                           portrait=args.portrait_files, dark=args.scheme == 'dark')
                         except AssertionError:
                             (base/'failure.json').write_text(json.dumps(SESSION['read'](run/'shell-state.json')))
                             capture(session['display'], session['xauthority'], base/'failure.png', session['host_window'])

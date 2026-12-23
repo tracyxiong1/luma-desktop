@@ -1471,7 +1471,12 @@ ApplicationWindow {
                         readonly property real iconLane: iconSize >= shellWindow.dockMetric(10)
                             && thumbnailContent.width >= height + iconSize + iconGap ? iconSize + iconGap : 0
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(parent.width, height * 1.6 + iconLane)
+                        // Center the fitted preview and its badge as a pair. A fixed
+                        // landscape viewport would leave a gap beside portrait windows.
+                        readonly property real frameWidth: cornerBadge && thumbnailFrame.fitted
+                            ? Math.ceil((height - 4) * windowInfo.width / windowInfo.height) + 4
+                            : height * 1.6
+                        width: Math.min(parent.width, Math.min(height * 1.6, frameWidth) + iconLane)
                         height: Math.max(0, Math.min(shellWindow.dockMetric(minimizedEntry.previewOnly ? 38 : 26),
                             restoreButton.availableHeight - (windowLabel.visible ? windowLabel.height + parent.spacing : 0)))
                         Rectangle {
