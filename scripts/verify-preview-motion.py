@@ -542,11 +542,19 @@ window.motionReady = () => {
 };
 """
                 if args.trace_settings:
+                    marker = 'const complete = super._handleDataRect();'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + """
+    if (complete && window.settingsTrace) {
+        const {encoding, x, y, width, height} = this._FBU;
+        window.settingsRects.push([encoding, x, y, width, height]);
+    }
+""")
                     marker = 'this.health?.frameDecoded(fullFrame);'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + """
       window.settingsTrace?.push([performance.now(), 'decoded', this.health.receivedBytes,
-                                  this.scrollPreviewQuality, this._display.pending()]);
+                                  this.scrollPreviewQuality, this._display.pending(), window.settingsRects.splice(0)]);
 """)
                     modified += """
 window.settingsClick = () => ({
@@ -555,6 +563,7 @@ window.settingsClick = () => ({
     quality: rfb.scrollPreviewQuality
 });
 window.markSettings = name => {
+    window.settingsRects ??= [];
     window.settingsTrace ??= [];
     window.settingsTrace.push([performance.now(), name, rfb.health.receivedBytes,
                                rfb.scrollPreviewQuality, rfb._display.pending()]);
