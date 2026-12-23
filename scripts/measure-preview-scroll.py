@@ -269,11 +269,16 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False,
 class ImageTraceDecoder:
     """Rebuild the negotiated image-cache stream before looking for JPEG markers."""
     def __init__(self, version=1):
-        self.minimum = 128 if version == 2 else 256
+        self.minimum = 128 if version >= 2 else 256
+        self.packed = version == 3
         self.slots = {}
         self.cursor = 0
 
     def decode(self, payload):
+        if self.packed and payload[0] == 0x80:
+            decoder = zlib.decompressobj()
+            payload = decoder.decompress(payload[1:], 16514)
+            assert decoder.eof and not decoder.unused_data and len(payload) <= 16513
         count = payload[0]
         pos = 1 + 4 * count
         assert count <= 32 and pos <= len(payload)
@@ -314,10 +319,11 @@ def repeated_images(messages):
 
 def replay_image_cache(messages, cache_type):
     """Compare lossless payload sizes offline, excluding WebSocket framing."""
-    v1, v2 = cache_type(1), cache_type(2)
-    original = cached = compressed = 0
+    v1, v2, v3 = cache_type(1), cache_type(2), cache_type(3)
+    original = cached = compressed = packed = 0
     for message in messages:
         original += len(v1.encode(message))
+        packed += len(v3.encode(message))
         packet = v2.encode(message)
         cached += len(packet)
         compressed += min(len(packet), len(zlib.compress(packet, 1)))
@@ -335,7 +341,7 @@ def replay_image_cache(messages, cache_type):
         offset = match.end()
     total += cost(offset, len(stream))
     return dict(cold_v1=original, cold_v2=cached, cold_v2_zlib=compressed,
-                cold_v2_aligned=total)
+                cold_v2_aligned=total, cold_v3=packed)
 
 
 def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120):
@@ -365,18 +371,20 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         cdp.on('Network.webSocketFrameSent', sent)
         cdp.send('Network.enable')
     if trace_images:
-        wire_bytes = 0
+        wire_bytes = packed_packets = 0
 
         def attach(socket):
             # Populate the dictionary during warm-up too. Reconnects start empty.
             cached = parse_qs(urlsplit(socket.url).query).get('images')
-            decoder = ImageTraceDecoder(int(cached[0])) if cached in (['1'], ['2']) else None
+            decoder = ImageTraceDecoder(int(cached[0])) if cached in (['1'], ['2'], ['3']) else None
 
             def capture(payload):
-                nonlocal wire_bytes
+                nonlocal wire_bytes, packed_packets
                 if isinstance(payload, bytes):
                     decoded = decoder.decode(payload) if decoder else payload
                     if recording:
+                        if decoder and decoder.packed and payload[0] == 0x80:
+                            packed_packets += 1
                         wire_bytes += len(payload)
                         messages.append(decoded)
 
@@ -616,6 +624,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     if trace_images:
         result['reuse'] = repeated_images(messages)
         result['reuse']['wire_payload'] = wire_bytes
+        result['reuse']['packed_packets'] = packed_packets
         # Replay identical packet boundaries from empty dictionaries. This
         # excludes warm-up entries and avoids comparing different frame counts.
         sys.path[:0] = [str(ROOT/'remote'), str(ROOT/'.local/remote/usr/lib/python3/dist-packages')]

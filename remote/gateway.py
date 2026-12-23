@@ -1029,7 +1029,7 @@ class Handler(ProxyRequestHandler):
                                           {'error': 'input_unavailable', **readiness})
             images = params.get('images')
             connection = Connection(lease, receipts=params.get('receipt') == ['1'],
-                                    image_cache=int(images[0]) if images in (['1'], ['2']) else 0,
+                                    image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection
             with self.server.state_lock:

@@ -13,6 +13,7 @@ import socket
 import struct
 import termios
 import time
+import zlib
 
 from websockify.websockifyserver import CompatibleWebSocket
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
@@ -42,6 +43,7 @@ BROWSER_LIMITS = {
     'receipt_window_bytes': LIMITS['receipt_window_bytes'],
     'send_bytes': 64 * 1024,
     'image_cache': 2,
+    'image_cache_zlib': True,
     'send_age_s': 1.0,
 }
 CHUNK = 64 * 1024
@@ -245,7 +247,7 @@ def image_chunks(data, limit, cache):
         # image can reuse a cached header. Never wait for the next read.
         known_header = False
         if scan >= left + 256 and scan + 2 > limit:
-            gap = _dimension_gap(data, left, scan) if cache.version == 2 else None
+            gap = _dimension_gap(data, left, scan) if cache.version >= 2 else None
             if gap is None:
                 known_header = data[left:scan] in cache.index
             else:
@@ -261,6 +263,7 @@ class ImageCache:
     """Connection-local FIFO. Markers choose boundaries, never establish equality."""
     def __init__(self, version=1):
         self.version = version
+        self.compress = version == 3
         self.slots = [None] * 512
         self.index = {}
         self.cursor = 0
@@ -298,7 +301,7 @@ class ImageCache:
                 edges = (pos,)
             # Keep dimensions literal so tables survive changing tile sizes.
             gap = None
-            if self.version == 2 and len(commands) <= 128 - 3 * 4:
+            if self.version >= 2 and len(commands) <= 128 - 3 * 4:
                 gap = _dimension_gap(data, left, scan)
                 if gap is not None:
                     edges = (gap, scan, pos) if end >= 0 and pos - scan >= 128 else (gap, scan)
@@ -321,6 +324,12 @@ class ImageCache:
                 start = left = edge
         literals.extend(data[start:])
         encoded = bytes([len(commands) // 4]) + commands + literals
+        # Independent streams keep the viewer's memory bounded. Avoid the
+        # CPU cost for small packets and raw lossless updates.
+        if self.compress and len(encoded) >= 1024 and commands:
+            packed = zlib.compress(encoded, 1)
+            if len(packed) + 64 < len(encoded):
+                encoded = b'\x80' + packed
         self.saved += len(data) - len(encoded)
         return encoded
 
@@ -391,6 +400,10 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             if sample and websocket.received_bytes >= sample[0]:
                 elapsed = now - sample[1]
                 credit = next_credit(credit, elapsed)
+                # Once receipts support more than the minimum window,
+                # spare the CPU on both ends. v3 also accepts plain v2.
+                if images and images.version == 3:
+                    images.compress = credit == 64 * 1024
                 sample = None
             if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
                 pending_ping = secrets.token_bytes(16)

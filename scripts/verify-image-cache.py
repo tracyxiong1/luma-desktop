@@ -100,8 +100,8 @@ def check_replay():
     payload += b'x' * 17000 + image[:3] + b'y' * 20000 + image[-2:] + b'tail'
     messages = [payload[i:i+4096] for i in range(0, len(payload), 4096)]
     replay(messages, Recorder)
-    assert streams[:2] == [messages, messages]
-    assert b''.join(streams[2]) == payload and streams[2][1:4] == [image] * 3
+    assert streams[:3] == [messages] * 3
+    assert b''.join(streams[3]) == payload and streams[3][1:4] == [image] * 3
 
 
 def verify(version):
@@ -131,7 +131,7 @@ def verify(version):
         return prefix + height.to_bytes(2, 'big') + b'\x01\x00' + tables + b'\xff\xda' + b'z' * size + b'\xff\xd9'
     messages.extend([tile(10, 300), tile(11, 300), tile(12, 123), tile(13, 124),
                      tile(14, 300)[:-2], block(7)*29 + tile(15, 300), block(8)*30 + tile(16, 300)])
-    if version == 2:
+    if version >= 2:
         for cut in range(3, len(prefix) + 4 + len(tables) + 2):
             split_cache = ImageCache(version)
             split_cache.encode(tile(10, 300))
@@ -144,7 +144,31 @@ def verify(version):
             messages.extend(chunks)
     messages.extend(tile(i, i % 400) for i in range(1100))
     frames = [cache.encode(m) for m in messages]
-    if version == 2:
+    wire_frames = frames
+    if version == 3:
+        import zlib
+        assert any(frame[0] == 128 for frame in frames)
+        frames = [zlib.decompress(f[1:]) if f[0] == 128 else f for f in wire_frames]
+        legacy = ImageCache(2)
+        for message, packet, wire in zip(messages, frames, wire_frames):
+            assert legacy.encode(message) == packet
+            if packet != wire:
+                assert len(packet) >= 1024 and len(wire) <= len(packet) - 64
+        # No extra compression for raw lossless data or incompressible scans.
+        raw = b'R' * 16384
+        fresh = ImageCache(3)
+        assert fresh.encode(raw) == b'\0' + raw
+        noisy = b'\xff\xd8\xff' + rng.randbytes(12000) + b'\xff\xd9'
+        assert fresh.encode(noisy)[0] != 128
+        mixed = ImageCache(3)
+        reader = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](3)
+        for i, enabled in enumerate((True, False, True)):
+            mixed.compress = enabled
+            pixels = block(i) + block(99) + b' ' * 4096
+            encoded = mixed.encode(pixels)
+            assert (encoded[0] == 128) == enabled
+            assert reader.decode(encoded) == pixels
+    if version >= 2:
         assert len(frames[dimensions+1]) == 17
         assert len(frames[dimensions+2]) == 13 + 127
         assert frames[dimensions+3][0] == 3
@@ -153,7 +177,7 @@ def verify(version):
     else:
         assert len(frames[dimensions+1]) == 9 + len(prefix) + 4 + len(tables)
     trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
-    assert [trace.decode(frame) for frame in frames] == messages
+    assert [trace.decode(frame) for frame in wire_frames] == messages
     assert len(frames[2]) == 5 and len(frames[dimensions-3]) > 256 and len(frames[dimensions-2]) == 5
     assert len(frames[pair+1]) == 9 + len(second) - len(header)
     assert len(frames[pair+2]) == 9
@@ -164,7 +188,7 @@ def verify(version):
         encoded = frames[cuts + 2 * (cut - 1)]
         # A truncated scan marker must remain literal.
         assert encoded[0] == int(cut >= len(header) + 2)
-    assert cache.saved == sum(map(len, messages)) - sum(map(len, frames)) > 0
+    assert cache.saved == sum(map(len, messages)) - sum(map(len, wire_frames)) > 0
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')
     decoder = viewer[start:viewer.index('\n}', start)+2]
@@ -956,9 +980,18 @@ for (const [original, encoded] of rows) {
 assert.equal(socket.closed, undefined);
 socket.dispatchEvent(new MessageEvent('message', {data:'probe'}));
 assert.deepEqual(socket.received, ['probe']);
-const short = Number(process.argv[1]) === 2 ? 127 : 255;
+const short = Number(process.argv[1]) >= 2 ? 127 : 255;
 const undersize = Buffer.concat([Buffer.from([1,0,0,0,short]), Buffer.alloc(short)]);
-for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base64')]) {
+const bad = [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base64')];
+if (Number(process.argv[1]) === 3) {
+  const packed = Buffer.from(rows.find(([,b]) => Buffer.from(b,'base64')[0] === 128)[1], 'base64');
+  const oversized = require('node:zlib').deflateSync(Buffer.alloc(16514));
+  const corrupt = Buffer.from(packed);
+  corrupt[corrupt.length - 1] ^= 1;
+  for (const bytes of [packed.subarray(0,-1), corrupt, Buffer.concat([packed, Buffer.from([0])]),
+                       Buffer.concat([Buffer.from([128]), oversized])]) bad.push(bytes.toString('base64'));
+}
+for (const invalid of bad) {
   const fresh = connect();
   receive(fresh, invalid);
   assert.equal(fresh.closed, 4002);
@@ -966,7 +999,12 @@ for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base6
   assert.deepEqual(fresh.received, []);
 }
 """
-    rows = [[base64.b64encode(b).decode() for b in row] for row in zip(messages, frames)]
+    rows = [[base64.b64encode(b).decode() for b in row] for row in zip(messages, wire_frames)]
+    if version == 3:
+        pako = ROOT/'.local/remote/usr/share/novnc/vendor/pako/lib/zlib'
+        decoder = (f"const ZStream = require({json.dumps(str(pako/'zstream.js'))}).default;\n"
+                   f"const {{inflateInit, inflate, inflateEnd, Z_OK, Z_STREAM_END}} = require({json.dumps(str(pako/'inflate.js'))});\n"
+                   + decoder)
     subprocess.run(['node', '-e', decoder + test, str(version)], input=json.dumps(rows).encode(), check=True)
     print(f'{len(rows)} image cache v{version} frames passed')
 
@@ -975,5 +1013,5 @@ if __name__ == '__main__':
     check_motion_timing()
     check_alignment()
     check_replay()
-    for version in (1, 2):
+    for version in (1, 2, 3):
         verify(version)

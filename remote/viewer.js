@@ -1,3 +1,5 @@
+import ZStream from '/novnc/vendor/pako/lib/zlib/zstream.js';
+import { inflateInit, inflate, inflateEnd, Z_STREAM_END, Z_OK } from '/novnc/vendor/pako/lib/zlib/inflate.js';
 import { clientToElement } from '/novnc/core/util/element.js';
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
@@ -89,13 +91,32 @@ function installImageCache(socket, version = 1) {
     event.stopImmediatePropagation();
     if (failed) return;
     try {
-      const bytes = new Uint8Array(event.data);
-      const view = new DataView(event.data);
+      let bytes = new Uint8Array(event.data);
+      if (version === 3 && bytes[0] === 0x80) {
+        // One complete zlib stream containing a v2 packet. Allow one
+        // extra byte to detect oversized output even at the exact cap.
+        const cap = 16385 + 4 * 32;
+        if (bytes.length > cap) throw new Error();
+        const stream = new ZStream();
+        if (inflateInit(stream) !== Z_OK) throw new Error();
+        try {
+          stream.input = bytes.subarray(1);
+          stream.avail_in = stream.input.length;
+          stream.output = new Uint8Array(cap + 1);
+          stream.avail_out = stream.output.length;
+          if (inflate(stream, 0) !== Z_STREAM_END || stream.avail_in || stream.next_out > cap)
+            throw new Error();
+          bytes = stream.output.subarray(0, stream.next_out);
+        } finally {
+          inflateEnd(stream);
+        }
+      }
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const count = view.getUint8(0);
       if (count > 32 || bytes.length > 16385 + 4 * count) throw new Error();
       if (!count) {
         decoding = true;
-        socket.dispatchEvent(new MessageEvent('message', {data: event.data.slice(1)}));
+        socket.dispatchEvent(new MessageEvent('message', {data: bytes.slice(1).buffer}));
         return;
       }
       let pos = 1 + 4 * count;
@@ -111,7 +132,7 @@ function installImageCache(socket, version = 1) {
         if (code & 0x8000) {
           block = slots[code & 0x7fff];
         } else {
-          if (code < (version === 2 ? 128 : 256) || pos + code > bytes.length) throw new Error();
+          if (code < (version >= 2 ? 128 : 256) || pos + code > bytes.length) throw new Error();
           block = bytes.slice(pos, pos + code);
           slots[cursor] = block;
           cursor = (cursor + 1) % 512;
@@ -1906,7 +1927,8 @@ async function connect(recovering = false) {
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
     if (interactive && hd.checked && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
-      parameters.set('images', String(session.transport.browser.image_cache));
+      const browser = session.transport.browser;
+      parameters.set('images', browser.image_cache_zlib ? '3' : String(browser.image_cache));
     }
     const socketUrl = new URL('/websocket', location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';

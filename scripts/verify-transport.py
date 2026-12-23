@@ -228,24 +228,28 @@ try:
             record(f'fragmented capture ({read_cap} byte reads) drains without losing bytes' if read_cap else
                    'blocked capture pulls drain in order without enlarging browser credit', stats)
 
-    with connection(receipts=True, interactive=True, image_cache=2) as (client, backend, _, stats, thread):
-        decoder = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](2)
-        image = b'\xff\xd8\xff' + b'i' * 4091 + b'\xff\xd9'
-        original = (image + b'p' * 10240 + image + b't' * 14336) * 4
-        backend.sendall(original)
-        received = bytearray()
-        while len(received) < len(original):
-            opcode, payload = read_frame(client)
-            assert opcode == 2
-            data = decoder.decode(payload)
-            assert 0 < len(data) <= 16384
-            received.extend(data)
-            client.sendall(frame(f'luma-received:{len(received):016x}'.encode(), opcode=1))
-        assert received == original
-        client.shutdown(socket.SHUT_RDWR)
-        finished(thread, stats, {'peer_closed', 'socket_error'})
-        assert stats['aligned_images'] >= 2 and stats['image_cache_saved'] > 4000, stats
-        record('split JPEGs reuse complete images with exact reconstructed receipts', stats)
+    for version in (2, 3):
+        with connection(receipts=True, interactive=True, image_cache=version) as (client, backend, _, stats, thread):
+            decoder = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
+            image = b'\xff\xd8\xff' + b'i' * 4091 + b'\xff\xd9'
+            original = (image + b'p' * 10240 + image + b't' * 14336) * 4
+            backend.sendall(original)
+            received = bytearray()
+            packed = 0
+            while len(received) < len(original):
+                opcode, payload = read_frame(client)
+                assert opcode == 2
+                packed += payload[0] == 128
+                data = decoder.decode(payload)
+                assert 0 < len(data) <= 16384
+                received.extend(data)
+                client.sendall(frame(f'luma-received:{len(received):016x}'.encode(), opcode=1))
+            assert received == original
+            assert bool(packed) == (version == 3)
+            client.shutdown(socket.SHUT_RDWR)
+            finished(thread, stats, {'peer_closed', 'socket_error'})
+            assert stats['aligned_images'] >= 2 and stats['image_cache_saved'] > 4000, stats
+            record(f'v{version} split JPEGs reuse complete images with exact reconstructed receipts', stats)
 
     with connection(receipts=True, interactive=True) as (client, backend, _, stats, thread):
         # Delay acknowledgements across the first full window. The probe
