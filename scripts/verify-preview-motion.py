@@ -1225,6 +1225,37 @@ window.markSettings = name => {
                 if args.resume_scroll:
                     assert settle.get('response_ms') is not None, settle
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
+            if args.trace_settings:
+                # A late section repaint can change every probe without any
+                # scroll. Start from the verified lossless view and look for
+                # the requested displacement, not merely changed pixels.
+                responses = results['appearance']['isolated_scroll'] = []
+                for delta in (-12, 12, -12, 12):
+                    probes = canvas.evaluate('''async (c, [scale, deltaY]) => {
+                        const ctx = c.getContext('2d'), box = c.getBoundingClientRect();
+                        const read = () => [257.5, 300, 365, 435].map(x =>
+                            ctx.getImageData(Math.floor(x*scale), 150*scale, 1, 325*scale).data);
+                        const samples = [[0, read()]];
+                        const start = performance.now();
+                        c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                            clientX:box.x+310, clientY:box.y+370, deltaY}));
+                        while (performance.now()-start < 800) {
+                            await new Promise(requestAnimationFrame);
+                            const elapsed = Math.round(performance.now()-start);
+                            const cols = read(), last = samples.at(-1)[1];
+                            if (cols.some((col,j) => col.some((v,i) => i%4 === 0 && v !== last[j][i])))
+                                samples.push([elapsed, cols]);
+                        }
+                        return samples.map(([t, cols]) =>
+                            [t, cols.map(c => Array.from(c.filter((v,i) => i%4 === 0)))]);
+                    }''', [scale, delta])
+                    shifts = visible_shifts(probes)
+                    response = next((s['end_ms'] for s in shifts if s['up_device_px'] == delta*scale), None)
+                    position = settings_ready('appearance')['content_y']
+                    responses.append(dict(delta=delta, position=position, response_ms=response, shifts=shifts))
+                    (base/'isolated-scroll.json').write_text(json.dumps(responses, indent=2)+'\n')
+                    assert abs(position - offset - sum(row['delta'] for row in responses)) <= 1, responses
+                assert all(row['response_ms'] is not None for row in responses), responses
             # Observe the real wire after motion measurements so the event
             # listener cannot change their timing. Each press needs a release.
             point = (310 * scale, 370 * scale)
