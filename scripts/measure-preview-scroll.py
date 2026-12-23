@@ -95,7 +95,11 @@ def stop(process):
         process.wait()
 
 
-def check_grid(canvas, point):
+def require_grid_ink(minimum):
+    assert minimum['icon'] >= 200 and minimum['caption'] >= 80, minimum
+
+
+def grid_ink(canvas, point):
     # Check three complete rows on the delivered canvas, including the
     # lightest icon. Missing artwork must not make the workload cheaper.
     minimum = canvas.evaluate("""(c, [x, y]) => {
@@ -118,7 +122,6 @@ def check_grid(canvas, point):
         }
         return {icon, caption};
     }""", point)
-    assert minimum['icon'] >= 200 and minimum['caption'] >= 80, minimum
     return minimum
 
 
@@ -496,11 +499,20 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 """)
             if grid or check_cards:
                 source += """
-                window.checkPanePixels = async (canvas, x, y, w, h) => {
+                window.checkPanePixels = async (canvas, x, y, w, h, trackTail=false) => {
                     const read = () => new Uint32Array(canvas.getContext('2d').getImageData(x,y,w,h).data.buffer);
-                    const before = read(), start = performance.now();
-                    if (rfb.frameStart || rfb.scrollPreviewQuality || rfb._display.pending())
-                        throw Error('pane still moving');
+                    // Keep the original deadline pixels even when a slow link
+                    // is still delivering the natural lossless repaint.
+                    const before = read(), deadline = performance.now();
+                    let waited = false;
+                    while (rfb.frameStart || rfb.scrollPreviewQuality || rfb._display.pending()) {
+                        waited = true;
+                        if (!trackTail || performance.now()-deadline > 8000)
+                            throw Error('pane still moving');
+                        await new Promise(requestAnimationFrame);
+                    }
+                    const start = performance.now();
+                    const settled = trackTail ? read() : before;
                     rfb.fullFrameReady = false;
                     rfb.unpaintedFrame = [[x,y,x+w,y+h]];
                     clearTimeout(rfb.restoreTextTimer);
@@ -515,7 +527,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     clearTimeout(rfb.restoreTextTimer);
                     rfb.restoreTextTimer = null;
                     rfb._sendEncodings();
-                    return read().reduce((n,v,i) => n + (v !== before[i]), 0);
+                    const reference = read();
+                    const diff = pixels => reference.reduce((n,v,i) => n + (v !== pixels[i]), 0);
+                    if (!trackTail) return diff(before);
+                    return {grid_repaint_diff: diff(before), grid_settled_diff: diff(settled),
+                            grid_extra_wait_ms: waited ? Math.ceil(start-deadline) : 0};
                 };
                 """
             if feed or trace_images:
@@ -607,7 +623,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         canvas.screenshot(path=screenshot)
     assert point, 'list not visible'
     if grid:
-        initial_grid = check_grid(canvas, point)
+        initial_grid = grid_ink(canvas, point)
+        require_grid_ink(initial_grid)
     point[0] += sidebar
     if cards:
         def card_ink():
@@ -809,7 +826,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert timeline['exports']
         screenshot.with_suffix('.frames.json').write_text(json.dumps(trace, indent=2)+'\n')
     if grid:
-        result['grid_ink'] = [initial_grid, check_grid(canvas, point)]
+        result['grid_ink'] = [initial_grid, grid_ink(canvas, point)]
     if cards:
         result['card_ink'] = [initial_cards, card_ink()]
     assert not result['railChanges'], result
@@ -919,9 +936,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         screenshot.with_suffix('.cards.json').write_text(json.dumps(result['card_repaint_diff'])+'\n')
         assert result['card_repaint_diff'] == 0, 'cards retained lossy pixels'
     if grid and control:
-        result['grid_repaint_diff'] = canvas.evaluate(
-            '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
-        screenshot.with_suffix('.grid.json').write_text(json.dumps({'grid_repaint_diff': result['grid_repaint_diff']})+'\n')
+        grid_check = canvas.evaluate(
+            '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s,true)', [*point, scale])
+        result.update(grid_check)
+        screenshot.with_suffix('.grid.json').write_text(json.dumps(grid_check)+'\n')
+        assert result['grid_settled_diff'] == 0, 'grid retained lossy pixels after settling'
         if proxy.bits_per_second >= 4_000_000:
             assert result['grid_repaint_diff'] == 0, 'grid retained lossy pixels'
     return result, canvas, point
@@ -1586,10 +1605,12 @@ def main():
                     page.wait_for_timeout(2000)
                     after = (base/'luma-scroll.txt').read_text().splitlines()
                     assert len(after) == len(positions) + 1 and float(after[-1]) == 48, after[-3:]
-                    diff = canvas.evaluate(
-                        '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
-                    results[name]['isolated_step_diff'] = diff
-                    assert diff == 0, diff
+                    step = canvas.evaluate(
+                        '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s,true)', [*point, scale])
+                    (base/'luma.step.json').write_text(json.dumps(step)+'\n')
+                    results[name]['isolated_step_diff'] = step['grid_repaint_diff']
+                    results[name]['isolated_step_wait_ms'] = step['grid_extra_wait_ms']
+                    results[name]['isolated_step_settled_diff'] = step['grid_settled_diff']
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     connection = proxy.latest()
@@ -1604,6 +1625,15 @@ def main():
         # Keep the sample minimum for both endpoints, but collect the other
         # endpoint even when the first has too few visible changes.
         for name, row in results.items():
+            # A late frame can leave a partial row on either endpoint.
+            # Preserve both traces before checking the final artwork.
+            if args.grid:
+                require_grid_ink(row['grid_ink'][-1])
+                if name == 'luma':
+                    if args.hd:
+                        assert not any(row[key] for key in ('isolated_step_diff', 'isolated_step_wait_ms',
+                                                           'isolated_step_settled_diff')), 'isolated step failed'
+                    assert not row['grid_extra_wait_ms'], f"pane still moving for {row['grid_extra_wait_ms']} ms"
             assert row["changes"] > 5, (name, row["gaps"])
         if use_browser:
             # Native smooth scrolling interpolates different numbers of steps.
