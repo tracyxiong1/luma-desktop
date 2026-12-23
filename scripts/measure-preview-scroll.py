@@ -136,6 +136,38 @@ def continuous_motion(timeline):
     return spans, continuous
 
 
+def summarize_capture(timeline, log):
+    """Time from the latest exporter capture to the next local send, not presentation."""
+    start = timeline['epoch_ms'] + timeline['inputs'][0]
+    end = timeline['epoch_ms'] + timeline['inputs'][-1]
+    samples = {}
+    capture = damage = previous = None
+    for line in log.splitlines():
+        if line.startswith('capture '):
+            capture = int(line.split()[1])
+            damage = None
+        elif line.startswith('damage '):
+            damage = tuple(map(int, line.split()[1:3]))
+        elif line.startswith('send '):
+            sent, quality, _, total, ok = map(int, line.split()[1:])
+            if (capture is not None and start <= capture <= end and sent >= capture
+                    and damage and ok and previous is not None and total >= previous):
+                copied, changed = damage
+                if copied or changed:
+                    kind = 'copy' if copied else 'paint'
+                    samples.setdefault(f'q{quality}_{kind}', []).append((sent - capture, total - previous))
+            previous = total
+            capture = damage = None
+    result = {}
+    for key, rows in samples.items():
+        delays, sizes = map(sorted, zip(*rows))
+        n = len(rows)
+        result[key] = dict(count=n, mean_ms=round(sum(delays) / n, 1),
+                           p95_ms=delays[math.ceil(.95 * n) - 1], max_ms=delays[-1],
+                           encoded_bytes=sum(sizes))
+    return result
+
+
 def summarize_delivery(timeline, frames):
     """Intersect visible stalls with incomplete RFB updates on the viewer clock."""
     _, continuous = continuous_motion(timeline)
@@ -1127,6 +1159,10 @@ def main():
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
                     resume_wheel=args.resume_wheel, steps=steps)
+                if args.feed and control:
+                    timeline = json.loads((base/'luma.timeline.json').read_text())
+                    log = (run/'remote-exporter-1.log').read_text()
+                    results[name]['timing']['capture_to_send'] = summarize_capture(timeline, log)
                 if args.check_cursor and name == 'luma':
                     box = canvas.bounding_box()
                     shapes = results[name]['cursors'] = []
