@@ -287,7 +287,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 source = source.replace(hook, hook + """
                     if (window.feedFrames) window.feedFrames.push({
                         start: this.frameStart.time - window.feedStart, end: now - window.feedStart,
-                        bytes, qualityAtDecode: this.scrollPreviewQuality
+                        bytes, qualityAtDecode: this.scrollPreviewQuality, deferred: !!this.frameStart.deferPull
                     });
                 """)
                 source += """
@@ -901,6 +901,7 @@ def main():
     home.mkdir(mode=0o700)
     with ExitStack() as stack:
         _, session = stack.enter_context(launch(run, home, None, demo=False, remote=True,
+            extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.feed and args.trace_frames else None,
             extra_args=['--headless', '--desktop-preview', '--profile', 'release']))
         url = (run/'remote-url').read_text().strip()
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))

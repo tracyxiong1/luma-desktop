@@ -368,6 +368,10 @@ class ClearRFB extends RFB {
   }
 
   _framebufferUpdate() {
+    if (this.deferredPull && !this._FBU.rects) {
+      clearTimeout(this.deferredPull);
+      this.deferredPull = null;
+    }
     const complete = super._framebufferUpdate();
     if (complete) {
       // Large transitions can span several updates separated by a pull
@@ -402,6 +406,14 @@ class ClearRFB extends RFB {
           // CopyRect scrolls benefit from waiting for the completed frame.
           if (this.pixelCarry) this.pixelCarry.largeFrame = slow && hd.checked && bytes >= 96 * 1024;
         }
+        if (this.frameStart.deferPull) {
+          this.deferredPull = setTimeout(() => {
+            this.deferredPull = null;
+            if (rfb === this) this.requestInputFrame();
+          }, 50);
+        }
+        this.lastFragmentMs = elapsed;
+        this.lastFragmentEnd = now;
         this.frameStart = null;
       }
       const fullFrame = this.unpaintedFrame?.length === 0;
@@ -443,7 +455,14 @@ class ClearRFB extends RFB {
           ? bytes >= 32 * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
-        if (overlap) frame.pulled = this.requestInputFrame();
+        if (overlap && frame.time - this.lastFragmentEnd < 12 && this.lastFragmentMs > 145 &&
+            now >= (this.nextDrain || 0) &&
+            scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs) === 1) {
+          // Back-to-back large frames can mean several pulls are still in
+          // flight. Let the next frame take over, with a bounded fallback.
+          frame.pulled = frame.deferPull = true;
+          this.nextDrain = now + 1150;
+        } else if (overlap) frame.pulled = this.requestInputFrame();
       }
       this.health?.frameFragment();
     }

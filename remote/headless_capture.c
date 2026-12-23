@@ -86,6 +86,13 @@ static void clear_refinement(void) {
     refine = NULL;
 }
 
+static void trace_delivery(rfbClientPtr client, int result) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    fprintf(stderr, "send %ld %d %d %d %d\n", t.tv_sec*1000+t.tv_nsec/1000000, client->tightQualityLevel,
+        rfbStatGetMessageCountRcvd(client, rfbFramebufferUpdateRequest), rfbStatGetSentBytes(client), result);
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A pending pull can send the final scroll position losslessly
@@ -850,6 +857,7 @@ int main(int argc, char **argv) {
     screen->frameBuffer = calloc(3200 * 2400, 4);
     if (!screen->frameBuffer) return 1;
     screen->displayHook = track_scroll_damage;
+    if (getenv("LUMA_TRACE_DELIVERY")) screen->displayFinishedHook = trace_delivery;
     screen->desktopName = "Luma Desktop";
     screen->port = screen->ipv6port = screen->httpPort = screen->http6Port = 0;
     screen->deferUpdateTime = 0;
