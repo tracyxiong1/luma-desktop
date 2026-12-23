@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Present a local two-slide document with the system LibreOffice Impress on XWayland."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+APPLICATION = runpy.run_path(str(Path(__file__).with_name('verify-application-recovery.py')))
+SESSION = APPLICATION['helpers']
+ROOT = Path(__file__).resolve().parents[1]
+COLORS = ('#c02848', '#2878c0')
+
+
+def slides():
+    styles, pages = [], []
+    for number, color in enumerate(COLORS, 1):
+        styles.append(f'''<style:style style:name="s{number}" style:family="graphic">
+<style:graphic-properties draw:stroke="none" draw:fill="solid" draw:fill-color="{color}"/>
+</style:style>''')
+        pages.append(f'''<draw:page draw:name="Slide {number}" draw:master-page-name="Default">
+<draw:rect draw:style-name="s{number}" svg:x="2cm" svg:y="2cm" svg:width="24cm" svg:height="17cm"/>
+</draw:page>''')
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ office:mimetype="application/vnd.oasis.opendocument.presentation" office:version="1.3">
+<office:automatic-styles>
+<style:page-layout style:name="layout"><style:page-layout-properties fo:page-width="28cm"
+ fo:page-height="21cm" style:print-orientation="landscape"/></style:page-layout>
+{''.join(styles)}</office:automatic-styles>
+<office:master-styles><style:master-page style:name="Default" style:page-layout-name="layout"/>
+</office:master-styles>
+<office:body><office:presentation>{''.join(pages)}</office:presentation></office:body>
+</office:document>'''
+
+
+def exercise(desk, base, home, report):
+    session = desk.session
+    original = desk.open_app('Files', APPLICATION['FILES'])
+    document = home/'季度报告 #1.fodp'
+    document.write_text(slides(), encoding='utf-8')
+    env = dict(HOME=str(home), LANG='C.UTF-8', PATH='/usr/bin:/bin',
+               DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'],
+               XDG_RUNTIME_DIR=session['runtime'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
+    command = ['/usr/bin/libreoffice', '-env:UserInstallation=' + (base/'office').as_uri()]
+    report['version'] = subprocess.check_output([*command, '--version'], env=env, text=True).strip()
+    with (base/'impress.log').open('wb') as log:
+        process = subprocess.Popen([*command, '--norestore', '--nologo', document],
+                                   env=env, cwd=home, stdout=log, stderr=log, start_new_session=True)
+        try:
+            def windows():
+                result = [w for w in desk.state()['windows'] if w['mapped']]
+                report['windows'] = [{k: w.get(k) for k in ('id', 'pid', 'active', 'backend', 'title',
+                                                              'app_id', 'fullscreen', 'width', 'height')} for w in result]
+                return result
+
+            def screenshot():
+                return capture(session['display'], session['xauthority'], None, session['host_window'])
+
+            editor = wait(lambda: next((w for w in windows() if w['backend'] == 'x11'
+                                        and w['app_id'] == 'libreoffice-impress' and w['buffer']), None),
+                          'Impress document window', 20)
+            executable = Path(f"/proc/{editor['pid']}/exe").resolve(strict=True)
+            assert executable == Path('/usr/lib/libreoffice/program/soffice.bin')
+            report['editor'] = dict(window=editor['id'], pid=editor['pid'], executable=str(executable),
+                                    app_id=editor['app_id'], backend=editor['backend'])
+            if not editor['active']:
+                activate_window_menu(desk.control, desk.run, editor['id'], desk.send)
+            desk.send('key', 'Escape', 'key', 'F5')
+
+            # The X11 slideshow can cover the output while the editor
+            # remains the focused managed window. Check the visible frame.
+            def painted(index):
+                if not any(w['id'] == editor['id'] and w['active'] for w in windows()):
+                    return None
+                image = screenshot().convert('RGB')
+                if any(image.getpixel((image.width//2, y)) != (0, 0, 0)
+                       for y in (5, image.height-5)):
+                    return None
+                color = bytes.fromhex(COLORS[index][1:])
+                if all(image.getpixel((image.width*x//10, image.height*y//10)) == tuple(color)
+                       for x in (3, 5, 7) for y in (3, 5, 7)):
+                    return image
+
+            for key, index in ((None, 0), ('Page_Down', 1), ('Page_Up', 0), ('End', 1), ('Home', 0)):
+                if key:
+                    desk.send('key', key)
+                image = wait(lambda: painted(index), f'Impress paints slide {index+1}', 8)
+                report['steps'].append(dict(action=key or 'F5', slide=index+1))
+                if len(report['steps']) <= 2:
+                    image.save(base/f'slide-{index+1}.png')
+            desk.send('key', 'Escape')
+            wait(lambda: any(w['id'] == editor['id'] and w['active'] for w in windows())
+                 and screenshot().getpixel((30, 5)) != (0, 0, 0),
+                 'Escape restores the editor')
+            report['steps'].append(dict(action='Escape', focused=editor['id']))
+            desk.send('key', 'ctrl+q')
+            wait(lambda: any(w['id'] == original['id'] and w['active'] for w in windows()),
+                 'Closing Impress restores Files focus')
+            report['steps'].append(dict(action='Ctrl+Q', focused=original['id']))
+            process.wait(timeout=10)
+            assert process.returncode == 0 and document.read_text(encoding='utf-8') == slides()
+        except Exception:
+            screenshot().save(base/'failure.png')
+            raise
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    root = ROOT/'.local/verification'
+    root.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix='impress-slides-', dir=root))
+    print(base, flush=True)
+    home, run = base/'home', base/'session'
+    home.mkdir()
+    report = dict(passed=False, remote=args.remote_input, steps=[])
+    try:
+        with SESSION.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                            extra_args=('--profile', 'release', '--with-xwayland')) as (_, session), \
+                ControlClient(session['runtime']) as control:
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(SESSION.Desktop(run, session, control, remote), base, home, report)
+            finally:
+                if remote:
+                    remote.close(control)
+        report['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()
