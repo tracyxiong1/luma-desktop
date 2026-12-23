@@ -252,6 +252,8 @@ function setTimeout(fn, delay) {
 }
 function clearTimeout(timer) { timers.delete(timer); }
 const performance = {now: () => now};
+let animationFrame = fn => fn();
+function requestAnimationFrame(fn) { animationFrame(fn); }
 const NARROW_PULL_BITS_PER_MS = 2500;
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
@@ -943,6 +945,40 @@ for (const [intervals, transitions] of [
   for (const dt of intervals) probe.trackHDScroll(t += dt, 120, true);
   assert.deepEqual(changes, transitions);
   clearTimeout(probe.scrollTailPull);
+}
+// Replay scroll-pair-7f_o6vl3. A busy viewer tab delivers no
+// animation frame between two notches, but paints during the real pause.
+for (const [gap, frameDelay, expected] of [
+  [132, null, []], [132, 128, []], [132, 16, [false]],
+  [125, 42, [false]], [180, null, [false]],
+]) {
+  const changes = [];
+  const probe = {...narrow, fastWheel:false, scrollPreviewQuality:0,
+    health:{limits:{...limits,fast_scroll_quality:0}},
+    previewMotion(q) { this.scrollPreviewQuality = q; },
+    _sendEncodings() { changes.push(this.fastWheel); }};
+  const frames = [];
+  animationFrame = fn => frames.push(fn);
+  const start = now;
+  for (const offset of [0, 40, 80, 189]) probe.trackHDScroll(now = start + offset, 120, true);
+  if (frameDelay !== null) {
+    now += frameDelay;
+    for (const paint of frames) paint();
+  }
+  probe.trackHDScroll(now = start + 189 + gap, 120, true);
+  assert.deepEqual(changes, expected, JSON.stringify({gap, frameDelay}));
+  // A second gap cannot reuse the first stall, even if its callback
+  // finally runs after the new wheel event.
+  if (!expected.length) {
+    for (const paint of frames) paint();
+    probe.trackHDScroll(now += 132, 120, true);
+    assert.deepEqual(changes, [false]);
+  }
+  probe.trackHDScroll(now + 10, 8);
+  assert.equal(probe.fastWheel, false);
+  clearTimeout(probe.scrollTailPull);
+  now = start;
+  animationFrame = fn => fn();
 }
 narrow.trackHDScroll(1000, 120);
 narrow.trackHDScroll(1040, 60);

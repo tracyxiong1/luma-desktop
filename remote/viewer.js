@@ -913,7 +913,12 @@ class ClearRFB extends RFB {
     const delayedNotch = notch && continuing && this.lastRapidNotch;
     this.lastRapidNotch = rapid;
     this.lastNotch = notch;
-    if (this.fastWheel && !rapid && !delayedNotch) {
+    // If the viewer missed a whole frame budget between notches, keep
+    // the current encoding for one late sample. Do not extend the input
+    // gesture, infer new travel or start fast mode from a stalled frame.
+    const stalled = notch && this.wheelFrameDelayed && !continuing && now - this.lastWheelAt < 180;
+    this.wheelFrameDelayed = false;
+    if (this.fastWheel && !rapid && !delayedNotch && !stalled) {
       this.fastWheel = false;
       this._sendEncodings();
     }
@@ -944,6 +949,13 @@ class ClearRFB extends RFB {
       // A second burst can arrive before the lossless repaint timer fires.
       // previewMotion only negotiates when its local quality changes.
       if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) this._sendEncodings();
+    }
+    if (this.fastWheel && !stalled) {
+      // One callback per notch, with no animation loop while idle.
+      this.wheelFrameDelayed = true;
+      requestAnimationFrame(() => {
+        if (this.lastWheelAt === now) this.wheelFrameDelayed = performance.now() - now >= 100;
+      });
     }
     const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
