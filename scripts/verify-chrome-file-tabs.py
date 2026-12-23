@@ -44,7 +44,7 @@ def download_case(numbered, reopen=False):
 def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
     download_name, existing, saved_name, content = download_case(report['numbered_download'], report['reopen_download'])
     files = desk.open_app('Files', fixture['recovery'].FILES)
-    if report['restore_download']:
+    if report.get('show_download'):
         # Existing document helpers use the default state filename. The
         # Downloads watcher must not overwrite the reveal window's state.
         (desk.run/'files-state.json').symlink_to(f"files-state-{files['pid']}.json")
@@ -903,16 +903,24 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                            and w['app_id'] == fixture['recovery'].FILES and w['id'] != files['id']), None)
             if not window:
                 return None
-            if report['restore_download']:
-                files_slot = window['pid']
+            files_slot = window['pid']
             current = state()
             if (current.get('path') == str(target.parent) and not current.get('busy')
                     and current.get('ui', {}).get('listingFocused')
                     and [current['rows'][i]['name'] for i in current['selected_rows']] == [target.name]):
                 return window
 
-        revealed = wait(located, 'Show in folder focuses Files and selects the renamed download', 20)
-        report['download']['revealed_window'] = revealed['id']
+        try:
+            revealed = wait(located, 'Show in folder focuses Files and selects the renamed download', 20)
+        except AssertionError:
+            report['download']['windows_at_timeout'] = [
+                {k: w[k] for k in ('id', 'pid', 'active', 'visible', 'mapped', 'title')}
+                for w in desk.state()['windows'] if w['app_id'] == fixture['recovery'].FILES]
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'reveal-timeout.png',
+                    desk.session['host_window'])
+            raise
+        report['download'].update(revealed_window=revealed['id'], revealed_pid=revealed['pid'],
+                                  original_pid=files['pid'])
         def selection_frame(row=None):
             # The worker reports selection before the compositor presents
             # the row. Check the light-theme highlight at the real row.
@@ -986,7 +994,6 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                      'pasting moves the file and consumes the cut')
                 assert not original.exists() and target.stat().st_ino == inode and target.read_bytes() == content.encode()
                 wait(located, 'the moved download is ready to open without another click', 5)
-                # The background Downloads watcher can replace the shared diagnostic snapshot.
                 wait(lambda: selection_frame(moved_row), 'the moved row is visibly selected').save(desk.run/'moved.png')
                 report['download']['moved'] = str(target.relative_to(home))
                 report['steps'].append('Cut and paste moves the downloaded HTML to Home and selects it')
@@ -1505,7 +1512,7 @@ document.querySelector('a').addEventListener('click', e => {{
         if args.viewer:
             options += ('--remote-fixed-size',)
         with helpers.launch(run, home, profile, remote=args.remote_input or args.viewer, demo=False,
-                            extra_env={'LUMA_FILES_STATE_PER_PROCESS': '1'} if args.restore_download else None,
+                            extra_env={'LUMA_FILES_STATE_PER_PROCESS': '1'} if report.get('show_download') else None,
                             extra_args=options) as (_, session), ControlClient(session['runtime']) as control, ExitStack() as stack:
             viewer = proxy = link = None
             if args.viewer:
