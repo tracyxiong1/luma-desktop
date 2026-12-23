@@ -260,10 +260,11 @@ Window {
     // Use intrinsic widths, never the positions assigned by RowLayout. This
     // keeps the visible prefix stable when the spacer absorbs unused width.
     FontMetrics { id: menuMetrics; font: desktopButton.font }
-    function rootWidth(label) {
-        return Math.min(100, Math.ceil(menuMetrics.advanceWidth(label)
-            + desktopButton.leftPadding + desktopButton.rightPadding))
+    function naturalRootWidth(label) {
+        return Math.ceil(menuMetrics.advanceWidth(label)
+            + desktopButton.leftPadding + desktopButton.rightPadding)
     }
+    function rootWidth(label) { return Math.min(100, naturalRootWidth(label)) }
     readonly property int inlineMenuSpace: {
         const gap = headerRow.spacing
         const status = (searchButton.visible ? searchButton.Layout.preferredWidth : 0)
@@ -277,15 +278,30 @@ Window {
             ? Math.min(statusLabel.implicitWidth, statusLabel.Layout.maximumWidth) + gap : 0
         return width - leading - status - startup - 3 * gap
     }
-    readonly property int rootLimit: {
-        if (compactHeaders || !appMenuButton.namedHeader) return 0
+    readonly property int rootLimit: rootWidths.length
+    readonly property var rootWidths: {
+        if (compactHeaders || !appMenuButton.namedHeader) return []
         let available = inlineMenuSpace - Math.min(appMenuButton.implicitWidth, appMenuButton.Layout.maximumWidth)
         const count = Math.min(5, exportedRoots.length)
+        const widths = []
+        const extra = []
         for (let i = 0; i < count; ++i) {
-            available -= rootWidth(exportedRoots[i].row.label)
-            if (available < 0) return i
+            const natural = naturalRootWidth(exportedRoots[i].row.label)
+            const reserved = Math.min(100, natural)
+            if (available < reserved) break
+            widths.push(reserved)
+            available -= reserved
+            if (natural > reserved) extra.push({index: i, need: natural - reserved})
         }
-        return count
+        // Preserve the visible prefix on narrow panels. Satisfy short
+        // labels first so unused shares go to longer titles.
+        extra.sort((a, b) => a.need - b.need)
+        for (let i = 0; i < extra.length; ++i) {
+            const add = Math.min(extra[i].need, Math.floor(available / (extra.length - i)))
+            widths[extra[i].index] += add
+            available -= add
+        }
+        return widths
     }
     function headerAt(index) {
         if (index === batteryIndex) return batteryButton
@@ -304,7 +320,8 @@ Window {
             const button = exportedButtons.itemAt(i)
             if (!button?.visible) continue
             const pos = button.mapToItem(panel.contentItem, 0, 0)
-            visible.push({label: button.text, x: pos.x, y: pos.y, width: button.width, height: button.height})
+            visible.push({label: button.text, x: pos.x, y: pos.y, width: button.width, height: button.height,
+                label_fits: !button.contentItem.truncated})
         }
         return visible
     }
@@ -951,8 +968,8 @@ Window {
                 enabled: visible && entry?.row.enabled !== false
                 text: entry?.row.label ?? ""
                 Accessible.name: text
-                Layout.preferredWidth: panel.rootWidth(text)
-                Layout.maximumWidth: 100
+                Layout.preferredWidth: panel.rootWidths[index] ?? 0
+                Layout.maximumWidth: Layout.preferredWidth
                 contentItem: PanelLabel {
                     text: rootButton.text
                     font: rootButton.font

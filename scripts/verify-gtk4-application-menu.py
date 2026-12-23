@@ -138,7 +138,7 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
                else 'shrinking revokes held keypad Enter and the original command accepts fresh keypad input')
 
 
-def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None, typeahead=False):
+def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None, typeahead=False, installed=False):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -224,6 +224,21 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
     assert menu()['instantiated'] is False and not menu()['opened']
     record('the exported GTK 4 menu header is visible before its popup is created')
+    if not installed and panel()['width'] >= 1200:
+        def wide_headers():
+            snapshot = panel()
+            headers = snapshot['application_menu']['headers']
+            if not {'Application tools', 'Restricted tools'} <= {row['label'] for row in headers}:
+                return None
+            edge = snapshot['application_menu']['button']
+            for row in [*headers, snapshot['desktop_button']]:
+                if row['x'] < edge['x'] + edge['width']:
+                    return None
+                edge = row
+            return headers
+        headers = wait(wide_headers, 'the exported headers finish layout before Spaces')
+        assert all(row['label_fits'] for row in headers), headers
+        record('wide panels show complete exported titles before Spaces', headers=headers)
     if typeahead:
         open_root(keyboard=True)
         desk.send('key', 'Down')
@@ -881,7 +896,8 @@ def main():
                         record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
                     exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland,
                              compact_result=result if args.compact_commands else None,
-                             live_result=result if args.live_resize else None, typeahead=args.typeahead_confirmation)
+                             live_result=result if args.live_resize else None, typeahead=args.typeahead_confirmation,
+                             installed=bool(bundle))
                 finally:
                     try:
                         a11y.close()
