@@ -38,6 +38,14 @@ def check_alignment():
     chunks = image_chunks(data, limit, cache)
     assert chunks == (data[:600], header + scan)
     assert sum(len(cache.encode(m)) for m in chunks) < 620
+    # Even an unfinished scan can reuse its header if the split moves.
+    for cut in range(3, len(header) + 2):
+        prefix = b'a' * (limit - cut)
+        data = prefix + header + scan[:-2]
+        chunks = image_chunks(data, limit, cache)
+        assert chunks == (prefix, header + scan[:-2])
+        assert sum(len(cache.encode(m)) for m in chunks) < len(data) - 290
+    data = b'a'*600 + header + scan
     changed = data[:-3] + b'X' + data[-2:]
     assert image_chunks(changed, limit, cache) == (changed[:limit], changed[limit:])
     for data in (b'a' * 2048, b'a' * 900 + image[:-2], image * 3 + b'X' * 500,
@@ -72,6 +80,17 @@ def verify(version):
         return prefix + height.to_bytes(2, 'big') + b'\x01\x00' + tables + b'\xff\xda' + b'z' * size + b'\xff\xd9'
     messages.extend([tile(10, 300), tile(11, 300), tile(12, 123), tile(13, 124),
                      tile(14, 300)[:-2], block(7)*29 + tile(15, 300), block(8)*30 + tile(16, 300)])
+    if version == 2:
+        for cut in range(3, len(prefix) + 4 + len(tables) + 2):
+            split_cache = ImageCache(version)
+            split_cache.encode(tile(10, 300))
+            pad = b'p' * (1024 - cut)
+            data = pad + tile(cut, 300)[:-4] + cut.to_bytes(2, 'big') + b'\xff\xd9' + b'a' * 180
+            chunks = image_chunks(data, 1024, split_cache)
+            assert chunks[0] == pad and len(chunks) == 3
+            assert b''.join(chunks) == data and max(map(len, chunks)) <= 1024
+            assert sum(len(split_cache.encode(m)) for m in chunks) < len(data) - 540
+            messages.extend(chunks)
     messages.extend(tile(i, i % 400) for i in range(1100))
     frames = [cache.encode(m) for m in messages]
     if version == 2:

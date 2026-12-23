@@ -220,6 +220,15 @@ def next_credit(credit, elapsed):
     return credit
 
 
+def _dimension_gap(data, left, scan):
+    # Baseline JPEG stores height and width after the SOF precision.
+    if scan >= left + 2 * 128 + 4:
+        frame = data.find(b'\xff\xc0', left + 3, scan)
+        if frame + 5 - left >= 128 and scan - (frame + 9) >= 128:
+            return frame + 5
+    return None
+
+
 def image_chunks(data, limit, cache):
     """Split a read of up to twice the message limit into at most three parts."""
     if len(data) <= limit:
@@ -229,13 +238,19 @@ def image_chunks(data, limit, cache):
     left = data.rfind(b'\xff\xd8\xff', 0, limit)
     if left >= 256:
         end = data.find(b'\xff\xd9', left + 3, left + limit)
-        if end >= limit - 1:
-            # A new image would spend a dictionary slot without saving
-            # bytes now. Only realign known complete images or scans.
-            scan = data.find(b'\xff\xda', left + 3, end)
-            if data[left:end+2] not in cache.index and (
-                    scan < left + 256 or data[scan:end+2] not in cache.index):
-                return data[:limit], data[limit:]
+        scan = data.find(b'\xff\xda', left + 3, end if end >= 0 else left + limit)
+        known_image = end >= limit - 1 and (data[left:end+2] in cache.index or
+            (scan >= left + 256 and data[scan:end+2] in cache.index))
+        # If the cut splits the tables or the scan marker, even a partial
+        # image can reuse a cached header. Never wait for the next read.
+        known_header = False
+        if scan >= left + 256 and scan + 2 > limit:
+            gap = _dimension_gap(data, left, scan) if cache.version == 2 else None
+            if gap is None:
+                known_header = data[left:scan] in cache.index
+            else:
+                known_header = data[left:gap] in cache.index and data[gap+4:scan] in cache.index
+        if known_image or known_header:
             if len(data) <= left + limit:
                 return data[:left], data[left:]
             return data[:left], data[left:left+limit], data[left+limit:]
@@ -281,13 +296,11 @@ class ImageCache:
                 edges = (scan, pos)
             else:
                 edges = (pos,)
-            # Baseline JPEG stores height and width after the SOF precision.
-            # Keep those four bytes literal so tables survive changing tile sizes.
+            # Keep dimensions literal so tables survive changing tile sizes.
             gap = None
-            if self.version == 2 and scan >= left + 2 * 128 + 4 and len(commands) <= 128 - 3 * 4:
-                frame = data.find(b'\xff\xc0', left + 3, scan)
-                if frame + 5 - left >= 128 and scan - (frame + 9) >= 128:
-                    gap = frame + 5
+            if self.version == 2 and len(commands) <= 128 - 3 * 4:
+                gap = _dimension_gap(data, left, scan)
+                if gap is not None:
                     edges = (gap, scan, pos) if end >= 0 and pos - scan >= 128 else (gap, scan)
             for edge in edges:
                 if left == gap:
