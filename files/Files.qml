@@ -1379,7 +1379,7 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "Ctrl+L"
+        sequences: ["Ctrl+L", "Ctrl+Shift+G"]
         enabled: !placesDrawer.visible && !actionsMenu.visible
         onActivated: root.locate()
     }
@@ -1397,7 +1397,7 @@ ApplicationWindow {
     }
     Shortcut {
         id: navigationBack
-        sequence: "Back"
+        sequences: ["Back", "Ctrl+["]
         enabled: root.canChangeView && !browser.busy && browser.canBack
         autoRepeat: false
         onActivated: { browser.back(); root.focusFiles() }
@@ -1410,7 +1410,7 @@ ApplicationWindow {
     BackTap { parent: root.contentItem }
     Shortcut {
         id: navigationForward
-        sequence: "Forward"
+        sequences: ["Forward", "Ctrl+]"]
         enabled: root.canChangeView && !browser.busy && browser.canForward
         autoRepeat: false
         onActivated: { browser.forward(); root.focusFiles() }
@@ -5320,7 +5320,7 @@ ApplicationWindow {
             onActivated: placesDrawer.close()
         }
         Shortcut {
-            sequence: "Ctrl+L"
+            sequences: ["Ctrl+L", "Ctrl+Shift+G"]
             enabled: placesDrawer.opened && placesDrawer.activeFocus
             autoRepeat: false
             onActivated: root.locate()
@@ -6365,7 +6365,7 @@ ApplicationWindow {
                         })
                     }
                     Shortcut {
-                        sequence: "Ctrl+L"
+                        sequences: ["Ctrl+L", "Ctrl+Shift+G"]
                         enabled: actionsMenu.opened && actionsMenu.activeFocus
                         autoRepeat: false
                         onActivated: root.locate()
