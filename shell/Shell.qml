@@ -2895,7 +2895,7 @@ ApplicationWindow {
                     }
                     onCatalogGeometryChanged: {
                         if (!opened || workspacePage) return
-                        cancelKeyboard()
+                        cancelKeyboard("layout_changed")
                         applicationList.currentItem?.cancelActivation()
                         catalogPinButton.cancelPin()
                     }
@@ -2933,6 +2933,9 @@ ApplicationWindow {
                         Qt.callLater(clearUnavailableTarget)
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
+                    // Do not log key values, launch handles or input receipts.
+                    property string confirmationStage: "idle"
+                    onConfirmationStageChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
                     readonly property string searchMode: desktop.directory.fileMode ? "file" : desktop.directory.systemMode ? "system" : "app"
                     readonly property bool automationMode: desktop.directory.automationMode
                     readonly property var automation: desktop.directory.automation
@@ -3055,6 +3058,7 @@ ApplicationWindow {
                             search_status: catalogStatus.text,
                             scope_legend: scopeLegend.visible ? scopeLegend.text : "",
                             scope_labels: scopes.visible ? scopes.options.map(option => option.label) : [],
+                            confirmation_stage: confirmationStage,
                             search_composing: applicationSearch.composing,
                             preedit_length: applicationSearch.preeditText.length,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
@@ -3080,8 +3084,11 @@ ApplicationWindow {
                         applicationList.focusResult(index)
                     }
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                    function cancelKeyboard() {
-                        if (keyboardHandle.length) desktop.cancelLaunchAction(keyboardHandle)
+                    function cancelKeyboard(reason = "cancelled") {
+                        if (keyboardHandle.length) {
+                            confirmationStage = reason
+                            desktop.cancelLaunchAction(keyboardHandle)
+                        }
                         keyboardHandle = ""
                         keyboardKey = 0
                     }
@@ -3106,11 +3113,18 @@ ApplicationWindow {
                         if (pendingAction.length) return
                         cancelKeyboard()
                         const item = applicationList.currentItem
-                        if (!item || !opened || desktop.launchMenuOpening(applicationDirectory) !== openingKey) return
-                        if (!allowLaunch(item)) return
+                        if (!item || !opened || desktop.launchMenuOpening(applicationDirectory) !== openingKey) {
+                            confirmationStage = !item ? "no_result" : "opening_changed"
+                            return
+                        }
+                        if (!allowLaunch(item)) {
+                            confirmationStage = "unavailable"
+                            return
+                        }
                         keyboardKey = key
                         keyboardHandle = desktop.beginCatalogActivation(applicationDirectory,
                             item, item.launchTarget, desktop.captureInput())
+                        confirmationStage = keyboardHandle.length ? "pressed" : "press_rejected"
                         actionError = keyboardHandle.length ? "" : failureMessage()
                     }
                     function finishCurrent(key) {
@@ -3118,17 +3132,23 @@ ApplicationWindow {
                         const original = keyboardHandle
                         keyboardHandle = ""
                         keyboardKey = 0
-                        finishInputActivation(original)
+                        finishInputActivation(original, true)
                     }
-                    function finishInputActivation(handle) {
+                    function finishInputActivation(handle, keyboard = false) {
                         if (!handle.length) return
                         const receipt = desktop.captureInput()
                         if (!receipt.length) {
                             // A queued release can arrive after Core revokes its press.
                             desktop.cancelLaunchAction(handle)
+                            if (keyboard) {
+                                confirmationStage = "release_unavailable"
+                                actionError = qsTr("Confirmation expired. Select the result again.")
+                            }
                             return
                         }
-                        completeActivation(desktop.completeCatalogActivation(handle, receipt, searchMode))
+                        const result = desktop.completeCatalogActivation(handle, receipt, searchMode)
+                        if (keyboard) confirmationStage = result.length ? "submitted" : "release_rejected"
+                        completeActivation(result)
                     }
                     function completeActivation(result) {
                         if (searchMode === "file" && result.length) {
@@ -3197,6 +3217,7 @@ ApplicationWindow {
                         if (!fromPanel) Qt.callLater(fitLauncher)
                     }
                     function startDirectory() {
+                        confirmationStage = "idle"
                         pendingAction = ""
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
@@ -3582,7 +3603,7 @@ ApplicationWindow {
                                         Qt.callLater(applicationDirectory.identifyLauncher)
                                     else if (!activeFocus) {
                                         applicationDirectory.unavailableTarget = ""
-                                        applicationDirectory.cancelKeyboard()
+                                        applicationDirectory.cancelKeyboard("focus_changed")
                                     }
                                 }
                                 Keys.priority: Keys.BeforeItem

@@ -115,6 +115,7 @@ class PanelTranslator(QTranslator):
             'Application actions': '应用操作', '%1, submenu': '%1，子菜单',
         },
         'Shell': {
+            'Confirmation expired. Select the result again.': '确认已失效，请重新选择结果。',
             'Applications': '应用程序', 'Application': '应用程序', 'Application actions': '应用程序操作',
             'Search applications': '搜索应用程序', 'Clear search': '清除搜索',
             'Grid view': '网格视图', 'List view': '列表视图',

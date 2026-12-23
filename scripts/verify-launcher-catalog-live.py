@@ -26,7 +26,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, process, external, record, evidence):
+def exercise(desk, process, external, record, evidence, *, worktree):
     run = desk.run
     system_entry = external/'applications/nested/live.desktop'
     user_entry = run/'data/applications'/IDENTITY
@@ -83,6 +83,9 @@ def exercise(desk, process, external, record, evidence):
     desk.send('keydown', 'Return')
     wait(lambda: shell().get('launch_actions', {}).get('presses') == 1, 'real held Return captures the original result')
     try:
+        if worktree:
+            wait(lambda: shell()['switcher_ui']['catalog_actions'].get('confirmation_stage') == 'pressed',
+                 'held Return reaches the selected catalog item')
         install(system_entry, QUERY + ' Replacement', 'replacement')
         replacement, = result([QUERY + ' Replacement'], 'atomic replacement appears before key release')
         assert replacement['entry_fingerprint'] != original['entry_fingerprint']
@@ -121,6 +124,9 @@ def exercise(desk, process, external, record, evidence):
                 return state['filtered_catalog'][0]['entry_fingerprint']
         evidence['selected_fingerprint'] = wait(preparing, 'Enter prepares the old visible entry', 3)
         assert evidence['selected_fingerprint'] == visible['entry_fingerprint']
+        if worktree:
+            wait(lambda: shell()['switcher_ui']['catalog_actions'].get('confirmation_stage') == 'submitted',
+                 'paired input reaches launch preparation')
     finally:
         process.send_signal(signal.SIGCONT)
 
@@ -368,7 +374,7 @@ def main():
                         evidence = output['context_observations'] = {}
                         exercise_accessible_context(desk, record, evidence)
                     else:
-                        exercise(desk, process, external, record, output['stale_activation'])
+                        exercise(desk, process, external, record, output['stale_activation'], worktree=not bundle)
                 finally:
                     if remote:
                         remote.close(control)

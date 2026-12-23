@@ -178,6 +178,7 @@ class Desktop:
                       ready=state.get('application_service_ready'),
                       popup_focus=ui.get('catalog_popup_native_focused'),
                       search_focus=actions.get('search_focused'),
+                      confirmation_stage=actions.get('confirmation_stage'),
                       enabled=(actions.get('result') or {}).get('enabled'),
                       selected=actions.get('result_desktop_id'),
                       pending={k: launch.get(k) for k in ('presses', 'preparing', 'inflight', 'committing')},
