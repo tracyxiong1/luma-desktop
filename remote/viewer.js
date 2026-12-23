@@ -375,16 +375,26 @@ class ClearRFB extends RFB {
   _normalMsg() {
     const continuingFrame = this._FBU.rects > 0;
     const type = continuingFrame ? FRAMEBUFFER_UPDATE : this._sock.rQpeek8();
+    // A sweep marker and its icon arrive as two RFB updates. The
+    // marker already requested a successor on this slow pull-only link.
+    const pairedPull = this.sweepEdge?.requested && this.losslessBitsPerMs < 1250 &&
+      !this.continuousUpdatesSupported && hd.checked;
     if (type === FRAMEBUFFER_UPDATE &&
-        (this.suspendDesktopPulls || this.initialPullDeferred || this.frameStart?.pulled)) {
+        (this.suspendDesktopPulls || this.initialPullDeferred || this.frameStart?.pulled || pairedPull)) {
       // Skip the automatic pull before layout, in a hidden tab, or when
       // this update has already requested its successor.
       if (!continuingFrame) this._sock.rQshift8();
       const complete = this._framebufferUpdate();
+      if (pairedPull && !complete && this.frameStart) this.frameStart.pulled = true;
       if (complete && this.suspendDesktopPulls && !this._enabledContinuousUpdates) this.foregroundRefreshPending = true;
       return complete;
     }
-    if (type !== END_CONTINUOUS_UPDATES) return super._normalMsg();
+    if (type !== END_CONTINUOUS_UPDATES) {
+      const complete = super._normalMsg();
+      if (complete && type === FRAMEBUFFER_UPDATE && this.sweepEdge && !this._enabledContinuousUpdates)
+        this.sweepEdge.requested = true;
+      return complete;
+    }
     this._sock.rQshift8();
     const first = !this._supportsContinuousUpdates;
     const requestedStop = this.continuousStopPending;
@@ -513,6 +523,10 @@ class ClearRFB extends RFB {
       // Receipts count decoded bytes, but only the compressed payload
       // occupies the link. Pace timer pulls against that smaller amount.
       const wireBytes = this.imageReuse?.wireBytes ?? this.health?.receivedBytes;
+      // A stream of completed icon updates already replenishes the pull
+      // queue. Leave room for a timer pull when that stream goes quiet.
+      if (hd.checked && this.narrowSweep && this.losslessBitsPerMs < 1250 &&
+          wireBytes - this.lastWireBytes >= 2048) this.lastDockUpdate = performance.now();
       if (this.standardJPEG && this.pixelCarry?.scrolling) {
         const bytes = wireBytes - this.lastWireBytes;
         if (bytes >= 8192) this.pixelCarry.lastLargeUpdate = performance.now();
@@ -894,7 +908,9 @@ class ClearRFB extends RFB {
       // requesting another one, even after the preview timer expires.
       const settlingDock = hd.checked && !this.scrollPreviewQuality && this.frameStart &&
         this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS && now - this.bottomMoveAt < 220;
-      const deferDockPull = settlingDock || ((this.frameStart || now < this.dockPullPauseUntil) &&
+      const activeIcons = hd.checked && this.narrowSweep && this.losslessBitsPerMs < 1250 &&
+        now - this.bottomMoveAt < 120 && now - this.lastDockUpdate < 64;
+      const deferDockPull = activeIcons || settlingDock || ((this.frameStart || now < this.dockPullPauseUntil) &&
         this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120);
       // Standard JPEG menu updates can occupy the link for several
       // timer ticks. Rely on completion pulls while they keep arriving.

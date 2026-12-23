@@ -1266,6 +1266,24 @@ static void check_strip(rfbClientPtr client, int level) {
     sraRgnDestroy(middle);
     sraRgnDestroy(original);
     sraRgnDestroy(header);
+    // Exit can remove a tooltip and restore the icon at the same time.
+    // Keep the request alive for the hint, including a changed pixel
+    // inside the saved strip and a hint above the snapshot boundary.
+    for (int height = 200; height <= 260; height += 60) {
+        sraRegion *hint = sraRgnCreateRect(20, ROWS-height, 80, ROWS-height+12);
+        sraRgnOr(client->modifiedRegion, hint);
+        sraRgnOr(client->modifiedRegion, icon);
+        backing[ROWS-height+11][25] ^= 1;
+        strip.pending = 1;
+        restore_strip(client);
+        assert(!strip.pending && !sraRgnEmpty(client->requestedRegion));
+        check_region(client->modifiedRegion, hint);
+        assert(strip.rect.y1 == (height == 200 ? ROWS-188 : ROWS-240));
+        assert(strip.rect.y2 == ROWS);
+        backing[ROWS-height+11][25] ^= 1;
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnDestroy(hint);
+    }
     strip.pending = 1;
     sraRgnOr(client->modifiedRegion, full);
     restore_strip(client);

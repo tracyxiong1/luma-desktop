@@ -279,12 +279,33 @@ static void restore_strip(rfbClientPtr client) {
     sraRect r;
     int found = sraRgnPopRect(box, &r, 0);
     sraRgnDestroy(box);
-    if (!found || r.x1 < 0 || r.y1 < s->height - STRIP_ROWS ||
+    if (!found || r.x1 < 0 || r.y1 < s->height - 320 ||
         r.x2 > s->width || r.y2 > s->height || r.x1 >= r.x2 || r.y1 >= r.y2) return;
-    for (int y = r.y1; y < r.y2; ++y) {
+    // A tooltip can extend above the cached strip or still be changing.
+    // Keep its rows dirty and only reuse a verified suffix of the update.
+    const int first = r.y1;
+    if (r.y1 < s->height - STRIP_ROWS) r.y1 = s->height - STRIP_ROWS;
+    for (int y = r.y2 - 1; y >= r.y1; --y) {
         const char *old = strip.pixels + (y - s->height + STRIP_ROWS)*s->paddedWidthInBytes;
         const char *now = s->frameBuffer + y*s->paddedWidthInBytes;
-        if (memcmp(old + 4*r.x1, now + 4*r.x1, 4*(r.x2-r.x1))) return;
+        if (memcmp(old + 4*r.x1, now + 4*r.x1, 4*(r.x2-r.x1))) {
+            r.y1 = y + 1;
+            break;
+        }
+    }
+    if (r.y1 != first) {
+        if (r.y1 > s->height - 160 || r.y1 >= r.y2) return;
+        sraRegion *icons = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
+        sraRgnAnd(icons, client->modifiedRegion);
+        if (region_pixels(icons) >= 8192) {
+            strip.rect = r;
+            if (strip_message(client, 1)) {
+                sraRgnSubtract(client->modifiedRegion, icons);
+                if (trace_enabled) fprintf(stderr, "exit_icons %zu\n", region_pixels(icons));
+            }
+        }
+        sraRgnDestroy(icons);
+        return;
     }
     strip.rect = r;
     if (strip_message(client, 1)) {

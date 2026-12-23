@@ -216,6 +216,11 @@ def verify(version):
     decoder += '''
 function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
+  _normalMsg() {
+    const complete = this._framebufferUpdate();
+    if (complete && !this._enabledContinuousUpdates) this.requests++;
+    return complete;
+  }
   _framebufferUpdate() { return !this.fragment; }
   _handleDataRect() { return this.rectComplete; }
   _handleRect() { this.paint.push("tight"); return this.rectComplete; }
@@ -224,7 +229,7 @@ class PointerProbe extends class {
   _sendMouse(...args) { this.sent = args; }
 } {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
-        viewer.index('  observeStandardTransfer('):viewer.index('  _resize(width, height) {')] + viewer[
+        viewer.index('  _normalMsg() {'):viewer.index('  _resize(width, height) {')] + viewer[
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
@@ -440,6 +445,63 @@ for (const [rate,age,fragment,expected] of [
   rfb.followPointerMotion();
   assert.equal(requests,expected);
   clearTimeout(rfb.motionTimer);
+  rfb = undefined;
+}
+const FRAMEBUFFER_UPDATE = 0, END_CONTINUOUS_UPDATES = 150;
+// A sweep marker and its icon share a pull only when the marker's
+// automatic pull ran. A fragmented icon must not consume another header.
+for (const [rate, hidden, fragmented, requests] of [
+  [1000,false,false,1], [1249,false,true,1], [1250,false,false,2], [1000,true,false,1],
+]) {
+  let headers = 0;
+  const probe = Object.assign(new PointerProbe(), {
+    losslessBitsPerMs:rate, requests:0, suspendDesktopPulls:hidden, _FBU:{rects:0},
+    _sock:{rQpeek8:()=>0,rQshift8:()=>{headers++;}},
+    _framebufferUpdate(){ this.sweepEdge = {}; return true; },
+  });
+  assert.ok(probe._normalMsg());
+  assert.equal(!!probe.foregroundRefreshPending,hidden);
+  probe.suspendDesktopPulls = false;
+  probe._framebufferUpdate = function() {
+    this.sweepEdge = null;
+    if (fragmented && !this.frameStart) {
+      this.frameStart = {};
+      this._FBU.rects = 1;
+      return false;
+    }
+    this.frameStart = null;
+    this._FBU.rects = 0;
+    return true;
+  };
+  assert.equal(probe._normalMsg(),!fragmented);
+  if (fragmented) assert.ok(probe._normalMsg());
+  assert.equal(probe.requests,requests);
+  assert.equal(headers,rate < 1250 ? 1 : 0);
+  probe._framebufferUpdate = () => true;
+  probe._normalMsg();
+  assert.equal(probe.requests,requests+1);
+}
+// Only a recently delivered icon should suppress the narrow sweep timer.
+// Use wire bytes rather than the larger decoded cache payload.
+for (const [rate,bytes,age,sweeping,expected] of [
+  [1000,2048,0,true,0], [1249,4096,63,true,0], [1250,4096,0,true,1],
+  [1000,2047,0,true,1], [1000,4096,64,true,1], [1000,4096,0,false,1],
+]) {
+  let requests = 0;
+  rfb = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, _display:{pending:()=>false}, initialUpdateReceived:true,
+    health:{receivedBytes:8192,frameDecoded(){},check:()=>true},
+    imageReuse:{wireBytes:bytes+100}, lastWireBytes:100,
+    losslessBitsPerMs:rate, bottomMoveAt:now, bottomTravel:96,
+    narrowSweep:sweeping, scrollPreviewQuality:MEDIUM_SCROLL_QUALITY,
+    requestInputFrame(){ requests++; return true; },
+  });
+  rfb._framebufferUpdate();
+  now += age;
+  rfb.followPointerMotion();
+  assert.equal(requests,expected);
+  clearTimeout(rfb.motionTimer);
+  now -= age;
   rfb = undefined;
 }
 // Check timer spacing independently from the first, immediate request.
