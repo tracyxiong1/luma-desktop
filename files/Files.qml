@@ -1067,6 +1067,7 @@ ApplicationWindow {
             actions = options
             originalSelection = index < 0 ? [] : browser.selectedRows
             directoryGeneration = browser.generation
+            detailHint.dismiss()
             popup(listing, point)
         }
 
@@ -5387,11 +5388,27 @@ ApplicationWindow {
     Luma.WindowHint {
         id: detailHint
         property var target: null
+        property Item dismissedCell: null
+        function dismiss() {
+            if (target) dismissedCell = target.parent
+        }
+        // A popup closing under a stationary pointer generates another enter.
+        // Wait for the pointer to leave the original cell before rearming it.
+        HoverHandler {
+            parent: root.contentItem
+            enabled: !!detailHint.dismissedCell && !fileMenu.visible
+            onPointChanged: {
+                const cell = detailHint.dismissedCell
+                if (cell && !cell.contains(cell.mapFromItem(null, point.scenePosition)))
+                    detailHint.dismissedCell = null
+            }
+        }
         parent: target?.parent ?? root.contentItem
         appearance: theme
         text: target?.label ?? ""
         lineLimit: Math.max(3, Math.min(10, Math.floor(root.height / 40)))
-        visible: !!target && target.hovered && target.enabled && root.active && root.menuAvailable
+        visible: !!target && target.parent !== dismissedCell && target.hovered && target.enabled
+            && root.active && root.menuAvailable
             && !goPanel.visible && !fileMenu.visible && !listing.moving && !listingScroll.active
     }
     component SortColumnButton: ToolButton {
@@ -8124,6 +8141,7 @@ ApplicationWindow {
                             property int pressGeneration
                             property int pressModifiers
                             onPressed: mouse => {
+                                detailHint.dismiss()
                                 nameJump.clear()
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                                 pressGeneration = browser.generation

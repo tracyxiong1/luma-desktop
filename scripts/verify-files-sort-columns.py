@@ -187,6 +187,27 @@ def exercise(desk, home, profile, record, screenshot, worktree):
         wait(lambda: not view()['detailHintText'], 'unclipped date clears the file kind hint')
         assert selected(state()) == [beta]
         record('a clipped Kind cell reveals its complete label without selecting the row')
+        desk.send('mousemove', *desk.hit_point(window, clipped['detailCells'][1]))
+        wait(lambda: view()['detailHintText'] == clipped['typeLabel'], 'hover restores the file kind hint')
+        desk.send('click', 3)
+        wait(lambda: view()['contextVisible'] and not view()['detailHintText'], 'file menu replaces the hint')
+        key('Escape')
+        wait(lambda: not view()['contextVisible'], 'the file menu closes')
+        # Wait past the 500 ms tooltip delay without moving the pointer.
+        desk.send('sleep', 0.8)
+        assert not view()['detailHintText'], 'the dismissed hint returned after Escape'
+        desk.send('mousemove', *desk.hit_point(window, clipped['detailCells'][2]))
+        wait(lambda: not view()['detailHintText'], 'unclipped date clears the file kind hint')
+        desk.send('mousemove', *desk.hit_point(window, clipped['detailCells'][1]))
+        wait(lambda: view()['detailHintText'] == clipped['typeLabel'], 'hover restores the hint')
+        desk.send('click', 1)
+        wait(lambda: not view()['detailHintText'] and selected(state()) == [alpha],
+             'clicking the clipped cell clears the hint and selects its row')
+        desk.send('sleep', 0.8)
+        assert not view()['detailHintText'], 'the dismissed hint returned after clicking'
+        record('file hints stay dismissed after Escape and selection until the pointer re-enters')
+        click(row['geometry'])
+        wait(lambda: selected(state()) == [beta], 'restore the selected file')
     select_column(1)
     by_size = ready(1, False, (folder, beta, alpha, gamma))
     assert selected(by_size) == [beta]
