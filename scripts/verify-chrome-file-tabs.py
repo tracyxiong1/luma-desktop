@@ -432,17 +432,17 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             if not window:
                 return None
             current = state()
-            if (current.get('path') == str(downloads) and not current.get('busy')
+            if (current.get('path') == str(target.parent) and not current.get('busy')
                     and current.get('ui', {}).get('listingFocused')
                     and [current['rows'][i]['name'] for i in current['selected_rows']] == [target.name]):
                 return window
 
         revealed = wait(located, 'Show in folder focuses Files and selects the renamed download', 20)
         report['download']['revealed_window'] = revealed['id']
-        def selection_frame():
+        def selection_frame(row=None):
             # The worker reports selection before the compositor presents
             # the row. Check the light-theme highlight at the real row.
-            row = visible('visibleRows', 'name', target.name)
+            row = row or visible('visibleRows', 'name', target.name)
             if not row:
                 return None
             cx, cy = desk.hit_point(revealed, row)
@@ -480,6 +480,28 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 wait(selection_frame, 'the renamed row is visibly selected').save(desk.run/'renamed.png')
                 report['download']['renamed'] = target.name
                 report['steps'].append('F2 preserves the downloaded HTML extension, file identity and selection')
+            if report['move_download']:
+                original = target
+                inode = original.stat().st_ino
+                generation = desk.control.request('metrics')['clipboard_generation']
+                desk.send('key', 'ctrl+x')
+                wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation
+                     and state().get('task_message') == 'Cut 1 item.', 'the selected download is cut')
+                desk.send('key', 'ctrl+shift+h')
+                fixture['recovery'].expect_tabs(desk.run, [home], 0)
+                wait(lambda: state()['ui']['listingFocused'] and state()['ui']['pasteFiles']['enabled'],
+                     'Home accepts the cut download')
+                target = home/original.name
+                desk.send('key', 'ctrl+v')
+                moved_row = wait(lambda: target.is_file() and not state()['task_busy'] and not state()['busy']
+                     and not state()['ui']['pasteFiles']['enabled'] and visible('visibleRows', 'name', target.name),
+                     'pasting moves the file and consumes the cut')
+                assert not original.exists() and target.stat().st_ino == inode and target.read_bytes() == content.encode()
+                wait(located, 'the moved download is ready to open without another click', 5)
+                # The background Downloads watcher can replace the shared diagnostic snapshot.
+                wait(lambda: selection_frame(moved_row), 'the moved row is visibly selected').save(desk.run/'moved.png')
+                report['download']['moved'] = str(target.relative_to(home))
+                report['steps'].append('Cut and paste moves the downloaded HTML to Home and selects it')
             desk.send('key', 'Return')
             focused('Downloaded | 新文件')
             desk.send('key', 'ctrl+w')
@@ -496,6 +518,11 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Alpha | downloaded')
         report['steps'].append('Chrome Show in folder selects the new file and closing Files returns to Chrome')
     activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    if report['move_download']:
+        wait(lambda: {r['name'] for r in state()['rows']} == set(existing),
+             'the original Downloads window drops the moved file')
+        desk.send('key', 'ctrl+shift+h')
+        fixture['recovery'].expect_tabs(desk.run, [home], 0)
     row = wait(lambda: visible('visibleRows', 'name', target.name), 'Files shows the renamed download')
     desk.click(desk.window(fixture['recovery'].FILES), row)
     desk.send('key', 'space')
@@ -510,6 +537,9 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
          'Space reopens the same selection without another click')
     desk.send('key', 'Escape')
     wait(lambda: not state()['ui']['previewVisible'], 'Escape closes Quick Look')
+    if report['move_download']:
+        desk.send('key', 'alt+Left')
+        fixture['recovery'].expect_tabs(desk.run, [downloads], 0)
     desk.send('key', 'alt+Left')
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
     report['steps'].append('Space toggles Quick Look and Back returns to Home')
@@ -579,6 +609,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--move-download', action='store_true',
+                        help='move the selected download to Home before opening it in Chrome')
     parser.add_argument('--rename-download', action='store_true',
                         help='rename a downloaded HTML file in Files before reopening it in Chrome')
     parser.add_argument('--reopen-download', action='store_true',
@@ -592,7 +624,7 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
-    if args.rename_download:
+    if args.rename_download or args.move_download:
         args.reopen_download = True
     if args.reopen_download:
         args.show_download = True
@@ -616,6 +648,7 @@ def main():
     report['numbered_download'] = args.numbered_download
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
+    report['move_download'] = args.move_download
     download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():

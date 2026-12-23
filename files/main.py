@@ -339,7 +339,7 @@ class Browser(QAbstractListModel):
         self._next_id, self._generation = len(self._tabs) + 1, 0
         self._navigation_revision = 0
         self._selection_revision = 0
-        self._renamed_entry = None
+        self._task_entry = None
         self._process = None
         self._tab_probe = None
         self._favorite_probe = self._favorite_reader = None
@@ -882,18 +882,18 @@ class Browser(QAbstractListModel):
         tab.anchor = tab.selected
         self.checkpoint_selection(tab)
 
-    def rename_selection_context(self):
+    def result_selection_context(self):
         return self._selection_revision, self.current.directory_identity
 
-    def follow_renamed_entry(self, context, name, identity):
-        self._renamed_entry = context, name, identity
+    def follow_task_entry(self, context, name, identity):
+        self._task_entry = context, name, identity
 
-    def select_renamed_entry(self, tab, by_name):
-        pending, self._renamed_entry = self._renamed_entry, None
+    def select_task_entry(self, tab, by_name):
+        pending, self._task_entry = self._task_entry, None
         if pending is None:
             return False
         context, name, identity = pending
-        if context != self.rename_selection_context() or by_name.get(name, {}).get('_identity') != identity:
+        if context != self.result_selection_context() or by_name.get(name, {}).get('_identity') != identity:
             return False
         tab.selected = tab.anchor = name
         tab.selection = {name}
@@ -1229,7 +1229,7 @@ class Browser(QAbstractListModel):
             nonlocal complete
             if not live(): return
             complete = True
-            self._renamed_entry = None
+            self._task_entry = None
             self.capture_selection(tab)
             had_rows = bool(tab.rows)
             if had_rows:
@@ -1278,7 +1278,7 @@ class Browser(QAbstractListModel):
                         by_name = {row['_name']: row for row in rows}
                         if tab.parent_reveal is not None:
                             self.reveal_parent_child(tab, by_name)
-                        elif not self.select_renamed_entry(tab, by_name):
+                        elif not self.select_task_entry(tab, by_name):
                             if tab.selection_pending:
                                 self.restore_selection(tab, by_name)
                             else:

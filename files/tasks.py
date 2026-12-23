@@ -53,7 +53,7 @@ class FileTasks(QObject):
         self._history_page_request = None
         self._recovery={};self._request_operation='';self._request_target=''
         self._feedback_batch_id = ''
-        self._rename_selection = None
+        self._result_selection = None
         self._batch_rename = None
         self._journal_ns = 0
         self._deferred_journal = None
@@ -1004,7 +1004,8 @@ class FileTasks(QObject):
 
         if index >= 0:
             folder['paste'] = True
-        self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=folder)
+        self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=folder,
+                     select_move=index < 0 and operation == 'move' and len(items) == 1)
         return True
 
     @Slot(str)
@@ -1038,11 +1039,11 @@ class FileTasks(QObject):
         self._draft={}
         self.enqueue(operation,items)
 
-    def enqueue(self,operation,items,*,on_admitted=None,**options):
+    def enqueue(self, operation, items, *, on_admitted=None, select_move=False, **options):
         request=dict(operation='enqueue_batch',file_operation=operation,items=items,**options)
-        self.admit_batch(request, on_admitted)
+        self.admit_batch(request, on_admitted, select_move=select_move)
 
-    def admit_batch(self, request, on_admitted):
+    def admit_batch(self, request, on_admitted, *, select_move=False):
         batch_id = str(uuid.uuid4())
         request['id'] = batch_id
         request['schedule'] = True
@@ -1052,7 +1053,11 @@ class FileTasks(QObject):
             source = Path(item['source'])
             tab = self.browser.current
             if str(source.parent) == tab.path and tab.selection == {source.name}:
-                self._rename_selection = batch_id, self.browser.rename_selection_context(), item['source_identity']
+                self._result_selection = batch_id, self.browser.result_selection_context(), item['source_identity']
+        elif select_move:
+            identity = request['items'][0].get('source_identity')
+            if identity:
+                self._result_selection = batch_id, self.browser.result_selection_context(), identity
         def admitted(events):
             batch = next((e['batch'] for e in events if e.get('event') == 'batch_accepted'
                           and e['batch']['id'] == batch_id), None)
@@ -1088,8 +1093,8 @@ class FileTasks(QObject):
         self.admit_batch(dict(operation='retry_batch_item', target_id=item_id), admitted)
 
     def _pump(self):
-        if self._rename_selection is not None and self._rename_selection[0] not in self._pending:
-            self._rename_selection = None
+        if self._result_selection is not None and self._result_selection[0] not in self._pending:
+            self._result_selection = None
         if self.closing or self.process is not None:return
         # Admission workers may finish in a different order than they committed.
         if self._pending and all(batch_id in self._accepted for batch_id in self._pending):
@@ -1332,10 +1337,10 @@ class FileTasks(QObject):
         if self.process is not None or self.closing:return
         process=QProcess(self);self.process=process;self._request_operation=request['operation']
         self._request_target = request.get('target_id', '')
-        rename_selection = None
-        if (self._request_operation == 'run_batch' and self._rename_selection is not None
-                and self._rename_selection[0] == self._request_target):
-            rename_selection, self._rename_selection = self._rename_selection, None
+        result_selection = None
+        if (self._request_operation == 'run_batch' and self._result_selection is not None
+                and self._result_selection[0] == self._request_target):
+            result_selection, self._result_selection = self._result_selection, None
         if self._request_operation not in READ_ONLY_TASK_REQUESTS:
             self._message = ''
             self._feedback_batch_id = self._request_target if self._request_operation == 'run_batch' else ''
@@ -1390,11 +1395,11 @@ class FileTasks(QObject):
                 self.handle_event(history)
             self.flush_journal()
             if not self.closing and request['operation'] not in READ_ONLY_TASK_REQUESTS:
-                if rename_selection is not None and not code and self._task.get('state') == 'completed':
-                    _, context, source_identity = rename_selection
+                if result_selection is not None and not code and self._task.get('state') == 'completed':
+                    _, context, source_identity = result_selection
                     result = self._task.get('output_identity')
                     if result and all(result[key] == source_identity[key] for key in ('dev', 'ino')):
-                        self.browser.follow_renamed_entry(context, Path(self._task['destination']).name, result)
+                        self.browser.follow_task_entry(context, Path(self._task['destination']).name, result)
                 self.browser.refresh()
             self.changed.emit();self.settled.emit()
             if not self.closing:
