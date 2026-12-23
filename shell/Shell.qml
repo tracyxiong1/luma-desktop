@@ -508,7 +508,7 @@ ApplicationWindow {
         // Start with the first HD hover. Waiting for a second target sends
         // the full neighboring wave before the pointer can cross the gap.
         readonly property bool sweeping: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
-            && !theme.reduceMotion && settling
+            && theme.dockMagnification && !theme.reduceMotion && settling
         readonly property bool pointerSettled: pointerReady && !settling
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
             && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
@@ -544,7 +544,10 @@ ApplicationWindow {
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
-                if (shellWindow.iconStrip && theme.dockMagnification) waitForRest()
+                // A stationary strip still needs to suppress transient names
+                // once the first tooltip has appeared. Keep the initial dwell
+                // shared across entries without starting a magnification wave.
+                if (shellWindow.iconStrip && (theme.dockMagnification || pointerReady)) waitForRest()
                 else {
                     settleDelay.stop()
                     settling = false

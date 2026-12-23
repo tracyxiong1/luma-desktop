@@ -360,6 +360,20 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 assert current['clipped_frames'] == 0, current
         record('side Dock switches between long and short names without a truncated frame')
 
+    if worktree and position == 'bottom' and width == 640 and not ui()['dock_magnification']:
+        # A steady sequence of short crossings should never paint the
+        # intermediate names, even with the magnification wave disabled.
+        samples = []
+        for identity in (LONG, SHORT, LONG, SHORT, LONG, SHORT):
+            hover(identity[0])
+            time.sleep(.026)
+            samples.append(hint().get('text', ''))
+        settled = wait(lambda: value if (value := hint()).get('text') == short_name
+                       and value.get('name_presented') else None, 'the last unzoomed name is painted')
+        record('unzoomed sweep suppresses intermediate names', samples=samples,
+               final=settled['text'], delay=settled['settle_ms'])
+        assert LONG[1] not in samples and settled['settle_ms'] == 160, samples
+
     if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:
         # Cross several targets, then verify that a single correction after
         # resting no longer inherits the sustained sweep delay.
