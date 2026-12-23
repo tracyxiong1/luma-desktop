@@ -930,12 +930,15 @@ window.markSettings = name => {
                 def dock_state():
                     return json.loads((run/'shell-state.json').read_text())['switcher_ui']
                 before = dock_state()['dock_sweeps']
-                for i in range(12):
-                    page.mouse.move(232 + (i % 2) * 8, box['y'] + box['height'] - 42)
-                    page.wait_for_timeout(48)
-                moving = dock_state()
-                assert moving['dock_sweeping'], moving['dock_sweeps']
-                assert moving['dock_sweeps'] == before + 1, (before, moving['dock_sweeps'])
+                # Slow down without leaving the cell. Both coarse and fine
+                # steps should postpone the hint until the pointer stops.
+                for step in (8, 2):
+                    for i in range(12):
+                        page.mouse.move(232 + (i % 2) * step, box['y'] + box['height'] - 42)
+                        page.wait_for_timeout(48)
+                    moving = dock_state()
+                    assert moving['dock_sweeping'], (step, moving['dock_sweeps'])
+                    assert moving['dock_sweeps'] == before + 1, (step, before, moving['dock_sweeps'])
                 page.wait_for_timeout(800)
                 rested = dock_state()
                 label = rested['dock_name_hint']

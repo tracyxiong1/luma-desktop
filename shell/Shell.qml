@@ -2361,7 +2361,8 @@ ApplicationWindow {
                     }
                     settleWave.stop()
                     waveX = pointerX
-                    if (tracking && dockHint.sweeping && dx >= 4)
+                    // Every step past the tremor filter extends the active sweep.
+                    if (tracking && dockHint.sweeping)
                         dockHint.waitForRest()
                 }
                 // Keep direct reset local to the leave event. Leaving it on
