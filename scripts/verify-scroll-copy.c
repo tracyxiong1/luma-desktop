@@ -223,9 +223,10 @@ static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client, int hov
     sraRgnMakeEmpty(client->modifiedRegion);
 }
 
-static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
-    enum { WIDTH = 892, HEIGHT = 632, GAP = 313, END = 319 };
-    static uint32_t frame[HEIGHT][WIDTH];
+static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
+                               int WIDTH, int HEIGHT, int GAP, int END) {
+    uint32_t (*frame)[WIDTH] = malloc(HEIGHT * sizeof(*frame));
+    assert(frame);
     const int shifts[] = {-18, 18, -4, 4};
     for (size_t i = 0; i < sizeof(shifts)/sizeof(*shifts); ++i) {
         int dy = shifts[i];
@@ -256,6 +257,7 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
         sraRgnDestroy(bottom);
         sraRgnDestroy(both);
     }
+    free(frame);
     sraRgnMakeEmpty(client->copyRegion);
 }
 
@@ -1422,7 +1424,8 @@ static void check_damage(rfbScreenInfoPtr screen) {
         }
     }
     awaiting_pull = 0;
-    check_split_scroll(screen, client);
+    check_split_scroll(screen, client, 892, 632, 313, 319);
+    check_split_scroll(screen, client, 338, 282, 110, 174);
     check_hd_bands(screen, client, 460);
     check_hd_bands(screen, client, 230);
     check_hd_bands(screen, client, 690);

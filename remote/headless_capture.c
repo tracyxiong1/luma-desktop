@@ -927,6 +927,10 @@ struct copied_area {
     int middle_start, middle_end; // absolute rows enclosing a partial-width band
 };
 
+static int compact_menu(int width, int height) {
+    return width >= 256 && width <= 384 && height >= 200 && width * height <= 128 * 1024;
+}
+
 // Copy the two longest disjoint runs together, in LibVNCServer's scroll
 // order. Verify both runs across the proposed copy width.
 static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const char *old,
@@ -1005,10 +1009,14 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             return 1;
         }
     }
-    if (length + second < height * 3 / 4) return 0;
+    // Two 32 px selection rows plus the exposed edge can occupy
+    // slightly more than one quarter of a short menu.
+    const int minimum = compact_menu(width, height)
+        ? height * 2 / 3 : height * 3 / 4;
+    if (length + second < minimum) return 0;
     int overlap = abs(dy) - gap;
     if (overlap > 0) {
-        if (length + second - overlap < height * 3 / 4) return 0;
+        if (length + second - overlap < minimum) return 0;
         if (dy > 0) {
             other += overlap;
             second -= overlap;
@@ -1120,6 +1128,14 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             left = run_left;
             right = run_right;
         }
+    }
+    // A highlight following a parked pointer can invalidate two menu
+    // rows. Reuse matching rows on both sides of the selection change.
+    if (compact_menu(width, height) &&
+        length >= height / 3 && length < height * 2 / 3 &&
+        copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best, stride, copied)) {
+        if (trace_enabled) fprintf(stderr, "split-menu %d %d %d %d\n", width, height, best, length);
+        return 1;
     }
     // A stationary overlay can split a grid scroll into two long runs.
     // Keep copied empty in this case so the damage pass checks all rows.
@@ -1376,7 +1392,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         !copied.right && client && client->preferredEncoding == rfbEncodingTight && dock_quality(client);
     // Group nearby text lines in compact standard-quality menus. Separate
     // 16-row Tight rectangles can cost more than the gaps between glyphs.
-    const int compact_text = small && width >= 256 && width <= 384 && height >= 200 &&
+    const int compact_text = partial && compact_menu(width, height) &&
         !copied.right && client && client->preferredEncoding == rfbEncodingTight &&
         client->tightQualityLevel == 7;
     const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
