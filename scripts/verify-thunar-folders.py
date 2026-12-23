@@ -104,7 +104,8 @@ if (document.activeElement === field) update();
         # Select All need not position Thunar's icon cursor. Keep the
         # original Ctrl+A regression separate from explicit selection.
         select = 'Home' if report['keyboard_cursor'] or report['double_click'] else 'ctrl+a'
-        desk.send('key', select, 'key', 'Return')
+        activate = 'ctrl+o' if report['open_selection'] else 'Return'
+        desk.send('key', select, 'key', activate)
         focused(renamed)
         if report['open_html']:
             # The title can precede directory enumeration. Verify the actual
@@ -137,7 +138,7 @@ if (document.activeElement === field) update();
             elif report['keyboard_cursor']:
                 desk.send('key', 'Home', 'key', 'Return')
             else:
-                desk.send('key', 'ctrl+a', 'key', 'Return')
+                desk.send('key', 'ctrl+a', 'key', activate)
             time.sleep(2)
             capture(desk.session['display'], desk.session['xauthority'], base/'selected.png', desk.session['host_window'])
 
@@ -181,8 +182,9 @@ def main():
     method = parser.add_mutually_exclusive_group()
     method.add_argument('--double-click', action='store_true')
     method.add_argument('--keyboard-cursor', action='store_true', help='position the icon cursor with Home before Return')
+    method.add_argument('--open-selection', action='store_true', help='use Ctrl+A and Ctrl+O for folder and file')
     args = parser.parse_args()
-    if args.double_click or args.keyboard_cursor:
+    if args.double_click or args.keyboard_cursor or args.open_selection:
         args.open_html = True
     if args.open_html:
         args.launcher = True
@@ -195,6 +197,7 @@ def main():
     report = dict(passed=False, steps=[], remote_input=args.remote_input, launcher=args.launcher)
     report['open_html'] = args.open_html
     report['double_click'] = args.double_click
+    report['open_selection'] = args.open_selection
     report['keyboard_cursor'] = args.keyboard_cursor
     options = ('--profile', 'release')
     if args.open_html:
