@@ -239,7 +239,7 @@ class ViewerInput:
             elif op == 'type':
                 assert (next(commands), next(commands)) == ('--clearmodifiers', '--')
                 for char in next(commands):
-                    keyboard.press('Shift+' + char.lower() if char.isupper() else char, delay=15)
+                    keyboard.press('Shift+' + char if char.isupper() else char, delay=15)
             else:
                 key = '+'.join(keys.get(k, k) for k in next(commands).split('+'))
                 {'key': keyboard.press, 'keydown': keyboard.down, 'keyup': keyboard.up}[op](key)

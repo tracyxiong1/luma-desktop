@@ -28,6 +28,8 @@ Timer {
     function handleKey(event) {
         if (!available || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
             return false
+        // Shift changes the case of the next character, not the prefix.
+        if (event.key === Qt.Key_Shift) return prefix !== ""
         if (event.key === Qt.Key_Space)
             return event.isAutoRepeat ? prefix !== "" : extendWithSpace()
         if (!event.text.trim())

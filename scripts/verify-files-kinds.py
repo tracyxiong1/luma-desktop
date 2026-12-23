@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Verify metadata-only file types and Kind sorting through native or authenticated RFB input."""
 import argparse
+from base64 import b64decode
+from contextlib import ExitStack
+from io import BytesIO
 import hashlib
 import json
 import os
@@ -9,13 +12,13 @@ import runpy
 import tempfile
 import traceback
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from capture import capture
 from profile_record import write_private_json
 from control_client import ControlClient
 from validation import wait
-from validation_remote import RemoteInput
+from validation_remote import RemoteInput, ViewerInput
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,7 +129,7 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree,
             record('the screenshot shows the red PDF badge, blue picture and amber archive')
 
     if screenshot and worktree:
-        desk.send('key', 'Home', 'shift+Down', 'shift+Down')
+        desk.send('key', 'Home', 'key', 'shift+Down', 'key', 'shift+Down')
         wait(lambda: state()['selected_rows'] == [0, 1, 2], 'select three adjacent rows')
         current = desk.window(FILES)
         scale = desk.state()['outputs'][0]['scale']
@@ -161,12 +164,44 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree,
                             return False
             return True
 
+        def compare_viewer(name):
+            if not isinstance(desk.remote, ViewerInput):
+                return
+            first = boxes[0]
+            left = current['x'] - current['geometry_offset']['x'] + first['x']
+            top = current['y'] - current['geometry_offset']['y'] + first['y']
+            region = tuple(round(v*scale) for v in (left, top, left+first['width'],
+                                                    top+sum(box['height'] for box in boxes)))
+            with Image.open(desk.run/(name+'.png')) as frame:
+                expected = frame.crop(region).convert('RGB')
+
+            def restored():
+                data = desk.remote.canvas.evaluate("""(c, [x,y,right,bottom]) => {
+                    const patch = document.createElement('canvas');
+                    patch.width = right-x;
+                    patch.height = bottom-y;
+                    patch.getContext('2d').drawImage(c, -x, -y);
+                    return patch.toDataURL().split(',')[1];
+                }""", region)
+                received = Image.open(BytesIO(b64decode(data))).convert('RGB')
+                received.save(desk.run/('viewer-'+name+'.png'))
+                return ImageChops.difference(expected, received).getbbox() is None
+
+            wait(restored, f'viewer restores all RGB pixels of {name} selection', 6)
+            record(f'viewer matches the {name} selection across {expected.width} by {expected.height} pixels')
+
         wait(lambda: corners(True), 'only the outside corners of the selection are rounded')
-        desk.send('key', 'ctrl+Up', 'ctrl+space')
+        compare_viewer('joined')
+        desk.send('key', 'ctrl+Up', 'key', 'ctrl+space')
         wait(lambda: state()['selected_rows'] == [0, 2], 'remove the middle row')
         wait(lambda: corners(False), 'separate rows regain their rounded corners')
+        compare_viewer('split')
         record('adjacent list selections join and split when the middle row is deselected')
 
+    if worktree:
+        desk.send('key', 'Home', 'type', '--clearmodifiers', '--', 'iMage10')
+        wait(lambda: selected(state()) == ['Image10.PNG'], 'Shift preserves the existing filename prefix')
+        record('mixed-case name input selects the full matching filename')
     desk.send('key', 'Home', 'type', '--clearmodifiers', '--', 'Image2')
     wait(lambda: selected(state()) == ['Image2.png'], 'the real list picks the image by name')
     sorted_view = choose_kind_sort()
@@ -232,19 +267,25 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--remote-input', action='store_true')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--remote-input', action='store_true')
+    inputs.add_argument('--viewer', choices=('standard', 'hd'))
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.viewer:
+        if args.installed_bundle:
+            parser.error('--viewer requires the worktree selection checks')
+        args.screenshot = True
     base = Path(tempfile.mkdtemp(prefix='files-kinds-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+    result = dict(passed=False, viewer=args.viewer, remote_input=args.remote_input, checks=[],
                   scheme=args.scheme, high_contrast=args.high_contrast)
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
@@ -261,9 +302,10 @@ def main():
         print(name, flush=True)
 
     try:
-        with launch(run, home, profile, remote=args.remote_input, demo=False,
+        options = ('--profile', 'release') + (('--remote-fixed-size',) if args.viewer else ())
+        with launch(run, home, profile, remote=bool(args.remote_input or args.viewer), demo=False,
                     extra_env={'LC_MESSAGES': 'C', 'LC_COLLATE': 'C', 'LANGUAGE': 'C'},
-                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+                    extra_args=options) as (_, session), ControlClient(session['runtime']) as control, ExitStack() as stack:
             result['core'] = session['compositor_build']['sha256']
             if bundle:
                 assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
@@ -285,12 +327,23 @@ def main():
 
                 wait(applied, 'Shell applies the requested theme before launch')
             remote = RemoteInput(session, run, control) if args.remote_input else None
+            if args.viewer:
+                from playwright.sync_api import sync_playwright
+                driver = stack.enter_context(sync_playwright())
+                browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+                stack.callback(browser.close)
+                page = browser.new_page(viewport=dict(width=1280, height=896))
+                query = '/?lite=1#' if args.viewer == 'standard' else '/?lite=1&hd=1#'
+                page.goto((run/'remote-url').read_text().strip().replace('/#', query))
+                page.locator('body[data-state=connected]').wait_for(timeout=25000)
+                remote = ViewerInput(page)
+                assert remote.canvas.evaluate('c => [c.width,c.height]') == [1280, 800]
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot,
                          artwork=artwork, folder_sorts=folder_sorts, worktree=not bundle,
                          scheme=args.scheme, contrast=args.high_contrast)
             finally:
-                if remote:
+                if args.remote_input:
                     remote.close(control)
         result['passed'] = True
     except Exception:
