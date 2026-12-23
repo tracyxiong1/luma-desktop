@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -135,6 +136,8 @@ def exercise(page, run, control, result, proxy):
     assert result['interval_ms']['highlight_settle'] < 500, 'queued motion after wheel release'
     wait(lambda: menu()['selection'] == 7, 'Command 05 after reversing scroll')
     adapter.canvas.screenshot(path=run/'settled-menu.png')
+    if result['stall']:
+        check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y)
     # Reverse by one row and click before a display round trip.
     if result['reverse_click']:
         result['click_delay_ms'] = canvas.evaluate("""(c, [x,y]) => {
@@ -155,9 +158,77 @@ def exercise(page, run, control, result, proxy):
          f'parked pointer activates Command {command}')
 
 
+def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
+    def scroll(dy):
+        canvas.evaluate("""async (c,[x,y,dy]) => {
+            const b = c.getBoundingClientRect();
+            for (let i=0; i<24; i++) {
+                c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:dy,
+                    clientX:b.x+x*b.width/c.width,clientY:b.y+y*b.height/c.height}));
+                await new Promise(done => setTimeout(done,20));
+            }
+        }""", [x,y,dy])
+
+    # The initial launch preview can still contain JPEG pixels. Capture
+    # both references after the timed sweep, with normal delivery.
+    canvas.evaluate("""(c,b) => {
+        const ctx = c.getContext('2d');
+        window.menuText = () => ctx.getImageData(b.x+24,b.y+50,122,b.height-57).data;
+        window.distance = (a,b) => a.reduce((s,v,i) => s+Math.abs(v-b[i]),0);
+        window.menuEnd = menuText();
+    }""", box)
+    scroll(-4)
+    page.wait_for_timeout(1000)
+    assert menu()['selection'] == 4
+    canvas.screenshot(path=run/'reference-menu.png')
+    page.evaluate("""() => {
+        window.menuStart = menuText();
+        window.separation = distance(menuStart,menuEnd);
+    }""")
+    scroll(4)
+    page.wait_for_timeout(1000)
+    assert menu()['selection'] == 7
+    # The highlight has the same height after three rows. Check the text
+    # as well as the selection, before and after the link resumes.
+    result['text_distance'] = page.evaluate('separation')
+    assert result['text_distance'] > 0
+    for dy, selection, reference in [(-4, 4, 'menuStart'), (4, 7, 'menuEnd')]:
+        if dy < 0:
+            page.evaluate('window.beforeStall = menuText()')
+            socket['blocked'].add('down')
+        try:
+            sent = socket['sent_down']
+            scroll(dy)
+            if dy < 0:
+                page.wait_for_timeout(1000)
+                result['queued_bytes'] = socket['queued_down']
+                assert page.evaluate('distance(menuText(),beforeStall) === 0')
+                assert result['queued_bytes'] and socket['sent_down'] == sent
+                assert page.evaluate('distance(menuText(),menuEnd) < separation / 3')
+                assert menu()['selection'] == selection
+        finally:
+            started = time.monotonic()
+            socket['blocked'].discard('down')
+        try:
+            page.wait_for_function('ref => distance(menuText(),window[ref]) < separation / 3',
+                                   arg=reference, timeout=4000)
+        except Exception:
+            result['actual'] = page.evaluate('''() => [document.body.dataset.state,
+                distance(menuText(),menuStart), distance(menuText(),menuEnd)]''')
+            result['selection'] = menu()['selection']
+            canvas.screenshot(path=run/'failed-menu.png', timeout=2000)
+            raise
+        result[reference + '_catchup_ms'] = round((time.monotonic() - started) * 1000)
+        assert menu()['selection'] == selection
+        assert proxy.latest() is socket
+        page.wait_for_timeout(800)
+        assert page.evaluate('ref => distance(menuText(),window[ref]) < separation / 3', reference)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mbps', type=int, default=4)
+    parser.add_argument('--stall', action='store_true', help='pause the downlink during a three-row scroll')
     parser.add_argument('--standard', action='store_true')
     parser.add_argument('--reverse-click', action='store_true')
     args = parser.parse_args()
@@ -165,7 +236,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    result = dict(passed=False, mbps=args.mbps, standard=args.standard, reverse_click=args.reverse_click)
+    result = dict(passed=False, stall=args.stall, mbps=args.mbps, standard=args.standard, reverse_click=args.reverse_click)
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
                                extra_args=['--headless', '--desktop-preview', '--with-gtk4', '--profile', 'release']) as (_, live),
