@@ -389,6 +389,7 @@ Window {
     }
     function prepareMenu(index) {
         selectedMenu = index
+        desktopMenuLoader.asynchronous = false
         desktopMenuLoader.active = true
         const menu = desktopMenu
         if (menu && !menu.visible) menu.prepareHeader(headerAt(index))
@@ -1059,6 +1060,14 @@ Window {
             Loader {
                 id: desktopMenuLoader
                 active: false
+                asynchronous: panel.bridge.headlessPreview
+                // Incubate the shared header menu after the initial desktop
+                // paints. An earlier click finishes loading synchronously.
+                Timer {
+                    interval: 1600
+                    running: desktopMenuLoader.asynchronous && !desktopMenuLoader.active
+                    onTriggered: desktopMenuLoader.active = true
+                }
                 sourceComponent: panel.searchComponent
             }
         }

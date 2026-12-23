@@ -259,6 +259,8 @@ def exercise(run, runtime, page, proxy, results):
             def sent(frame):
                 if isinstance(frame, bytes) and len(frame) == 6 and frame[0] == 5:
                     buttons.append(frame[1])
+                    if frame[1] == 1 and 'menu_epoch_us' in results:
+                        results['click_sent_ms'] = round((time.time_ns() // 1000 - results['menu_epoch_us']) / 1000)
             socket.on('framesent', sent)
 
         page.on('websocket', track)
@@ -470,11 +472,26 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         results['input_ready_ms'] = round((time.monotonic() - started) * 1000)
         assert canvas.evaluate('c=>c.width') == results['hd_width']
         box = canvas.bounding_box()
-        clicked = time.monotonic()
-        page.mouse.click(box['x'] + 26, box['y'] + 14)
+        panel = json.loads((run/'shell-state.json').read_text())['top_panel']['menu']
+        results['menu_preloaded'] = panel['instantiated']
+        assert panel['instantiated'] and not panel['visible'], panel
+        first['delivery_trace'] = []
+        results['menu_queue_bytes'] = first['queued_down']
+        with ControlClient(runtime) as control:
+            results['menu_epoch_us'] = time.time_ns() // 1000
+            clicked = time.monotonic()
+            page.mouse.click(box['x'] + 26, box['y'] + 14)
+            while not control.request('metrics')['shell_popup_geometry']:
+                assert time.monotonic() - clicked < 3, 'menu did not open on desktop'
+                page.wait_for_timeout(10)
+            results['popup_ms'] = round((time.monotonic() - clicked) * 1000)
         page.wait_for_function("""() => document.querySelector('#desktop canvas')
             .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135""", timeout=5000)
         results['click_to_menu_ms'] = round((time.monotonic() - clicked) * 1000)
+        writes = first.pop('delivery_trace')
+        results['menu_bytes'] = sum(n for _, n in writes)
+        (run.parent/'menu-writes.json').write_text(json.dumps(
+            [[round((t-results['menu_epoch_us'])/1000, 1), n] for t, n in writes]) + '\n')
         if results['chrome_tabs']:
             assert len(masks) == 1 and masks[0].count(1) == 1 and masks[0][-2:] == [1, 0], masks
         results['menu_visible_ms'] = round((time.monotonic() - started) * 1000)

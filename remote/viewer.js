@@ -793,7 +793,7 @@ class ClearRFB extends RFB {
     // On a short but saturated standard link, completion pulls already
     // keep the socket busy. Timer pulls queue obsolete hover frames.
     if (this.standardConstrained && !hd.checked && this.initRoundTripMs <= 32) return;
-    this.motionUntil = performance.now() + 220;
+    this.motionUntil = Math.max(performance.now() + 220, this.panelPullUntil || 0);
     if (this.motionTimer) return;
     const pull = () => {
       this.motionTimer = null;
@@ -852,6 +852,11 @@ class ClearRFB extends RFB {
         this.hdScrollQuality === SLOW_SCROLL_QUALITY) {
       const now = performance.now();
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
+      // Cold panel popups can appear after the pointer timer expires.
+      // Keep their opening frames off the one-pull-per-RTT path.
+      if (!this.previewRegions[this.previewView] && this._display.absY(pos.y) < 32 * this.framebufferScale) {
+        this.panelPullUntil = now + 720;
+      }
       // The bottom edge is a hint, not confirmation that an app opened.
       const bottom = !this.previewRegions[this.previewView] &&
         this._display.absY(pos.y) >= this._fbHeight - 160;
