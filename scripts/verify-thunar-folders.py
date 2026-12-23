@@ -7,7 +7,9 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
+from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
@@ -86,8 +88,77 @@ def exercise(desk, home, base, report):
         wait(renamed.is_dir, 'Thunar renames the selected folder')
         assert list(folder.iterdir()) == [renamed] and renamed.stat().st_ino == inode
         report['renamed_inode'] = inode
+        if report['open_html']:
+            page = renamed/'报告 #1 + %2F.html'
+            page.write_text('''<!doctype html><meta charset="utf-8"><title>Opening</title>
+<input autofocus><script>
+const field = document.querySelector('input');
+function update() {
+    document.title = decodeURIComponent(location.pathname.split('/').pop()) + ' | ' + (field.value || 'ready');
+}
+field.addEventListener('input', update);
+field.addEventListener('focus', update);
+if (document.activeElement === field) update();
+</script>''', encoding='utf-8')
+            digest = PEER['digest'](page)
         desk.send('key', 'ctrl+a', 'key', 'Return')
         focused(renamed)
+        if report['open_html']:
+            # The title can precede directory enumeration. Verify the actual
+            # selected file in the rename dialog before opening it unchanged.
+            time.sleep(.35)
+            desk.send('key', 'ctrl+a', 'key', 'F2')
+            dialog = wait(lambda: next((w for w in windows() if w['active'] and w['id'] != main['id']), None),
+                          'Thunar selects the local HTML document')
+            assert page.name in dialog['title'], dialog['title']
+            report['steps'].append(dialog['title'])
+            desk.send('key', 'Escape')
+            focused(renamed)
+            if report['double_click']:
+                time.sleep(.5)
+                from PIL import ImageChops
+                def selected_label():
+                    shot = capture(desk.session['display'], desk.session['xauthority'], None,
+                                   desk.session['host_window'])
+                    window = next(w for w in windows() if w['id'] == main['id'])
+                    x, y = window['x'], window['y']
+                    region = shot.crop((x, y, x + window['width'], y + window['height'])).convert('RGB')
+                    red, _, blue = region.split()
+                    mask = ImageChops.subtract(blue, red).point(lambda value: 255 if value > 155 else 0)
+                    if mask.histogram()[255] > 1000:
+                        left, top, right, bottom = mask.getbbox()
+                        return (x + (left+right)//2, y + bottom - 8)
+                point = wait(selected_label, 'Selected file is painted')
+                report['double_click'] = point
+                desk.send('mousemove', *point, 'click', 1, 'click', 1)
+            else:
+                desk.send('key', 'ctrl+a', 'key', 'Return')
+            time.sleep(2)
+            capture(desk.session['display'], desk.session['xauthority'], base/'selected.png', desk.session['host_window'])
+
+            def chrome(text):
+                expected = page.name + ' | ' + text
+                def match():
+                    mapped = [w for w in desk.state()['windows'] if w['mapped'] and w['app_id'] != 'org.luma.Shell']
+                    report['mapped'] = [{k: w[k] for k in ('id', 'title', 'app_id', 'pid', 'active', 'visible',
+                                                           'backend')} for w in mapped]
+                    active = [w for w in mapped if w['visible'] and w['active']]
+                    report['foreground'] = [{k: w[k] for k in ('id', 'title', 'app_id', 'pid')} for w in active]
+                    return next((w for w in active if w['app_id'] == 'google-chrome' and w['buffer']
+                                 and w['title'].removesuffix(' - Google Chrome') == expected), None)
+                window = wait(match, 'Chrome displays ' + expected, 20)
+                assert window['backend'] == 'wayland'
+                assert Path(f"/proc/{window['pid']}/exe").resolve(strict=True) == Path('/opt/google/chrome/chrome')
+                identity = [window['id'], window['pid']]
+                assert report.setdefault('chrome_window_pid', identity) == identity
+                report['steps'].append(window['title'])
+
+            chrome('ready')
+            desk.send('type', '--clearmodifiers', '--', 'work')
+            chrome('work')
+            desk.send('key', 'ctrl+w')
+            focused(renamed)
+            assert PEER['digest'](page) == digest
         desk.send('key', 'alt+Up')
         focused(folder)
         desk.send('key', 'ctrl+w')
@@ -99,7 +170,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--launcher', action='store_true', help='search for the installed Thunar in Luma Launcher')
+    parser.add_argument('--open-html', action='store_true', help='launch Thunar and open an HTML file in system Chrome')
+    parser.add_argument('--double-click', action='store_true')
     args = parser.parse_args()
+    if args.double_click:
+        args.open_html = True
+    if args.open_html:
+        args.launcher = True
     root = PEER['ROOT']/'.local/verification'
     root.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='thunar-folders-', dir=root))
@@ -107,10 +184,19 @@ def main():
     home, run = base/'home', base/'session'
     home.mkdir()
     report = dict(passed=False, steps=[], remote_input=args.remote_input, launcher=args.launcher)
+    report['open_html'] = args.open_html
+    report['double_click'] = args.double_click
+    options = ('--profile', 'release')
+    if args.open_html:
+        options += ('--chromium-executable', '/usr/bin/google-chrome')
+        report['chrome_version'] = subprocess.check_output(['/usr/bin/google-chrome', '--version'], text=True).strip()
     try:
         with SESSION.launch(run, home, base/'profile', demo=False, remote=args.remote_input,
-                            extra_args=('--profile', 'release')) as (_, session), \
+                            extra_args=options) as (_, session), \
                 ControlClient(session['runtime']) as control:
+            if args.open_html:
+                (base/'profile/config/mimeapps.list').write_text(
+                    '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(SESSION.Desktop(run, session, control, remote), home, base, report)
