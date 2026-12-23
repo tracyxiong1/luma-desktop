@@ -1,18 +1,20 @@
 # Luma Desktop
 
-Luma 是独立的 Linux 桌面环境。它用 Rust 和 Smithay 管理 Wayland 窗口，用 Qt Quick 实现菜单栏、Dock 和系统应用。项目以现代 macOS 为交互参考，重点打磨窗口管理、键盘操作和多屏体验。
+**English** · [简体中文](README.zh-CN.md)
 
-[快速启动](#快速启动) · [使用与验证手册](GUIDE.md) · [架构](docs/architecture.md) · [开发进度](docs/progress/status.md)
+Luma is an independent Linux desktop environment. A Wayland compositor built with Rust and Smithay manages windows, while Qt Quick powers the menu bar, Dock, and system apps. Luma takes interaction cues from modern macOS, with a focus on window management, keyboard navigation, and multiple displays.
 
-![Luma 远程桌面实拍，海岸壁纸上方是透明菜单栏，底部为悬浮 Dock](docs/images/luma-coast.png)
+[Quick start](#quick-start) · [Scroll diagnostics](#scroll-diagnostics) · [Guide](GUIDE.md) · [Architecture](docs/architecture.md) · [Progress](docs/progress/status.md)
 
-[上图](docs/verification/2026-12-21-desktop-preview.md)来自下方的浏览器预览命令。要换成[蓝色 Tide 壁纸](docs/images/luma-tide.png)，打开 **System Settings → Wallpaper → Tide**。多屏时先选择要更改的显示器。
+![Luma desktop with a translucent menu bar and floating Dock over a coastal wallpaper](docs/images/luma-coast.png)
 
-## 快速启动
+This [desktop capture](docs/verification/2026-12-21-desktop-preview.md) shows the browser preview below. To try the [blue Tide wallpaper](docs/images/luma-tide.png), open **System Settings → Wallpaper → Tide**. If you have multiple displays, select a display first.
 
-以下命令适用于已验证的 veLinux 2 / Debian 12 兼容 x86_64 开发环境。请先核对[编译工具、图形库和显示依赖](GUIDE.md#构建和运行当前-devbox)。在仓库根目录运行，脚本会启动独立测试会话，保留宿主桌面。
+## Quick start
 
-### 在浏览器里体验
+Luma has been tested on an x86_64 veLinux 2 host compatible with Debian 12. Check the [build and display prerequisites](GUIDE.md#构建和运行当前-devbox) first. Run the commands from the repository root. The preview starts an isolated session and leaves your host desktop running.
+
+### Open the desktop in a browser
 
 ```bash
 scripts/bootstrap.sh
@@ -21,43 +23,58 @@ scripts/bootstrap-remote.sh
 scripts/run-session.sh --desktop-preview --with-remote
 ```
 
-启动器会打印会话目录。保持终端运行，在同一台机器的浏览器中打开该目录下 `remote-url` 文件里的完整链接。链接包含认证凭据，请勿贴到公开日志或提交到仓库。
+Keep the terminal open. The launcher prints a session directory. Open the full link from the `remote-url` file in that directory in a browser on the same machine. **The link contains credentials.** Keep it out of public logs and version control.
 
-在没有 GPU 的 Devbox 上体验[高清直连](GUIDE.md#高清与轻量直连)时，用 `scripts/run-session.sh --headless --desktop-preview --with-remote` 启动。生成的链接默认启用高清、本地箭头和自动重连。带宽有限时可取消勾选 **高清**。
+On a Devbox without a GPU, use `scripts/run-session.sh --headless --desktop-preview --with-remote` for the [direct preview](GUIDE.md#高清与轻量直连). Its generated link enables HD, a local pointer, and automatic reconnection. On a slow connection, clear the **高清** (HD) checkbox.
 
-从另一台电脑访问时，按[浏览器连接说明](GUIDE.md#浏览器连接)建立 SSH 端口转发。结束体验时，在启动终端按 **Ctrl+C**。
+To connect from another computer, follow the [SSH port forwarding instructions](GUIDE.md#浏览器连接). Press **Ctrl+C** in the launcher terminal to stop the session.
 
-### 只运行本地测试会话
+### Run locally
 
-完成上面的依赖准备和构建后，可跳过远程组件，直接运行以下命令。默认构建使用 debug 配置，修改 Rust 代码后需重新执行 `scripts/build.sh`。
+For a local session, run the first two setup commands above and skip the remote components. The default build uses the debug profile. Run `scripts/build.sh` again after changing Rust code.
 
 ```bash
 scripts/run-session.sh --desktop-preview
 ```
 
-预览会话每次从新桌面开始。要跨会话保留设置，把 `--desktop-preview` 换成 `--session-profile "$PWD/.local/desktop-profile"`。要测试示例窗口，使用 `--with-demo`。
+Each preview starts with a fresh desktop. To keep settings between sessions, replace `--desktop-preview` with `--session-profile "$PWD/.local/desktop-profile"`. To explore the demo windows, replace it with `--with-demo`.
 
-## 试试这些操作
+## Things to try
 
-| 想做什么 | 操作 |
+| Task | Action |
 | --- | --- |
-| 打开备忘录 | 点击 Dock 中黄色页眉的笔记本图标 |
-| 切换同一应用的多个窗口 | 右键点击 Dock 中的应用，选择目标窗口 |
-| 移动或平铺窗口 | 拖动标题栏到屏幕侧边，按 Esc 取消预览 |
-| 用键盘管理窗口 | 按 Alt+Space 打开窗口菜单，方向键选择，Enter 执行 |
-| 预览文件 | 在 Files 中选中文件，按空格键打开[快速预览](files/README.md#快速预览) |
-| 找到系统设置 | 在 System Settings 中按 Ctrl+F，输入页面名称或关键词 |
+| Open Notes | Click the notebook with a yellow header in the Dock. |
+| Switch windows in one app | Right-click the app in the Dock and select a window. |
+| Move or tile a window | Drag the title bar to a screen edge. Press Esc to cancel the preview. |
+| Manage windows from the keyboard | Press Alt+Space, select an action with the arrow keys, then press Enter. |
+| Preview a file | Select a file in Files and press Space for [Quick Look](files/README.md#快速预览). |
+| Find a setting | Press Ctrl+F in System Settings and enter a page name or keyword. |
 
-## 开发与验证
+## Scroll diagnostics
 
-M1 至 M3 已有整版软件回归记录。实体触控板和参考 GPU 仍需实测，当前截图也不能证明与 macOS 逐像素一致。具体进度见[阶段状态](docs/progress/status.md)和[最近交接记录](HANDOFF.md)。
+The [scroll harness](harness/README.md) measures stalls in the HD launcher grid and compares Chrome scrolling on Luma and TigerVNC under the same network conditions. Use the following commands to preview each test without starting a desktop.
 
-| 入口 | 内容 |
+```bash
+./luma bench grid --dry-run
+./luma bench pair --dry-run
+```
+
+Once the remote components, browsers, and test dependencies are ready, run `scripts/build.sh --release` and omit `--dry-run` to collect measurements. To analyze existing data offline, use `./luma report <run-directory-or-result-file>`.
+
+Each run writes `index.html` and `report.json` under `.local/harness/`. The report separates script execution from the performance diagnosis. A gap above 150 ms between consecutive visual changes raises a warning even when the script succeeds.
+
+## Development and verification
+
+Software regression runs cover milestones M1 through M3. Physical trackpads and reference GPU hardware still need testing. Screenshots alone cannot establish pixel parity with macOS. See the [milestone status](docs/progress/status.md) and [latest handoff](HANDOFF.md).
+
+Most detailed project documents are in Chinese.
+
+| Resource | Contents |
 | --- | --- |
-| [运行时架构](docs/architecture.md) | 合成器、Shell、系统应用与代码入口 |
-| [功能清单](docs/research/03-feature-catalog.md) · [CSV](docs/research/features.csv) | 72 项桌面功能的目标与范围 |
-| [验证路线](docs/research/05-validation-and-roadmap.md) | 阶段门槛、性能与兼容性验证 |
-| [文档授权恢复](docs/tasks/m3-document-recovery.md) | 重登后的授权选择与待验证边界 |
-| [完整手册](GUIDE.md) | 构建参数、输入法、远程访问、发布与回归命令 |
+| [Architecture](docs/architecture.md) | Compositor, shell, system apps, and code entry points |
+| [Feature catalog](docs/research/03-feature-catalog.md) · [CSV](docs/research/features.csv) | Goals and scope for 72 desktop features |
+| [Validation roadmap](docs/research/05-validation-and-roadmap.md) | Milestone criteria, performance, and compatibility tests |
+| [Document permissions](docs/tasks/m3-document-recovery.md) | Recovery after signing back in and remaining verification gaps |
+| [Full guide](GUIDE.md) | Build options, input methods, remote access, releases, and regression commands |
 
-提交遵循 [Conventional Commits 约定](AGENTS.md#提交信息)，例如 `fix(shell): prevent menu items from overlapping the clock on narrow screens`。
+Write commit messages in English using [Conventional Commits](AGENTS.md#提交信息), for example `fix(shell): prevent menu items from overlapping the clock on narrow screens`.
