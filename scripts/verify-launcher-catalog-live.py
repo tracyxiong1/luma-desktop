@@ -175,6 +175,16 @@ def exercise(desk, process, external, record, evidence):
     probe = run/'applications'/second['instance']/'probe.json'
     wait(lambda: helpers.read(probe).get('argv') == ['kept-selection'], 'the real process receives the second entry arguments')
     record('Launcher retains its query and exact selected result across a new popup opening')
+    wait(lambda: not shell().get('catalog_popup_visible'), 'second successful launch closes the popup')
+    open_launcher()
+    wait(lambda: shell().get('catalog_query') == QUERY, 'previous query is still available')
+    desk.send('type', '--clearmodifiers', 'Sentinel Updated')
+    wait(lambda: shell().get('catalog_query') == 'Sentinel Updated'
+         and [row['desktop_id'] for row in shell()['filtered_catalog']] == [IDENTITY],
+         'new typing replaces the retained query without Ctrl+A', 5)
+    desk.send('key', 'Escape')
+    wait(lambda: not shell().get('catalog_popup_visible'), 'dismiss the replacement search')
+    record('Typing on reopen replaces the query and filters to the new result')
 
 
 def exercise_accessible_context(desk, record, evidence):

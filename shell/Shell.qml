@@ -3183,7 +3183,14 @@ ApplicationWindow {
                         }
                         desktop.directory.refresh()
                         if (systemMenu) applicationList.focusResult(0, false, true)
-                        else applicationSearch.forceActiveFocus()
+                        else {
+                            applicationSearch.forceActiveFocus()
+                            // Keep Enter on the previous result, but let typing
+                            // start a fresh app search. Preserve scoped drafts.
+                            if (applicationSearch.length && !applicationSearch.composing
+                                    && !desktop.directory.fileMode && !desktop.directory.systemMode && !automationMode)
+                                applicationSearch.selectAll()
+                        }
                         Qt.callLater(applicationDirectory.identifyLauncher)
                         if (shortPlanLayout) Qt.callLater(planPreview.revealStep)
                         catalogFeedbackSpeech.queue()
@@ -3346,6 +3353,7 @@ ApplicationWindow {
                             }
                             TextField {
                                 id: applicationSearch
+                                persistentSelection: applicationDirectory.searchMode === "app"
                                 readonly property bool composing: preeditText.length > 0
                                 onPreeditTextChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 Layout.row: applicationDirectory.inlineSearch ? 0 : 1
