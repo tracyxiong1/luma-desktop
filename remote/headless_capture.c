@@ -745,8 +745,9 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     }
     // Removing a hover fill can interrupt matching rows for a whole
     // tile. Verify the columns beside it and exclude the changed box.
+    // A 12 logical pixel wheel step moves 24 rows on a 2x grid.
     const int gap = other - top - length;
-    if (gap >= height / 5 && abs(dy) <= 16 && length + second >= height / 2) {
+    if (gap >= height / 5 && abs(dy) <= 24 && length + second >= height / 2) {
         int left = width, right = 0;
         for (int row = top + length; row < other; ++row) {
             const char *line = pixels + row * stride;
@@ -1282,7 +1283,18 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         sraRgnEmpty(current->modifiedRegion) && sraRgnEmpty(current->copyRegion);
     strip.pending = 0;
     if (current) save_strip(current);
+    if (current && screen->displayFinishedHook) {
+        struct timespec stamp;
+        clock_gettime(CLOCK_REALTIME, &stamp);
+        fprintf(stderr, "capture %ld %d %d %d %d %d %zu %zu %d\n",
+            stamp.tv_sec * 1000 + stamp.tv_nsec / 1000000, x, y, width, height,
+            awaiting_pull, region_pixels(current->copyRegion), region_pixels(current->modifiedRegion),
+            !sraRgnEmpty(current->requestedRegion));
+    }
     refresh(screen, pixels, width, height, x, y, partial);
+    if (current && screen->displayFinishedHook)
+        fprintf(stderr, "damage %zu %zu %d\n", region_pixels(current->copyRegion),
+            region_pixels(current->modifiedRegion), current->copyDY);
     if (strip_update && strip.pixels && !refine && current->tightQualityLevel < 0 &&
         !sraRgnEmpty(current->modifiedRegion)) {
         strip.rect = (sraRect){x, y, x + width, y + height};

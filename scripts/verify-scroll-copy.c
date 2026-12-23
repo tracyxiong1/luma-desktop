@@ -262,7 +262,8 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client) {
     enum { WIDTH = 892, HEIGHT = 604, TOP = 208, END = 410, LEFT = 449, RIGHT = 663 };
     static uint32_t frame[HEIGHT][WIDTH];
     const struct { int dy, waiting; } cases[] = {
-        {-2, 0}, {2, 0}, {-12, 0}, {12, 0}, {-2, 1}, {2, 1}
+        {-2, 0}, {2, 0}, {-12, 0}, {12, 0}, {-2, 1}, {2, 1},
+        {-24, 0}, {24, 0}, {-24, 1}, {24, 1}
     };
     for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {
         int dy = cases[i].dy;
