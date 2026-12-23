@@ -601,7 +601,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
-    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps]) => new Promise(resolve => {
+    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -613,10 +613,27 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         let railChanges = 0;
         const ticks = [], changes = [], inputs = [], gaps = [], epoch = Date.now(), start = performance.now();
         let next = 0, previous, last = 0;
-        function sampleHash() {
+        // The grid ends at its starting offset. Compare the visible band
+        // with four rows of the initial image to distinguish a late move
+        // from a quality-only repaint. Keep all errors, including ties.
+        const gridTail = [];
+        const reference = grid ? pixelsAt(x-110,240,212) : null;
+        function sampleHash(t) {
             const pixels = pixelsAt(x-110,240,68);
             let hash = 0;
             for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
+            if (grid && next === steps && (!gridTail.length || hash !== previous)) {
+                const errors = [0,48,96,144].map(offset => {
+                    let total = 0;
+                    const shift = 4 * 240 * scale * offset * scale;
+                    for (let i=0; i<pixels.length; i+=4) {
+                        for (let j=i; j<i+3; j++)
+                            total += Math.abs(pixels[j]-reference[j+shift]);
+                    }
+                    return Math.round(total * 400 / (3*pixels.length)) / 100;
+                });
+                gridTail.push({ms:Math.round(t-inputs.at(-1)), errors});
+            }
             return hash;
         }
         if (window.feedState) {
@@ -637,7 +654,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 inputs.push(t);
                 next++;
             }
-            const hash = sampleHash();
+            const hash = sampleHash(t);
             if (previous !== undefined && hash !== previous) {
                 if (fixed) {
                     const current = rail();
@@ -658,7 +675,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 let observed = t, pending;
                 function observe() {
                     observed = performance.now() - start;
-                    const current = sampleHash();
+                    const current = sampleHash(observed);
                     if (current !== previous) late.push(observed);
                     previous = current;
                     pending = requestAnimationFrame(observe);
@@ -674,6 +691,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
                     const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed},inputs:next,gaps,changed,railChanges,epoch};
+                    if (grid) report.grid_tail = gridTail;
                     if (feed || !fromDock || !rgbDiff) return resolve(report);
                     const check = () => {
                         const current = snapshot();
@@ -687,7 +705,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps])
+    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid])
     if resume_wheel:
         inputs = result['timeline']['inputs']
         result['resume_gap_ms'] = inputs[60] - inputs[59]
