@@ -71,7 +71,7 @@ ApplicationWindow {
     readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property bool startInTrash: false
     property bool reviewEmptyTrashOnOpen: false
-    readonly property bool showingTrash: trashBrowser.visible
+    readonly property bool showingTrash: trashPanel !== null && trashPanel.dialog.visible
     onShowingTrashChanged: fileWindows.setTrashVisible(browser, showingTrash)
     property QtObject popupForAddress: null
     property bool nameFilterOpen: browser.nameFilter.length > 0
@@ -79,7 +79,7 @@ ApplicationWindow {
         : browser.busy ? qsTr("Loading…") : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
-        || batchRenameDialog.visible || trashBrowser.visible
+        || batchRenameDialog.visible || showingTrash
     readonly property bool chromeBlocked: goPanel.visible || taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
     readonly property bool canChangeView: active && !chromeBlocked && !root.previewVisible
@@ -250,10 +250,10 @@ ApplicationWindow {
             Qt.callLater(function() {
                 if (!root.active || !root.startInTrash) return
                 root.startInTrash = false
-                trashBrowser.open()
+                root.openTrash()
             })
         } else if (active) {
-            Qt.callLater(trashBrowser.prepareStartupReview)
+            if (trashPanel) Qt.callLater(trashPanel.dialog.prepareStartupReview)
         } else {
             popupForAddress = null
             fileMenu.close()
@@ -296,7 +296,7 @@ ApplicationWindow {
     }
     function restoreTrashItem(itemId) {
         if (!fileTasks.restoreTrashItem(itemId)) return
-        trashBrowser.close()
+        trashPanel.dialog.close()
         Qt.callLater(root.focusFiles)
     }
     function openNameFilter(fromMenu = false) {
@@ -2149,7 +2149,8 @@ ApplicationWindow {
                 parent: historyDialog.shortPanel ? historyDialog.shortPager : historyDialog.contentItem
                 Layout.alignment: Qt.AlignHCenter
                 visible: historyDialog.view.pages > 1
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: historyNewer
                     label: "Newer"
                     symbol: "‹"
@@ -2157,7 +2158,8 @@ ApplicationWindow {
                     onClicked: fileTasks.showHistoryPage(historyDialog.currentPage - 1)
                 }
                 Label { text: "Page " + (historyDialog.currentPage + 1) + " of " + historyDialog.view.pages }
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: historyOlder
                     label: "Older"
                     symbol: "›"
@@ -2232,7 +2234,8 @@ ApplicationWindow {
                 parent: queueDialog.shortPanel ? queueDialog.shortPager : queueDialog.contentItem
                 Layout.alignment: Qt.AlignHCenter
                 visible: queueDialog.view.pages > 1
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: queueNewer
                     label: qsTr("Newer")
                     symbol: "‹"
@@ -2240,7 +2243,8 @@ ApplicationWindow {
                     onClicked: fileTasks.showQueuePage(queueDialog.page - 1)
                 }
                 Label { text: qsTr("Page %1 of %2").arg(queueDialog.page + 1).arg(queueDialog.view.pages) }
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: queueOlder
                     label: qsTr("Older")
                     symbol: "›"
@@ -2286,940 +2290,14 @@ ApplicationWindow {
             }
         }
     }
-    component TaskResultsView: Frame {
-        id: viewport
-        required property string accessibleLabel
-        property string readingContext: ""
-        property alias model: results.model
-        property alias delegate: results.delegate
-        readonly property alias view: results
-        onReadingContextChanged: results.resetReadingAnchor()
-        readonly property var scrollState: ({
-            y: results.contentY - results.originY,
-            atBeginning: results.atYBeginning,
-            atEnd: results.atYEnd,
-            focused: viewport.activeFocus
-        })
+    // Keep the Trash browser and review dialogs out of ordinary window creation.
+    property var trashPanel: null
+    Component { id: trashFactory; FileTrashPanel { hostWindow: root } }
+    function openTrash() {
+        if (!trashPanel) trashPanel = trashFactory.createObject(root)
+        trashPanel.dialog.open()
+    }
 
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        padding: 2
-        focusPolicy: results.count > 0 ? Qt.TabFocus : Qt.NoFocus
-        Accessible.role: Accessible.List
-        Accessible.name: accessibleLabel
-
-        background: Rectangle {
-            color: "transparent"
-            border.color: theme.tokens.colors.focus
-            border.width: viewport.activeFocus ? 2 : 0
-        }
-        Keys.onPressed: event => {
-            if (!activeFocus || event.modifiers !== Qt.NoModifier) return
-            const page = Math.max(32, results.height - 32)
-            switch (event.key) {
-            case Qt.Key_Up: results.scrollBy(-32); break
-            case Qt.Key_Down: results.scrollBy(32); break
-            case Qt.Key_PageUp: results.scrollBy(-page); break
-            case Qt.Key_PageDown: results.scrollBy(page); break
-            case Qt.Key_Home: results.cancelFlick(); results.positionViewAtBeginning(); break
-            case Qt.Key_End: results.cancelFlick(); results.positionViewAtEnd(); break
-            default: return
-            }
-            event.accepted = true
-        }
-        contentItem: ListView {
-            id: results
-            clip: true
-            spacing: 8
-            keyNavigationEnabled: false
-
-            property real readingWidth: 0
-            property var readingAnchor: null
-            property bool reflowing: false
-
-            function readingPosition() {
-                if (!count || width <= 0 || height <= 0) return null
-                const x = contentX + Math.min(1, width / 2)
-                const y = Math.max(contentY, originY)
-                let index = indexAt(x, y)
-                if (index < 0) index = indexAt(x, y + spacing)
-                const item = itemAtIndex(index)
-                if (!item || !item.height) return null
-                return { index: index, id: item.modelData.id, position: item.modelData.position, height: item.height,
-                         inset: Math.max(0, y - item.y), atEnd: atYEnd && !atYBeginning }
-            }
-            function rememberReadingAnchor() {
-                if (!viewport.readingContext || reflowing || width !== readingWidth) return
-                const current = readingPosition()
-                if (current) readingAnchor = current
-            }
-            function resetReadingAnchor() {
-                readingAnchor = null
-                readingWidth = width
-                reflowing = false
-                Qt.callLater(rememberReadingAnchor)
-            }
-            function restoreReadingAnchor() {
-                if (!reflowing) return
-                const anchor = readingAnchor
-                const index = anchor ? model.findIndex(row => row.id === anchor.id) : -1
-                if (index >= 0) {
-                    forceLayout()
-                    if (anchor.atEnd) {
-                        positionViewAtEnd()
-                    } else {
-                        positionViewAtIndex(index, ListView.Beginning)
-                        forceLayout()
-                        const item = itemAtIndex(index)
-                        if (item) scrollBy(item.height * anchor.inset / anchor.height)
-                    }
-                }
-                readingWidth = width
-                reflowing = false
-                rememberReadingAnchor()
-            }
-            onWidthChanged: {
-                if (!viewport.readingContext) return
-                reflowing = true
-                cancelFlick()
-                Qt.callLater(restoreReadingAnchor)
-            }
-            onContentYChanged: rememberReadingAnchor()
-            onMovementEnded: rememberReadingAnchor()
-
-            function scrollBy(amount) {
-                cancelFlick()
-                const end = originY + Math.max(0, contentHeight - height)
-                contentY = Math.max(originY, Math.min(contentY + amount, end))
-            }
-            ScrollBar.vertical: ScrollBar {}
-        }
-    }
-    component PageButton: Button {
-        required property string label
-        required property string symbol
-        text: root.compactWidth ? symbol : label
-        Layout.preferredWidth: root.height < 180 ? 30 : root.compactWidth ? 40 : implicitWidth
-        Accessible.name: label + " page"
-        ToolTip.text: Accessible.name
-        ToolTip.visible: root.compactWidth && hovered && enabled
-    }
-    component TrashActionButton: Button {
-        id: trashAction
-        background: TrashButtonFace {}
-        DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-        Binding on implicitWidth {
-            when: root.compactWidth
-            value: Math.max(56, trashAction.implicitContentWidth + trashAction.leftPadding + trashAction.rightPadding)
-        }
-    }
-    component TrashCaption: Label {
-        property string glyph: ""
-        text: root.compactWidth && glyph ? "" : parent.text
-        color: parent.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-        horizontalAlignment: Text.AlignHCenter
-        verticalAlignment: Text.AlignVCenter
-        Accessible.ignored: true
-        ToolbarGlyph {
-            visible: root.compactWidth && !!parent.glyph
-            anchors.centerIn: parent
-            scale: 0.85
-            symbol: parent.glyph
-            ink: parent.color
-            cutout: theme.tokens.colors.surface
-        }
-    }
-    component TrashButtonFace: Rectangle {
-        implicitWidth: root.height < 180 ? 0 : root.compactWidth ? 32 : 72
-        implicitHeight: root.height < 180 ? 22 : 28
-        radius: height / 2
-        color: !parent.enabled ? "transparent" : parent.down ? theme.tokens.colors.selection
-            : parent.hovered ? theme.tokens.colors.sidebar : theme.tokens.colors.surface
-        border.width: parent.visualFocus ? 2 : 1
-        border.color: parent.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
-    }
-    FileTaskDialog {
-        hostWindow: root
-        id: trashBrowser
-        background: Rectangle {
-            radius: trashBrowser.shortPanel ? 8 : theme.tokens.radius.window
-            color: theme.tokens.colors.window
-            border.width: 1
-            border.color: theme.tokens.colors.border
-        }
-        header: Label {
-            text: trashBrowser.title
-            horizontalAlignment: Text.AlignHCenter
-            topPadding: 12
-            font.pixelSize: theme.tokens.font.body + 2
-            font.weight: Font.DemiBold
-            color: theme.tokens.colors.text
-        }
-        title: qsTr("Trash")
-        focus: true
-        standardButtons: Dialog.Close
-        readonly property var view: fileTasks.trashView
-        readonly property var selection: fileTasks.trashSelection
-        readonly property int page: view.page || 0
-        readonly property int pages: view.pages || 1
-        readonly property bool stackedActions: (shortPanel || root.shortBrowser) && width < 460
-        readonly property bool inlineActions: (shortPanel || root.shortBrowser) && !stackedActions
-        readonly property bool showPages: !shortPanel || pages > 1
-        readonly property int emptyCount: fileTasks.trashEmptyCount
-        readonly property string loadedFilter: view.query || ""
-        readonly property string nameFilter: trashNameFilter.text
-        readonly property bool waiting: view.loading || nameFilter !== loadedFilter
-        property bool filterOpen: false
-        property int pendingFocusRow: -1
-
-        function focusRow(index) {
-            if (!opened || trashDelete.visible || trashRestoreTo.visible) return false
-            const list = trashContents.view
-            if (!list.count) {
-                const target = filterOpen ? trashNameFilter : trashRefresh
-                target.forceActiveFocus(Qt.OtherFocusReason)
-                return true
-            }
-            list.cancelFlick()
-            list.currentIndex = Math.min(Math.max(index, 0), list.count - 1)
-            list.positionViewAtIndex(list.currentIndex, ListView.Contain)
-            list.forceLayout()
-            if (!list.currentItem) return false
-            list.currentItem.entryFocus.forceActiveFocus(Qt.OtherFocusReason)
-            return true
-        }
-        function focusCurrentRow() { focusRow(trashContents.view.currentIndex) }
-        function requestPage(number, index) {
-            if (waiting) return
-            pendingFocusRow = index
-            fileTasks.showTrashPage(number, nameFilter)
-        }
-        function updateFilterAndFocus() {
-            if (!opened || view.loading || trashFilterDelay.running) return
-            if (nameFilter !== loadedFilter) {
-                fileTasks.showTrashPage(0, nameFilter)
-            } else if (pendingFocusRow >= 0 && focusRow(pendingFocusRow)) {
-                pendingFocusRow = -1
-            }
-        }
-        function openFilter() {
-            filterOpen = true
-            pendingFocusRow = -1
-            trashNameFilter.forceActiveFocus(Qt.ShortcutFocusReason)
-            trashNameFilter.selectAll()
-        }
-        function clearFilter() {
-            filterOpen = false
-            trashNameFilter.clear()
-            trashFilterDelay.stop()
-            pendingFocusRow = 0
-            updateFilterAndFocus()
-        }
-        function prepareStartupReview() {
-            if (!root.reviewEmptyTrashOnOpen || !root.active || !opened || view.loading) return
-            root.reviewEmptyTrashOnOpen = false
-            if (view.total > 0 && !view.error) {
-                pendingFocusRow = -1
-                fileTasks.prepareEmptyTrash()
-            }
-        }
-        onViewChanged: {
-            if (view.loading) return
-            if (pendingFocusRow >= 0 || nameFilter !== loadedFilter) Qt.callLater(updateFilterAndFocus)
-            if (root.reviewEmptyTrashOnOpen) Qt.callLater(prepareStartupReview)
-        }
-        Timer {
-            id: trashFilterDelay
-            interval: 200
-            onTriggered: trashBrowser.updateFilterAndFocus()
-        }
-        Shortcut {
-            sequence: "Ctrl+F"
-            enabled: trashBrowser.opened && !trashRestoreTo.visible && !trashDelete.visible
-            autoRepeat: false
-            onActivated: trashBrowser.openFilter()
-        }
-        Connections {
-            target: trashContents.view
-            function onCurrentItemChanged() {
-                if (trashBrowser.pendingFocusRow >= 0 && !trashBrowser.waiting)
-                    Qt.callLater(trashBrowser.updateFilterAndFocus)
-            }
-        }
-        onOpened: requestPage(0, 0)
-        onClosed: {
-            root.reviewEmptyTrashOnOpen = false
-            pendingFocusRow = -1
-            trashFilterDelay.stop()
-            filterOpen = false
-            trashNameFilter.clear()
-            fileTasks.dismissTrash()
-            Qt.callLater(() => {
-                if (root.active && !root.chromeBlocked) root.focusFiles()
-            })
-        }
-        onEmptyCountChanged: {
-            if (opened && emptyCount > 0) {
-                if (nameFilter.length) {
-                    fileTasks.discardEmptyTrash()
-                    return
-                }
-                trashDelete.emptyCount = emptyCount
-                trashDelete.selectedCount = 0
-                trashDelete.open()
-            }
-        }
-        footer: DialogButtonBox {
-            background: Item {}
-            delegate: Button {
-                background: TrashButtonFace {}
-                leftPadding: trashBrowser.shortPanel ? 4 : 14
-                rightPadding: leftPadding
-            }
-            TrashActionButton {
-                id: trashRestoreSelected
-                objectName: "trash-restore-selected"
-                text: root.compactWidth ? qsTr("Restore") : qsTr("Restore Selected")
-                Accessible.name: qsTr("Restore selected items")
-                visible: trashBrowser.selection.count > 0
-                enabled: !trashBrowser.waiting && trashBrowser.selection.original
-                onClicked: {
-                    if (!fileTasks.restoreSelectedTrash()) return
-                    trashBrowser.close()
-                    Qt.callLater(root.focusFiles)
-                }
-            }
-            TrashActionButton {
-                id: trashRestoreSelectedTo
-                objectName: "trash-restore-selected-to"
-                text: root.compactWidth ? qsTr("Restore To…") : qsTr("Restore Selected To…")
-                Accessible.name: qsTr("Restore selected items to a folder")
-                visible: trashBrowser.selection.count > 0
-                enabled: !trashBrowser.waiting && trashBrowser.selection.alternate
-                onClicked: {
-                    if (!fileTasks.prepareRestoreTrashSelectionTo()) return
-                    trashRestoreTo.itemName = qsTr("%1 selected").arg(trashBrowser.selection.count)
-                    trashRestoreFolder.text = fileTasks.restoreTrashFolder()
-                    trashRestoreTo.open()
-                }
-            }
-            TrashActionButton {
-                id: trashDeleteSelected
-                objectName: "trash-delete-selected"
-                text: root.compactWidth ? qsTr("Delete…") : qsTr("Delete Selected…")
-                Accessible.name: qsTr("Delete all selected items from Trash")
-                visible: trashBrowser.selection.count > 0
-                enabled: !trashBrowser.waiting
-                onClicked: {
-                    const count = fileTasks.prepareDeleteTrashSelection()
-                    if (!count) return
-                    trashDelete.emptyCount = 0
-                    trashDelete.selectedCount = count
-                    trashDelete.open()
-                }
-            }
-        }
-        contentItem: ColumnLayout {
-            RowLayout {
-                id: trashPager
-                parent: trashBrowser.shortPanel ? trashBrowser.shortPager : trashBrowser.contentItem
-                Layout.fillWidth: true
-                PageButton {
-                    id: trashPrevious
-                    visible: trashBrowser.showPages
-                    contentItem: TrashCaption { glyph: "back" }
-                    background: TrashButtonFace {}
-                    label: qsTr("Previous")
-                    symbol: "‹"
-                    enabled: !trashBrowser.waiting && trashBrowser.page > 0
-                    onClicked: trashBrowser.requestPage(trashBrowser.page - 1, 0)
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    visible: trashBrowser.showPages || trashBrowser.selection.count > 0
-                    readonly property string pageText: qsTr("%1 of %2").arg(trashBrowser.page + 1).arg(trashBrowser.pages)
-                    text: trashBrowser.selection.count
-                        ? qsTr("%1 · %2 selected").arg(pageText).arg(trashBrowser.selection.count) : pageText
-                    Accessible.name: pageText
-                }
-                PageButton {
-                    id: trashNext
-                    visible: trashBrowser.showPages
-                    contentItem: TrashCaption { glyph: "forward" }
-                    background: TrashButtonFace {}
-                    label: qsTr("Next")
-                    symbol: "›"
-                    enabled: !trashBrowser.waiting && trashBrowser.page + 1 < trashBrowser.pages
-                    onClicked: trashBrowser.requestPage(trashBrowser.page + 1, 0)
-                }
-                Button {
-                    id: trashRefresh
-                    contentItem: TrashCaption { glyph: "refresh" }
-                    background: TrashButtonFace {}
-                    objectName: "trash-refresh"
-                    text: root.compactWidth ? "↻" : qsTr("Refresh")
-                    Accessible.name: qsTr("Refresh Trash")
-                    Layout.preferredWidth: trashBrowser.shortPanel ? 30 : implicitWidth
-                    enabled: !trashBrowser.waiting
-                    onClicked: trashBrowser.requestPage(trashBrowser.page, Math.max(0, trashContents.view.currentIndex))
-                }
-                Button {
-                    id: trashFilterButton
-                    contentItem: TrashCaption { glyph: trashBrowser.filterOpen ? "closeTab" : "search" }
-                    background: TrashButtonFace {}
-                    objectName: "trash-filter-button"
-                    text: trashBrowser.filterOpen ? (root.compactWidth ? "×" : qsTr("Clear Filter"))
-                                                  : (root.compactWidth ? "⌕" : qsTr("Filter"))
-                    Accessible.name: trashBrowser.filterOpen ? qsTr("Clear Trash filter") : qsTr("Filter Trash by name")
-                    Layout.preferredWidth: trashBrowser.shortPanel ? 30 : implicitWidth
-                    onClicked: trashBrowser.filterOpen ? trashBrowser.clearFilter() : trashBrowser.openFilter()
-                }
-                Button {
-                    id: emptyTrash
-                    contentItem: TrashCaption {}
-                    leftPadding: trashBrowser.shortPanel ? 4 : 10
-                    rightPadding: leftPadding
-                    background: TrashButtonFace {}
-                    text: root.compactWidth ? qsTr("Empty…") : qsTr("Empty Trash…")
-                    Accessible.name: qsTr("Empty Trash")
-                    visible: !trashBrowser.shortPanel || !trashBrowser.filterOpen
-                    enabled: !trashBrowser.waiting && !trashBrowser.nameFilter.length && trashBrowser.view.total > 0
-                    onClicked: fileTasks.prepareEmptyTrash()
-                }
-            }
-            RowLayout {
-                parent: trashBrowser.shortPanel ? trashPager : trashBrowser.contentItem
-                Layout.fillWidth: !trashBrowser.shortPanel
-                Layout.preferredWidth: trashBrowser.shortPanel ? 100 : -1
-                visible: trashBrowser.filterOpen
-                TextField {
-                    id: trashNameFilter
-                    leftPadding: 28
-                    rightPadding: 10
-                    color: theme.tokens.colors.text
-                    background: Rectangle {
-                        implicitHeight: trashBrowser.shortPanel ? 24 : 30
-                        radius: height / 2
-                        color: theme.tokens.colors.surface
-                        border.color: trashNameFilter.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
-                        border.width: trashNameFilter.activeFocus ? 2 : 1
-                        ToolbarGlyph {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 6
-                            anchors.verticalCenter: parent.verticalCenter
-                            scale: 0.75
-                            symbol: "search"
-                            ink: theme.tokens.colors.muted
-                            cutout: parent.color
-                        }
-                    }
-                    objectName: "trash-name-filter"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    placeholderText: qsTr("Filter Trash by name")
-                    Accessible.name: placeholderText
-                    maximumLength: 256
-                    selectByMouse: true
-                    onTextEdited: {
-                        trashBrowser.pendingFocusRow = -1
-                        trashFilterDelay.restart()
-                    }
-                    onAccepted: {
-                        trashFilterDelay.stop()
-                        trashBrowser.pendingFocusRow = 0
-                        trashBrowser.updateFilterAndFocus()
-                    }
-                    Keys.onEscapePressed: event => {
-                        event.accepted = true
-                        trashBrowser.clearFilter()
-                    }
-                }
-                Label {
-                    visible: !trashBrowser.shortPanel && !trashBrowser.waiting
-                        && trashBrowser.nameFilter.length > 0 && trashBrowser.view.total > 0
-                    text: qsTr("%1 matches").arg(trashBrowser.view.total)
-                }
-            }
-            Label {
-                id: trashStatus
-                readonly property bool spacious: !trashBrowser.shortPanel && !trashContents.visible
-                    && trashBrowser.contentItem.height >= 185 && !trashBrowser.view.error
-                Layout.fillWidth: true
-                Layout.fillHeight: spacious
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                topPadding: spacious && !trashBrowser.nameFilter.length && !trashBrowser.waiting ? 72 : 0
-                font.weight: spacious ? Font.DemiBold : Font.Normal
-                color: theme.tokens.colors.text
-                Luma.PlatformIcon {
-                    visible: trashStatus.spacious && !trashBrowser.nameFilter.length && !trashBrowser.waiting
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    y: Math.round((parent.height - parent.topPadding - parent.contentHeight) / 2)
-                    width: 64
-                    height: width
-                    source: visible ? "../ui/icons/dock-trash.png" : ""
-                }
-                visible: trashBrowser.waiting || !!trashBrowser.view.error || !trashContents.view.count
-                wrapMode: Text.WordWrap
-                text: trashBrowser.waiting ? qsTr("Checking Trash…")
-                    : trashBrowser.view.error || (trashBrowser.nameFilter.length ? qsTr("No matching names") : qsTr("Trash is empty"))
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: !!trashBrowser.selection.error
-                text: trashBrowser.selection.error
-                wrapMode: Text.WordWrap
-                Accessible.role: Accessible.AlertMessage
-            }
-            TaskResultsView {
-                id: trashContents
-                visible: view.count > 0 && trashBrowser.nameFilter === trashBrowser.loadedFilter
-                objectName: "trash-results"
-                accessibleLabel: qsTr("Items in Trash")
-                focusPolicy: Qt.NoFocus
-                readingContext: trashBrowser.visible ? "trash:" + trashBrowser.page + ":" + trashBrowser.loadedFilter : ""
-                model: fileTasks.trashItems
-                Item {
-                    id: trashSelectionNotice
-                    anchors.fill: parent
-                    readonly property bool available: root.active && trashBrowser.opened
-                        && !trashRestoreTo.visible && !trashDelete.visible
-                    property int count: -1
-                    property bool legacy: false
-                    visible: legacy && available && count === trashBrowser.selection.count
-                    Accessible.role: Accessible.Notification
-                    Accessible.name: qsTr("%1 selected").arg(count)
-                    Accessible.focusable: false
-
-                    function announce() {
-                        legacy = false
-                        count = trashBrowser.selection.count
-                        trashSelectionDelay.interval = browser.has_announcement_listener() ? 250 : 850
-                        trashSelectionDelay.restart()
-                    }
-                    onAvailableChanged: if (!available) {
-                        trashSelectionDelay.stop()
-                        legacy = false
-                    }
-                    Timer {
-                        id: trashSelectionDelay
-                        onTriggered: {
-                            if (!trashSelectionNotice.available || trashSelectionNotice.count !== trashBrowser.selection.count)
-                                return
-                            if (browser.has_announcement_listener())
-                                trashContents.Accessible.announce(trashSelectionNotice.Accessible.name, Accessible.Polite)
-                            else
-                                trashSelectionNotice.legacy = true
-                        }
-                    }
-                }
-                delegate: GridLayout {
-                    id: trashRow
-                    required property int index
-                    required property var modelData
-                    readonly property bool current: ListView.isCurrentItem
-                    readonly property Item entryFocus: trashSelect.visible && trashSelect.enabled ? trashSelect : trashItemTitle
-                    readonly property bool rowFocused: trashSelect.activeFocus || trashItemTitle.activeFocus
-                        || trashRestoreOriginal.activeFocus || trashRestoreAlternate.activeFocus || trashPurge.activeFocus
-                    objectName: "trash-item-" + modelData.id
-                    width: ListView.view.width
-                    readonly property bool nameTruncated: trashItemTitle.truncated
-                    readonly property alias locationLabel: trashLocation
-                    readonly property alias locationHint: trashLocationHint
-                    columns: trashBrowser.inlineActions ? 2 : 1
-                    onRowFocusedChanged: if (rowFocused) {
-                        const list = trashContents.view
-                        if (list.currentIndex === index) return
-                        list.currentIndex = index
-                        list.positionViewAtIndex(index, ListView.Contain)
-                    }
-                    Keys.onPressed: event => {
-                        if (trashBrowser.waiting) return
-                        const list = trashContents.view
-                        if (event.modifiers === Qt.ControlModifier) {
-                            if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown) return
-                            event.accepted = true
-                            const target = trashBrowser.page + (event.key === Qt.Key_PageUp ? -1 : 1)
-                            if (!event.isAutoRepeat && target >= 0 && target < trashBrowser.pages)
-                                trashBrowser.requestPage(target, 0)
-                            return
-                        }
-                        if (event.modifiers !== Qt.NoModifier) return
-                        const rowsPerView = Math.max(1, Math.floor(list.height / (height + list.spacing)))
-                        let target = index
-                        switch (event.key) {
-                        case Qt.Key_Up: --target; break
-                        case Qt.Key_Down: ++target; break
-                        case Qt.Key_Home: target = 0; break
-                        case Qt.Key_End: target = list.count - 1; break
-                        case Qt.Key_PageUp: target -= rowsPerView; break
-                        case Qt.Key_PageDown: target += rowsPerView; break
-                        default: return
-                        }
-                        event.accepted = true
-                        trashBrowser.focusRow(target)
-                    }
-                    RowLayout {
-                        Layout.row: 0
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        objectName: "trash-item-name"
-                        CheckBox {
-                            id: trashSelect
-                            objectName: "select-trash-" + modelData.id
-                            Layout.preferredWidth: 22
-                            Layout.minimumWidth: 22
-                            padding: 0
-                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
-                            Accessible.name: qsTr("Select %1").arg(modelData.name)
-                            Accessible.description: modelData.location
-                            checked: trashBrowser.selection.ids.indexOf(modelData.id) >= 0
-                            enabled: !trashBrowser.waiting && (checked || trashBrowser.selection.count < trashBrowser.selection.limit)
-                            onToggled: {
-                                const before = trashBrowser.selection.count
-                                fileTasks.selectTrashItem(modelData.id, checked)
-                                if (trashBrowser.selection.count !== before) trashSelectionNotice.announce()
-                            }
-                        }
-                        Label {
-                            id: trashItemTitle
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: modelData.name
-                            textFormat: Text.PlainText
-                            wrapMode: trashBrowser.inlineActions ? Text.NoWrap : Text.WrapAnywhere
-                            elide: Text.ElideRight
-                            font.bold: true
-                            activeFocusOnTab: trashRow.current && trashRow.entryFocus === trashItemTitle
-                            Accessible.description: !trashSelect.enabled && !trashBrowser.waiting ? qsTr("Selection limit reached") : ""
-                            background: Rectangle {
-                                color: "transparent"
-                                border.color: theme.tokens.colors.focus
-                                border.width: trashItemTitle.activeFocus ? 2 : 0
-                            }
-                        }
-                    }
-                    Label {
-                        id: trashLocation
-                        Layout.row: trashBrowser.stackedActions ? 2 : 1
-                        Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
-                        Layout.fillWidth: true
-                        color: theme.tokens.colors.muted
-                        font.pixelSize: trashBrowser.stackedActions ? theme.tokens.font.small : theme.tokens.font.body
-                        text: modelData.location || qsTr("Original location unavailable")
-                        textFormat: Text.PlainText
-                        Layout.minimumWidth: 0
-                        wrapMode: trashBrowser.stackedActions ? Text.NoWrap : Text.WrapAnywhere
-                        elide: trashBrowser.stackedActions ? Text.ElideMiddle : Text.ElideNone
-                        HoverHandler { id: locationHover }
-                        Luma.WindowHint {
-                            id: trashLocationHint
-                            verticalPadding: 4
-                            appearance: theme
-                            // Leave room above the path for the margin, padding and pointer.
-                            lineLimit: locationHover.hovered ? Math.max(1, Math.floor(
-                                (trashLocation.mapToItem(null, 0, 0).y - margins - 2 * verticalPadding - 5)
-                                / Math.ceil(pathMetrics.height))) : 3
-                            FontMetrics { id: pathMetrics; font: trashLocationHint.contentItem.font }
-                            y: -height - 5
-                            visible: locationHover.hovered && trashLocation.truncated && trashBrowser.opened
-                                && !trashContents.view.moving && !trashBrowser.waiting
-                                && !trashDelete.visible && !trashRestoreTo.visible
-                            text: trashLocation.text
-                        }
-                    }
-                    Label {
-                        Layout.row: trashBrowser.stackedActions ? 3 : 2
-                        Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
-                        Layout.fillWidth: true
-                        color: theme.tokens.colors.muted
-                        font.pixelSize: trashBrowser.stackedActions ? theme.tokens.font.small : theme.tokens.font.body
-                        visible: !!modelData.deleted
-                        text: qsTr("Deleted %1").arg(modelData.deleted.replace("T", " "))
-                        textFormat: Text.PlainText
-                    }
-                    RowLayout {
-                        Layout.row: trashBrowser.inlineActions ? 0 : trashBrowser.stackedActions ? 1 : 3
-                        Layout.column: trashBrowser.inlineActions ? 1 : 0
-                        objectName: "trash-item-actions"
-                        Button {
-                            id: trashRestoreOriginal
-                            background: TrashButtonFace {}
-                            objectName: "restore-trash-" + modelData.id
-                            text: qsTr("Restore")
-                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
-                            Accessible.description: modelData.location
-                            visible: modelData.can_restore
-                            enabled: !trashBrowser.waiting
-                            onClicked: root.restoreTrashItem(modelData.id)
-                        }
-                        Button {
-                            id: trashRestoreAlternate
-                            background: TrashButtonFace {}
-                            objectName: "restore-trash-to-" + modelData.id
-                            text: qsTr("Restore To…")
-                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
-                            Accessible.description: modelData.name
-                            visible: modelData.can_restore_to
-                            enabled: !trashBrowser.waiting
-                            onClicked: {
-                                if (!fileTasks.prepareRestoreTrashTo(modelData.id)) return
-                                trashRestoreTo.itemName = modelData.name
-                                trashRestoreFolder.text = fileTasks.restoreTrashFolder()
-                                trashRestoreTo.open()
-                            }
-                        }
-                        Button {
-                            id: trashPurge
-                            background: TrashButtonFace {}
-                            objectName: "delete-trash-" + modelData.id
-                            text: root.compactWidth ? qsTr("Delete…") : qsTr("Delete Permanently…")
-                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
-                            Accessible.name: qsTr("Delete permanently")
-                            Accessible.description: modelData.location || modelData.name
-                            enabled: !trashBrowser.waiting
-                            onClicked: {
-                                trashDelete.emptyCount = 0
-                                trashDelete.selectedCount = 0
-                                trashDelete.itemId = modelData.id
-                                trashDelete.itemName = modelData.name
-                                trashDelete.open()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    FileTaskDialog {
-        hostWindow: root
-        id: trashRestoreTo
-        property string itemName
-        property bool browseError: false
-        readonly property bool browsing: fileTasks.trashRestoreBrowsing
-        readonly property bool validFolder: fileTasks.validRestoreTrashFolder(trashRestoreFolder.text)
-        title: qsTr("Restore To")
-        shortHeading: qsTr("Restore %1 to folder").arg(itemName)
-        regularWidth: Math.min(500, root.contentItem.width - 24)
-        regularHeight: Math.min(180, root.contentItem.height - 16)
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onOpened: {
-            browseError = false
-            const button = standardButton(Dialog.Ok)
-            button.text = qsTr("Restore")
-            button.enabled = Qt.binding(() => trashRestoreTo.validFolder && !trashRestoreTo.browsing)
-            trashRestoreFolder.forceActiveFocus(Qt.OtherFocusReason)
-            trashRestoreFolder.selectAll()
-        }
-        onRejected: {
-            fileTasks.discardRestoreTrashTo()
-            Qt.callLater(trashBrowser.focusCurrentRow)
-        }
-        onAccepted: {
-            if (!fileTasks.restoreTrashTo(trashRestoreFolder.text)) return
-            trashBrowser.close()
-            Qt.callLater(root.focusFiles)
-        }
-        onBrowsingChanged: if (!browsing && opened)
-            Qt.callLater(() => trashRestoreFolder.forceActiveFocus(Qt.OtherFocusReason))
-        Connections {
-            target: fileTasks
-            function onRestoreFolderPicked(folder) { trashRestoreFolder.text = folder }
-        }
-        contentItem: ColumnLayout {
-            Label {
-                Layout.fillWidth: true
-                visible: !trashRestoreTo.shortPanel
-                text: trashRestoreTo.itemName
-                textFormat: Text.PlainText
-                elide: Text.ElideMiddle
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                TextField {
-                    id: trashRestoreFolder
-                    Layout.fillWidth: true
-                    objectName: "trash-restore-folder"
-                    placeholderText: qsTr("Absolute folder path")
-                    Accessible.name: qsTr("Destination folder")
-                    readOnly: trashRestoreTo.browsing
-                    selectByMouse: true
-                    onAccepted: if (trashRestoreTo.validFolder && !trashRestoreTo.browsing) trashRestoreTo.accept()
-                }
-                Button {
-                    id: trashRestoreBrowse
-                    text: qsTr("Browse…")
-                    Accessible.name: qsTr("Browse for a destination folder")
-                    enabled: !trashRestoreTo.browsing
-                    onClicked: trashRestoreTo.browseError = !fileWindows.browseRestoreFolder(browser, trashRestoreFolder.text)
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: trashRestoreTo.browseError
-                text: qsTr("The folder chooser could not open. Enter the destination path.")
-                wrapMode: Text.WordWrap
-                Accessible.role: Accessible.AlertMessage
-            }
-        }
-    }
-    component TrashReviewButton: Button {
-        id: reviewButton
-        property bool destructive: false
-        implicitWidth: trashDelete.roomy ? 134 : Math.max(implicitContentWidth + leftPadding + rightPadding, 72)
-        implicitHeight: trashDelete.roomy ? 34 : 26
-        contentItem: Label {
-            text: reviewButton.text
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            font.weight: Font.Medium
-            color: reviewButton.activeFocus && !reviewButton.destructive ? theme.tokens.colors.onAccent
-                : reviewButton.destructive ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
-        }
-        background: Rectangle {
-            radius: height / 2
-            color: reviewButton.activeFocus && !reviewButton.destructive
-                ? (reviewButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
-                : reviewButton.down || reviewButton.hovered ? theme.tokens.colors.sidebar : theme.tokens.colors.panel
-            border.width: reviewButton.activeFocus && reviewButton.destructive ? 2 : theme.highContrast ? 1 : 0
-            border.color: reviewButton.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
-        }
-    }
-    FileTaskDialog {
-        hostWindow: root
-        id: trashDelete
-        property string itemId
-        property string itemName
-        property int emptyCount: 0
-        property int selectedCount: 0
-        title: emptyCount > 0 ? qsTr("Empty Trash")
-            : selectedCount > 0 ? qsTr("Delete Selection") : qsTr("Delete Permanently")
-        shortHeading: emptyCount > 0 || selectedCount > 0 ? title : itemName
-        readonly property bool roomy: emptyCount > 0 && root.contentItem.width >= 360 && root.contentItem.height >= 268
-        regularWidth: roomy ? 324 : Math.min(440, root.contentItem.width - 24)
-        regularHeight: roomy ? 236 : Math.min(174, root.contentItem.height - 16)
-        background: Rectangle {
-            radius: trashDelete.roomy ? 24 : 12
-            color: theme.tokens.colors.surface
-            border.color: theme.tokens.colors.border
-        }
-        header: Column {
-            topPadding: trashDelete.roomy ? 24 : 10
-            spacing: 12
-            Rectangle {
-                visible: trashDelete.roomy
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 54
-                height: 54
-                radius: 16
-                color: theme.tokens.colors.panel
-                Canvas {
-                    anchors.centerIn: parent
-                    width: 72
-                    height: 72
-                    scale: 0.5
-                    readonly property color ink: theme.tokens.colors.errorStrong
-                    onInkChanged: requestPaint()
-                    onPaint: {
-                        const p = getContext("2d")
-                        p.reset()
-                        p.scale(2, 2)
-                        p.lineJoin = "round"
-                        p.lineCap = "round"
-                        p.lineWidth = 2.3
-                        p.strokeStyle = ink
-                        p.beginPath()
-                        p.moveTo(5, 9); p.lineTo(31, 9)
-                        p.moveTo(14, 5); p.lineTo(22, 5)
-                        p.moveTo(8, 10); p.lineTo(10, 31); p.lineTo(26, 31); p.lineTo(28, 10)
-                        p.moveTo(15, 15); p.lineTo(15, 25)
-                        p.moveTo(21, 15); p.lineTo(21, 25)
-                        p.stroke()
-                    }
-                }
-            }
-            Label {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                font.pixelSize: trashDelete.roomy ? 17 : 14
-                font.bold: true
-                text: trashDelete.title
-            }
-        }
-        onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
-        onClosed: {
-            if (emptyCount > 0) fileTasks.discardEmptyTrash()
-            if (selectedCount > 0) fileTasks.discardDeleteTrashSelection()
-            Qt.callLater(trashBrowser.focusCurrentRow)
-        }
-        footer: DialogButtonBox {
-            alignment: Qt.AlignHCenter
-            padding: trashDelete.roomy ? 18 : 6
-            spacing: 10
-            background: Item {}
-            TrashReviewButton {
-                id: trashDeleteCancel
-                text: qsTr("Cancel")
-                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                focusPolicy: Qt.StrongFocus
-                KeyNavigation.tab: trashDeleteAccept
-                KeyNavigation.backtab: trashDeleteAccept
-                Keys.onReturnPressed: trashDelete.reject()
-                Keys.onEnterPressed: trashDelete.reject()
-            }
-            TrashReviewButton {
-                id: trashDeleteAccept
-                destructive: true
-                text: trashDelete.emptyCount > 0 ? qsTr("Empty Trash") : qsTr("Delete")
-                DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
-                focusPolicy: Qt.StrongFocus
-                KeyNavigation.tab: trashDeleteCancel
-                KeyNavigation.backtab: trashDeleteCancel
-                Keys.onReturnPressed: trashDelete.accept()
-                Keys.onEnterPressed: trashDelete.accept()
-                onClicked: trashDelete.accept()
-            }
-        }
-        onAccepted: {
-            let submitted
-            if (emptyCount > 0) submitted = fileTasks.emptyTrash()
-            else if (selectedCount > 0) submitted = fileTasks.deleteSelectedTrash()
-            else submitted = fileTasks.deleteTrashItem(itemId)
-            if (submitted) {
-                trashBrowser.close()
-                Qt.callLater(root.focusFiles)
-            }
-        }
-        contentItem: ColumnLayout {
-            Label {
-                Layout.fillWidth: true
-                visible: !trashDelete.shortPanel && trashDelete.emptyCount === 0 && trashDelete.selectedCount === 0
-                text: trashDelete.itemName
-                textFormat: Text.PlainText
-                maximumLineCount: 2
-                elide: Text.ElideMiddle
-                wrapMode: Text.WrapAnywhere
-            }
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                color: theme.tokens.colors.muted
-                text: (trashDelete.roomy && trashDelete.emptyCount === 1
-                    ? qsTr("Permanently delete 1 item from Trash?")
-                    : trashDelete.selectedCount === 1 ? qsTr("Permanently delete the selected item?")
-                    : trashDelete.selectedCount > 1
-                    ? qsTr("Permanently delete all %1 selected items?").arg(trashDelete.selectedCount)
-                    : trashDelete.emptyCount > 1
-                        ? qsTr("Permanently delete %1 items from Trash?").arg(trashDelete.emptyCount)
-                        : qsTr("This will permanently delete the item from Trash."))
-                    + (trashDelete.roomy ? "\n" + qsTr("This action can’t be undone.") : "")
-                wrapMode: Text.WordWrap
-            }
-        }
-    }
     FileTaskDialog {
         hostWindow: root
         id: batchDetailsDialog
@@ -3331,14 +2409,16 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.fillWidth: root.compactWidth && !batchDetailsDialog.shortPanel
                 visible: !batchDetailsDialog.editingPathQuery && batchDetailsDialog.pageCount > 1
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: detailsFirst
                     label: "First"
                     symbol: "«"
                     enabled: detailsPrevious.enabled
                     onClicked: fileTasks.showBatchPage(0)
                 }
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: detailsPrevious
                     label: "Previous"
                     symbol: "‹"
@@ -3351,14 +2431,16 @@ ApplicationWindow {
                     horizontalAlignment: Text.AlignHCenter
                     text: "Page " + (batchDetailsDialog.currentPage + 1) + " of " + batchDetailsDialog.pageCount
                 }
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: detailsNext
                     label: "Next"
                     symbol: "›"
                     enabled: batchDetailsDialog.currentPage + 1 < batchDetailsDialog.pageCount && !fileTasks.batchDetailsLoading
                     onClicked: fileTasks.showBatchPage(batchDetailsDialog.currentPage + 1)
                 }
-                PageButton {
+                TaskPageButton {
+                    hostWindow: root
                     id: detailsLast
                     label: "Last"
                     symbol: "»"
@@ -3452,7 +2534,7 @@ ApplicationWindow {
                 actionsMenu.openTrashOnClose = true
                 actionsMenu.close()
             } else {
-                Qt.callLater(trashBrowser.open)
+                Qt.callLater(root.openTrash)
             }
         }
     }
@@ -4949,7 +4031,7 @@ ApplicationWindow {
                         historyDirection = 0
                         if (openTrashOnClose) {
                             openTrashOnClose = false
-                            Qt.callLater(trashBrowser.open)
+                            Qt.callLater(root.openTrash)
                             return
                         }
                         if (direction) {
@@ -7381,8 +6463,12 @@ ApplicationWindow {
                     const item = actionsMenu.itemAt(index)
                     if (item.objectName && item.visible) {
                         const geometry = box(item)
+                        // Unlaid menu rows can share the first row's coordinates.
+                        const list = actionsMenu.contentItem
+                        const center = item.mapToItem(list.contentItem, item.width / 2, item.height / 2)
                         compactActions.push({name: item.objectName, index: index, geometry: geometry,
-                            inView: geometry.y >= viewport.y && geometry.y + geometry.height <= viewport.y + viewport.height})
+                            inView: geometry.y >= viewport.y && geometry.y + geometry.height <= viewport.y + viewport.height
+                                && list.indexAt(center.x, center.y) === index})
                     }
                 }
             }
@@ -7415,28 +6501,6 @@ ApplicationWindow {
             let retryButtons = [];
             let retryLinks = [];
             let resultButtons = [];
-            let trashRows = [];
-            if (trashBrowser.visible) {
-                for (let row of trashContents.view.contentItem.children) {
-                    if (!row.objectName || row.objectName.indexOf("trash-item-") !== 0) continue;
-                    const actions = row.children.find(item => item.objectName === "trash-item-actions");
-                    if (!actions) continue;
-                    const restore = actions.children.find(item => item.objectName === "restore-trash-" + row.modelData.id);
-                    const restoreTo = actions.children.find(item => item.objectName === "restore-trash-to-" + row.modelData.id);
-                    const purge = actions.children.find(item => item.objectName && item.objectName.indexOf("delete-trash-") === 0);
-                    const nameRow = row.children.find(item => item.objectName === "trash-item-name");
-                    const select = nameRow && nameRow.children.find(item => item.objectName === "select-trash-" + row.modelData.id);
-                    trashRows.push({name: row.modelData.name, truncated: row.nameTruncated, location: row.modelData.location,
-                        locationBox: box(row.locationLabel),
-                        locationHint: row.locationHint.opened ? {text: row.locationHint.text,
-                            truncated: row.locationHint.contentItem.truncated,
-                            geometry: box(row.locationHint.contentItem)} : null,
-                        deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({}),
-                        restoreTo: restoreTo && restoreTo.visible ? box(restoreTo) : ({}),
-                        select: select && select.visible ? box(select) : ({}), selected: !!select && select.checked,
-                        purge: purge ? box(purge) : ({})});
-                }
-            }
             const batchView = batchDetailsViewport.view;
             for (let row of batchView.contentItem.children) {
                 if (!row.objectName || row.objectName.indexOf("batch-item-") !== 0) continue;
@@ -7475,33 +6539,6 @@ ApplicationWindow {
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             fileActionsButton: box(actionsButton),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),
-            fileActionsButton: box(actionsButton), trashVisible: trashBrowser.visible,
-            trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
-            trashLoading: trashBrowser.waiting, trashRows: trashRows,
-            trashFilter: trashBrowser.visible && trashBrowser.filterOpen ? box(trashNameFilter) : ({}),
-            trashFilterButton: trashBrowser.visible ? box(trashFilterButton) : ({}),
-            trashFilterText: trashBrowser.nameFilter, trashAppliedFilter: trashBrowser.loadedFilter,
-            trashStatus: trashBrowser.visible && trashStatus.visible ? trashStatus.text : "",
-            trashViewport: trashBrowser.visible ? box(trashContents.view) : ({}),
-            trashSelectedCount: trashBrowser.selection.count,
-            trashRestoreSelected: trashBrowser.visible && trashRestoreSelected.visible ? box(trashRestoreSelected) : ({}),
-            trashRestoreSelectedTo: trashBrowser.visible && trashRestoreSelectedTo.visible ? box(trashRestoreSelectedTo) : ({}),
-            trashDeleteSelected: trashBrowser.visible && trashDeleteSelected.visible ? box(trashDeleteSelected) : ({}),
-            emptyTrash: trashBrowser.visible ? box(emptyTrash) : ({}),
-            emptyTrashCount: trashDelete.visible ? trashDelete.emptyCount : 0,
-            trashDeleteSelectedCount: trashDelete.visible ? trashDelete.selectedCount : 0,
-            trashRestoreToVisible: trashRestoreTo.visible,
-            trashRestoreToAccept: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Ok)) : ({}),
-            trashRestoreToCancel: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Cancel)) : ({}),
-            trashRestoreToField: trashRestoreTo.visible ? box(trashRestoreFolder) : ({}),
-            trashRestoreToBrowse: trashRestoreTo.visible ? box(trashRestoreBrowse) : ({}),
-            trashRestoreToFolder: trashRestoreTo.visible ? trashRestoreFolder.text : "",
-            trashDeleteVisible: trashDelete.visible, trashDeleteName: trashDelete.visible ? trashDelete.itemName : "",
-            trashDeleteAccept: trashDelete.visible ? box(trashDeleteAccept) : ({}),
-            trashDeleteCancel: trashDelete.visible ? box(trashDeleteCancel) : ({}),
-            trashNext: trashBrowser.visible ? box(trashNext) : ({}),
-            trashPrevious: trashBrowser.visible ? box(trashPrevious) : ({}),
-            trashClose: trashBrowser.visible ? box(trashBrowser.standardButton(Dialog.Close)) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
@@ -7637,7 +6674,11 @@ ApplicationWindow {
             conflictApplyRemaining: applyRemaining.visible ? box(applyRemaining) : null,
             conflictApplyRemainingChecked: applyRemaining.checked,
             visibleRows: rows, visiblePlaces: locations, crumbs: crumbs}
-            browser.recordUi(Object.assign(snapshot, root.previewPanel
+            browser.recordUi(Object.assign(snapshot, root.trashPanel
+                ? root.trashPanel.diagnostics(box)
+                : {trashVisible: false, trashRows: [], trashLoading: false, trashDeleteVisible: false,
+                   trashRestoreToVisible: false, trashSelectedCount: 0, emptyTrashCount: 0},
+                root.previewPanel
                 ? root.previewPanel.diagnostics(box, rotatedBox)
                 : {previewVisible: false, previewOpened: false}))
         }

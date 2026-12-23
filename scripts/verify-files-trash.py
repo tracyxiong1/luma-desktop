@@ -1913,6 +1913,8 @@ def main():
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
+                         ROOT/'files/FileTrashPanel.qml', ROOT/'files/FileTaskDialog.qml',
+                         ROOT/'files/TaskResultsView.qml', ROOT/'files/TaskPageButton.qml',
                          ROOT/'files/file_queue.py', ROOT/'files/task_worker.py',
                          ROOT/'scripts/run-session.py', ROOT/'scripts/validation_dock.py',
                          ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml', ROOT/'shell/DockArtwork.qml',

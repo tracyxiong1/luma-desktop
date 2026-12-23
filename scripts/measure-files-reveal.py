@@ -33,6 +33,12 @@ def probe():
         browser, engine = windows.opened[1]
         mark('open')
 
+        def open_trash():
+            browser.preview.close()
+            mark('trash_request')
+            browser.window.openTrash()
+            mark('trash_open')
+
         def frame():
             if 'first' not in times:
                 mark('first')
@@ -42,13 +48,16 @@ def probe():
             if (browser.window.property('previewVisible') and not browser.preview.busy
                     and browser.preview.text == 'test' and 'preview' not in times):
                 mark('preview')
+                files.QTimer.singleShot(0, open_trash)
+            if 'trash_open' in times and browser.window.property('showingTrash') and 'trash_frame' not in times:
+                mark('trash_frame')
                 files.QTimer.singleShot(0, app.quit)
 
         browser.window.frameSwapped.connect(frame)
         files.QTimer.singleShot(15000, app.quit)
         app.exec()
         print(json.dumps(times), flush=True)
-        assert 'preview' in times
+        assert 'trash_frame' in times
     finally:
         windows.dispose()
 
