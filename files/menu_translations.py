@@ -42,7 +42,7 @@ class FilesTranslator(QTranslator):
         'Files in this folder': '此文件夹中的文件', 'Go to %1': '前往“%1”', 'Clear Filter': '清除筛选',
         'File task progress': '文件任务进度', 'Cancel file task': '取消文件任务',
         'Parent folder': '上层文件夹', 'Refresh folder': '刷新文件夹', 'Folder tabs': '文件夹标签页',
-        'Go to Folder… (Ctrl+L)': '前往文件夹… (Ctrl+L)', 'Close folder address': '关闭文件夹地址栏',
+        'Edit folder address (Ctrl+L)': '编辑文件夹地址 (Ctrl+L)', 'Close folder address': '关闭文件夹地址栏',
         'Reopen closed tab': '重新打开关闭的标签页', 'Reopen Closed Tab (Ctrl+Shift+T)': '重新打开关闭的标签页 (Ctrl+Shift+T)',
         'New tab': '新建标签页', 'Close tab': '关闭标签页', 'Show folder tabs': '显示文件夹标签页',
         'Favorite folders and locations': '个人收藏和位置', 'Favorite folders': '个人收藏',

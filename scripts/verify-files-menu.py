@@ -76,7 +76,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
     option_columns = {}
 
-    def choose(group, label):
+    def choose(group, label, *, pointer=False):
         wait(lambda: row(group, label).get('enabled'), label+' is enabled')
         # The startup label and the exported menus are laid out on separate frames.
         samples = []
@@ -97,7 +97,15 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             raise
         rows = next(g['children'] for g in menu()['entries'] if g['label'] == group)
         index = next(i for i, item in enumerate(rows) if item['label'] == label)
-        desk.send('key', 'Home', *(['Down'] * sum(r['enabled'] for r in rows[:index])))
+        def mapped():
+            box = desk.control.request('metrics').get('shell_popup_geometry')
+            if box and box['width'] >= 200 and box['height'] >= pitch * len(rows) and box['y'] > 0:
+                return box
+        box = wait(mapped, 'menu surface covers all commands below the panel')
+        if pointer:
+            desk.send('mousemove', box['x']+80, box['y']+first_center+pitch*index)
+        else:
+            desk.send('key', 'Home', *(['Down'] * sum(r['enabled'] for r in rows[:index])))
         wait(lambda: menu()['selection'] == index, label+' is selected')
         session = desk.session
         def painted(target=index, snapshot=None):
@@ -135,6 +143,8 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                 if snapshot:
                     frame.save(desk.run/snapshot)
                     return True
+                if pointer:
+                    frame.save(desk.run/'go-folder-menu.png')
                 if label == 'New Tab':
                     frame.save(desk.run/'shortcut-compact.png')
                 frame.save(desk.run/(group+'.png'))
@@ -226,7 +236,10 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             for offset, expanded in [(16, True), (98, False)]:
                 desk.send('mousemove', right-offset, y)
                 wait(lambda: shortcut_painted(expanded), 'New Tab shortcut hover ' + str(expanded))
-        desk.send('key', 'Return')
+        if pointer:
+            desk.send('click', 1)
+        else:
+            desk.send('key', 'Return')
         wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus')
         print(label, flush=True)
 
@@ -247,6 +260,35 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
     expect(home)
     initial_menu = ready_menu(window)
+    def check_folder_menu():
+        folder_label = '前往文件夹…' if chinese else 'Go to Folder…'
+        assert row(groups[3], folder_label).get('shortcut') == 'Ctrl+Shift+G'
+        for cancel in (True, False):
+            choose(groups[3], folder_label, pointer=True)
+            wait(lambda: ui().get('goFocused') and ui()['addressText'] == str(home), 'Go to Folder receives focus')
+            desk.send('type', '--clearmodifiers', '--', 'Documents/')
+            names = ['Documents/'+name+'/' for name in ('Archive', 'Invoices', 'Projects')]
+            def choices():
+                state = ui()
+                if state.get('goChoices') == names and state['goRows'][1].get('height'):
+                    return state['goRows'][1]
+            target = wait(choices, 'relative path lists clickable folders')
+            if cancel:
+                desk.send('key', 'Escape')
+            else:
+                desk.click(desk.window(FILES), target)
+                expect(home/'Documents'/'Invoices')
+            wait(lambda: not ui()['goVisible'] and ui()['listingFocused'], 'return to file list')
+            if not cancel:
+                desk.send('key', 'alt+Left')
+            expect(home)
+        wait(lambda: ui()['addressText'] == str(home) and ui()['listingFocused']
+             and ui()['listingStatus'] == ('已选择 1 项，共 1 项' if chinese else '1 of 1 selected'),
+             'Home selection and status have been presented after Back')
+        print('Go to Folder pointer activation, cancellation and result click', flush=True)
+
+    if chinese:
+        check_folder_menu()
     view_group = groups[2]
     hide_status, show_status = ('隐藏状态栏', '显示状态栏') if chinese else ('Hide Status Bar', 'Show Status Bar')
     before = wait(lambda: state if (state := ui()).get('listingStatus') else None, 'visible status bar')
@@ -293,7 +335,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
 
         current = ui()
         assert current['closeTabHint'] == '关闭窗口 (Ctrl+W)'
-        assert current['toolbarNames'] == ['上层文件夹', '前往文件夹… (Ctrl+L)', '排序方式', '以图标显示',
+        assert current['toolbarNames'] == ['上层文件夹', '编辑文件夹地址 (Ctrl+L)', '排序方式', '以图标显示',
                                            '文件操作', '任务队列', '任务历史记录'], current['toolbarNames']
         folder = next(row for row in current['visibleRows'] if row['name'] == 'Documents')
         assert folder['modifiedLabel'] == '昨天 12:34' and not folder['modifiedTruncated'], folder
@@ -738,7 +780,11 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
                 return False
             image.save(desk.run/('narrow-go.png' if width == 800 else 'compact-go.png'))
             return True
-        wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
+        try:
+            wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
+        except AssertionError:
+            capture(session['display'], session['xauthority'], desk.run/'narrow-failure.png', session['host_window'])
+            raise
         desk.send('key', 'Escape')
         wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus after resize')
     panel = SESSION.read(desk.run/'shell-state.json')['top_panel']
@@ -760,6 +806,9 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
     resize_panel(original['width'], original['height'], groups)
     print('Files menus fit at 800px and 640px and restore after resize', flush=True)
     assert not row('Go', 'Back')['enabled']
+    # Opening a suggestion creates Forward history. Keep the narrow-window
+    # checks above on their original fresh Home tab.
+    check_folder_menu()
     selected = bool(APP['files_state'](desk.run)['selected_rows'])
     wait(lambda: row('Edit', 'Copy Files').get('enabled') is selected, 'Copy reflects selection')
     choose('File', 'New Tab')

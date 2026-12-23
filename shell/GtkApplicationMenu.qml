@@ -99,6 +99,7 @@ Popup {
         case "Alt+Left": return "back"
         case "Alt+Right": return "disclosure"
         case "Alt+Up": return "up"
+        case "Ctrl+Shift+G": return filesMenu ? "folder" : ""
         case "Ctrl+L": return "folder"
         case "Ctrl+Shift+H": return "Home"
         case "Ctrl+Shift+O": return "OpenDocuments"

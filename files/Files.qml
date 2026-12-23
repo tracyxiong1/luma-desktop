@@ -8976,7 +8976,9 @@ ApplicationWindow {
                     }
                 }
             }
-            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goTitle: goTitle.text, backHintVisible: back.hintVisible, goFailure: goPanel.failure, goFeedbackBox: box(goFeedback), goChecking: goPanel.checking, goFocused: goDestination.activeFocus, goChoices: goPanel.choices, back: box(back), forward: box(forward), up: box(up),
+            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goTitle: goTitle.text, backHintVisible: back.hintVisible, goFailure: goPanel.failure, goFeedbackBox: box(goFeedback), goChecking: goPanel.checking, goFocused: goDestination.activeFocus, goChoices: goPanel.choices,
+                goRows: goPanel.visible ? goPanel.choices.map((_, i) => box(goResults.itemAtIndex(i))) : [],
+                back: box(back), forward: box(forward), up: box(up),
             folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,
