@@ -491,6 +491,10 @@ class Displays(QObject):
                   configuration_id=self.confirmation)
         self.publish()
 
+    @Property(bool, constant=True)
+    def diagnosticsEnabled(self):
+        return bool(os.environ.get('LUMA_SETTINGS_STATE_LOG'))
+
     @Slot('QVariantMap')
     def recordUi(self, value):
         if value != self.ui:

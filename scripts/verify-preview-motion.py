@@ -219,6 +219,7 @@ def measure(page, proxy, control, base, action, options):
     clock_offset_ms = (time.time_ns() - time.monotonic_ns()) / 1e6
     ws['downlink_trace'] = []
     ws['delivery_trace'] = []
+    ws['uplink_trace'] = []
     result = page.locator('#desktop canvas').first.evaluate("""(canvas, {action, frameInput, gridTravel, traceScroll}) => new Promise(resolve => {
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect();
@@ -317,6 +318,7 @@ def measure(page, proxy, control, base, action, options):
     })""", dict(action=action, frameInput=options.frame_input, gridTravel=options.grid_travel,
                 traceScroll=options.trace_settings and action in ('launcher', 'appearance')))
     deliveries = ws.pop('delivery_trace').copy()
+    uplink = ws.pop('uplink_trace').copy()
     result['bytes'] = ws['sent_down'] - start
     # Each relay read records its arrival, size, prior queued transmission
     # time and scheduled last-byte delay. Neither delay includes propagation.
@@ -371,6 +373,7 @@ def measure(page, proxy, control, base, action, options):
     if 'session_epoch_us' in trace:
         assert len(costs) == len(samples) and deliveries
         timeline = motion_timeline(samples, costs, epoch, trace, deliveries)
+        timeline['upstream_writes'] = [[round(us / 1000 - epoch, 2), size] for us, size in uplink]
         # Relay arrivals use monotonic seconds, unlike socket writes.
         timeline['downlink_origin_ms'] = clock_offset_ms - epoch
         result['long_gap_delivery_percent'] = downlink_coverage(

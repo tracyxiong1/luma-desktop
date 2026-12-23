@@ -32,6 +32,19 @@ def check(window):
     def sample(point):
         return window.grabWindow().pixelColor(point).name()
 
+    if args.without_log:
+        from PySide6.QtQml import qmlContext
+        displays = qmlContext(window).contextProperty("displays")
+        view = window.activePage().property("contentItem")
+        start = view.property("contentY")
+        wheel(QPoint(480, 250))
+        QTest.qWait(350)
+        window.record()
+        assert view.property("contentY") == start + 4
+        assert not displays.ui and not state.exists()
+        print("scroll without diagnostics", start, view.property("contentY"))
+        return
+
     if args.measure_preview:
         view = window.activePage().property("contentItem")
         digest = hashlib.sha256()
@@ -61,11 +74,12 @@ def check(window):
     QTest.qWait(30)
     hover = sample(point)
     wheel(point)
-    delta = ui()["content_y"]
+    delta = window.activePage().property("contentItem").property("contentY")
     assert 0 < delta < 10, delta
     track = point - QPoint(0, round(delta))
     moving = sample(track)
     QTest.qWait(350)
+    assert json.loads(state.read_text())["ui"]["content_y"] == delta
     settled = sample(track)
     print("switch idle, hover, moving, settled", idle, hover, moving, settled)
     if not args.normal_contrast:
@@ -107,7 +121,10 @@ def show(window, *args, **kwargs):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--normal-contrast", action="store_true")
-parser.add_argument("--measure-preview", action="store_true",
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument("--without-log", action="store_true",
+                   help="check scrolling without building the diagnostics map")
+modes.add_argument("--measure-preview", action="store_true",
                     help="measure software window grabs while scrolling over theme previews")
 args = parser.parse_args()
 with TemporaryDirectory() as directory:
@@ -116,6 +133,8 @@ with TemporaryDirectory() as directory:
                       QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                       QT_QUICK_CONTROLS_HOVER_ENABLED="1",
                       LUMA_SETTINGS_STATE_LOG=str(state))
+    if args.without_log:
+        del os.environ["LUMA_SETTINGS_STATE_LOG"]
     passed = []
     main.show_window_with_work_area = show
     main.main()

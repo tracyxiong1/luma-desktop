@@ -562,6 +562,7 @@ ApplicationWindow {
     onActiveFocusItemChanged: { record(); Qt.callLater(revealFocusedControl); Qt.callLater(revealSidebarFocus) }
     onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
+        if (!displays.diagnosticsEnabled) return
         const outputLines = []
         const outputBoxes = []
         for (let i = 0; i < outputSummary.count; ++i) {
@@ -652,7 +653,7 @@ ApplicationWindow {
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     // Avoid rebuilding the entire diagnostics map on every scrolling frame.
-    // Sample motion, but always publish its first and final positions.
+    // Keep the first frames free of geometry queries and JSON writes.
     property var scrollingPage: null
     readonly property bool pageInMotion: (scrollingPage !== null && scrollingPage !== sidebar)
         || !!activePage()?.contentItem?.moving
@@ -668,13 +669,18 @@ ApplicationWindow {
         }
     }
     Timer { id: scrollSample; interval: 500 }
+    Timer { id: firstScrollSample; interval: 100; onTriggered: window.record() }
     onFrameSwapped: {
         defaultApplicationsPage.finishResultReveal()
+        if (!displays.diagnosticsEnabled) return
         if (sidebar.moving || scrollingPage === sidebar || activePage().contentItem.moving
                 || scrollingPage === activePage().contentItem) {
             if (scrollSample.running) return
             scrollSample.start()
+            firstScrollSample.start()
+            return
         } else {
+            firstScrollSample.stop()
             scrollSample.stop()
         }
         record()
