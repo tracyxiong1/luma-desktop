@@ -48,6 +48,30 @@ def main():
                     for k, size in [('x','width'), ('y','height')]]
             row = {}
             rows.append(row)
+            # Sample away from the Dock and pointer. Timestamp in the viewer
+            # so status publication and Playwright round trips do not delay it.
+            canvas.evaluate("""c => {
+                const ctx = c.getContext('2d');
+                const sample = () => ctx.getImageData(c.width/2-16, c.height/2-16, 32, 32).data;
+                window.filesPaint = null;
+                c.addEventListener('pointerdown', () => {
+                    const start = performance.now(), before = sample();
+                    function check() {
+                        const pixels = sample();
+                        let changed = 0;
+                        for (let i=0; i<pixels.length; i+=4) {
+                            const delta = Math.abs(pixels[i]-before[i])
+                                + Math.abs(pixels[i+1]-before[i+1])
+                                + Math.abs(pixels[i+2]-before[i+2]);
+                            if (delta > 60) changed++;
+                        }
+                        const elapsed = performance.now()-start;
+                        if (changed >= 768) window.filesPaint = Math.round(elapsed);
+                        else if (elapsed < 12000) requestAnimationFrame(check);
+                    }
+                    requestAnimationFrame(check);
+                }, {once:true, capture:true});
+            }""")
             start = time.monotonic()
             page.mouse.click(x, y)
             while time.monotonic()-start < 12:
@@ -67,9 +91,12 @@ def main():
                 if 'buffer_ms' in row and 'focus_ms' in row:
                     break
                 page.wait_for_timeout(15)
+            row['canvas_ms'] = page.wait_for_function(
+                '() => window.filesPaint', timeout=12000).json_value()
             print(row, flush=True)
             (base/'samples.json').write_text(json.dumps(rows, indent=2)+'\n')
             assert 'launch_ms' in row and 'focus_ms' in row and 'buffer_ms' in row
+            assert row['canvas_ms'] > 0, row
             page.wait_for_timeout(400)
             page.keyboard.press('Control+w')
             for _ in range(80):
