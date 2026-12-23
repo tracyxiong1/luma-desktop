@@ -257,6 +257,44 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
     sraRgnMakeEmpty(client->copyRegion);
 }
 
+// A browser toolbar update can extend a scrolling pane above the search budget.
+static void check_tall_damage(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 2200, HEIGHT = 1010, HEADER = 80, SIDE = 352 };
+    static uint32_t frame[HEIGHT][WIDTH];
+    int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    client->tightQualityLevel = 1;
+    for (int dy = -404; dy <= 404; dy += 808) {
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                backing[Y + y][X + x] = y * WIDTH + x;
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                frame[y][x] = y < HEADER || x < SIDE ? backing[Y + y][X + x] :
+                    y - dy < HEADER || y - dy >= HEIGHT ? UINT32_MAX : backing[Y + y - dy][X + x];
+        frame[4][63] ^= 1;
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
+        assert(client->copyDY == dy);
+        int top = Y + HEADER + (dy > 0 ? dy : 0);
+        int bottom = Y + HEIGHT + (dy < 0 ? dy : 0);
+        sraRegion *pane = sraRgnCreateRect(X + SIDE, top, X + WIDTH, bottom);
+        check_region(client->copyRegion, pane);
+        sraRgnDestroy(pane);
+        sraRegion *header = sraRgnCreateRect(X + 63, Y + 4, X + 64, Y + 5);
+        sraRgnSubtract(header, client->modifiedRegion);
+        assert(sraRgnEmpty(header));
+        sraRgnDestroy(header);
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(!memcmp(frame[y], &backing[Y + y][X], sizeof(frame[y])));
+    }
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+}
+
 // The hover box disappears as the first wheel step moves the tiles.
 static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client) {
     enum { WIDTH = 892, HEIGHT = 604, TOP = 208, END = 410, LEFT = 449, RIGHT = 663 };
@@ -1025,6 +1063,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     awaiting_pull = 0;
     check_split_scroll(screen, client);
     check_hd_bands(screen, client);
+    check_tall_damage(screen, client);
     check_grid_hover(screen, client);
     check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);

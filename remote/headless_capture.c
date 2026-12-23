@@ -1098,7 +1098,20 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         return;
     }
     struct copied_area copied = {0};
-    if (partial) copy_scroll(screen, pixels, x, y0, width, height, &copied);
+    if (partial) {
+        // A toolbar change above a scrolling browser can push the combined
+        // damage over budget. Search only the bottom pane, then translate
+        // its verified rows back for the full damage pass below.
+        int skip = 0;
+        if (width * height > MAX_SCROLL_PIXELS && width * height <= MAX_SCROLL_PIXELS * 4 / 3 &&
+            screen->clientHead && scroll_quality(screen->clientHead))
+            skip = height - MAX_SCROLL_PIXELS / width;
+        copy_scroll(screen, pixels + skip * stride, x, y0 + skip, width, height - skip, &copied);
+        if (copied.right) {
+            copied.top += skip;
+            copied.bottom += skip;
+        }
+    }
     // Most input updates leave entire scanlines alone. Skip them in one
     // comparison and coalesce adjacent dirty tiles before notifying LibVNC.
     size_t pitch = (size_t)screen->width * 4;

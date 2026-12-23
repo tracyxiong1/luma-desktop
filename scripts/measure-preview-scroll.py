@@ -673,7 +673,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -694,6 +694,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     const positions = [scrollY], events = [Date.now()];
     let timer, first = 0;
     addEventListener('scroll', () => {
+        if (CHANGING_TITLE) document.title = 'Scroll comparison ' + Math.floor(scrollY / 300);
         if (!timer) first = Date.now();
         events.push(Date.now());
         positions.push(scrollY);
@@ -705,6 +706,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
     });
     </script>"""
 
+    html = html.replace(b"CHANGING_TITLE", b"true" if changing_title else b"false")
     html = html.replace(b"TRACE_WHEEL", b"true" if trace_pointer else b"false")
     html = html.replace(b"ROW_HEIGHT", str(row_height).encode())
     details = b"''"
@@ -882,6 +884,8 @@ def main():
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--line-wheel', action='store_true',
                         help='send three-line wheel steps to both viewers instead of 60 pixel steps')
+    parser.add_argument('--changing-title', action='store_true',
+                        help='update the browser tab title while scrolling the feed')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
     parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
@@ -892,6 +896,8 @@ def main():
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in scroll comparisons')
     args = parser.parse_args()
+    if args.changing_title and not (args.tab and args.feed):
+        parser.error('--changing-title requires --tab --feed')
     if args.check_text_webp:
         args.check_webp = True
     if args.check_webp and not (args.feed and args.check_refinement == 1):
@@ -961,7 +967,7 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -1017,6 +1023,8 @@ def main():
                     ratio = float((base/f'{name}-scroll.ratio').read_text())
                     assert ratio == scale, (name, ratio, scale)
                     results[name]['page_dpr'] = ratio
+                    if args.changing_title:
+                        results[name]['changing_title'] = True
                     if args.cards:
                         results[name]['cards'] = True
                     else:
