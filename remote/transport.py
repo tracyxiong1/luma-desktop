@@ -326,9 +326,12 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
         if websocket.expected_pong is not None and now - websocket.ping_started >= LIMITS['pong_timeout_s']:
             raise Expired('pong_timeout')
         if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:
+            stats.update(input_timeout_phase='target_write', queued_output_bytes=output_size,
+                         queued_output_chunks=len(outgoing))
             raise Expired('input_timeout')
         if (capture is not None and capture.partial_since is not None
                 and now - capture.partial_since >= LIMITS['input_age_s']):
+            stats['input_timeout_phase'] = 'partial_message'
             raise Expired('input_timeout')
         if receipts:
             if ((outgoing or websocket.sent_bytes > websocket.received_bytes)
@@ -473,7 +476,18 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     now = time.monotonic()
                     if receipts and not outgoing and websocket.sent_bytes == websocket.received_bytes:
                         websocket.last_receipt = now
-                    outgoing.append((data, now))
+                    # Short reads can exhaust the slot budget well before
+                    # the byte limit and deadlock a synchronous frame writer.
+                    # Never touch the head: it may already be encoded for a
+                    # partial WebSocket write. Keep the oldest byte's age.
+                    if adaptive and capture is not None and len(outgoing) > 1 and len(outgoing[-1][0]) < chunk:
+                        tail, queued_at = outgoing[-1]
+                        take = min(chunk - len(tail), len(data))
+                        outgoing[-1] = (tail + data[:take], queued_at)
+                        if take < len(data):
+                            outgoing.append((data[take:], now))
+                    else:
+                        outgoing.append((data, now))
                     output_size += len(data)
                     stats['peak_output_bytes'] = max(stats['peak_output_bytes'], output_size)
                     stats['peak_output_chunks'] = max(stats['peak_output_chunks'], len(outgoing))

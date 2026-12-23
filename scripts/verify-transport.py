@@ -53,9 +53,14 @@ def read_frame(connection):
 
 
 @contextmanager
-def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None):
+def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None, read_cap=None):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
+    if read_cap:
+        class ShortReads(socket.socket):
+            def recv(self, size, flags=0):
+                return super().recv(min(size, read_cap), flags)
+        target = ShortReads(fileno=target.detach())
     client.settimeout(6)
     backend.settimeout(6)
     websocket = BoundedWebSocket()
@@ -122,6 +127,7 @@ def initialize_capture(client, backend, *, hold_name=False):
     send_capture_bytes(client, backend, header[17:])
     if not hold_name:
         send_capture_bytes(client, backend, name)
+        return len(VERSION) + 2 + 4 + len(header) + len(name)
 
 
 try:
@@ -174,37 +180,51 @@ try:
     assert next_credit(512 * 1024, .1) == 512 * 1024
     record('moderate links grow to 96 KiB and back off on slow receipts', {})
 
-    with connection(receipts=True, interactive=True, capture_input=lambda events: None) as (
-            client, backend, target, stats, thread):
-        initialize_capture(client, backend)
-        target.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-        backend.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
-        # A synchronous capture cannot read more pulls until it finishes
-        # this update. Hold browser receipts while the Unix socket fills.
-        pixels = b'x' * (3 * LIMITS['receipt_window_bytes'])
-        request = struct.pack('>BBHHHH', 3, 1, 0, 0, 320, 200)
-        written = threading.Event()
+    for read_cap in (None, 4096, 3000):
+        with connection(receipts=True, interactive=True, capture_input=lambda events: None, read_cap=read_cap) as (
+                client, backend, target, stats, thread):
+            prefix = initialize_capture(client, backend)
+            target.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            backend.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+            # A synchronous capture cannot read more pulls until it finishes
+            # this update. Hold browser receipts while the Unix socket fills.
+            pixels = b''.join(struct.pack('>I', i) * 1024 for i in range(192))
+            request = struct.pack('>BBHHHH', 3, 1, 0, 0, 320, 200)
+            written = threading.Event()
 
-        def publish():
-            try:
-                backend.sendall(pixels)
-                written.set()
-            except OSError:
-                pass
+            def publish():
+                try:
+                    backend.sendall(pixels)
+                    written.set()
+                except OSError:
+                    pass
 
-        writer = threading.Thread(target=publish)
-        writer.start()
-        assert not written.wait(.2)
-        for _ in range(32):
-            client.sendall(frame(request))
-        assert written.wait(.8), 'capture could not drain before the input deadline'
-        writer.join()
-        assert read_exact(backend, 32 * len(request)) == request * 32
-        client.shutdown(socket.SHUT_RDWR)
-        finished(thread, stats, {'peer_closed', 'socket_error'})
-        assert LIMITS['receipt_window_bytes'] < stats['peak_output_bytes'] <= LIMITS['output_bytes']
-        assert stats['peak_unconfirmed_bytes'] <= 64 * 1024
-        record('blocked capture pulls drain in order without enlarging browser credit', stats)
+            writer = threading.Thread(target=publish)
+            writer.start()
+            assert not written.wait(.2)
+            for _ in range(32):
+                client.sendall(frame(request))
+            assert written.wait(.8), 'capture could not drain before the input deadline'
+            writer.join()
+            assert read_exact(backend, 32 * len(request)) == request * 32
+            if read_cap:
+                received = bytearray()
+                # RFB handshake bytes count toward the cumulative browser receipt.
+                while len(received) < len(pixels):
+                    opcode, payload = read_frame(client)
+                    if opcode == 9:
+                        client.sendall(frame(payload, opcode=10))
+                        continue
+                    assert opcode == 2 and len(payload) <= 16384
+                    received.extend(payload)
+                    client.sendall(frame(f'luma-received:{prefix + len(received):016x}'.encode(), opcode=1))
+                assert received == pixels
+            client.shutdown(socket.SHUT_RDWR)
+            finished(thread, stats, {'peer_closed', 'socket_error'})
+            assert LIMITS['receipt_window_bytes'] < stats['peak_output_bytes'] <= LIMITS['output_bytes']
+            assert stats['peak_unconfirmed_bytes'] <= (LIMITS['interactive_window_bytes'] if read_cap else 64 * 1024)
+            record(f'fragmented capture ({read_cap} byte reads) drains without losing bytes' if read_cap else
+                   'blocked capture pulls drain in order without enlarging browser credit', stats)
 
     with connection(receipts=True, interactive=True) as (client, backend, _, stats, thread):
         # Delay acknowledgements across the first full window. The probe
@@ -416,6 +436,7 @@ try:
                 break
         client.sendall(frame(b'held key event'))
         finished(thread, stats, {'input_timeout'})
+        assert stats['input_timeout_phase'] == 'target_write'
         assert stats['discarded_input_bytes'] == len(b'held key event')
         record('stalled downstream expires queued input', stats)
 
@@ -471,6 +492,8 @@ try:
             client.sendall(frame(data))
             finished(thread, stats, {reason})
             assert not captured and backend.recv(1) == b''
+            if reason == 'input_timeout':
+                assert stats['input_timeout_phase'] == 'partial_message'
             assert stats['discarded_input_bytes'] == discarded
             record(name, stats)
 
