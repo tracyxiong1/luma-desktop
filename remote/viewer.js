@@ -1259,8 +1259,8 @@ function focusReconnectOnReturn() {
 
 // Retry only a previously usable preview. The normal connect path fences
 // the old lease and refuses an occupied desktop before enabling input.
-// Check at half a second after confirmed loss, then at three seconds.
-// The full HTTP outage retry window remains 121 seconds.
+// Keep the half-second fallback if the gateway cannot acknowledge retirement.
+// Later attempts still use the full backoff after an unsuccessful connection.
 const retryDelaysSeconds = [0.5, 2.5, 4, 4, 20, 30, 30, 30];
 let recoveryTimer;
 let recoveryAttempts = 0;
@@ -1305,7 +1305,18 @@ function retryPreview() {
     remaining.textContent = `（${seconds} 秒）`;
     recoveryTimer = setTimeout(countdown, Math.ceil(ms - (seconds - 1) * 1000));
   }
-  countdown();
+  // On the first retry, start the session check early only if the
+  // gateway has accepted retirement of this exact lease. connect() still
+  // waits for the input fence and rejects an occupied desktop.
+  if (index === 0 && lease) {
+    const retiring = lease;
+    remaining.textContent = '（1 秒）';
+    recoveryTimer = setTimeout(() => {
+      if (generation !== connectGeneration || !remaining.isConnected) return;
+      if (lease === retiring && acknowledgedDisconnect === retiring) resumePreview();
+      else countdown();
+    }, 200);
+  } else countdown();
 }
 
 window.addEventListener('offline', () => {
@@ -1681,7 +1692,14 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     let refreshNeeded = client.initialPullDeferred || refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
         (samePhysicalSize && logicalChange);
     const previousFramebufferResize = client.framebufferResizedAt;
-    const applied = refreshOnForeground && unchangedOutput ? { configuration_id: target.configuration_id } : await request(endpoint, {
+    // A new lease can already have the requested layout. Use its presented
+    // snapshot to start the full refresh without a no-op resize and poll.
+    // Never skip a sequence barrier after a request on this lease.
+    const initialLayoutReady = client.initialPullDeferred && !outputSequence && !secondaryChange &&
+        !supersedesResize && !pendingPresentation && !logicalChange && samePhysicalSize &&
+        client._fbWidth === target.physical_width && client._fbHeight === target.physical_height;
+    const reuseLayout = initialLayoutReady || (refreshOnForeground && unchangedOutput);
+    const applied = reuseLayout ? { configuration_id: target.configuration_id } : await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
@@ -1689,7 +1707,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     const frameBudget = 1000 * (client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s);
     let frameDeadline = null;
     let refresh = null;
-    let presentedWhileDecoding = null;
+    let presentedWhileDecoding = initialLayoutReady ? capabilities : null;
     while (current()) {
       const snapshot = presentedWhileDecoding ?? await request(path);
       const { canvas, output: primary, outputs, secondary_connected: secondary } = snapshot;

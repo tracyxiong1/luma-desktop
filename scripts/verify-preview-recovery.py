@@ -150,13 +150,29 @@ def exercise(run, runtime, page, proxy, results):
         page.wait_for_timeout(1500)
     if results['grid_seconds']:
         scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'hd')
+    # Locator polling can lag a transition by hundreds of milliseconds.
+    page.evaluate('''() => {
+        const times = window.recoveryTimes = [];
+        const observer = new MutationObserver(() => {
+            const state = document.body.dataset.state;
+            if (state === times.at(-1)?.[0]) return;
+            times.push([state, performance.now()]);
+            if (state === 'connected') observer.disconnect();
+        });
+        observer.observe(document.body, {attributes:true, attributeFilter:['data-state']});
+    }''')
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
     disconnects = results['disconnect_requests_s'] = []
     responses = results['disconnect_status'] = []
 
+    stages = results['recovery_stages'] = []
+
     def response_seen(response):
-        if urlsplit(response.url).path == '/disconnect':
+        path = urlsplit(response.url).path
+        if path in ('/disconnect', '/session', '/output'):
+            stages.append([path, response.request.method, round(time.monotonic() - started, 3), response.status])
+        if path == '/disconnect':
             responses.append(response.status)
 
     def observe(request):
@@ -221,7 +237,7 @@ def exercise(run, runtime, page, proxy, results):
                 break
         else:
             raise AssertionError(f'no grid motion beyond {before_cut}: {offsets}')
-    page.locator('body[data-state=retrying]').wait_for(timeout=9000)
+    page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
     results['detection_s'] = time.monotonic() - started
     if results['offline']:
@@ -302,6 +318,13 @@ def exercise(run, runtime, page, proxy, results):
     if results['offline']:
         results['online_to_connected_s'] = time.monotonic() - restored
     results['recovery_s'] = time.monotonic() - started
+    times = page.evaluate('window.recoveryTimes')
+    results['viewer_stages_ms'] = [[state, round(t - times[0][1])] for state, t in times]
+    assert times[-1][0] == 'connected', times
+    # This fixture keeps the same presented HD geometry across leases.
+    # Require a fresh check after decoding even without a resize request.
+    output = [(method, status) for path, method, _, status in stages if path == '/output']
+    assert output == [('GET', 200), ('GET', 200)], stages
     page.remove_listener('response', response_seen)
     page.remove_listener('request', observe)
     if results['disconnect_failure']:
@@ -317,6 +340,8 @@ def exercise(run, runtime, page, proxy, results):
     box = canvas.bounding_box()
     second = proxy.latest()
     assert second is not first
+    results['recovery_down_bytes'] = second['sent_down']
+    results['recovery_peak_queue_bytes'] = second['peak_queued_down']
     if results['interrupt_grid']:
         # Retiring a remote seat must dismiss its popup grab. The new
         # lease must start without the old popup holding focus.
@@ -330,8 +355,7 @@ def exercise(run, runtime, page, proxy, results):
         if cycle:
             second['blocked'].add('down')
             started = time.monotonic()
-            retry = page.locator('body[data-state=retrying]')
-            retry.wait_for(timeout=9000)
+            page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=9000)
             connected.wait_for(timeout=16000)
             second['blocked'].clear()
             previous, second = second, proxy.latest()
@@ -352,7 +376,7 @@ def exercise(run, runtime, page, proxy, results):
         if results['grid_seconds']:
             scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_hd')
     second['blocked'].add('down')
-    page.locator('body[data-state=retrying]').wait_for(timeout=9000)
+    page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=9000)
     if results['offline']:
         page.context.set_offline(True)
         page.wait_for_function('() => !navigator.onLine')
