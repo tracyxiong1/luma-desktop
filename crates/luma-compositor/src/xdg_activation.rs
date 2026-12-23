@@ -14,7 +14,7 @@ use smithay::{
 
 use crate::{
     focus::KeyboardFocus,
-    shell_gestures::{EdgePhase, GestureEdge},
+    shell_gestures::{EdgePhase, GestureEdge, GestureKind},
     shell_input::InputOrigin,
     Luma,
 };
@@ -32,6 +32,8 @@ struct ClientInput {
     choice: u64,
     press: u32,
     release: Option<u32>,
+    control_press: Option<u64>,
+    control_release: Option<u32>,
     issued: bool,
 }
 
@@ -75,6 +77,28 @@ impl Luma {
         let choice = self.launch_intents.choice;
         match edge.phase() {
             EdgePhase::Press => {
+                // GTK can use the last released key of Ctrl+key as its
+                // activation serial. Bind the held Ctrl to this shortcut
+                // only if both presses went to the same focused surface.
+                let control_press = self
+                    .client_activation
+                    .input
+                    .as_ref()
+                    .filter(|prior| {
+                        edge.kind() == GestureKind::Key
+                            && !matches!(edge.code(), 29 | 97)
+                            && prior.edge.kind() == GestureKind::Key
+                            && matches!(prior.edge.code(), 29 | 97)
+                            && prior.release.is_none()
+                            && !prior.issued
+                            && prior.choice == choice
+                            && prior.client == client
+                            && prior.surface == *surface
+                            && prior.window == *window
+                            && prior.edge.origin() == edge.origin()
+                            && prior.edge.entry_order() < edge.entry_order()
+                    })
+                    .and_then(|prior| prior.edge.id());
                 self.client_activation.input = Some(ClientInput {
                     window: window.clone(),
                     surface: surface.clone(),
@@ -84,17 +108,28 @@ impl Luma {
                     choice,
                     press: serial,
                     release: None,
+                    control_press,
+                    control_release: None,
                     issued: false,
                 });
             }
             EdgePhase::Release => {
                 if let Some(input) = self.client_activation.input.as_mut().filter(|input| {
-                    input.edge.id() == edge.id()
-                        && input.choice == choice
-                        && input.window == *window
-                        && input.surface == *surface
+                    input.choice == choice && input.window == *window && input.surface == *surface
                 }) {
-                    input.release = Some(serial);
+                    if input.edge.id() == edge.id() {
+                        input.release = Some(serial);
+                    } else if edge.id().is_some()
+                        && edge.id() == input.control_press
+                        && input.release.is_some()
+                        && input.edge.origin() == edge.origin()
+                        && input.client == client
+                        && !input.issued
+                        && input.started.elapsed() < Duration::from_millis(250)
+                    {
+                        // Reuse the primary key's single grant and deadline.
+                        input.control_release = Some(serial);
+                    }
                 }
             }
             _ => {}
@@ -203,7 +238,9 @@ impl XdgActivationHandler for Luma {
             || input.edge.origin() != Some(origin)
             || input.choice != self.launch_intents.choice
             || input.started.elapsed() >= CLIENT_INPUT_TTL
-            || (input.press != u32::from(serial) && input.release != Some(serial.into()))
+            || (input.press != u32::from(serial)
+                && input.release != Some(serial.into())
+                && input.control_release != Some(serial.into()))
             || self.active_window.as_ref() != Some(&input.window)
             || !self.popup_return_target_valid(&input.window)
             || data.surface.as_ref().is_some_and(|surface| {

@@ -230,12 +230,28 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
             return helpers.read(run/'shell-state.json').get('top_panel', {})
 
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-        button = wait(lambda: panel().get('desktop_button'), 'actual menu bar Desktops button')
+        # Mapping and workspace changes update the active title and can
+        # move the Desktops button after the compositor reports focus.
+        def current_button():
+            current = active()
+            state = panel()
+            if current and state.get('window') != str(current):
+                return None
+            return state.get('desktop_button')
+        button = wait(current_button, 'Desktops button for the current window')
         desk.click(bar, button)
         wait(lambda: panel().get('menu', {}).get('native_focused'), 'real workspace menu focus')
-        action = wait(lambda: next((row['geometry'] for row in panel()['menu']['actions']
-                                   if row['name'] == label and row['visible'] and row['enabled']), None), label)
-        desk.click(bar, action)
+        def menu_target():
+            menu = panel()['menu']
+            actions = menu['actions']
+            if not menu['native_focused'] or not menu['opening'] or not actions:
+                return None
+            # Popup focus can precede the first committed menu layout.
+            if not 28 <= bar['y'] + actions[0]['geometry']['y'] < 150:
+                return None
+            return next((row['geometry'] for row in actions
+                         if row['name'] == label and row['visible'] and row['enabled']), None)
+        desk.click(bar, wait(menu_target, label))
         wait(lambda: not panel()['menu']['visible'] and workspace() == expected, label+' takes effect')
 
     def serial(directory, file):
@@ -376,6 +392,26 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
     send(destination, f'apply 0 {pressed}')
     assert active() == source_id
     record('replaying a consumed token cannot replace a later user choice')
+
+    # GTK may use the last key release in the shortcut as the serial.
+    # The letter and Ctrl must share one grant even when released apart.
+    for delayed in (True, False):
+        for file in ('control-up', 'key-down', 'key-up'):
+            (source/file).unlink(missing_ok=True)
+        desk.send('keydown', 'Control_L', 'key', 'o')
+        if delayed:
+            serial(source, 'key-up')
+            time.sleep(.35)
+        desk.send('keyup', 'Control_L')
+        ctrl = issue(source, serial(source, 'control-up'))
+        letter = issue(source, serial(source, 'key-down'))
+        stale, current = (ctrl, letter) if delayed else (letter, ctrl)
+        send(destination, f'apply 0 {stale}')
+        assert active() == source_id
+        send(destination, f'apply 0 {current}')
+        wait(lambda: active() == target_id, 'the shortcut authorizes one activation')
+        click_window(desk, source_id)
+    record('Ctrl release shares the shortcut grant only when it follows promptly')
 
     (source/'button-up').unlink(missing_ok=True)
     click_window(desk, source_id)

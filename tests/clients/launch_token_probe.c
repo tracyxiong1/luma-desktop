@@ -168,7 +168,9 @@ static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t se
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
                          uint32_t time, uint32_t key, uint32_t state) {
-    (void)data; (void)keyboard; (void)time; (void)key;
+    (void)data; (void)keyboard; (void)time;
+    if (key == 29 && state == WL_KEYBOARD_KEY_STATE_RELEASED)
+        record_serial("control-up", serial);
     record_serial(state == WL_KEYBOARD_KEY_STATE_PRESSED ? "key-down" : "key-up", serial);
 }
 

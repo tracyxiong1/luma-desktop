@@ -69,8 +69,11 @@ class RemoteInput:
             assert status==200 and body['authenticated']
             cookie = headers['Set-Cookie'].split(';',1)[0]
         self.cookie = cookie
-        wait(lambda: (state := self.http('/session')[2])['authenticated'] and state.get('input_ready'),
-             'authenticated gateway input ready')
+        # The compositor may retire input before the old WebSocket handler
+        # releases the connection. Match the viewer's admission checks.
+        wait(lambda: (state := self.http('/session')[2])['authenticated']
+             and not state['busy'] and state.get('input_ready') and state['input_state'] == 'fenced',
+             'authenticated gateway ready for a new input lease')
         try:
             self.socket = _transport.RfbWebSocket(self.base, self.cookie, self.lease, self.event)
             self.handshake = self.socket.handshake()
