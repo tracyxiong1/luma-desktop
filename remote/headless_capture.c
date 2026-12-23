@@ -463,12 +463,15 @@ static void track_scroll_damage(rfbClientPtr client) {
             // input regions against the encoder limit before using it.
             size_t pieces = sraRgnCountRects(client->modifiedRegion) +
                             sraRgnCountRects(client->copyRegion);
-            // With no copies the input count is the actual region count.
-            // Keep the stricter merged-region cap for mixed updates.
-            int sparse = (sraRgnEmpty(client->copyRegion) || (constrained_scroll && count <= 8)) &&
-                client->screen->maxRectsPerUpdate > 0 &&
-                pieces <= (size_t)client->screen->maxRectsPerUpdate &&
-                region_pixels(bounds) > region_pixels(pending) * 3 / 2;
+            // A partial request can split a copy into extra pieces. Only
+            // extend sparse tracking to level 3 for full desktop pulls.
+            int limit = client->screen->maxRectsPerUpdate;
+            int sparse = limit > 0 && pieces <= (size_t)limit &&
+                region_pixels(bounds) > region_pixels(pending) * 3 / 2 &&
+                (sraRgnEmpty(client->copyRegion) || (constrained_scroll && count <= 8) ||
+                 (client->tightQualityLevel == 3 && count <= limit &&
+                  region_pixels(client->requestedRegion) ==
+                      (size_t)client->screen->width * client->screen->height));
             if (trace_enabled && sparse)
                 fprintf(stderr, "sparse %zu %zu %zu\n", pieces, region_pixels(pending), region_pixels(bounds));
             sraRgnOr(refine, sparse ? pending : bounds);

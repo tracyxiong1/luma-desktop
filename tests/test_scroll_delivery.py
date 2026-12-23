@@ -29,3 +29,14 @@ class DeliveryTest(unittest.TestCase):
                          dict(boundary_ms=2000, captures=[dict(ms=2400, rect=[592, 16, 1616, 1172])]))
         timeline['inputs'] = [0, 1900]
         self.assertFalse(metrics['panel_rollover'](timeline, log)['captures'])
+
+    def test_panel_attribution_stops_on_send_or_next_capture(self):
+        timeline = dict(epoch_ms=58000, inputs=[0, 4700])
+        log = ('capture 60000 592 16 1616 1172 1 0 0 1\n'
+               'damage 40000 40000 20\nsparse 10 80000 180000\nsend 60010 3 12 1234 -1\n'
+               'sparse 2 100 200\ncapture 60100 2150 16 58 30 0 0 0 1\n'
+               'capture 60120 592 314 1376 874 0 0 0 1\ndamage 0 11200 0\n')
+        first, second = metrics['panel_rollover'](timeline, log)['captures']
+        self.assertEqual(first['sparse'], dict(pieces=10, pixels=80000, bounds=180000))
+        self.assertEqual((first['copied_pixels'], first['quality']), (40000, 3))
+        self.assertNotIn('copied_pixels', second)

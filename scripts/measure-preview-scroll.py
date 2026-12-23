@@ -145,14 +145,26 @@ def panel_rollover(timeline, log):
     end = epoch + timeline['inputs'][-1]
     boundary = (int(start) // 60000 + 1) * 60000
     captures = []
+    current = None
     for line in log.splitlines():
+        if current is not None:
+            if line.startswith('damage '):
+                current['copied_pixels'] = int(line.split()[1])
+            elif line.startswith('sparse '):
+                pieces, actual, bounds = map(int, line.split()[1:])
+                current['sparse'] = dict(pieces=pieces, pixels=actual, bounds=bounds)
+            elif line.startswith('send '):
+                current['quality'] = int(line.split()[2])
+                current = None
         if not line.startswith('capture '):
             continue
+        current = None
         stamp, x, y, width, height = map(int, line.split()[1:6])
         # The paired viewer is 1120 CSS pixels wide at 2x. A combined
         # capture may include the browser even when no pixels were copied.
         if boundary <= stamp <= end and y < 56 and x + width >= 2100:
-            captures.append(dict(ms=stamp - epoch, rect=[x, y, width, height]))
+            current = dict(ms=stamp - epoch, rect=[x, y, width, height])
+            captures.append(current)
     return dict(boundary_ms=boundary - epoch, captures=captures)
 
 

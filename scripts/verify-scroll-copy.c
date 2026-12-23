@@ -717,6 +717,26 @@ static void check_panel_and_scroll(rfbClientPtr client) {
         clear_refinement();
         sraRgnDestroy(wanted);
     }
+    // The same panel tick can coincide with a mixed HD scroll.
+    // Count both inputs, including a copy adjacent to the final band.
+    sraRegion *tail = sraRgnCreateRect(592, 966, 1944, 990);
+    sraRegion *whole = sraRgnCreateRect(0, 0, client->screen->width, client->screen->height);
+    sraRgnOr(client->copyRegion, tail);
+    sraRgnOr(tail, client->modifiedRegion);
+    assert(sraRgnCountRects(tail) == 14);
+    for (int cap = 14; cap <= 16; ++cap) {
+        client->screen->maxRectsPerUpdate = cap;
+        sraRgnOr(client->requestedRegion, cap == 16 ? panel : whole);
+        track_scroll_damage(client);
+        sraRegion *wanted = cap == 15 ? sraRgnCreateRgn(tail) : sraRgnBBox(tail);
+        check_region(refine, wanted);
+        clear_refinement();
+        sraRgnDestroy(wanted);
+        sraRgnMakeEmpty(client->requestedRegion);
+    }
+    sraRgnDestroy(whole);
+    sraRgnDestroy(tail);
+    sraRgnMakeEmpty(client->copyRegion);
     sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnDestroy(copy);
     sraRgnDestroy(edge);
