@@ -193,6 +193,9 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         record('the first painted Dock and Notes have no tooltip window yet')
     if worktree and width == 640 and position == 'bottom' and ui()['dock_magnification'] and not expect_deferred_hint:
         panel = dock()
+        def tool_scales():
+            return {c['key']: c['tool_scale'] for c in ui()['dock_controls'] if ':' not in c['key']}
+
         for key, label in [('launcher', 'Applications'), ('apps', 'Switch applications'), ('windows', 'App Windows'),
                            ('desktops', 'Desktops'), ('top-menus', 'Spaces Menu')]:
             tool = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
@@ -204,7 +207,16 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             assert hint().get('text') == label, (key, tool, hint())
             record('upper edge of '+key, geometry=tool, point=[x, y], text=label)
             if key in ('launcher', 'desktops', 'top-menus'):
-                desk.send('click', 1)
+                before = tool_scales()
+                desk.send('mousedown', 1)
+                try:
+                    time.sleep(.3)
+                    frame(report/f'{key}-upper-press.png')
+                    held = tool_scales()
+                    record('press on '+key, before=before, held=held)
+                    assert before[key] > 1.1 and all(abs(held[k]-v) < .01 for k, v in before.items()), (before, held)
+                finally:
+                    desk.send('mouseup', 1)
                 menu = 'workspace_menu' if key == 'desktops' else 'top_menu'
                 wait(lambda: ui()['catalog_popup_native_focused'] if key == 'launcher' else ui()[menu]['native_focused'],
                      key+' opens from the magnified upper edge')

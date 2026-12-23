@@ -1609,7 +1609,8 @@ ApplicationWindow {
             else if (dockHint.anchorItem === toolArtwork) dockHint.anchorItem = null
         }
         transformOrigin: Item.Bottom
-        readonly property bool trackingWave: visible && stripPointer.tracking && !keyboardSelection && !button.down
+        // Dim the pressed tool without shrinking its upper edge away from the pointer.
+        readonly property bool trackingWave: visible && stripPointer.tracking && !keyboardSelection
         readonly property real signedDistance: {
             if (!trackingWave) return 0
             const pointer = stripPointer
