@@ -711,6 +711,9 @@ Popup {
             Layout.fillHeight: true
             clip: true
             onHeightChanged: Qt.callLater(menu.revealSelection)
+            // Scrolling moves rows under a stationary pointer. Recheck once
+            // after the list settles, without tracking every animated frame.
+            onMovementEnded: if (listPointer.hovered) listPointer.followPointer(true)
             // Each page has distinct accessible rows. Action state updates
             // preserve the page's delegates and keyboard focus.
             model: {
@@ -722,13 +725,16 @@ Popup {
             HoverHandler {
                 id: listPointer
                 property point lastPosition: Qt.point(0, 0)
-                function followPointer() {
-                    const pos = point.position
-                    if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
+                function followPointer(afterScroll = false) {
+                    // The content item moves under a parked pointer. Compare
+                    // scene positions and map into the scrolled list only once.
+                    const pos = point.scenePosition
+                    if (!afterScroll && pos.x === lastPosition.x && pos.y === lastPosition.y) return
                     lastPosition = pos
                     if (!menu.opened || menu.preparing || !list.enabled
                             || point.pressedButtons !== Qt.NoButton || list.moving) return
-                    const index = list.indexAt(pos.x + list.contentX, pos.y + list.contentY)
+                    const local = list.contentItem.mapFromItem(null, pos.x, pos.y)
+                    const index = list.indexAt(local.x, local.y)
                     if (branchDelay.index !== index) branchDelay.stop()
                     if (index < 0 || index >= menu.rowCount || !menu.isSelectable(menu.page.rows[index])) return
                     if (menu.page.rows[index].kind === "submenu" && !branchDelay.running

@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
@@ -319,7 +320,30 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
             current = menu()['opening']
             assert current and current != opening
             opening = current
-            bounds(height)
+            box = bounds(height)
+            if height == 360:
+                x, y = box['x'] + box['width']//2, box['y'] + 189
+                desk.send('mousemove', x, y)
+                before = wait(lambda: menu().get('selection', -1) >= 4 and menu()['selection'],
+                              'the pointer selects a command below the first row')
+                desk.send('click', 5)
+                wait(lambda: menu()['selection'] > before,
+                     'scrolling moves the highlight under the stationary pointer')
+                time.sleep(.5)
+                selected = menu()['selection']
+                command = menu()['entries'][1]['children'][selected]['label']
+                assert (before, selected, command) == (4, 6, 'Command 04'), (before, selected, command)
+                desk.send('click', 1)
+                wait(lambda: not menu().get('opened') and title().startswith('GTK 4 command '),
+                     'a click without moving activates a command')
+                assert title() == 'GTK 4 ' + command.lower(), (before, selected, command, title())
+                record('scrolling a long menu keeps the highlighted command under the pointer',
+                       before=before, selected=selected, command=command)
+                open_commands()
+                bounds(height)
+            if height == 480:
+                desk.send('mousemove', box['x'] + box['width']//2, box['y'] + 189)
+                wait(lambda: menu()['selection'] == 4, 'the pointer highlights Command 02 before End')
             desk.send('key', 'End')
             rect = last_command()
             record('the long submenu fits above the Dock and End reveals the last enabled command',
