@@ -1346,6 +1346,20 @@ window.markSettings = name => {
             page.wait_for_timeout(900)
             edge = settings_ready('appearance')['content_y']
             assert abs(edge) <= 1, edge
+            # A six-pixel push produces a fractional elastic displacement
+            # before alignment. Hold it across the Settings sampling timer.
+            stretch = []
+            for _ in range(20):
+                dispatch_wheel([[0, -6]])
+                page.wait_for_timeout(35)
+                y = settings_ready('appearance')['content_y']
+                if y < 0 and (not stretch or y != stretch[-1]):
+                    stretch.append(y)
+            results['appearance']['edge_stretch'] = stretch
+            (base/'appearance-stretch.json').write_text(json.dumps(stretch)+'\n')
+            assert stretch and all(-40 <= y == round(y) for y in stretch), stretch
+            page.wait_for_timeout(900)
+            assert abs(settings_ready('appearance')['content_y']) <= 1
             wheel([[0, 12]], [], ctrl=False)
             page.wait_for_timeout(500)
             resumed = settings_ready('appearance')['content_y']
