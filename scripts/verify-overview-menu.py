@@ -1177,6 +1177,19 @@ def exercise_header_hints(desk, record, result):
     activate_window_menu(desk.control, desk.run, note['id'], desk.send, operation='maximize')
     if desk.state()['dock_keyboard']['active']:
         desk.send('key', 'Escape')
+    if 'bundle' not in result and not desk.remote:
+        assert panel()['system_button']['visible'] and not panel()['application_menu']['visible']
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel()['native_focused'], 'the wide menu bar owns keyboard focus')
+        desk.send('key', 'End')
+        wait(lambda: panel()['clock_geometry']['focused'], 'End focuses the clock')
+        desk.send('key', 'Home')
+        wait(lambda: panel()['selected_menu'] == 'system', 'Home reaches the leftmost Luma menu')
+        desk.send('key', 'Left')
+        wait(lambda: panel()['clock_geometry']['focused'], 'Left wraps from Luma to the clock')
+        desk.send('key', 'Escape')
+        wait(lambda: notes()['active'], 'Escape returns to the original note')
+        record('Home and End match the visible endpoints of wide menu bar navigation')
     resize(320, 240)
     wait(lambda: (window := notes()) and window['maximized'] and not window['layout_pending'],
          'the same Notes fills the short work area')

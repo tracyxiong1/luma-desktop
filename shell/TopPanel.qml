@@ -671,7 +671,7 @@ Window {
                     && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 event.accepted = true
                 const first = event.key === Qt.Key_Home
-                panel.focusHeader(first ? (appMenuButton.visible ? 4 : 0) : panel.clockIndex,
+                panel.focusHeader(first ? (appMenuButton.visible ? 4 : systemButton.visible ? panel.systemIndex : 0) : panel.clockIndex,
                     first ? Qt.BacktabFocusReason : Qt.TabFocusReason)
                 return
             }
