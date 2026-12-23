@@ -581,7 +581,12 @@ class ClearRFB extends RFB {
           this.scrollPreviewQuality === SLOW_SCROLL_QUALITY || this.continuousUpdatesSupported || this.initialPullDeferred ||
           performance.now() >= this.motionUntil || !this.health?.check()) return;
       if (!this._display.pending()) this.requestInputFrame();
-      this.motionTimer = setTimeout(pull, 32);
+      // A small scroll copy can arrive every display frame. Avoid leaving
+      // it waiting for the next pull on fast links during active gestures.
+      const carry = this.pixelCarry;
+      const now = performance.now();
+      const fastScroll = carry?.scrolling && now - carry.time < 120 && now >= this.slowFrameUntil;
+      this.motionTimer = setTimeout(pull, fastScroll ? 16 : 32);
     };
     pull();
   }
