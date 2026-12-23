@@ -142,7 +142,17 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
         dialog = wait(chooser, 'Chrome opens the active portal chooser', 15)
         assert dialog['backend'] == 'wayland'
-        log = wait(lambda: next(desk.run.glob('*-chooser.json'), None), 'chooser diagnostics')
+        report['picker_windows'] = [dialog['id']]
+
+        def chooser_log(window):
+            requests = helpers.read(desk.run/'portal-state.json').get('requests', [])
+            handle = next((r['handle'] for r in requests if r.get('pid') == window['pid']), None)
+            if handle:
+                path = desk.run/(handle.rsplit('/', 1)[-1] + '-chooser.json')
+                if path.is_file():
+                    return path
+
+        log = wait(lambda: chooser_log(dialog), 'chooser diagnostics')
 
         def ui():
             return helpers.read(log)
@@ -222,30 +232,48 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         else:
             desk.send('key', 'Home', 'key', 'Return')
         focused('Browser read | ' + receipt)
+        if report.get('replacement_file'):
+            desk.send('mousemove', *report['picker_clicks']['page'], 'click', 1)
+            replacement = wait(chooser, 'Chrome requests a replacement selection', 15)
+            assert replacement['backend'] == 'wayland' and replacement['id'] not in report['picker_windows']
+            report['picker_windows'].append(replacement['id'])
+            log = wait(lambda: chooser_log(replacement), 'replacement chooser diagnostics')
+            wait(lambda: ui()['path'] in (str(home), str(folder)) and not ui()['browser_busy']
+                 and ui()['ui']['listingFocused'], 'Replacement chooser lists a folder')
+            if ui()['path'] == str(home):
+                click_picker('replacement_folder', folder.name, double=True)
+            wait(lambda: ui()['path'] == str(folder) and not ui()['browser_busy']
+                 and ui()['ui']['listingFocused'], 'Replacement folder is ready')
+            name = report['replacement_file']
+            click_picker('replacement', name)
+            wait(lambda: [r['name'] for r in ui()['rows'] if r['selected']] == [name],
+                 'Only the replacement file is selected')
+            click_picker('replacement_open')
+            receipt = name + ' | ' + report['picker_files'][name]
+            focused('Browser read | ' + receipt)
         if report['click_open']:
             # Shift+Tab selects the previous field's text. Collapse that selection.
             desk.send('key', 'shift+Tab', 'key', 'End')
         if report['cancel_picker']:
             desk.send('key', 'o')
             reopened = wait(chooser, 'Chrome reopens the portal chooser', 15)
-            assert reopened['backend'] == 'wayland' and reopened['id'] != dialog['id']
-            report['picker_windows'] = [dialog['id'], reopened['id']]
+            assert reopened['backend'] == 'wayland' and reopened['id'] not in report['picker_windows']
+            report['picker_windows'].append(reopened['id'])
             if report['click_cancel']:
                 def cancel_target():
                     window = chooser()
                     if not window or window['id'] != reopened['id'] or window['layout_pending']:
                         return None
-                    requests = helpers.read(desk.run/'portal-state.json').get('requests', [])
-                    handle = next((r['handle'] for r in requests if r.get('pid') == window['pid']), None)
-                    if not handle:
+                    path = chooser_log(window)
+                    if not path:
                         return None
-                    current = helpers.read(desk.run/(handle.rsplit('/', 1)[-1] + '-chooser.json')).get('ui', {})
+                    current = helpers.read(path).get('ui', {})
                     button = current.get('cancel', {})
                     if (current.get('active') and button.get('enabled')
                             and (current['width'], current['height']) == (window['width'], window['height'])):
                         return window, button
 
-                window, button = wait(cancel_target, 'Active second chooser exposes its Cancel button')
+                window, button = wait(cancel_target, 'Active chooser exposes its Cancel button')
                 report['cancel_click'] = desk.hit_point(window, button)
                 desk.send('mousemove', *report['cancel_click'], 'click', 1)
             else:
@@ -1194,6 +1222,8 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
+    parser.add_argument('--replace-selection', action='store_true',
+                        help='replace a two-file selection with a single file and cancel the next request')
     parser.add_argument('--pick-multiple', action='store_true',
                         help='Ctrl-click non-adjacent files and verify both names and complete contents in Chrome')
     parser.add_argument('--click-open', action='store_true',
@@ -1249,6 +1279,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.replace_selection:
+        args.pick_multiple = args.click_cancel = True
     if args.pick_multiple:
         args.click_open = True
     if args.click_open and args.pick_by_path:
@@ -1323,7 +1355,11 @@ def main():
         files = report['picker_files'] = {report['pick_file']: TEXT}
         report['selected_files'] = [report['pick_file']]
         if args.pick_multiple:
-            files['02 Unselected.txt'] = 'Must not be included'
+            if args.replace_selection:
+                report['replacement_file'] = '02 替换 #2.txt'
+                files[report['replacement_file']] = 'Replacement · 新内容'
+            else:
+                files['02 Unselected.txt'] = 'Must not be included'
             files['03 资料 ?2 %20.txt'] = 'Second · 另一份内容'
             report['selected_files'].append('03 资料 ?2 %20.txt')
         (home/'pick').mkdir()
