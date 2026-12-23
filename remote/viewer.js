@@ -876,7 +876,10 @@ class ClearRFB extends RFB {
     let carry = this.pixelCarry;
     // Anchor jitter tolerance to the gesture start. A one-pixel tremor
     // must not turn accelerated finger motion into discrete mouse notches.
-    const continuing = carry && now - carry.time < 120 &&
+    // Allow jitter only during closely spaced samples. After a pause,
+    // a different pointer position starts a new target even one pixel away.
+    const samePoint = carry && event.clientX === carry.lastX && event.clientY === carry.lastY;
+    const continuing = carry && now - carry.time < (samePoint ? 120 : 50) &&
       Math.abs(event.clientX - carry.key[0]) <= 1 &&
       Math.abs(event.clientY - carry.key[1]) <= 1 &&
       posKey.slice(2).every((v, i) => v === carry.key[i + 2]);
@@ -887,6 +890,8 @@ class ClearRFB extends RFB {
       // Carry signed fractions across the gesture, including reversals.
       if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0, travelX: 0, travelY: 0};
       carry.time = now;
+      carry.lastX = event.clientX;
+      carry.lastY = event.clientY;
       carry.x += event.deltaX;
       carry.y += event.deltaY;
       // Decimal samples can add up to just below a whole pixel (10 × 0.1).

@@ -233,6 +233,18 @@ sample(40,50,8);
 sample(42,50,64);
 assert.equal(pad.notch, 50);
 assert.equal(packets.length, 3);
+packets.length = 0;
+sample(50,50,.75);
+now += 50;
+sample(51,50,.75);
+assert.equal(packets.length, 0);
+now += 100;
+sample(51,50,.25);
+assert.deepEqual(packets.splice(0), [[254,0,51,0,50,0,0,0,16]]);
+sample(51,50,.75);
+now += 49;
+sample(50,50,.25);
+assert.deepEqual(packets.splice(0), [[254,0,50,0,50,0,0,0,16]]);
 now = 1000;
 function releaseCapture() {}
 const pointer = Object.assign(new PointerProbe(), {
