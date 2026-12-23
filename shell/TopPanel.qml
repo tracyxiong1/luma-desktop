@@ -459,6 +459,7 @@ Window {
                 lock_button: controlCenter ? controlCenter.lockGeometry() : null,
                 clipboard: controlCenter ? controlCenter.clipboardGeometry() : {}},
             menu: {instantiated: !!desktopMenu, window_grid: desktopMenu?.alternateInstantiated ?? false,
+                window_commands: desktopMenu?.windowCommandCount ?? 0,
                 pointer_gesture: desktopMenu?.pointerGestureActive ?? false,
                 pointer_release: desktopMenu?.lastPointerRelease ?? {}, page: desktopMenu?.alternatePage ? "window" : "desktops",
                 window: desktopMenu?.originalWindow ?? "", visible: desktopMenuOpen,

@@ -10,6 +10,10 @@ GridLayout {
     required property var menu
     required property string windowTarget
     property var targetInfo: ({available: false})
+    // The empty page only needs its focusable label. Once a mapped
+    // target appears, retain delegates through withdrawal and replies.
+    property bool commandsLoaded: false
+    readonly property int commandCount: actions.count + arrangements.count
     columnSpacing: 4
     rowSpacing: 2
     // Mirror apply_window_shortcut in the compositor. Corner tiles have no chord.
@@ -29,7 +33,16 @@ GridLayout {
         if (operation.startsWith("arrange_")) return !!targetInfo.companion
         return !operation.startsWith("tile_") || !!targetInfo.window.can_tile
     }
-    function refresh() { targetInfo = bridge.menuWindowInfo(windowTarget) }
+    function refresh() {
+        // A state change can hide the focused row before the enabled
+        // binding settles. Remember its operation across the model update.
+        const operation = menu.focusedItem?.operation
+        targetInfo = bridge.menuWindowInfo(windowTarget)
+        if (operation && targetInfo.available && menu.visible && menu.alternatePage
+                && !menu.pointerGestureActive && !menu.pendingAction.length
+                && !targetInfo.enabled_operations.includes(operation))
+            menu.preparePageFocus()
+    }
     function focusEntry() {
         const first = actions.itemAt(0)
         const entry = targetInfo.available ? first : unavailable
@@ -44,6 +57,7 @@ GridLayout {
     }
     onWindowTargetChanged: refresh()
     onTargetInfoChanged: {
+        if (targetInfo.available) commandsLoaded = true
         if (!targetInfo.available && menu.visible && menu.alternatePage) unavailable.forceActiveFocus(Qt.TabFocusReason)
         else if (menu.visible && menu.alternatePage && !menu.pointerGestureActive
                 && !menu.pendingAction.length && (!menu.focusedItem || !menu.focusedItem.enabled)) menu.preparePageFocus()
@@ -87,7 +101,7 @@ GridLayout {
     }
     Repeater {
         id: actions
-        model: [{operation: "activate", label: "Activate Window"},
+        model: !content.commandsLoaded ? null : [{operation: "activate", label: "Activate Window"},
                 {operation: "minimize", label: "Minimize"},
                 {operation: "maximize", label: "Fill"},
                 {operation: "unmaximize", label: "Restore from Fill"},
@@ -116,7 +130,8 @@ GridLayout {
         text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
     }
     Repeater {
-        model: Array.from(content.bridge.tileMenuActions).filter(item => item.operation.startsWith("arrange_"))
+        id: arrangements
+        model: !content.commandsLoaded ? null : Array.from(content.bridge.tileMenuActions).filter(item => item.operation.startsWith("arrange_"))
             .concat([{operation: "close", label: "Close Window"}])
         delegate: commandDelegate
     }

@@ -468,6 +468,18 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                                     expected[f'Arrange {first.title()} & {second.title()}'] = not (
                                         selected['tile_refusals'][first] or companion['tile_refusals'][second]
                                         or (selected['tile'], companion['tile']) == (first, second))
+                            # Mutually exclusive labels occupy the same row.
+                            # A partial fill can still offer both directions.
+                            expected.pop('Full Screen' if full else 'Exit Full Screen')
+                            if not selected.get('tile'):
+                                expected.pop('Restore from Tile', None)
+                            if full:
+                                expected = {k: v for k, v in expected.items()
+                                            if k in ('Activate Window', 'Minimize', 'Exit Full Screen', 'Close Window')}
+                            elif horizontal and vertical:
+                                expected.pop('Fill')
+                            elif not (horizontal or vertical):
+                                expected.pop('Restore from Fill')
                             actual={row['name']:row['enabled']for row in menu_ui('bar')['actions']}
                             result.setdefault('bar_action_states',[]).append(dict(window=selected,expected=expected,actual=actual,ui=menu_ui('bar')))
                             assert actual==expected,(actual,expected,selected)
@@ -642,6 +654,27 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                                 close_tile_menu('dock')
                             assert reply['actor'] == 'input' and reply['action_state'] == 'submitted', reply
                             keyboard.append(dict(slot=slot, geometry=corners[slot], reply=reply))
+                        window_menu()
+                        # Exercise a genuinely disabled command on the current tile.
+                        label = TILE_LABELS[window(nid)['tile']]
+                        row=next(row for row in menu_ui('bar')['actions']if row['name']==label)
+                        assert not row['enabled']and row['visible'],row
+                        before=read('shell-state.json')['window_actions']
+                        at=row['geometry'];scale=state()['outputs'][0]['scale']
+                        ev('mousemove',round((at['x']+at['width']/2)*scale),round((at['y']+at['height']/2)*scale),'click',1)
+                        if args.bar_atspi:
+                            node=actor.node(label,'push button');assert 'enabled'not in node['states'],node
+                            pressed=actor.request('press',path=node['path'])
+                        else:node=pressed=None
+                        ev('key','Tab')
+                        wait(lambda:menu_ui('bar')['visible']and menu_ui('bar')['focused_action']=='Minimize','real Tab after disabled click skips unavailable operations')
+                        after=read('shell-state.json')['window_actions']
+                        assert after['last']==before['last']and after['pending']==0 and after['inflight']==0,(before,after)
+                        assert not window(nid)['maximized']and not window(nid)['fullscreen']
+                        result.setdefault('bar_disabled_controls',[]).append(dict(label=label,before=before,after=after,atspi_node=node,atspi_press=pressed,ui=menu_ui('bar')))
+                        ev('key','shift+Tab');wait(lambda:menu_ui('bar')['focused_action']=='Activate Window','actual ShiftTab returns through enabled action chain')
+                        return_note()
+                        record('the current tile is disabled and a real click sends no action')
                         activate_window_menu(control, run, nid, ev, operation='untile')
                         wait(lambda: window(nid)['tile'] is None and rect(window(nid)) == floating,
                              'keyboard restore returns to original floating rectangle')
@@ -664,26 +697,6 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                             record('actual AT-SPI reaches all four corners and restores the same Notes text and rectangle',
                                    corners=accessible, restored=restored)
 
-                        window_menu()
-                        for label in ['Restore from Fill','Exit Full Screen']:
-                            row=next(row for row in menu_ui('bar')['actions']if row['name']==label)
-                            assert not row['enabled']and row['visible'],row
-                            before=read('shell-state.json')['window_actions']
-                            at=row['geometry'];scale=state()['outputs'][0]['scale']
-                            ev('mousemove',round((at['x']+at['width']/2)*scale),round((at['y']+at['height']/2)*scale),'click',1)
-                            if args.bar_atspi:
-                                node=actor.node(label,'push button');assert 'enabled'not in node['states'],node
-                                pressed=actor.request('press',path=node['path'])
-                            else:node=pressed=None
-                            ev('key','Tab')
-                            wait(lambda:menu_ui('bar')['visible']and menu_ui('bar')['focused_action']=='Minimize','real Tab after disabled click skips unavailable operations')
-                            after=read('shell-state.json')['window_actions']
-                            assert after['last']==before['last']and after['pending']==0 and after['inflight']==0,(before,after)
-                            assert not window(nid)['maximized']and not window(nid)['fullscreen']
-                            result.setdefault('bar_disabled_controls',[]).append(dict(label=label,before=before,after=after,atspi_node=node,atspi_press=pressed,ui=menu_ui('bar')))
-                            ev('key','shift+Tab');wait(lambda:menu_ui('bar')['focused_action']=='Activate Window','actual ShiftTab returns through enabled action chain')
-                        return_note()
-                        record('floating-window Restore and Exit Full Screen are disabled, real clicks and explicit AT send no action, keyboard focus skips them')
                     opened=open_top('bar');opening=opened['ui']['opening']
                     if not args.remote_input:
                         result['spaces_palette'] = verify_menu_palette(
@@ -751,7 +764,12 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         held=read('shell-state.json')['window_actions'];probe_sequence+=1
                         (directory/'command.json').write_text(json.dumps(dict(sequence=probe_sequence,command='layout',layout='maximize')))
                         wait(lambda:window(target['id'])['maximized']and not window(target['id'])['layout_pending'],'original client commits its own actual maximization request while Shell action remains held')
-                        wait(lambda:read('shell-state.json')['window_actions']['pending']==0 and menu_ui('bar')['focused_action']=='Activate Window','disabled original Fill cancels its captured press and selects available action')
+                        def fill_cancelled():
+                            panel = menu_ui('bar')
+                            pending = read('shell-state.json')['window_actions']['pending']
+                            result['fill_cancellation'] = dict(pending=pending, ui=panel)
+                            return pending == 0 and panel['focused_action'] == 'Activate Window'
+                        wait(fill_cancelled, 'disabled original Fill cancels its captured press and selects available action')
                         ev('keyup','space')
                         after=read('shell-state.json')['window_actions']
                         assert after['last']==held['last']and after['inflight']==0,(held,after)
@@ -868,7 +886,10 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 tools={item['key']:item['geometry'] for item in read('shell-state.json')['switcher_ui']['dock_controls']}
                 # The magnifying Dock uses a shared tool cell, including Menus.
                 menus=tools['top-menus']
-                assert menus['width']==tools['desktops']['width']==tools['windows']['width']==64,tools
+                # The strip fits the current application count and reserves
+                # magnification space. Compare with the actual tool pitch.
+                assert menus['width']==tools['desktops']['width']==tools['windows']['width']==tools['apps']['width'],tools
+                assert menus['width'] >= 48 and menus['height'] >= 48, tools
                 assert tools['desktops']['x']+tools['desktops']['width']<=menus['x']
                 assert menus['x']+menus['width']<=tools['trash']['x']
                 box=keyboard['ui']['actions'][0]['geometry']

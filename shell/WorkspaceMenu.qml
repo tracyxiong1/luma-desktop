@@ -92,6 +92,7 @@ Popup {
     property bool alternatePage: false
     property Component alternateContent: null
     readonly property bool alternateInstantiated: !!alternateLoader.item
+    readonly property int windowCommandCount: alternateLoader.item?.commandCount ?? 0
     readonly property real desktopHeight: desktopsPage.implicitHeight + topPadding + bottomPadding
     readonly property real alternateHeight: (alternateLoader.item?.implicitHeight ?? 0) + topPadding + bottomPadding
     property string alternateTitle: "Window"

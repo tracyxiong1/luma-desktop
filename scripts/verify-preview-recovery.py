@@ -487,15 +487,20 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         results['input_ready_ms'] = round((time.monotonic() - started) * 1000)
         assert canvas.evaluate('c=>c.width') == results['hd_width']
         box = canvas.bounding_box()
-        panel = json.loads((run/'shell-state.json').read_text())['top_panel']['menu']
+        top = json.loads((run/'shell-state.json').read_text())['top_panel']
+        panel = top['menu']
+        window_menu = results['window_menu']
+        button = top['window_button']
+        click_x = button['x'] + button['width'] / 2 if window_menu else 26
+        probe = [round(2 * (button['x'] + 164)), 88] if window_menu else [76, 110]
         results['menu_preloaded'] = panel['instantiated']
         assert panel['instantiated'] and not panel['visible'], panel
         first['delivery_trace'] = []
         results['menu_queue_bytes'] = first['queued_down']
         # Observe browser pixels independently of the compositor poll.
-        canvas.evaluate('''c => {
+        canvas.evaluate('''(c, [x, y]) => {
             const ctx = c.getContext('2d');
-            const visible = () => ctx.getImageData(76, 110, 1, 1).data[0] > 135;
+            const visible = () => ctx.getImageData(x, y, 1, 1).data[0] > 135;
             if (visible()) throw Error('menu probe already bright before click');
             window.menuPainted = null;
             c.addEventListener('mousedown', () => {
@@ -505,12 +510,12 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
                 };
                 requestAnimationFrame(sample);
             }, {once:true, capture:true});
-        }''')
+        }''', probe)
         with ControlClient(runtime) as control:
             assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
             results['menu_epoch_us'] = time.time_ns() // 1000
             clicked = time.monotonic()
-            page.mouse.click(box['x'] + 26, box['y'] + 14)
+            page.mouse.click(box['x'] + click_x, box['y'] + 14)
             # The Wayland popup can be registered before its first
             # configured buffer. Keep that event distinct from usable bounds.
             geometries = results['menu_geometries'] = []
@@ -535,7 +540,12 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             control.request('trace_frames', enabled=False)
         (run.parent/'menu-frames.json').write_text(json.dumps(frames, indent=2)+'\n')
         assert not frames['overwritten'] and frames['samples']
-        assert results['visible_menu_geometry'] == dict(x=10, y=28, width=240, height=99)
+        geometry = results['visible_menu_geometry']
+        if window_menu:
+            assert geometry['x'] == round(button['x']) and geometry['y'] == 28, geometry
+            assert geometry['width'] == 240 and geometry['height'] == 28, geometry
+        else:
+            assert geometry == dict(x=10, y=28, width=240, height=99)
         origin = frames['session_epoch_us'] - results['menu_epoch_us']
         results['menu_exports'] = [
             dict(ms=round((origin + frame['start_us'] + frame['total_us']) / 1000),
@@ -543,8 +553,13 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             for frame in frames['samples'] if 'headless_export' in frame]
         assert results['menu_exports']
         panel = json.loads((run/'shell-state.json').read_text())['top_panel']
-        assert panel['selected_menu'] == 'system', panel['selected_menu']
-        assert not panel['menu']['window_grid'], 'opening Luma constructed the Window grid'
+        if window_menu:
+            assert panel['selected_menu'] == 'window' and panel['menu']['visible'], panel['menu']
+            assert panel['menu']['window_grid'] and not panel['menu']['actions'], panel['menu']
+            assert panel['menu']['window_commands'] == 0, panel['menu']
+        else:
+            assert panel['selected_menu'] == 'system', panel['selected_menu']
+            assert not panel['menu']['window_grid'], 'opening Luma constructed the Window grid'
         results['menu_damage'] = check_menu_damage(frames)
         results['menu_bytes'] = sum(n for _, n in writes)
         (run.parent/'menu-writes.json').write_text(json.dumps(
@@ -1115,7 +1130,10 @@ def main():
     fault.add_argument('--output-glitch', action='store_true', help='interrupt the HD presentation check during recovery')
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
+    parser.add_argument('--window-menu', action='store_true', help='probe Window instead of Luma after switching tabs')
     args = parser.parse_args()
+    if args.window_menu and not (args.chrome_tabs or args.foreground):
+        parser.error('--window-menu requires --chrome-tabs or --foreground')
     if args.vary_link:
         args.hd_soak_seconds = args.hd_soak_seconds or 12
         args.grid_seconds = args.grid_seconds or 12
@@ -1132,7 +1150,7 @@ def main():
     results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    skip_repeat=args.skip_repeat,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
-                   chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
+                   window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    truncated_session=args.truncated_session,
