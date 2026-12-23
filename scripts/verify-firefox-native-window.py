@@ -13,6 +13,7 @@ from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import wait
 from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
@@ -50,12 +51,22 @@ def exercise(desk, binary, report):
     active_page('ab')
     desk.send('key', 'BackSpace')
     active_page('a')
+    desk.send('type', '--clearmodifiers', '--', 'bcde12345')
+    active_page('abcde12345')
+    if desk.remote:
+        owner = desk.control.request('remote_input_status')['remote_input']
+        assert owner['phase'] == 'active' and owner['browser_lease'] == desk.remote.lease
+        assert owner['source_epoch'] == desk.remote.active['source_epoch']
+        report['same_input_owner'] = True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('firefox', type=Path)
-    binary = parser.parse_args().firefox.resolve(strict=True)
+    parser.add_argument('--remote-input', action='store_true',
+                        help='send mouse and keyboard events over the authenticated remote gateway')
+    args = parser.parse_args()
+    binary = args.firefox.resolve(strict=True)
     verification = ROOT/'.local/verification'
     verification.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='firefox-native-window-', dir=verification))
@@ -81,12 +92,19 @@ if (document.activeElement === field) update();
                           ['/usr/bin/env', 'MOZ_ENABLE_WAYLAND=1', binary, '--no-remote',
                            '--profile', browser, '--new-window', page.as_uri()],
                           visible=True, app_ids=('firefox', 'firefox-default', 'firefox-esr'))
-    report = dict(passed=False, steps=[], firefox_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+    report = dict(passed=False, steps=[], remote_input=args.remote_input,
+                  firefox_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                   version=subprocess.check_output([binary, '--version'], text=True, timeout=5).strip())
     try:
-        with SESSION['launch'](run, home, profile, demo=False, extra_args=('--profile', 'release')) as (_, session), \
+        with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                               extra_args=('--profile', 'release')) as (_, session), \
                 ControlClient(session['runtime']) as control:
-            exercise(SESSION['Desktop'](run, session, control), binary, report)
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(SESSION['Desktop'](run, session, control, remote), binary, report)
+            finally:
+                if remote:
+                    remote.close(control)
         report['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(report, indent=2) + '\n')
