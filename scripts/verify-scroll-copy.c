@@ -1008,6 +1008,28 @@ static void check_pane_threshold(rfbScreenInfoPtr screen, rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_compact_text(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    static uint32_t frame[282][338];
+    const int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    frame[2][3] = frame[50][3] = 1;
+    for (int level = -1; level <= 7; ++level) {
+        memset(backing, 0, sizeof(backing));
+        client->tightQualityLevel = level;
+        refresh(screen, (const char *)frame, 338, 282, X, Y, 1);
+        sraRegion *bounds = sraRgnCreateRect(X + 3, Y + 2, X + 4, Y + 51);
+        if (level != 7) {
+            sraRegion *gap = sraRgnCreateRect(X + 3, Y + 3, X + 4, Y + 50);
+            sraRgnSubtract(bounds, gap);
+            sraRgnDestroy(gap);
+        }
+        check_damage_and_clear(client, bounds);
+        sraRgnDestroy(bounds);
+    }
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -1024,6 +1046,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_column_refinement(client);
     check_tight_bands(screen, client);
     check_dock_bands(screen, client);
+    check_compact_text(screen, client);
     check_pane_threshold(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));

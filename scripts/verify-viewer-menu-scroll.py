@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(page, run, control, result):
+def exercise(page, run, control, result, proxy):
     def menu():
         return session['read'](run/'shell-state.json')['top_panel']['application_menu']
 
@@ -52,10 +52,15 @@ def exercise(page, run, control, result):
     adapter.input('mousemove', x, y)
     wait(lambda: menu()['selection'] == 4, 'Command 02 selected')
     page.wait_for_timeout(900)
-    result['motion'] = canvas.evaluate("""async (c, [box,x,y]) => {
+    assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+    socket = proxy.latest()
+    socket['packet_times'] = []
+    socket['delivery_trace'] = []
+    result['popup'] = box
+    canvas.evaluate("""(c, [box,x,y]) => { window.menuMotion = (async () => {
         const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
         const frames = [], inputs = [];
-        const start = performance.now();
+        const start = performance.now(), epoch = Date.now();
         let prior = 0, previousHash;
         while (true) {
             await new Promise(requestAnimationFrame);
@@ -83,11 +88,24 @@ def exercise(page, run, control, result):
             for (let i=0;i<pixels.length;i+=16) hash = (31*hash+pixels[i])|0;
             if (hash !== previousHash) frames.push([t,n ? Math.round(sum/n) : null,n]);
             previousHash = hash;
-            if (t>=4600) return {inputs,frames};
+            if (t>=4600) return {inputs,frames,epoch};
         }
-    }""", [box, x, y])
+    })(); }""", [box, x, y])
+    # Snapshot before the compositor's 128-frame ring drops the first input.
+    page.wait_for_timeout(900)
+    trace = control.request('metrics')['frame_trace']
+    control.request('trace_frames', enabled=False)
+    result['motion'] = page.evaluate('window.menuMotion')
     frames = result['motion']['frames']
     inputs = result['motion']['inputs']
+    # Local clocks share a wall time. Relay reads/writes are TCP chunks,
+    # not individual RFB frames. Keep only sizes and relative timestamps.
+    origin = result['motion'].pop('epoch') + inputs[0][0]
+    result['timeline'] = dict(
+        packets=[[ms-origin, direction, size] for ms, direction, size in socket.pop('packet_times')],
+        deliveries=[[round(us/1000-origin, 2), size] for us, size in socket.pop('delivery_trace')],
+        exports=[round((trace['session_epoch_us']+f['start_us']+f['total_us'])/1000-origin, 2)
+                 for f in trace['samples'] if 'headless_export' in f])
     assert sum(dy for _, dy in inputs) == 96
     assert sum(abs(dy) for _, dy in inputs) >= 800
     assert all(offset is not None and abs(offset) <= 17 and 22 <= rows <= 32
@@ -128,7 +146,7 @@ def main():
                 query = '/?lite=1#' if args.standard else '/?lite=1&hd=1#'
                 page.goto(proxy.url(url).replace('/#', query))
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
-                exercise(page, run, control, result)
+                exercise(page, run, control, result, proxy)
                 assert len(sockets) == 1 and not sockets[0].is_closed()
                 browser.close()
         result['passed'] = True

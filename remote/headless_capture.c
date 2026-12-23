@@ -1174,8 +1174,13 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // into one Tight rectangle but keep gaps between neighbours intact.
     const int dock_preview = small && y0 >= screen->height - 224 && height <= 160 &&
         !copied.right && client && client->preferredEncoding == rfbEncodingTight && dock_quality(client);
+    // Group nearby text lines in compact standard-quality menus. Separate
+    // 16-row Tight rectangles can cost more than the gaps between glyphs.
+    const int compact_text = small && width >= 256 && width <= 384 && height >= 200 &&
+        !copied.right && client && client->preferredEncoding == rfbEncodingTight &&
+        client->tightQualityLevel == 7;
     const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
-        small || artwork ? 16 : compact_grid ? 96 : 32;
+        compact_text ? 64 : small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;
     // Never merge a full-width safety strip with the smaller hover
     // damage beside verified copies, even when both share a tile.
