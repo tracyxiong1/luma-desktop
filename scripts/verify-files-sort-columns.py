@@ -178,8 +178,18 @@ def exercise(desk, home, profile, record, screenshot, worktree):
         wait(lambda: actor.request('retarget', pid=desk.window(FILES)['pid']), 'the original Files AT-SPI application')
         assert actor.node('Sort by Size')['description'] == 'Sorted descending'
         if screenshot:
-            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-sort-columns.png',
-                    desk.session['host_window'])
+            frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-sort-columns.png',
+                            desk.session['host_window'])
+            if worktree and desk.state()['outputs'][0]['scale'] == 1:
+                size = column(1)['geometry']
+                left, y = desk.hit_point(desk.window(FILES), dict(size, width=0))
+                right = left + round(size['width'])
+                heading = frame.crop((left, y-8, right, y+8)).convert('L')
+                ink = [x for x in range(heading.width)
+                       if min(heading.getpixel((x, row)) for row in range(heading.height)) < 160]
+                assert ink and min(ink) < 4 and max(ink) >= heading.width - 2, ink
+                assert not any(12 <= x < 16 for x in ink), ink
+                record('Size keeps its right edge aligned with file sizes and the sort arrow sits on the left')
         target = actor.node('Sort by Modified')
         assert actor.request('focus', path=target['path'])
         wait(lambda: column(2)['geometry']['focused'], 'AT-SPI focuses the real Modified button')

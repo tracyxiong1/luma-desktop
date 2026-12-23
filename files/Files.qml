@@ -5390,10 +5390,13 @@ ApplicationWindow {
         onClicked: browser.sortByColumn(sortField)
         contentItem: Label {
             text: columnButton.text
-            rightPadding: columnButton.sorted ? 16 : 0
+            // Keep the text edge aligned with its cells when the sort changes.
+            leftPadding: columnButton.sorted && columnButton.alignRight ? 16 : 0
+            rightPadding: columnButton.sorted && !columnButton.alignRight ? 16 : 0
             Item {
                 visible: columnButton.sorted
-                anchors.right: parent.right
+                anchors.left: columnButton.alignRight ? parent.left : undefined
+                anchors.right: columnButton.alignRight ? undefined : parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: 12
                 height: 8
