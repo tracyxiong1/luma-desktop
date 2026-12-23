@@ -178,13 +178,27 @@ def exercise(desk, process, external, record, evidence):
     wait(lambda: not shell().get('catalog_popup_visible'), 'second successful launch closes the popup')
     open_launcher()
     wait(lambda: shell().get('catalog_query') == QUERY, 'previous query is still available')
+
+    def popup_bounds():
+        return desk.control.request('metrics').get('shell_popup_geometry')
+
+    two = wait(popup_bounds, 'two-result panel is mapped')
     desk.send('type', '--clearmodifiers', 'Sentinel Updated')
     wait(lambda: shell().get('catalog_query') == 'Sentinel Updated'
          and [row['desktop_id'] for row in shell()['filtered_catalog']] == [IDENTITY],
          'new typing replaces the retained query without Ctrl+A', 5)
+    record('Typing on reopen replaces the query and filters to the new result')
+    one = wait(lambda: box if (box := popup_bounds()) and box['height'] < two['height'] else None,
+               'the panel contracts to a single result')
+    wait(lambda: shell()['switcher_ui']['catalog_actions']['result_in_view'], 'single result fully visible')
+    desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+    full = wait(lambda: box if (box := popup_bounds()) and box['height'] > two['height'] else None,
+                'clearing the query restores the full panel')
+    assert all(one[k] == two[k] == full[k] for k in ('x', 'y', 'width')), (one, two, full)
+    evidence['search_bounds'] = dict(one=one, two=two, full=full)
     desk.send('key', 'Escape')
     wait(lambda: not shell().get('catalog_popup_visible'), 'dismiss the replacement search')
-    record('Typing on reopen replaces the query and filters to the new result')
+    record('Filtering and clearing resize the result panel without moving its search field')
 
 
 def exercise_accessible_context(desk, record, evidence):

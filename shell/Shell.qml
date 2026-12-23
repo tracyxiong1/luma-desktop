@@ -2548,7 +2548,7 @@ ApplicationWindow {
                     id: applicationDirectory
                     // Keep the compositor mask on the same arc as the search surface.
                     readonly property bool roundedLauncher: !barMenu && !theme.highContrast
-                        && !compactLayout && height >= 420
+                        && !compactLayout && (height >= 420 || fitAppResults)
                     readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
                     readonly property bool previewGrid: desktop.headlessPreview && roundedLauncher
                         && !fromPanel && wideSearch && searchMode === "app"
@@ -2784,7 +2784,15 @@ ApplicationWindow {
                         : systemMenu ? catalogWidth
                         : searchWidth
                     readonly property int searchWidth: fromPanel ? shellWindow.dockPopupWidth(600) : shellWindow.launcherPopupWidth
-                    readonly property int searchHeight: shellWindow.launcherPopupHeight
+                    // Keep the full-size anchor while filtering so the search
+                    // field stays under the pointer as the list contracts.
+                    readonly property bool fitAppResults: !fromPanel && !barMenu && !theme.highContrast
+                        && shellWindow.launcherPopupHeight >= 420 && searchWidth >= 360
+                        && !showingActions && searchMode === "app" && applicationSearch.length > 0
+                    readonly property int searchHeight: fitAppResults
+                        ? Math.min(shellWindow.launcherPopupHeight, 124 + 60 * Math.max(1, desktop.directory.count))
+                        : shellWindow.launcherPopupHeight
+                    onSearchHeightChanged: if (opened && !fromPanel) Qt.callLater(fitLauncher)
                     // Float Search slightly above the work area center. Keep
                     // the full search surface clear of a side or bottom Dock.
                     function searchPosition() {
@@ -2875,7 +2883,7 @@ ApplicationWindow {
                     }
                     readonly property bool compactLayout: width < 360
                     readonly property bool narrowHeading: width < 240
-                    readonly property bool shortLayout: height < 260
+                    readonly property bool shortLayout: !fitAppResults && height < 260
                     readonly property bool veryShortLayout: height < 140
                     readonly property bool shortActions: shortLayout && showingActions
                     readonly property bool shortAppResults: veryShortLayout && searchMode === "app"
