@@ -698,6 +698,11 @@ class Browser(QAbstractListModel):
     def selectionRevision(self):
         return str(self._selection_revision)
 
+    @Slot(int, result=bool)
+    def rowSelected(self, index):
+        tab = self.current
+        return 0 <= index < len(tab.rows) and tab.rows[index]['_name'] in tab.selection
+
     def sole_selection(self):
         tab = self.current
         if self._closing or tab.loading or len(tab.selection) != 1:

@@ -39,7 +39,7 @@ KINDS = {
 }
 
 
-def exercise(desk, home, record, *, screenshot, artwork, folder_sorts):
+def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree):
     for name in FOLDERS:
         (home/name).mkdir()
     for name in ('Note2.txt', 'Note10.txt', 'Archive.tar.gz'):
@@ -123,6 +123,30 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts):
         wait(painted, 'the first Files frame contains the expected document icons')
         if artwork:
             record('the screenshot shows the red PDF badge, blue picture and amber archive')
+
+    if screenshot and worktree:
+        desk.send('key', 'Home', 'shift+Down', 'shift+Down')
+        wait(lambda: state()['selected_rows'] == [0, 1, 2], 'select three adjacent rows')
+        current = desk.window(FILES)
+        scale = desk.state()['outputs'][0]['scale']
+        boxes = [row['geometry'] for row in ui()['visibleRows'][:3]]
+
+        def corners(joined):
+            shot = desk.run/('joined.png' if joined else 'split.png')
+            frame = capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+            def blue(box, bottom):
+                x = current['x'] - current['geometry_offset']['x'] + box['x'] + 4
+                y = current['y'] - current['geometry_offset']['y'] + box['y'] + (box['height']-1 if bottom else 0)
+                r, g, b = frame.getpixel((round(x*scale), round(y*scale)))
+                return b > r + 100
+            return [blue(box, bottom) for box in boxes for bottom in (False, True)] == [
+                False, joined, joined, joined, joined, False]
+
+        wait(lambda: corners(True), 'only the outside corners of the selection are rounded')
+        desk.send('key', 'ctrl+Up', 'ctrl+space')
+        wait(lambda: state()['selected_rows'] == [0, 2], 'remove the middle row')
+        wait(lambda: corners(False), 'separate rows regain their rounded corners')
+        record('adjacent list selections join and split when the middle row is deselected')
 
     desk.send('key', 'Home', 'type', '--clearmodifiers', '--', 'Image2')
     wait(lambda: selected(state()) == ['Image2.png'], 'the real list picks the image by name')
@@ -225,7 +249,7 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot,
-                         artwork=artwork, folder_sorts=folder_sorts)
+                         artwork=artwork, folder_sorts=folder_sorts, worktree=not bundle)
             finally:
                 if remote:
                     remote.close(control)

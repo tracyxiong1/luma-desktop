@@ -7948,6 +7948,18 @@ ApplicationWindow {
                                 || (listing.activeFocus && browser.selectedRow === row.index))) ? 2 : 0
                             border.color: theme.tokens.colors.focus
                             radius: listing.iconView ? 8 : listing.roundedRows ? 6 : 0
+                            // Neighbours may be outside the delegate cache. Query only
+                            // adjacent indices, even for a Select All in a large folder.
+                            function joins(index) {
+                                if (!row.highlighted || !listing.roundedRows || index < 0 || index >= listing.count)
+                                    return false
+                                const revision = browser.selectionRevision
+                                return marquee.preview(index, browser.rowSelected(index))
+                            }
+                            topLeftRadius: joins(row.index - 1) ? 0 : radius
+                            topRightRadius: topLeftRadius
+                            bottomLeftRadius: joins(row.index + 1) ? 0 : radius
+                            bottomRightRadius: bottomLeftRadius
                         }
                         contentItem: GridLayout {
                             id: rowColumns
