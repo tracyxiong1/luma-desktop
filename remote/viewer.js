@@ -660,12 +660,19 @@ class ClearRFB extends RFB {
     box.right = Math.max(box.right, x + width);
     box.bottom = Math.max(box.bottom, y + height);
     clearTimeout(this.copyRepaint);
-    this.copyRepaint = setTimeout(() => {
+    // For small menus, count the network trip toward the quiet period.
+    // Keep the original deadline as a fallback if the decoder is busy.
+    const compact = (box.right - box.left) * (box.bottom - box.top) <= 128 * 1024;
+    const delay = compact ? Math.max(150, Math.ceil(320 - (performance.now() - gesture.time))) : 450;
+    const repaint = (retry) => {
       if (rfb !== this || !this.standardJPEG || hd.checked || !this.inputConnected() ||
-          this.waitingForOutputBoundary || !this.fullFrameReady || this.frameStart ||
-          this._display.pending() || document.hidden || this.scrollPreviewQuality ||
-          gesture !== (this.pixelCarry || this.wheelAxes?.y) ||
-          performance.now() - gesture.time < 320) return;
+          this.waitingForOutputBoundary || !this.fullFrameReady || document.hidden ||
+          gesture !== (this.pixelCarry || this.wheelAxes?.y)) return;
+      if (this.frameStart || this._display.pending() || this.scrollPreviewQuality ||
+          performance.now() - gesture.time < 320) {
+        if (retry) this.copyRepaint = setTimeout(() => repaint(false), 450 - delay);
+        return;
+      }
       const w = box.right - box.left, h = box.bottom - box.top;
       if (w * h > 384 * 1024 || box.right > this._fbWidth || box.bottom > this._fbHeight) return;
       this.restoreTextTimer = setTimeout(() => {
@@ -674,7 +681,8 @@ class ClearRFB extends RFB {
       }, 600);
       this._sendEncodings();
       RFB.messages.fbUpdateRequest(this._sock, false, box.left, box.top, w, h);
-    }, 450);
+    };
+    this.copyRepaint = setTimeout(() => repaint(compact), delay);
   }
   _handleDataRect() {
     const complete = super._handleDataRect();

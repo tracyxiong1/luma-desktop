@@ -157,6 +157,7 @@ def exercise(page, run, control, result, proxy):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--mbps', type=int, default=4)
     parser.add_argument('--standard', action='store_true')
     parser.add_argument('--reverse-click', action='store_true')
     args = parser.parse_args()
@@ -164,13 +165,13 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    result = dict(passed=False, standard=args.standard, reverse_click=args.reverse_click)
+    result = dict(passed=False, mbps=args.mbps, standard=args.standard, reverse_click=args.reverse_click)
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
                                extra_args=['--headless', '--desktop-preview', '--with-gtk4', '--profile', 'release']) as (_, live),
               ControlClient(live['runtime']) as control):
             url = (run/'remote-url').read_text().strip()
-            with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=4000000,
+            with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=args.mbps * 1000000,
                                     path='/websocket')) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 page = browser.new_page(viewport=dict(width=1280, height=896))

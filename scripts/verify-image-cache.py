@@ -538,14 +538,15 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   RFB.messages.fbUpdateRequest = (_, ...args) => events.push(args);
   const start = now;
   hd.checked = false;
-  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued']) {
+  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued','menu','retry','resume']) {
     now = start;
-    const gesture = {time:now};
+    const menu = ['menu','retry','resume'].includes(scenario);
+    const gesture = {time:now - (menu ? 120.5 : 0)};
     rfb = Object.assign(new PointerProbe(), {
       standardJPEG:true, transportConnected:true, fullFrameReady:true, rectComplete:true,
       health:{limits:{recovery_quality:6}}, inputConnected:()=>true,
       _display:{pending:()=>false}, _fbWidth:1280, _fbHeight:800,
-      _FBU:{x:40,y:20,width:600,height:300,encoding:encodings.encodingCopyRect},
+      _FBU:{x:40,y:20,width:menu ? 320 : 600,height:300,encoding:encodings.encodingCopyRect},
       wheelAxes:{y:gesture}, pixelCarry:scenario==='pixel' ? gesture : null,
       _sendEncodings(){ events.push(this.restoreTextTimer ? 'lossless' : 'standard'); },
     });
@@ -555,7 +556,10 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     rfb._handleDataRect();
     assert.ok(!timers.has(first));
     const timer = rfb.copyRepaint;
-    now += 450;
+    assert.equal(timer.delay,menu ? 200 : 450);
+    now += timer.delay;
+    if (scenario === 'retry') rfb.frameStart = {};
+    if (scenario === 'resume') gesture.time = now;
     if (scenario === 'newTarget') rfb.wheelAxes = null;
     if (scenario === 'resize') rfb.waitingForOutputBoundary = true;
     if (scenario === 'busy') rfb.frameStart = {};
@@ -563,10 +567,19 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     if (scenario === 'disconnect') rfb = null;
     clearTimeout(timer);
     timer.fn();
-    if (scenario === 'wheel' || scenario === 'pixel') {
+    if (scenario === 'retry' || scenario === 'resume') {
+      assert.deepEqual(events,[]);
+      const retry = rfb.copyRepaint;
+      assert.equal(retry.delay,250);
+      now += retry.delay;
+      rfb.frameStart = null;
+      clearTimeout(retry);
+      retry.fn();
+    }
+    if (['wheel','pixel','menu','retry'].includes(scenario)) {
       clearTimeout(rfb.restoreTextTimer);
       rfb.restoreTextTimer.fn();
-      assert.deepEqual(events.splice(0), ['lossless',[false,40,20,600,360],'standard']);
+      assert.deepEqual(events.splice(0), ['lossless',[false,40,20,menu ? 320 : 600,360],'standard']);
     }
     assert.deepEqual(events,[]);
   }
