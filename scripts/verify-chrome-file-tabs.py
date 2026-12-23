@@ -228,6 +228,37 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Beta | ready')
     desk.send('key', 'ctrl+a', 'key', 'c')
     focused('Beta | c')
+
+    def copy_selection(app):
+        generation = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+c')
+        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation,
+             app + ' offers a new Wayland clipboard selection')
+
+    # Round-trip the real omnibox selection. A literal %2F in the filename
+    # must survive URI decoding without becoming a directory separator.
+    desk.send('key', 'ctrl+l')
+    copy_selection('Chrome address bar')
+    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    desk.send('key', 'ctrl+alt+l')
+    fixture['recovery'].expect_tabs(desk.run, [home/DOWNLOADS], 0)
+
+    def state():
+        return fixture['recovery'].files_state(desk.run)
+
+    desk.send('key', 'ctrl+shift+g')
+    wait(lambda: state()['ui']['goFocused'], 'Files path input receives focus')
+    desk.send('key', 'ctrl+v')
+    pasted = wait(lambda: (text := state()['ui']['addressText']).startswith('file:') and text,
+                  'Chrome provides a local file URL')
+    report['omnibox_url'] = pasted
+    desk.send('key', 'Return')
+    selected = fixture['recovery'].expect_tabs(desk.run, [home], 0)
+    assert [selected['rows'][i]['name'] for i in selected['selected_rows']] == [report['pages'][1][0]]
+    wait(lambda: state()['ui']['listingFocused'], 'Files focuses the revealed HTML file')
+    report['steps'].append('Chrome file URL selects the original HTML in Files')
+    activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+    focused('Beta | c')
     desk.send('key', 'ctrl+w')
     focused('Alpha | a')
     report['steps'].append('Reopened the closed Beta tab and edited it in the original window')
@@ -292,9 +323,6 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     # Files observing Chrome's rename without navigating or reloading.
     activate_window_menu(desk.control, desk.run, files['id'], desk.send)
     downloads = home/DOWNLOADS
-
-    def state():
-        return fixture['recovery'].files_state(desk.run)
 
     def visible(group, key, value):
         return next((row['geometry'] for row in state().get('ui', {}).get(group, [])
@@ -412,12 +440,6 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     desk.send('key', 'ctrl+l')
     wait(lambda: state()['ui'].get('addressLabel') == str(downloads), 'editable Downloads path')
 
-    def copy_selection(app):
-        generation = desk.control.request('metrics')['clipboard_generation']
-        desk.send('key', 'ctrl+c')
-        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation,
-             app + ' offers a new Wayland clipboard selection')
-
     copy_selection('Files')
     desk.send('key', 'Escape', 'key', 'ctrl+shift+h')
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
@@ -497,7 +519,7 @@ def main():
     home.mkdir()
     report = dict(passed=False, remote=args.remote_input or args.viewer, viewer=args.viewer, steps=[],
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
-                  pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 100%.html', 'Beta', 'b')])
+                  pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
     (home/DOWNLOADS).mkdir()
     (home/DOWNLOADS/NAME).write_text(ORIGINAL, encoding='utf-8')
     if args.video:
