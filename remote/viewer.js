@@ -2213,6 +2213,11 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         !supersedesResize && !pendingPresentation && !logicalChange && samePhysicalSize &&
         client._fbWidth === target.physical_width && client._fbHeight === target.physical_height;
     const reuseLayout = initialLayoutReady || (refreshOnForeground && unchangedOutput);
+    // On a slow HD link the full lossless desktop can block input for
+    // seconds. Use the same bounded preview and refinement as reconnect.
+    const previewReturn = refreshOnForeground && unchangedOutput && interactive && hd.checked &&
+      client.hdScrollQuality === SLOW_SCROLL_QUALITY &&
+      client.health.limits.recovery_quality === MEDIUM_SCROLL_QUALITY;
     const applied = reuseLayout ? { configuration_id: target.configuration_id } : await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
@@ -2220,7 +2225,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     const geometryDeadline = performance.now() + 6000;
     let frameDeadline = null;
     let refresh = null;
-    let presentedWhileDecoding = initialLayoutReady ? capabilities : null;
+    // A foreground return with the same presented configuration has
+    // already checked the geometry too. Recheck after fresh pixels arrive.
+    let presentedWhileDecoding = reuseLayout ? capabilities : null;
     while (current()) {
       const snapshot = presentedWhileDecoding ?? await request(path);
       const { canvas, output: primary, outputs, secondary_connected: secondary } = snapshot;
@@ -2244,6 +2251,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         if (refreshNeeded && !refresh) {
           // A slow HD connection still requires every fresh pixel and the
           // layout barrier. Restore lossless quality after input resumes.
+          if (previewReturn && !document.hidden) client.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
           if (client.initialPullDeferred && client.previewFirstFrame && hd.checked && !document.hidden &&
               (!client.recoveringLease || initialLayoutReady))
             client.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
@@ -2280,8 +2288,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         if (!client.health.check()) return;
         client.losslessRefreshPending = false;
         client.outputConfigurationId = output.configuration_id;
-        if (client.previewFirstFrame && client.scrollPreviewQuality)
-          client.previewMotion(client.scrollPreviewQuality, 800);
+        if ((client.previewFirstFrame || previewReturn) && client.scrollPreviewQuality)
+          client.previewMotion(client.scrollPreviewQuality, previewReturn ? 1500 : 800);
         client.previewFirstFrame = false;
         client.viewOnly = false;
         client.secondaryConnected = secondary;

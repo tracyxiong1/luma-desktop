@@ -1744,8 +1744,8 @@ try:
 
             def defer_first_refresh_settlement(route):
                 settlement['requests'] += 1
-                if settlement['requests'] == 3:
-                    # The first poll starts the refresh. Hold the next poll so
+                if settlement['requests'] == 2:
+                    # The capabilities read starts the refresh. Hold the next poll so
                     # its decoded pixels cannot yet enable input.
                     settlement['held'] = route
                 else:
@@ -1769,7 +1769,7 @@ try:
 
                 def second_return():
                     state = page.locator('body').get_attribute('data-state')
-                    return state if state != 'resizing' or settlement['requests'] > 3 else None
+                    return state if state != 'resizing' or settlement['requests'] > 2 else None
 
                 state = wait(second_return, 'second foreground refresh starts or the old frame reopens input', 5)
                 result['second_foreground_return'] = dict(state=state, output_requests=settlement['requests'])

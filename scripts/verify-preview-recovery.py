@@ -322,6 +322,12 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             }''')
             page.locator('body[data-state=resizing]').wait_for(timeout=3000)
             connected.wait_for(timeout=15000)
+            # A slow HD return can present a compressed frame first.
+            # Require the entire Dock to recover, not just the wallpaper.
+            results['dock_preview_diff'] = page.evaluate('''() => dockPixels().reduce(
+                (n, p, i) => n + (p !== returnedDock[i]), 0)''')
+            page.wait_for_function('''() => dockPixels().every((p, i) => p === returnedDock[i])''',
+                                   polling=200, timeout=12000)
             results['dock_diff'] = page.evaluate('''() => {
                 const ref = dockPixels();
                 return [restDock, returnedDock].map(frame =>
@@ -376,6 +382,66 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     }''', timeout=20000)
     results['hd_width'] = canvas.evaluate('c=>c.width')
     assert proxy.latest() is first
+    if results['foreground']:
+        page.wait_for_timeout(1500)
+        canvas.evaluate('''c => {
+            const sample = () => new Uint32Array(c.getContext('2d')
+                .getImageData(860, 180, 1024, 800).data.buffer);
+            const original = sample();
+            window.returnDiff = () => sample().reduce((n, p, i) => n + (p !== original[i]), 0);
+        }''')
+        checks = results['foreground_checks_ms'] = []
+        held = []
+        started = time.monotonic()
+
+        def poll(route):
+            assert route.request.method == 'GET'
+            checks.append(round((time.monotonic() - started) * 1000))
+            if len(checks) == 2:
+                held.append(route)
+            else:
+                route.continue_()
+
+        def switch_back():
+            page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+                document.dispatchEvent(new Event('visibilitychange'));
+                delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            assert page.locator('#desktop').evaluate('el => el.inert')
+
+        page.route('**/output?*', poll)
+        before = first['sent_down']
+        switch_back()
+        deadline = time.monotonic() + 15
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(25)
+        assert held, checks
+        results['bytes_before_confirmation'] = first['sent_down'] - before
+        assert results['bytes_before_confirmation'] > 16384, checks
+        switch_back()
+        before = first['sent_down']
+        held.pop().continue_()
+        page.wait_for_function("() => document.body.dataset.state === 'connected'", timeout=15000)
+        results['second_refresh_bytes'] = first['sent_down'] - before
+        assert results['second_refresh_bytes'] > 16384, checks
+        assert len(checks) == 4, checks
+        results['preview_diff'] = page.evaluate('returnDiff()')
+        assert results['preview_diff'] > 0
+        results['input_ready_ms'] = round((time.monotonic() - started) * 1000)
+        assert canvas.evaluate('c=>c.width') == results['hd_width']
+        box = canvas.bounding_box()
+        page.mouse.click(box['x'] + 26, box['y'] + 14)
+        page.wait_for_function("""() => document.querySelector('#desktop canvas')
+            .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135""", timeout=5000)
+        results['menu_visible_ms'] = round((time.monotonic() - started) * 1000)
+        assert page.evaluate('returnDiff()') > 0, 'menu waited for the full lossless repaint'
+        page.keyboard.press('Escape')
+        page.wait_for_function('() => returnDiff() === 0', polling=200, timeout=12000)
+        results['lossless_ms'] = round((time.monotonic() - started) * 1000)
+        assert proxy.latest() is first and not errors, errors
+        return
     if results['hd_soak_seconds']:
         box = canvas.bounding_box()
         # A live socket alone does not prove the canvas still paints. Track
@@ -929,6 +995,7 @@ def main():
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
     fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
     fault.add_argument('--output-failure', type=int, choices=[409, 503], help='reject presentation checks during recovery')
+    fault.add_argument('--foreground', action='store_true', help='switch away twice during HD refresh')
     fault.add_argument('--output-glitch', action='store_true', help='interrupt the HD presentation check during recovery')
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
@@ -949,7 +1016,7 @@ def main():
     results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    skip_repeat=args.skip_repeat,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
-                   output_glitch=args.output_glitch, output_failure=args.output_failure,
+                   foreground=args.foreground, output_glitch=args.output_glitch, output_failure=args.output_failure,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    truncated_session=args.truncated_session,
                    outage=args.outage or args.truncated_session or args.exhaust or args.retry_now,
