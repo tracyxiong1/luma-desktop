@@ -285,6 +285,28 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         desk.send('key', 'BackSpace')
         focused('Beta | b')
 
+    if report['find_in_page']:
+        desk.send('key', 'ctrl+f')
+        focused('Beta | find')
+        desk.send('type', '--clearmodifiers', '--', 'lumasearch')
+        desk.send('key', 'Escape')
+        focused('Beta | match')
+        before = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+c')
+        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > before,
+             'Chrome offers the selected search result')
+        desk.send('key', 'ctrl+1')
+        focused('Alpha | a')
+        desk.send('key', 'End', 'key', 'ctrl+v')
+        focused('Alpha | aLumaSearch')
+        desk.send('key', 'ctrl+z')
+        focused('Alpha | a')
+        desk.send('key', 'ctrl+2')
+        focused('Beta | match')
+        desk.send('key', 'shift+Tab')
+        focused('Beta | b')
+        report['steps'].append('Copied the mixed-case page match, preserving both form edits')
+
     if report['cut_between_tabs']:
         desk.send('key', 'End')
         desk.send('type', '--clearmodifiers', '--', 'luma')
@@ -1398,6 +1420,8 @@ def main():
                         help='type the full folder path in the Chrome file chooser before selecting')
     parser.add_argument('--pick-file', action='store_true',
                         help='read a local file through the native chooser in a Chrome page')
+    parser.add_argument('--find-in-page', action='store_true',
+                        help='find page text and copy the selected match into a different tab')
     parser.add_argument('--cut-between-tabs', action='store_true',
                         help='cut part of one input, paste into another tab and undo both edits independently')
     parser.add_argument('--reorder-tabs', action='store_true',
@@ -1493,6 +1517,7 @@ def main():
     report['close_minimized'] = args.close_minimized
     report['close_to_files'] = args.close_to_files
     report['reopen_window'] = args.reopen_window or args.close_to_files
+    report['find_in_page'] = args.find_in_page
     report['cut_between_tabs'] = args.cut_between_tabs
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
@@ -1642,6 +1667,20 @@ addEventListener('pageshow', () => {
         }
     }
     requestAnimationFrame(ready);
+});
+</script>""")
+        if args.find_in_page and title == 'Beta':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write("""<p><a href="#match">LumaSearch</a></p>
+<script>
+const field = document.querySelector('input');
+const result = document.querySelector('a');
+field.addEventListener('blur', () => {
+    if (field.value === 'b') document.title = 'Beta | find';
+});
+result.addEventListener('focus', () => { document.title = 'Beta | match'; });
+field.addEventListener('focus', () => {
+    if (field.value === 'b') document.title = 'Beta | b';
 });
 </script>""")
         if args.pick_file and title == 'Beta':
