@@ -18,6 +18,35 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 DESKTOP = 'org.luma.VerifyFirefox.desktop'
+CLIPBOARD_TEXT = '文档 资料 #1 + %2F.html'
+
+
+def clipboard_round_trip(desk, report, window_id, files_id, active_page):
+    def copy(app):
+        before = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+a', 'key', 'ctrl+c')
+        after = wait(lambda: (value if (value := desk.control.request('metrics')['clipboard_generation'])
+                              > before else None), app + ' publishes a clipboard selection')
+        report.setdefault('copies', []).append(dict(app=app, before=before, after=after))
+
+    def address():
+        return SESSION['read'](desk.run/'files-state.json').get('ui', {}).get('addressText')
+
+    desk.send('key', 'Tab')
+    active_page(CLIPBOARD_TEXT)
+    copy('Firefox')
+    activate_window_menu(desk.control, desk.run, files_id, desk.send)
+    desk.send('key', 'ctrl+l', 'key', 'ctrl+a', 'key', 'ctrl+v')
+    wait(lambda: address() == CLIPBOARD_TEXT, 'Files receives the Firefox text')
+    report['steps'].append('Files received ' + address())
+    # Distinguish the new selection from Firefox's original clipboard offer.
+    desk.send('key', 'End', 'key', 'x')
+    wait(lambda: address() == CLIPBOARD_TEXT + 'x', 'Files edits the pasted text')
+    copy('Files')
+    activate_window_menu(desk.control, desk.run, window_id, desk.send)
+    active_page(CLIPBOARD_TEXT)
+    desk.send('key', 'ctrl+a', 'key', 'ctrl+v')
+    active_page(CLIPBOARD_TEXT + 'x')
 
 
 def exercise(desk, binary, report):
@@ -53,6 +82,8 @@ def exercise(desk, binary, report):
     active_page('a')
     desk.send('type', '--clearmodifiers', '--', 'bcde12345')
     active_page('abcde12345')
+    if report['clipboard']:
+        clipboard_round_trip(desk, report, window_id, files['id'], active_page)
     if desk.remote:
         owner = desk.control.request('remote_input_status')['remote_input']
         assert owner['phase'] == 'active' and owner['browser_lease'] == desk.remote.lease
@@ -65,6 +96,8 @@ def main():
     parser.add_argument('firefox', type=Path)
     parser.add_argument('--remote-input', action='store_true',
                         help='send mouse and keyboard events over the authenticated remote gateway')
+    parser.add_argument('--clipboard', action='store_true',
+                        help='copy Unicode text to Files and paste an edited selection back into Firefox')
     args = parser.parse_args()
     binary = args.firefox.resolve(strict=True)
     verification = ROOT/'.local/verification'
@@ -81,18 +114,19 @@ def main():
         'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n')
     page = home/'input.html'
     page.write_text("""<!doctype html><meta charset="utf-8"><title>Starting</title>
-<input autofocus><script>
-const field = document.querySelector('input');
-function update() { document.title = 'Firefox input | ' + (field.value || 'ready'); }
-field.addEventListener('input', update);
-field.addEventListener('focus', update);
-if (document.activeElement === field) update();
-</script>""")
+<input autofocus><input value="CLIPBOARD_TEXT"><script>
+for (const field of document.querySelectorAll('input')) {
+    function update() { document.title = 'Firefox input | ' + (field.value || 'ready'); }
+    field.addEventListener('input', update);
+    field.addEventListener('focus', update);
+    if (document.activeElement === field) update();
+}
+</script>""".replace('CLIPBOARD_TEXT', CLIPBOARD_TEXT), encoding='utf-8')
     install_fixture_entry(profile/'data', DESKTOP, 'Firefox ESR verification',
                           ['/usr/bin/env', 'MOZ_ENABLE_WAYLAND=1', binary, '--no-remote',
                            '--profile', browser, '--new-window', page.as_uri()],
                           visible=True, app_ids=('firefox', 'firefox-default', 'firefox-esr'))
-    report = dict(passed=False, steps=[], remote_input=args.remote_input,
+    report = dict(passed=False, steps=[], remote_input=args.remote_input, clipboard=args.clipboard,
                   firefox_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                   version=subprocess.check_output([binary, '--version'], text=True, timeout=5).strip())
     try:
