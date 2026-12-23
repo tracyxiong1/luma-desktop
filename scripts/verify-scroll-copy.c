@@ -266,6 +266,16 @@ static void check_tall_damage(rfbScreenInfoPtr screen, rfbClientPtr client) {
     int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     client->preferredEncoding = rfbEncodingTight;
     client->tightQualityLevel = 1;
+    assert(!oversized_scroll(NULL, WIDTH * HEIGHT));
+    assert(!oversized_scroll(client, MAX_SCROLL_PIXELS));
+    assert(oversized_scroll(client, MAX_SCROLL_PIXELS + 1));
+    assert(oversized_scroll(client, MAX_SCROLL_PIXELS * 4 / 3));
+    assert(!oversized_scroll(client, MAX_SCROLL_PIXELS * 4 / 3 + 1));
+    client->tightQualityLevel = -1;
+    assert(!oversized_scroll(client, WIDTH * HEIGHT));
+    client->tightQualityLevel = 0;
+    assert(oversized_scroll(client, 2240 * 1212));
+    client->tightQualityLevel = 1;
     for (int dy = -404; dy <= 404; dy += 808) {
         sraRgnMakeEmpty(client->copyRegion);
         sraRgnMakeEmpty(client->modifiedRegion);

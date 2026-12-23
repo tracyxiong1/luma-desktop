@@ -60,6 +60,13 @@ static int scroll_quality(rfbClientPtr client) {
            client->tightQualityLevel == 3 || dock_quality(client);
 }
 
+// A toolbar can push a partial scroll above the normal pacing budget.
+// Protect pending copies for exactly the oversized panes we still search.
+static int oversized_scroll(rfbClientPtr client, int area) {
+    return area > MAX_SCROLL_PIXELS && area <= MAX_SCROLL_PIXELS * 4 / 3 &&
+           client && scroll_quality(client);
+}
+
 static sraRegion *refine, *scroll_focus, *text_pending;
 static int dense_pending, dense_retried;
 static int awaiting_refinement, next_band, constrained_scroll;
@@ -1123,8 +1130,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         // damage over budget. Search only the bottom pane, then translate
         // its verified rows back for the full damage pass below.
         int skip = 0;
-        if (width * height > MAX_SCROLL_PIXELS && width * height <= MAX_SCROLL_PIXELS * 4 / 3 &&
-            screen->clientHead && scroll_quality(screen->clientHead))
+        if (oversized_scroll(screen->clientHead, width * height))
             skip = height - MAX_SCROLL_PIXELS / width;
         copy_scroll(screen, pixels + skip * stride, x, y0 + skip, width, height - skip, &copied);
         if (copied.right) {
@@ -1312,7 +1318,8 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     // A second scroll can invalidate an unsent CopyRect. If no
     // request is available, keep the next frame in the compositor until
     // the pending copy drains, coalescing input before the next readback.
-    int defer = *waiting < 0 && !awaiting_pull && paced_area &&
+    int defer = *waiting < 0 && !awaiting_pull &&
+        (paced_area || (partial && oversized_scroll(screen->clientHead, width * height))) &&
         screen->clientHead && sraRgnEmpty(screen->clientHead->requestedRegion);
     if (*waiting < 0 && !awaiting_pull && !defer && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);
