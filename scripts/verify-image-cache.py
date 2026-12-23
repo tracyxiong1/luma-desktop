@@ -190,7 +190,7 @@ def verify(version):
     decoder += '''
 function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
-  _framebufferUpdate() { return true; }
+  _framebufferUpdate() { return !this.fragment; }
   _handleDataRect() { return this.rectComplete; }
   _handleMouse() {}
   _handleWheel(e) { this.notch = e.deltaY; }
@@ -270,6 +270,21 @@ stock.frameStart = null;
 assert.equal(stock.requestInputFrame(), true);
 hd.checked = true;
 assert.equal(pullCount, 6);
+for (const [fastWheel, receivedBytes, age, expected] of [
+  [true,8191,0,0], [true,8192,119,1], [true,8192,120,0],
+  [false,8192,0,0], [false,32768,0,1],
+]) {
+  let requests = 0;
+  const probe = Object.assign(new PointerProbe(), {
+    fragment:true, _FBU:{rects:1}, frameStart:{time:now,bytes:0},
+    health:{receivedBytes,frameFragment(){}}, lastWheelAt:now-age,
+    fastWheel, scrollPreviewQuality:SLOW_SCROLL_QUALITY,
+    requestInputFrame(){ requests++; return true; },
+  });
+  probe._framebufferUpdate();
+  probe._framebufferUpdate();
+  assert.equal(requests,expected);
+}
 const changes = [];
 const standard = Object.assign(new PointerProbe(), {
   health:{receivedBytes:0, frameDecoded(){}}, initialUpdateReceived:true,

@@ -522,8 +522,10 @@ class ClearRFB extends RFB {
           !this.continuousUpdatesSupported) {
         const bytes = this.health.receivedBytes - frame.bytes;
         const now = performance.now();
+        // Fast scroll updates often finish below 32 KiB. Overlap the next
+        // pull while the remaining image strips are still arriving.
         const overlap = this.scrollPreviewQuality === SLOW_SCROLL_QUALITY
-          ? bytes >= 32 * 1024 && now - this.lastWheelAt < 120
+          ? bytes >= (this.fastWheel ? 8 : 32) * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
         if (overlap && frame.time - this.lastFragmentEnd < 12 && this.lastFragmentMs > 145 &&
