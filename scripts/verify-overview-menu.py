@@ -1241,6 +1241,19 @@ def exercise_header_hints(desk, record, result):
                   round(clock_hint['y']+clock_hint['height']-3))
         wait(lambda: screenshot('clock-date.png').crop(region).tobytes() != before.crop(region).tobytes(),
              'the full calendar date appears at the right edge')
+        if 'bundle' not in result:
+            frame = screenshot('clock-date.png')
+            y = round(clock_hint['y']) + 2
+            tip = [x for x in range(frame.width) if frame.getpixel((x, y)) != before.getpixel((x, y))]
+            # Sample the high-contrast clock glyphs, excluding the blank clickable margin.
+            clock_box = panel()['clock_geometry']
+            ink = [x for x in range(round(clock_box['x']), round(clock_box['x'] + clock_box['width']))
+                   if any(min(frame.getpixel((x, row))[:3]) > 160 for row in range(5, 23))]
+            assert ink and 3 <= len(tip) <= 10, (ink, tip)
+            glyph_center = (ink[0] + ink[-1] + 1) / 2
+            tip_center = (tip[0] + tip[-1] + 1) / 2
+            assert abs(glyph_center - tip_center) <= 1, (glyph_center, tip_center)
+            record('date hint points at the visible compact clock', glyph_center=glyph_center, tip_center=tip_center)
         desk.send('click', 1)
         wait(lambda: panel()['notification_center']['native_focused'] and not hint(),
              'the clock still opens notifications and retires the date')

@@ -156,8 +156,17 @@ Window {
             height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight + face.shadowInset
             readonly property int gap: theme.tokens.space.lg
             readonly property int tipHeight: width - 2 * face.shadowInset < 40 ? 0 : 6
-            readonly property real buttonCenter: panel.hintHeader
-                ? panel.hintHeader.mapToItem(panel.contentItem, panel.hintHeader.width / 2, 0).x : 0
+            readonly property real buttonCenter: {
+                const button = panel.hintHeader
+                if (!button) return 0
+                // The clock reserves the widest date and extends its hit area to the screen edge.
+                if (button === timeLabel) {
+                    const span = clock.showDate ? Math.ceil(clock.widestTime) + clockDate.contentWidth
+                                                : clockFace.contentWidth
+                    return clockFace.mapToItem(panel.contentItem, clockFace.width - span / 2, 0).x
+                }
+                return button.mapToItem(panel.contentItem, button.width / 2, 0).x
+            }
             readonly property int tipCenter: Math.round(Math.max(18 + face.shadowInset, Math.min(width - 18 - face.shadowInset,
                 buttonCenter - anchorPosition.x)))
             readonly property point anchorPosition: {
@@ -1405,6 +1414,7 @@ Window {
                 Accessible.ignored: true
                 // Anchor the date independently when the localized hour gains a digit.
                 PanelLabel {
+                    id: clockDate
                     anchors.fill: parent
                     anchors.rightMargin: Math.ceil(clock.widestTime)
                     horizontalAlignment: Text.AlignRight
