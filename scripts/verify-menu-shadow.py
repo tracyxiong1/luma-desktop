@@ -91,6 +91,28 @@ def exercise(desk, result, compact):
     wait(lambda: not popup(), 'click through shadow dismisses menu')
     wait(lambda: values(frame(), pixels) == original, 'no shadow left on the desktop')
 
+    # A throw to the upper-left corner should reach the system menu.
+    result['system_button'] = panel()['system_button']
+    star = result['system_button']
+    assert star['x'] == star['y'] == 0, star
+    strip = before.crop((0, 0, round(star['width'] * scale), round(star['height'] * scale)))
+    ink = strip.convert('L').point(lambda v: 255 if v > 180 else 0).getbbox()
+    assert ink, 'missing system symbol'
+    result['symbol_center'] = (ink[0] + ink[2]) / (2 * scale)
+    assert abs(result['symbol_center'] - 28) <= 1, result['symbol_center']
+    desk.send('mousemove', 0, 0, 'click', 1)
+
+    def system_open():
+        ui = SESSION['read'](desk.run/'shell-state.json')['switcher_ui']
+        return (ui.get('catalog_popup_native_focused')
+                and ui['catalog_actions']['result_desktop_id'] == 'system:desktop.show'
+                and popup())
+
+    result['corner_popup'] = wait(system_open, 'system menu opens at (0, 0)', 4)
+    frame().save(desk.run/'corner-menu.png')
+    desk.send('key', 'Escape')
+    wait(lambda: not popup(), 'Escape closes the corner menu')
+
 
 def main():
     parser = argparse.ArgumentParser()

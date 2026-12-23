@@ -61,7 +61,7 @@ Window {
                            : desktopButton.implicitWidth + windowButton.implicitWidth)
         const status = controlButton.Layout.preferredWidth + notificationButton.Layout.preferredWidth
             + timeLabel.Layout.preferredWidth
-        return width - headerRow.anchors.leftMargin - systemButton.Layout.preferredWidth
+        return width - headerRow.anchors.leftMargin - systemButton.symbolWidth
             - labels - status - 2 * headerRow.spacing
     }
     Rectangle {
@@ -271,7 +271,7 @@ Window {
             + notificationButton.Layout.preferredWidth + timeLabel.Layout.preferredWidth
             + (batteryButton.visible ? batteryButton.Layout.preferredWidth : 0)
             + (networkButton.visible ? networkButton.Layout.preferredWidth : 0)
-        const leading = headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
+        const leading = headerRow.anchors.leftMargin + systemButton.symbolWidth
             + desktopButton.implicitWidth + windowButton.implicitWidth
         const startup = statusLabel.visible
             ? Math.min(statusLabel.implicitWidth, statusLabel.Layout.maximumWidth) + gap : 0
@@ -786,7 +786,14 @@ Window {
                 HeaderSymbol { anchors.centerIn: parent; glyph: "luma" }
             }
             padding: 0
-            Layout.preferredWidth: 24 + 2 * extension
+            // Include the outer gutter in the hit target without shifting
+            // the symbol, its highlight or the following menu titles.
+            readonly property real symbolWidth: 24 + 2 * extension
+            Layout.leftMargin: -headerRow.anchors.leftMargin
+            leftPadding: headerRow.anchors.leftMargin - extension
+            rightPadding: 0
+            leftInset: leftPadding
+            Layout.preferredWidth: symbolWidth + leftPadding
             Accessible.name: qsTr("Luma desktop actions")
         }
         PanelLabel {
