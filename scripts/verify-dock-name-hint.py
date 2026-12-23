@@ -508,6 +508,17 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                              'the original name is painted again after leaving and returning')
         assert painted_again['presented_names'] == before_menu['presented_names'] + 1, (before_menu, painted_again)
         record('the menu suppresses adjacent names and grip instructions through a pointer sweep')
+        desk.send('click', 3)
+        wait(lambda: current_menu().get('native_focused') and not hint(), 'reopen on the same icon')
+        desk.send('key', 'Escape')
+        wait(lambda: not current_menu().get('visible') and desk.window(NOTES)['active'],
+             'Escape returns focus to the original window without pointer motion')
+        time.sleep(.65)
+        parked_name = hint()
+        record('Escape over the opener restores the stationary pointer name', geometry=parked_name)
+        assert parked_name.get('text') == LONG[1] and parked_name['source'] == 'pointer', parked_name
+        assert parked_name['name_presented'] and parked_name['presented_names'] == painted_again['presented_names']+1
+        assert not desk.control.request('metrics')['pointer_grabbed']
     record('closing the pointer menu preserves the scroll position and original hover target',
            scroll=scroll_before_menu, point=original_point, geometry=returned)
 
@@ -789,6 +800,11 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             assert popup['y'] >= 28 and popup['y'] + popup['height'] <= height - 8, popup
         desk.send('key', 'Escape')
         wait(lambda: not ui()['trash_menu'].get('visible'), 'Escape closes Trash')
+        time.sleep(.65)
+        neighbor = hint()
+        record('Escape over a different icon restores only its name', geometry=neighbor)
+        assert neighbor.get('text') == 'Spaces Menu' and neighbor['name_presented'], neighbor
+        assert desk.window(STUDIO)['active'] and not desk.control.request('metrics')['pointer_grabbed']
         move(*edge)
         wait(lambda: hint().get('text', '').startswith('Trash'), 'Trash restores its label')
         move(*adjacent)
