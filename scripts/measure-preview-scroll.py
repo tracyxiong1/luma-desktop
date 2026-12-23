@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a Qt or Chrome list on isolated TigerVNC and Luma displays through the same delayed link."""
 import argparse
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import groupby
 import json
@@ -22,6 +22,16 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@contextmanager
+def qt_scroll_log():
+    path = Path(sys.argv[2])
+    with path.open('w', buffering=1) as positions, path.with_suffix('.events').open('w', buffering=1) as events:
+        def record(value):
+            print(time.time_ns() // 1_000_000, file=events)
+            print(value, file=positions)
+        yield record
+
+
 def show_grid():
     from PySide6.QtCore import Qt, QUrl
     from PySide6.QtGui import QGuiApplication
@@ -34,8 +44,8 @@ def show_grid():
     window.setSource(QUrl.fromLocalFile(str(ROOT/'scripts/PreviewScrollGrid.qml')))
     assert window.status() == QQuickView.Ready, window.errors()
     window.setPosition(240, 130)
-    with Path(sys.argv[2]).open('w', buffering=1) as log:
-        window.rootObject().scrolled.connect(lambda value: print(value, file=log))
+    with qt_scroll_log() as record:
+        window.rootObject().scrolled.connect(record)
         window.show()
         app.exec()
 
@@ -62,8 +72,8 @@ def show_list():
     layout.addWidget(rows)
     window.show()
     rows.scrollToItem(rows.item(500), QListWidget.PositionAtCenter)
-    with Path(sys.argv[2]).open('w', buffering=1) as log:
-        rows.verticalScrollBar().valueChanged.connect(lambda value: print(value, file=log))
+    with qt_scroll_log() as record:
+        rows.verticalScrollBar().valueChanged.connect(record)
         app.exec()
 
 
@@ -376,7 +386,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     ws = proxy.latest()
     if chrome:
         ws['packet_times'] = []
-        ws['delivery_trace'] = []
+    ws['delivery_trace'] = []
     if pointer_log:
         start_byte = pointer_log.stat().st_size
     if from_dock:
@@ -511,17 +521,19 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         times = screenshot.with_name(screenshot.stem + '-scroll.starts').read_text().splitlines()
         app = min(int(t) - epoch for t in times if int(t) >= epoch)
         first = result['first_ms']
-        timestamps = screenshot.with_name(screenshot.stem + '-scroll.events').read_text().splitlines()
-        timeline['scroll'] = [int(t) - epoch for t in timestamps if int(t) >= epoch]
-        timeline['writes'] = [(t / 1000 - epoch, size) for t, size in ws['delivery_trace']]
-        timeline['epoch_ms'] = epoch
-        result['timing'] = summarize_timeline(timeline)
-        screenshot.with_suffix('.timeline.json').write_text(json.dumps(timeline)+'\n')
+    timestamps = screenshot.with_name(screenshot.stem + '-scroll.events').read_text().splitlines()
+    timeline['scroll'] = [int(t) - epoch for t in timestamps if int(t) >= epoch]
+    deliveries = ws.pop('delivery_trace')
+    timeline['writes'] = [(t / 1000 - epoch, size) for t, size in deliveries]
+    timeline['epoch_ms'] = epoch
+    result['timing'] = summarize_timeline(timeline)
+    screenshot.with_suffix('.timeline.json').write_text(json.dumps(timeline)+'\n')
+    if chrome:
         result['onset'] = dict(
             epoch_ms=epoch, app_ms=app, canvas_ms=first,
             reads=[(t - epoch, direction, size) for t, direction, size in ws.pop('packet_times')
                    if 0 <= t - epoch <= first],
-            writes=[((t - epoch * 1000) / 1000, size) for t, size in ws.pop('delivery_trace')
+            writes=[((t - epoch * 1000) / 1000, size) for t, size in deliveries
                     if 0 <= t - epoch * 1000 <= first * 1000])
     if feed and control:
         region = [(point[0]-sidebar-80)*scale, (point[1]-110)*scale, 520*scale, 260*scale]
@@ -878,7 +890,7 @@ def main():
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
-    parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
+    parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in scroll comparisons')
     args = parser.parse_args()
     if args.check_text_webp:
         args.check_webp = True
@@ -904,8 +916,8 @@ def main():
         parser.error('--cards and --row-height require --tab, --chrome or --chromium')
     if args.grid and args.tab:
         parser.error('--grid cannot be used with --tab')
-    if (args.idle or args.sidebar or args.large_window or args.trace_frames or args.trace_pointer) and not use_browser:
-        parser.error('--idle, --sidebar, --large-window, --trace-frames and --trace-pointer require --tab, --chrome or --chromium')
+    if (args.idle or args.sidebar or args.large_window or args.trace_pointer) and not use_browser:
+        parser.error('--idle, --sidebar, --large-window and --trace-pointer require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
     from network_fault import FaultProxy
