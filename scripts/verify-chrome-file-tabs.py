@@ -118,6 +118,17 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
 
+    if report['page_zoom']:
+        for shortcut, state in (('ctrl+equal', 'larger'), ('ctrl+minus', 'original'),
+                                ('ctrl+minus', 'smaller'), ('ctrl+0', 'original')):
+            desk.send('key', shortcut)
+            focused('Beta | zoom ' + state)
+        desk.send('key', 'k')
+        focused('Beta | bk')
+        desk.send('key', 'BackSpace')
+        focused('Beta | b')
+        report['steps'].append('Chrome page zoom changes viewport size and preserves input focus through reset')
+
     if report.get('pick_file'):
         if report['click_open']:
             from capture import capture
@@ -1420,6 +1431,8 @@ def main():
                         help='type the full folder path in the Chrome file chooser before selecting')
     parser.add_argument('--pick-file', action='store_true',
                         help='read a local file through the native chooser in a Chrome page')
+    parser.add_argument('--page-zoom', action='store_true',
+                        help='zoom the Chrome document in and out and reset while editing a field')
     parser.add_argument('--find-in-page', action='store_true',
                         help='find page text and copy the selected match into a different tab')
     parser.add_argument('--cut-between-tabs', action='store_true',
@@ -1517,6 +1530,7 @@ def main():
     report['close_minimized'] = args.close_minimized
     report['close_to_files'] = args.close_to_files
     report['reopen_window'] = args.reopen_window or args.close_to_files
+    report['page_zoom'] = args.page_zoom
     report['find_in_page'] = args.find_in_page
     report['cut_between_tabs'] = args.cut_between_tabs
     report['reorder_tabs'] = args.reorder_tabs
@@ -1668,6 +1682,22 @@ addEventListener('pageshow', () => {
     }
     requestAnimationFrame(ready);
 });
+</script>""")
+        if args.page_zoom and title == 'Beta':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write("""<script>
+document.querySelector('input').addEventListener('input', event => {
+    const field = event.target;
+    const width = innerWidth, ratio = devicePixelRatio;
+    function resized() {
+        if (document.activeElement !== field || field.value !== 'b') return;
+        if (devicePixelRatio > ratio && innerWidth < width) document.title = 'Beta | zoom larger';
+        if (devicePixelRatio < ratio && innerWidth > width) document.title = 'Beta | zoom smaller';
+        if (devicePixelRatio === ratio && innerWidth === width) document.title = 'Beta | zoom original';
+    }
+    addEventListener('resize', resized);
+    field.addEventListener('input', () => removeEventListener('resize', resized), {once:true});
+}, {once:true});
 </script>""")
         if args.find_in_page and title == 'Beta':
             with (home/name).open('a', encoding='utf-8') as page:
