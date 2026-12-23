@@ -143,7 +143,25 @@ def exercise(desk, home, record, screenshot, *, worktree):
     assert any(row['name'] == broken.name and row['link'] and row['unavailable'] for row in broken_state['rows'])
     submit('file://localhost'+linked_folder.as_uri().removeprefix('file://'))
     linked_view = APP['expect_tabs'](desk.run, [linked_folder], 0)
-    for invalid in ('file://not-local.invalid/tmp/example', 'file:///tmp/%ZZ', 'file:///tmp/example?query=1'):
+    invalid_urls = ['file://not-local.invalid/tmp/example', 'file:///tmp/%ZZ']
+    if worktree:
+        # A copied Chrome URL can carry navigation state after the encoded
+        # file name. Never interpret a literal filename as a URL.
+        web = folder/'Chapter #1 ?100%2F.html'
+        web.touch()
+        submit(web.as_uri() + '?view=full#chapter')
+        find_selection(folder, [web.name])
+        submit(broken.as_uri())
+        find_selection(folder, [broken.name])
+        submit(str(web))
+        find_selection(folder, [web.name])
+        record('Ctrl+L reveals a local browser URL and preserves literal path punctuation')
+        submit(linked_folder)
+        linked_view = APP['expect_tabs'](desk.run, [linked_folder], 0)
+        invalid_urls.extend(('file:///tmp/example?query=%ZZ', 'file://remote.invalid/tmp/page#chapter'))
+    else:
+        invalid_urls.append('file:///tmp/example?query=1')
+    for invalid in invalid_urls:
         submit(invalid)
         wait(lambda: view()['addressError'] == 'Enter a valid local file URL.',
              'an invalid file URL is reported in the original view')

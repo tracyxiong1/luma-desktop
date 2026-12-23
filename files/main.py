@@ -1456,10 +1456,12 @@ class Browser(QAbstractListModel):
         self.start_metadata_reader(process, path, 'folder_matches',
                                    lambda: self._match_reader is process, completed, prefix=prefix)
 
-    def resolve_address(self, path, *, reveal_local_file=False):
+    def resolve_address(self, path):
         if path.lower().startswith('file:/'):
             try:
-                _, path = normalize_uri(path, reveal_local_file=reveal_local_file)
+                # Both explicit Files location fields reveal the local path,
+                # independent of the browser page’s query and fragment.
+                _, path = normalize_uri(path, reveal_local_file=True)
             except ValueError:
                 raise ValueError(self.tr('Enter a valid local file URL.')) from None
         if '\0' in path:
@@ -1475,7 +1477,7 @@ class Browser(QAbstractListModel):
             return
         self.cancelAddress()
         try:
-            path, directory_only = self.resolve_address(text, reveal_local_file=True)
+            path, directory_only = self.resolve_address(text)
         except ValueError as error:
             self.folderChecked.emit(str(error))
             return

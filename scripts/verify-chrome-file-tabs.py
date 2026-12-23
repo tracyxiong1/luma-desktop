@@ -289,6 +289,16 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         assert [selected['rows'][i]['name'] for i in selected['selected_rows']] == [report['pages'][1][0]]
         wait(lambda: state()['ui']['listingFocused'], 'Files focuses the revealed HTML file')
         report['steps'].append('Chrome file URL selects the original HTML in Files')
+        if linked:
+            desk.send('key', 'ctrl+alt+l')
+            fixture['recovery'].expect_tabs(desk.run, [home/DOWNLOADS], 0)
+            desk.send('key', 'ctrl+l', 'key', 'ctrl+v')
+            wait(lambda: state()['ui']['addressText'] == pasted, 'inline address receives the same Chrome URL')
+            desk.send('key', 'Return')
+            selected = fixture['recovery'].expect_tabs(desk.run, [home], 0)
+            assert [selected['rows'][i]['name'] for i in selected['selected_rows']] == [report['pages'][1][0]]
+            wait(lambda: state()['ui']['listingFocused'], 'the inline address returns focus to the revealed file')
+            report['steps'].append('Ctrl+L also selects the original HTML for the linked Chrome URL')
         activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
         focused('Beta | linked' if linked else 'Beta | c')
     desk.send('key', 'ctrl+w')

@@ -5,7 +5,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 当前浏览入口：
 
 - 地址栏接受绝对路径、相对路径及 `~` 路径。Enter 提交路径，直接确认当前显示文字会刷新原目录。Escape 放弃草稿，地址栏随当前位置更新。[地址栏验证](../docs/verification/2026-11-16-m2-files-browser.md#地址栏草稿与原始路径)
-- Files 的地址栏也接受文件路径和本地 `file://` URL。按 Enter 打开所在目录、选中并滚动到文件。定位隐藏文件时会显示隐藏项，名称筛选会清除。输入另一条地址或切换标签可以取消仍在解析的请求。 [文件定位实测](../docs/verification/2026-12-07-m2-files-address-reveal-f4540b1.md)
+- Files 的地址栏也接受文件路径和本地 `file://` URL。从 Chrome 复制的网址即使带有查询参数或锚点，也可以用 Ctrl+L 或 Ctrl+Shift+G [定位本地原文件](../docs/verification/2026-12-24-files-browser-address.md)。按 Enter 打开所在目录、选中并滚动到文件。定位隐藏文件时会显示隐藏项，名称筛选会清除。输入另一条地址或切换标签可以取消仍在解析的请求。 [文件定位实测](../docs/verification/2026-12-07-m2-files-address-reveal-f4540b1.md)
 - 文件夹可双击或用方向键选择后按 Enter 进入。侧栏和面包屑提供位置导航。
 - 图片、PDF 和常见压缩包有独立的类型图标。列表按文件名判断类型，网格会在缩略图就绪后显示实际预览。[图标验证](../docs/verification/2026-12-23-files-artwork.md)
 - 在详细列表中，双击名称、种类或修改时间右侧的分隔线可让列宽适应当前文件夹的内容。也可以拖动分隔线手动调整。[列宽验证](../docs/verification/2026-12-21-files-column-labels.md)
