@@ -1385,7 +1385,7 @@ ApplicationWindow {
         id: goPanel
         parent: Overlay.overlay
         width: Math.min(540, parent.width - 16)
-        height: Math.min(parent.height - 16, 86 + choices.length * 34)
+        height: Math.min(parent.height - 16, 86 + choices.length * 34 + (goFeedback.visible ? goFeedback.height + 4 : 0))
         x: Math.round((parent.width - width) / 2)
         y: Math.round(Math.min(parent.height / 5, (parent.height - height) / 2))
         padding: 12
@@ -1393,8 +1393,12 @@ ApplicationWindow {
         dim: false
         focus: true
         property var choices: []
+        property bool checking: false
+        property string failure: ""
         property bool completeWhenReady: false
         function reset() {
+            checking = false
+            failure = ""
             completeWhenReady = false
             goLookup.stop()
             browser.matchFolders("")
@@ -1409,8 +1413,12 @@ ApplicationWindow {
             goLookup.restart()
         }
         function submit(path) {
-            close()
-            if (path.length) browser.openAddress(path)
+            if (checking || !path.length) return
+            reset()
+            goDestination.text = path
+            goDestination.forceActiveFocus()
+            checking = true
+            browser.checkFolder(path)
         }
         onOpened: {
             goDestination.text = browser.path
@@ -1428,6 +1436,17 @@ ApplicationWindow {
         }
         Connections {
             target: browser
+            function onFolderChecked(message) {
+                if (!goPanel.visible || !goPanel.checking) return
+                goPanel.checking = false
+                if (!message.length) {
+                    goPanel.close()
+                    return
+                }
+                goPanel.failure = message
+                goDestination.forceActiveFocus()
+                goDestination.cursorPosition = goDestination.length
+            }
             function onFolderMatches(names) {
                 goPanel.choices = names
                 goResults.currentIndex = -1
@@ -1460,7 +1479,7 @@ ApplicationWindow {
                 background: Rectangle {
                     radius: 9
                     color: theme.tokens.colors.surface
-                    border.color: theme.tokens.colors.focus
+                    border.color: goPanel.failure.length ? theme.tokens.colors.error : theme.tokens.colors.focus
                     border.width: 2
                     Luma.PlatformIcon {
                         x: 9
@@ -1482,10 +1501,20 @@ ApplicationWindow {
                 }
                 onAccepted: goPanel.submit(goResults.currentIndex < 0 ? text : goPanel.choices[goResults.currentIndex])
             }
+            Label {
+                id: goFeedback
+                width: parent.width
+                visible: goPanel.checking || goPanel.failure.length > 0
+                leftPadding: 6
+                wrapMode: Text.Wrap
+                text: goPanel.checking ? qsTr("Finding path…") : goPanel.failure
+                color: goPanel.checking ? theme.tokens.colors.muted : theme.tokens.colors.error
+                textFormat: Text.PlainText
+            }
             ListView {
                 id: goResults
                 width: parent.width
-                height: Math.max(0, goPanel.availableHeight - 62)
+                height: goFeedback.visible ? 0 : Math.max(0, goPanel.availableHeight - 62)
                 clip: true
                 model: goPanel.choices
                 delegate: ItemDelegate {
@@ -8943,7 +8972,7 @@ ApplicationWindow {
                     }
                 }
             }
-            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goChoices: goPanel.choices, back: box(back), forward: box(forward), up: box(up),
+            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goFailure: goPanel.failure, goFeedbackBox: box(goFeedback), goChecking: goPanel.checking, goFocused: goDestination.activeFocus, goChoices: goPanel.choices, back: box(back), forward: box(forward), up: box(up),
             folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,

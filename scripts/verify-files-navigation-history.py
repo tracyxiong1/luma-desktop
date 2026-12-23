@@ -126,8 +126,28 @@ def exercise(desk, home, record, *, worktree):
         wait(lambda: not ui()['goVisible'] and ui()['listingFocused'], 'cancel restores focus')
         expect(second)
         desk.send('key', 'ctrl+shift+g')
-        desk.send('type', '--clearmodifiers', '--', str(latest))
-        wait(lambda: ui()['addressText'] == str(latest), 'Go to Folder selects the current path')
+        wait(lambda: ui()['goFocused'], 'path input receives focus')
+        desk.send('type', '--clearmodifiers', '--', str(latest) + 'X')
+        desk.send('key', 'Return')
+        wait(lambda: ui()['goFocused'] and 'not found' in ui()['goFailure']
+             and ui()['addressText'] == str(latest)+'X', 'missing folder keeps editable draft')
+        expect(second)
+        if not desk.remote:
+            def error_frame():
+                # The diagnostic state can precede presentation by a frame.
+                view = ui()['goFeedbackBox']
+                current = desk.window(FILES)
+                offset = current['geometry_offset']
+                scale = desk.state()['outputs'][0]['scale']
+                x, y = (round((current[k] - offset[k] + view[k])*scale) for k in ('x', 'y'))
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                region = image.crop((x, y, x+round(view['width']*scale), y+round(view['height']*scale)))
+                if sum(r > g + 50 and r > b + 30 for r, g, b in region.getdata()) > 10:
+                    return image
+
+            wait(error_frame, 'the error message is painted').save(desk.run/'go-folder-error.png')
+        desk.send('key', 'BackSpace')
+        wait(lambda: ui()['addressText'] == str(latest) and not ui()['goFailure'], 'edit clears the error')
         desk.send('key', 'Return')
         expect(latest)
     else:
@@ -261,7 +281,23 @@ def exercise(desk, home, record, *, worktree):
         expect(first)
         desk.send('key', 'alt+Left')
         expect(branch)
-        record('Go to Folder supports cancellation, completion, direct paths and nested selection')
+        record('Go to Folder supports cancellation, completion, retry and nested selection')
+        denied = home/'Private'
+        denied.mkdir(mode=0)
+        try:
+            for path, reason in [(str(denied)+'/', 'permission'), (str(first/'Keep.txt')+'/', 'not a folder')]:
+                desk.send('key', 'ctrl+shift+g')
+                wait(lambda: ui()['goFocused'], 'open compact path input')
+                desk.send('type', '--clearmodifiers', '--', path)
+                desk.send('key', 'Return')
+                wait(lambda: ui()['goFocused'] and reason in ui()['goFailure']
+                     and ui()['addressText'] == path, 'explain invalid destination: '+reason)
+                desk.send('key', 'Escape')
+                wait(lambda: not ui()['goVisible'] and ui()['listingFocused'], 'cancel failed lookup')
+                expect(branch)
+        finally:
+            denied.chmod(0o700)
+        record('Denied folders and file paths with trailing slashes leave the current folder intact')
 
 
 def main():
@@ -278,7 +314,7 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, checks=[])
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
-    paths = ((product, 'files/main.py'), (product, 'files/Files.qml'),
+    paths = ((product, 'files/main.py'), (product, 'files/Files.qml'), (product, 'files/scan.py'),
              (ROOT, 'scripts/verify-files-navigation-history.py'))
     result['sources'] = {path: hashlib.sha256((directory/path).read_bytes()).hexdigest()
                          for directory, path in paths}

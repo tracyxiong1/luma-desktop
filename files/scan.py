@@ -466,8 +466,17 @@ def main():
             try:
                 entry = os.lstat(path)
                 is_directory = stat.S_ISDIR(entry.st_mode) or (stat.S_ISLNK(entry.st_mode) and os.path.isdir(path))
-            except OSError:
-                emit(dict(event='address_probe'))
+                if request.get('check_access'):
+                    if request.get('directory_only') and not is_directory:
+                        raise NotADirectoryError()
+                    folder = path if is_directory else os.path.dirname(path)
+                    if not access(folder, os.R_OK | os.X_OK):
+                        raise PermissionError()
+            except OSError as error:
+                reason = ('denied' if isinstance(error, PermissionError) else
+                          'not_directory' if isinstance(error, NotADirectoryError) else
+                          'missing' if isinstance(error, FileNotFoundError) else 'other')
+                emit(dict(event='address_probe', reason=reason))
             else:
                 emit(dict(event='address_probe', identity=None if is_directory else stat_identity(entry)))
             return 0

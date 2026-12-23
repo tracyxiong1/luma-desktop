@@ -283,6 +283,7 @@ class BreadcrumbModel(QAbstractListModel):
 class Browser(QAbstractListModel):
     changed = Signal()
     folderMatches = Signal('QStringList')
+    folderChecked = Signal(str)
     nameFilterChanged = Signal()
     renderScaleChanged = Signal()
     pathChanged = Signal()
@@ -1455,27 +1456,76 @@ class Browser(QAbstractListModel):
         self.start_metadata_reader(process, path, 'folder_matches',
                                    lambda: self._match_reader is process, completed, prefix=prefix)
 
+    def resolve_address(self, path):
+        if path.lower().startswith('file:/'):
+            try:
+                _, path = normalize_uri(path)
+            except ValueError:
+                raise ValueError(self.tr('Enter a valid local file URL.')) from None
+        if '\0' in path:
+            raise ValueError(self.tr('The path is not valid.'))
+        return os.path.abspath(os.path.join(self.current.path, os.path.expanduser(path))), path.endswith('/')
+
+    @Slot(str)
+    def checkFolder(self, text):
+        # The popup's lookup and submit share one cancellation scope. Never
+        # navigate on a reply from before a new edit, dismissal or tab change.
+        self.matchFolders('')
+        if self._closing or not text:
+            return
+        self.cancelAddress()
+        try:
+            path, directory_only = self.resolve_address(text)
+        except ValueError as error:
+            self.folderChecked.emit(str(error))
+            return
+        revision = self._navigation_revision
+        process = self._match_reader = QProcess(self)
+
+        def completed(reply):
+            if self._match_reader is not process or self._closing:
+                return
+            self._match_reader = None
+            if revision != self._navigation_revision:
+                self.folderChecked.emit(self.tr('The current folder changed. Try again.'))
+                return
+            if not reply or reply.get('event') != 'address_probe' or 'identity' not in reply:
+                reason = (reply or {}).get('reason')
+                if reason == 'denied':
+                    message = self.tr('You do not have permission to open this folder.')
+                elif reason == 'not_directory':
+                    message = self.tr('This path is not a folder.')
+                elif reason == 'missing':
+                    message = self.tr('Folder not found. Check the path and try again.')
+                else:
+                    message = self.tr('This location could not be opened.')
+                self.folderChecked.emit(message)
+                return
+            self.folderChecked.emit('')
+            if reply['identity']:
+                self.reveal_address_entry(path, reply['identity'])
+            else:
+                self.go(path)
+
+        self.start_metadata_reader(process, path, 'address_probe',
+                                   lambda: self._match_reader is process, completed,
+                                   check_access=True, directory_only=directory_only)
+
     @Slot(str)
     def openAddress(self, path):
         if self._closing:
             return
         self.clear_address_request()
-        if path.lower().startswith('file:/'):
-            try:
-                _, path = normalize_uri(path)
-            except ValueError:
-                self._address_error = 'Enter a valid local file URL.'
-                self.publish()
-                return
-        if '\0' in path:
-            self._address_error = 'The path is not valid.'
-            self.publish()
-            return
         if not path:
             self.publish()
             return
-        resolved = os.path.abspath(os.path.join(self.current.path, os.path.expanduser(path)))
-        if path.endswith('/') or resolved == self.current.path:
+        try:
+            resolved, directory_only = self.resolve_address(path)
+        except ValueError as error:
+            self._address_error = str(error)
+            self.publish()
+            return
+        if directory_only or resolved == self.current.path:
             self.go(resolved)
             return
         self._address_probe = NavigationProbe(resolved, self._navigation_revision)

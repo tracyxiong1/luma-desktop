@@ -60,7 +60,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     return gate
 
 
-def exercise(desk, home, record, screenshot):
+def exercise(desk, home, record, screenshot, *, worktree):
     folder = home/'Address Sample'
     folder.mkdir()
     path = folder/'Zebra preview #1.txt'
@@ -159,6 +159,20 @@ def exercise(desk, home, record, screenshot):
     def retired(pid):
         wait(lambda: not Path(f'/proc/{pid}').exists(), 'the superseded metadata worker exits')
 
+    if worktree:
+        key('ctrl+shift+g')
+        wait(lambda: view()['goFocused'], 'Go to Folder is ready')
+        desk.send('type', '--clearmodifiers', '--', str(home/'Slow draft.txt'))
+        key('Return')
+        pid = started('Slow draft.txt')
+        wait(lambda: view()['goChecking'], 'the popup keeps the draft during a slow lookup')
+        key('Escape')
+        retired(pid)
+        (hold/'Slow draft.txt.json').unlink()
+        wait(lambda: not view()['goVisible'] and view()['listingFocused'], 'cancel returns focus')
+        assert state()['path'] == str(linked_folder)
+        record('Escape cancels a pending Go to Folder lookup without navigation')
+
     submit(home/'Slow draft.txt')
     pid = started('Slow draft.txt')
     wait(lambda: view()['addressPending'] and view()['addressText'] == str(home/'Slow draft.txt'),
@@ -199,17 +213,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source.add_argument('--worktree', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-address-reveal-run-', dir=ROOT/'.local/verification'))
     home, run = (base/name for name in ('home', 'session'))
     home.mkdir()
-    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (*(product/'files'/name for name in ('Files.qml', 'FolderAddress.qml', 'main.py', 'scan.py')), Path(__file__))
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
-                  bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
-                          'payload_sha256': bundle['payload']['sha256']},
                   sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
+
+    if bundle:
+        result['bundle'] = {**{key: bundle[key] for key in ('name', 'commit', 'profile')},
+                            'payload_sha256': bundle['payload']['sha256']}
 
     def record(name):
         result['checks'].append(name)
@@ -218,11 +238,13 @@ def main():
     try:
         with launch(run, home, None, remote=args.remote_input, demo=False,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
-            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
-                product/'target'/bundle['profile']/'luma-compositor')
+            result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, worktree=args.worktree)
             finally:
                 if remote:
                     remote.close(control)
