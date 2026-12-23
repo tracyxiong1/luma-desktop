@@ -552,6 +552,8 @@ class ApplicationDirectory(QObject):
     def popup(self, visible, dock_launcher):
         self.popup_visible = visible
         self.dock_launcher_visible = visible and dock_launcher
+        if not visible:
+            self.parent().sync_dock_items()
         self.assistant_draft = read_draft() if visible else None
         self.sync_search()
 
@@ -809,6 +811,7 @@ class Desktop(QObject):
         self._popup_grid = False
         self._dock_material = None
         self._dock_layout = None
+        self._launcher_anchor_held = False
         self._dock_items = None
         self._popup_material = None
         self._application_blur = None
@@ -2981,12 +2984,18 @@ class Desktop(QObject):
         self._minimized_dock_windows.update(rows)
         self.sync_dock_items()
 
+    @Slot(bool)
+    def setLauncherAnchorHeld(self, held):
+        self._launcher_anchor_held = held
+        if not held:
+            self.sync_dock_items()
+
     def sync_dock_items(self):
         count = len(self._applications.rows) + len(self._minimized_dock_windows.rows)
         # The process can exit after its last window is gone, between the
-        # user's key press and release. Keep the launcher anchor stationary
+        # user's press and release. Keep the launcher anchor stationary
         # until dismissal. Rows still retire immediately and growth is live.
-        if (self._directory.dock_launcher_visible and self._dock_items is not None
+        if ((self._launcher_anchor_held or self._directory.dock_launcher_visible) and self._dock_items is not None
                 and count < self._dock_items):
             return
         if self.ready and count != self._dock_items:

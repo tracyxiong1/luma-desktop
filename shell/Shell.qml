@@ -252,7 +252,9 @@ ApplicationWindow {
     readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
     // Fit the first four pins beside the six fixed controls before
     // scrolling. Keep their pitch stable when additional applications open.
-    readonly property bool utilitiesOnly: iconStrip && !dockRepeater.count && !minimizedRepeater.count
+    // Retire closed apps immediately but keep the original launcher pitch.
+    readonly property int stripEntries: Math.max(dockRepeater.count, launcherButton.heldEntries)
+    readonly property bool utilitiesOnly: iconStrip && !stripEntries && !minimizedRepeater.count
     // Six controls share five gaps. Only Trash needs a separator on an empty desktop.
     readonly property int utilitySpace: width - 2 * dockMetric(8) - stripDividerGap - 5 * stripGap
     readonly property int fittedCell: {
@@ -260,7 +262,7 @@ ApplicationWindow {
         // A separate preview needs roughly two pitches. Leave room for
         // one whole card beside an app, then scroll additional entries.
         const previews = minimizedRepeater.count
-        const slots = 6 + Math.min(previews ? 3 : 4, dockRepeater.count + 2 * previews)
+        const slots = 6 + Math.min(previews ? 3 : 4, stripEntries + 2 * previews)
         const usable = width - 2 * dockMetric(8) - (utilitiesOnly ? 1 : 2) * stripDividerGap
         let cell = Math.floor((usable + stripGap) / slots) - stripGap
         if (previews) {
@@ -292,7 +294,7 @@ ApplicationWindow {
         if (utilitiesOnly) return Math.floor(utilitySpace / 6)
         if (fittedCell) return fittedCell
         // An unpinned desktop should not reserve three blank app positions.
-        const entries = dockRepeater.count
+        const entries = stripEntries
         const slots = 6 + entries
         // Separate window previews have a fixed aspect ratio and their own divider.
         const previews = minimizedRepeater.count
@@ -2349,6 +2351,20 @@ ApplicationWindow {
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
+                // clicked follows the release edge. Let the popup claim the
+                // anchor before applying a pending Dock shrink.
+                readonly property bool holdsAnchor: pressed || !!launcherLoader.item?.visible
+                property int heldEntries: 0
+                onHoldsAnchorChanged: {
+                    if (holdsAnchor) {
+                        heldEntries = Math.max(heldEntries, dockRepeater.count)
+                        desktop.setLauncherAnchorHeld(true)
+                    } else Qt.callLater(function() {
+                        if (launcherButton.holdsAnchor) return
+                        launcherButton.heldEntries = 0
+                        desktop.setLauncherAnchorHeld(false)
+                    })
+                }
                 onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 onXChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 onWidthChanged: Qt.callLater(shellWindow.recordSwitcherUi)

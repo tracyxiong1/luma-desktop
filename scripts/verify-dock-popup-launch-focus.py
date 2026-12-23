@@ -78,7 +78,8 @@ def exercise(desk, result, record):
     note = desk.open_app('Luma Notes', NOTES, desktop_id='org.luma.Notes.desktop')
     wait(lambda: desk.window(NOTES)['active'], 'the original Notes window starts in the foreground')
     result['cases'] = cases = {}
-    for mode in ('control_click', 'undisturbed', 'keyboard', 'pointer'):
+    modes = ('undisturbed',) if result['exit_during_press'] else ('control_click', 'undisturbed', 'keyboard', 'pointer')
+    for mode in modes:
         child, directory, launch_id, accepted = prepare_launch()
         entry = None
         if mode == 'keyboard':
@@ -113,6 +114,18 @@ def exercise(desk, result, record):
         else:
             assert mapped['pid'] == child['pid']
             record('an undisturbed delayed launch still activates the original process window')
+        if result['exit_during_press']:
+            def launcher():
+                dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+                return desk.hit_point(dock, ui()['buttons']['launcher'])
+            wait(lambda: any(row['application'] == mapped['application'] and row['window_count']
+                             for row in ui()['dock_buttons']), 'the running probe occupies a Dock slot')
+            width = ui()['dock_width']
+            point = launcher()
+            desk.send('mousemove', *point)
+            wait(lambda: ui()['launcher_hovered'], 'launcher under the pointer')
+            desk.send('mousedown', 1)
+            wait(lambda: desk.control.request('metrics')['pointer_internal_pressed_count'] == 1, 'held launcher')
         descriptor = os.pidfd_open(child['pid'])
         try:
             command(directory, 2, 'exit')
@@ -127,6 +140,23 @@ def exercise(desk, result, record):
              'the original probe process has exited in the service')
         wait(lambda: not any(row['application'] == mapped['application']
                              for row in ui()['dock_buttons']), 'Dock retires the previous probe instance')
+
+        if result['exit_during_press']:
+            result['anchor'] = dict(before=point, during=launcher())
+            if result['cancel_press']:
+                desk.send('mousemove', point[0], point[1] - 160)
+            desk.send('mouseup', 1)
+            assert point == result['anchor']['during'], result['anchor']
+            if not result['cancel_press']:
+                wait(lambda: ui().get('catalog_popup_native_focused') and ui()['catalog_actions']['search_focused'],
+                     'release after process exit opens Launcher search')
+                result['anchor']['opened'] = launcher()
+                assert point == result['anchor']['opened'], result['anchor']
+                desk.send('key', 'Escape')
+            result['anchor']['after'] = wait(lambda: ui()['dock_width'] < width and (p := launcher()) != point and p,
+                                             'Dock shrinks after dismissal or cancellation')
+            assert not ui()['catalog_popup_native_focused']
+            record('the launcher stays anchored through process exit and shrinks after dismissal or cancellation')
 
 
 def exercise_withdrawn_focus(desk, result, record):
@@ -235,9 +265,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--cancel-press', action='store_true', help='move off Launcher before releasing')
+    parser.add_argument('--exit-during-press', action='store_true', help='exit a running app while Launcher is held')
     parser.add_argument('--withdrawn-focus', action='store_true',
                         help='remap the original return target while the Dock has keyboard focus')
     args = parser.parse_args()
+    if args.cancel_press and not args.exit_during_press:
+        parser.error('--cancel-press requires --exit-during-press')
+    if args.withdrawn_focus and args.exit_during_press:
+        parser.error('choose one focus scenario')
     root = Path(tempfile.mkdtemp(prefix='dock-popup-launch-focus-', dir=ROOT/'.local/verification'))
     print(root, flush=True)
     home, profile, run = root/'home', root/'profile', root/'session'
@@ -245,7 +281,7 @@ def main():
     product, bundle, launch = ROOT, None, SESSION['launch']
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], withdrawn_focus=args.withdrawn_focus,
+    result = dict(passed=False, cancel_press=args.cancel_press, exit_during_press=args.exit_during_press, remote_input=args.remote_input, checks=[], withdrawn_focus=args.withdrawn_focus,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
