@@ -259,6 +259,52 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client) {
     sraRgnMakeEmpty(client->copyRegion);
 }
 
+// Send the same sealed partial frame as the compositor while the viewer
+// has requested only its one-pixel connection probe.
+static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
+                               const void *pixels, uint16_t width, uint16_t height) {
+    int channel[2], waiting = -1, previous = viewer;
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
+    viewer = channel[1];
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRegion *probe = sraRgnCreateRect(0, 0, 1, 1);
+    sraRgnOr(client->requestedRegion, probe);
+    sraRgnDestroy(probe);
+    int fd = memfd_create("scroll-test", MFD_ALLOW_SEALING);
+    size_t size = (size_t)width * height * 4;
+    assert(fd >= 0 && write(fd, pixels, size) == (ssize_t)size);
+    assert(!fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL));
+    unsigned char header[9] = {'P'};
+    uint16_t rect[] = {htole16(X), htole16(Y), htole16(width), htole16(height)};
+    memcpy(header + 1, rect, sizeof(rect));
+    union { struct cmsghdr alignment; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
+    struct iovec body = {header, sizeof(header)};
+    struct msghdr msg = {.msg_iov = &body, .msg_iovlen = 1,
+                         .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
+    struct cmsghdr *item = CMSG_FIRSTHDR(&msg);
+    item->cmsg_level = SOL_SOCKET;
+    item->cmsg_type = SCM_RIGHTS;
+    item->cmsg_len = CMSG_LEN(sizeof(fd));
+    memcpy(CMSG_DATA(item), &fd, sizeof(fd));
+    assert(sendmsg(channel[1], &msg, 0) == sizeof(header));
+    close(fd);
+    assert(!frame(channel[0], screen, &waiting));
+    assert(!sraRgnEmpty(client->copyRegion));
+    assert(!resume_capture(channel[0], client));
+    char byte;
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRegion *saved = sraRgnCreateRgn(client->copyRegion);
+    sraRgnMakeEmpty(client->copyRegion);
+    assert(!resume_capture(channel[0], client));
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+    sraRgnOr(client->copyRegion, saved);
+    sraRgnDestroy(saved);
+    viewer = previous;
+    close(channel[0]);
+    close(channel[1]);
+}
+
 // A browser toolbar update can extend a scrolling pane above the search budget.
 static void check_tall_damage(rfbScreenInfoPtr screen, rfbClientPtr client) {
     enum { WIDTH = 2200, HEIGHT = 1010, HEADER = 80, SIDE = 352 };
@@ -287,7 +333,8 @@ static void check_tall_damage(rfbScreenInfoPtr screen, rfbClientPtr client) {
                 frame[y][x] = y < HEADER || x < SIDE ? backing[Y + y][X + x] :
                     y - dy < HEADER || y - dy >= HEIGHT ? UINT32_MAX : backing[Y + y - dy][X + x];
         frame[4][63] ^= 1;
-        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
+        if (dy > 0) check_probe_pacing(screen, client, frame, WIDTH, HEIGHT);
+        else refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
         assert(client->copyDY == dy);
         int top = Y + HEADER + (dy > 0 ? dy : 0);
         int bottom = Y + HEIGHT + (dy < 0 ? dy : 0);
@@ -1122,6 +1169,16 @@ static void check_damage(rfbScreenInfoPtr screen) {
     awaiting_pull = 1;
     assert(!resume_capture(channel[0], client) && awaiting_pull);
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    // A slow viewer can probe while the exporter waits for a full pull.
+    sraRegion *pixel = sraRgnCreateRect(0, 0, 1, 1);
+    sraRgnOr(client->requestedRegion, pixel);
+    sraRgnDestroy(pixel);
+    sraRegion *copy = sraRgnCreateRect(64, 64, 256, 128);
+    sraRgnOr(client->copyRegion, copy);
+    sraRgnDestroy(copy);
+    assert(!resume_capture(channel[0], client) && awaiting_pull);
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    sraRgnMakeEmpty(client->copyRegion);
     sraRegion *request = sraRgnCreateRect(0, 0, W, H);
     sraRgnOr(client->requestedRegion, request);
     sraRgnDestroy(request);

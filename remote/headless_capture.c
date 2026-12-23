@@ -1316,11 +1316,11 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         awaiting_pull = !fast || (width * height > MAX_GRID_PIXELS && fast_intervals < 3);
     }
     // A second scroll can invalidate an unsent CopyRect. If no
-    // request is available, keep the next frame in the compositor until
-    // the pending copy drains, coalescing input before the next readback.
+    // request beyond a one-pixel health probe is available, wait until
+    // the pending copy drains before reading back another frame.
     int defer = *waiting < 0 && !awaiting_pull &&
         (paced_area || (partial && oversized_scroll(screen->clientHead, width * height))) &&
-        screen->clientHead && sraRgnEmpty(screen->clientHead->requestedRegion);
+        screen->clientHead && region_pixels(screen->clientHead->requestedRegion) <= 1;
     if (*waiting < 0 && !awaiting_pull && !defer && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);
         return -1;
@@ -1382,6 +1382,7 @@ static int resume_capture(int channel, rfbClientPtr client) {
     // Process the current update first. An unchanged frame leaves the
     // request outstanding, so keep sampling even without new socket data.
     if (!awaiting_pull || !client || sraRgnEmpty(client->requestedRegion)) return 0;
+    if (!sraRgnEmpty(client->copyRegion) && region_pixels(client->requestedRegion) == 1) return 0;
     awaiting_pull = 0;
     return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
 }
