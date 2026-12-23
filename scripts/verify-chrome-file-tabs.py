@@ -234,6 +234,20 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('Explicit Chrome selection opens both types and preserves the existing PNG viewer')
 
+    if report.get('relative_page'):
+        page = home/report['relative_page']
+        fixture['documents'].launch_from_files(desk, files, page.parent)
+        fixture['recovery'].expect_tabs(desk.run, [page.parent], 0)
+        fixture['documents'].launch_from_files(desk, files, page)
+        focused('Relative image | 31x19')
+        desk.send('key', 'ctrl+w')
+        focused('Beta | b')
+        activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+        desk.send('key', 'alt+Up')
+        fixture['recovery'].expect_tabs(desk.run, [home], 0)
+        activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+        focused('Beta | b')
+
     def geometry(fullscreen, expected=None):
         state = desk.control.state()['state']
         window = next((w for w in state['windows'] if w['id'] == report['window_pid'][0]), None)
@@ -886,6 +900,8 @@ def main():
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--multi-open', action='store_true',
                         help='open two selected HTML files together alongside two edited Chrome tabs')
+    parser.add_argument('--relative-image', action='store_true',
+                        help='open a nested HTML document and verify its relative PNG loads in Chrome')
     parser.add_argument('--decoded-sibling', action='store_true',
                         help='place another real HTML page at the path produced by decoding the filename twice')
     parser.add_argument('--numbered-download', action='store_true',
@@ -965,6 +981,21 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    if args.relative_image:
+        from PIL import Image
+        page = home/'本地 网页 #1 + %2F'/'文档 首页 #1.html'
+        image = page.parent/'资源 图片'/'插图 #2 %20.png'
+        image.parent.mkdir(parents=True)
+        Image.new('RGB', (31, 19), 'blue').save(image)
+        # A second decoding of the literal %20 must not load a different image.
+        other = image.with_name(unquote(image.name))
+        Image.new('RGB', (11, 7), 'red').save(other)
+        src = quote(image.relative_to(page.parent).as_posix())
+        page.write_text(f'''<!doctype html><meta charset="utf-8"><title>Loading</title>
+<img onload="document.title='Relative image | '+this.naturalWidth+'x'+this.naturalHeight"
+     onerror="document.title='Missing image'" src="{src}">''', encoding='utf-8')
+        report['relative_page'] = str(page.relative_to(home))
+        originals.update((path.relative_to(home), path.read_bytes()) for path in (page, image, other))
     if args.mixed:
         from application_model import install_fixture_entry
         from session_profile import SessionProfile
