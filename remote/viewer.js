@@ -630,7 +630,7 @@ class ClearRFB extends RFB {
         this._FBU.encoding !== encodings.encodingCopyRect) {
       this.changedPixels = (this.changedPixels || 0) + this._FBU.width * this._FBU.height;
     }
-    // Keep the entry encoding until the first bottom-edge image arrives.
+    // Keep bandwidth sampling paused until the first bottom-edge image arrives.
     // Ignore fragments, tiny health responses and updates outside the strip.
     if (complete && this.awaitingDockPixels && this._FBU.width * this._FBU.height > 256 &&
         this._FBU.y + this._FBU.height > this._fbHeight - 160) {
@@ -997,6 +997,7 @@ class ClearRFB extends RFB {
     this.dockSamples = 0;
     this.awaitingDockPixels = false;
     this.bottomAnchor = this.lastPointer;
+    this.bottomStartX = this.lastPointer?.[0];
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
     if (rfb !== this || !this.transportConnected) return;
@@ -1155,12 +1156,14 @@ class ClearRFB extends RFB {
         // Oscillation inside the dead zone must not renew the quality timer.
         if (!recent || !this.bottomAnchor) {
           this.bottomAnchor = point;
+          this.bottomStartX = point[0];
           this.bottomTravel = 0;
         }
         const dx = Math.abs(point[0] - this.bottomAnchor[0]);
         const dy = Math.abs(point[1] - this.bottomAnchor[1]);
         const advanced = dx >= 8 && dx > dy;
         if (advanced || dy >= 8) {
+          if (!advanced) this.bottomStartX = point[0];
           this.bottomTravel = advanced ? this.bottomTravel + dx : 0;
           this.bottomAnchor = point;
         }
@@ -1168,7 +1171,11 @@ class ClearRFB extends RFB {
           // Keep the first icon sharp. Only compress sustained sweeps when
           // the exporter can restore the full strip at this quality level.
           const narrow = this.dockConstrained ?? this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS;
-          if (!!this.narrowSweep !== narrow && !this.awaitingDockPixels &&
+          // On a narrow connection the pointer may already be an icon
+          // away before the first pixels return. Use net travel so back
+          // and forth movement over one target keeps the entry quality.
+          const crossed = Math.abs(point[0] - this.bottomStartX) >= 96;
+          if (!!this.narrowSweep !== narrow && (!this.awaitingDockPixels || crossed) &&
               this.health?.limits?.dock_sweep_quality === 4 &&
               (!this.scrollPreviewQuality || this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY)) {
             this.narrowSweep = narrow;

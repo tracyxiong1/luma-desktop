@@ -647,7 +647,7 @@ for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[fal
   let changes = 0;
   const dock = Object.assign(new PointerProbe(), pointer, {
     health:{limits:capable ? {dock_sweep_quality:4} : {}}, losslessBitsPerMs:rate,
-    bottomTravel:0, bottomAnchor:[200,950], bottomMoveAt:now,
+    bottomTravel:0, bottomAnchor:[200,950], bottomStartX:200, bottomMoveAt:now,
     _sendEncodings(){ changes++; }
   });
   assert.equal(dock.awaitingDockPixels, true);
@@ -674,6 +674,22 @@ for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[fal
   dock._sendMouse(333,400,0);
   assert.ok(!dock.narrowSweep);
   assert.equal(changes, 2 * Number(expected));
+}
+// Net travel can cross a full icon before the entry frame returns.
+for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[false,1500,false]]) {
+  let changes = 0;
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:capable ? {dock_sweep_quality:4} : {}}, losslessBitsPerMs:rate,
+    bottomMoveAt:-Infinity, _sendEncodings(){ changes++; }
+  });
+  for (const x of [200,245,200,245,220,288,296]) {
+    now += 16;
+    dock._sendMouse(x,950,0);
+    assert.ok(dock.awaitingDockPixels);
+    assert.equal(changes, Number(expected && x === 296));
+  }
+  dock._sendMouse(310,950,0);
+  assert.equal(changes, Number(expected));
 }
 // Adapt within one sweep without changing the next scroll's baseline.
 {

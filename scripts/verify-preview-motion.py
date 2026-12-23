@@ -625,6 +625,12 @@ window.motionReady = () => {
       if (deferDockPull && !this.frameStart && !this._display.pending())
         window.deferredDockPulls = (window.deferredDockPulls || 0) + 1;
       ''' + marker)
+                    marker = 'this.narrowSweep = narrow;'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + """
+            if (narrow && this.awaitingDockPixels)
+              window.earlySweepDistance ??= Math.abs(point[0] - this.bottomStartX);
+            """)
                     marker = 'this.motionTimer = setTimeout(pull, narrowDock ?'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, """
@@ -802,6 +808,10 @@ window.markSettings = name => {
             if args.check_dock_refinement:
                 check_strip('hover')
                 results['dock']['exact_hover'] = True
+                distance = page.evaluate('window.earlySweepDistance ?? null')
+                results['dock']['early_sweep_distance'] = distance
+                if distance is not None:
+                    assert distance >= 96, distance
                 results['dock']['narrow_ticks'] = page.evaluate('window.narrowDockTicks || 0')
                 results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')
                 negotiation = (run/'remote-exporter-1.log').read_text()
