@@ -50,6 +50,22 @@ def sample_preview(run, results, phase):
     samples.append(dict(phase=phase, monotonic_s=round(time.monotonic(), 3), processes=rows))
 
 
+def dock_intervals(probe):
+    """Measure completed change intervals wholly inside each bandwidth step."""
+    frames, moves = probe['frames'], probe['moves']
+    changes = [b[0] for a, b in zip(frames, frames[1:]) if a[1] != b[1]]
+    motion = [b[0] for a, b in zip(moves, moves[1:]) if a[1:] != b[1:]]
+    for start, end in zip(probe['starts'], probe['starts'][1:] + [frames[-1][0]]):
+        gaps = [(b-a, a, b) for a, b in zip(changes, changes[1:]) if start <= a < b < end]
+        if not gaps:
+            yield None
+            continue
+        duration, left, right = max(gaps)
+        yield dict(max_ms=round(duration), start_ms=round(left-start),
+                   moves=sum(left < t <= right for t in motion),
+                   after_300_ms=max((round(d) for d, a, _ in gaps if a-start >= 300), default=None))
+
+
 def vary_link(connection, index):
     # Limit both directions on the existing socket without dropping packets.
     connection['bits_per_second'] = (30_000_000, 1_500_000, 4_000_000)[index % 3]
@@ -386,12 +402,42 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             # Switching back to lossless can queue a repaint during a sweep.
             exporter = run/'remote-exporter-1.log'
             log_start = exporter.stat().st_size
+            # Keep one browser clock across reversals. The first move of each
+            # return sweep repeats the previous endpoint, often while pixels
+            # from the previous sweep are still arriving.
+            canvas.evaluate("""c => {
+                const ctx = c.getContext('2d');
+                const trace = {frames: [], moves: [], starts: []};
+                const stamp = () => Math.round(performance.now()*10)/10;
+                const move = e => {
+                    if (e.isTrusted) trace.moves.push([stamp(),e.clientX,e.clientY]);
+                };
+                let id;
+                const frame = () => {
+                    const row = ctx.getImageData(c.width/2-450,c.height-72,900,1).data;
+                    let hash = 0;
+                    for (let i=0; i<row.length; i+=4) hash=(31*hash+row[i])|0;
+                    trace.frames.push([stamp(),hash]);
+                    id = requestAnimationFrame(frame);
+                };
+                window.addEventListener('mousemove',move,true);
+                frame();
+                window.markDockSweep = () => trace.starts.push(stamp());
+                window.finishDockProbe = () => {
+                    cancelAnimationFrame(id);
+                    window.removeEventListener('mousemove',move,true);
+                    delete window.markDockSweep;
+                    delete window.finishDockProbe;
+                    return trace;
+                };
+            }""")
         started = time.monotonic()
         previous, previous_rgb = canvas.evaluate(sample)
         while (time.monotonic() - started < results['hd_soak_seconds'] or
                (results['vary_link'] and len(changes) < 3)):
             if results['vary_link']:
                 sample_preview(run, results, 'hd_dock')
+                canvas.evaluate('() => window.markDockSweep()')
                 vary_link(first, len(changes))
                 first['downlink_trace'] = []
             count = 0
@@ -406,6 +452,8 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             initial_queue = first['queued_down']
             observations = []
             for i in range(40):
+                if i == 0 and changes and results['skip_repeat']:
+                    continue
                 step = i if len(changes) % 2 == 0 else 39-i
                 page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
                                 box['y'] + box['height'] - 36)
@@ -467,6 +515,11 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         first['bits_per_second'] = results['bits_per_second']
         results['hd_elapsed_s'] = time.monotonic() - started
         if results['vary_link']:
+            probe = canvas.evaluate('() => window.finishDockProbe()')
+            assert len(probe['starts']) == len(changes) and probe['moves'] and probe['frames']
+            (run.parent/'dock-trace.json').write_text(json.dumps(probe)+'\n')
+            for sweep, interval in zip(results['hd_link'], dock_intervals(probe)):
+                sweep['canvas_interval'] = interval
             with exporter.open('rb') as log:
                 log.seek(log_start)
                 negotiations = log.read()
@@ -831,6 +884,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
+    parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
     parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
@@ -861,6 +915,7 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
+                   skip_repeat=args.skip_repeat,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    outage=args.outage or args.exhaust or args.retry_now,
