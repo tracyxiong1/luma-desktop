@@ -101,7 +101,10 @@ field.addEventListener('focus', update);
 if (document.activeElement === field) update();
 </script>''', encoding='utf-8')
             digest = PEER['digest'](page)
-        desk.send('key', 'ctrl+a', 'key', 'Return')
+        # Select All need not position Thunar's icon cursor. Keep the
+        # original Ctrl+A regression separate from explicit selection.
+        select = 'Home' if report['keyboard_cursor'] or report['double_click'] else 'ctrl+a'
+        desk.send('key', select, 'key', 'Return')
         focused(renamed)
         if report['open_html']:
             # The title can precede directory enumeration. Verify the actual
@@ -131,6 +134,8 @@ if (document.activeElement === field) update();
                 point = wait(selected_label, 'Selected file is painted')
                 report['double_click'] = point
                 desk.send('mousemove', *point, 'click', 1, 'click', 1)
+            elif report['keyboard_cursor']:
+                desk.send('key', 'Home', 'key', 'Return')
             else:
                 desk.send('key', 'ctrl+a', 'key', 'Return')
             time.sleep(2)
@@ -148,7 +153,9 @@ if (document.activeElement === field) update();
                                  and w['title'].removesuffix(' - Google Chrome') == expected), None)
                 window = wait(match, 'Chrome displays ' + expected, 20)
                 assert window['backend'] == 'wayland'
-                assert Path(f"/proc/{window['pid']}/exe").resolve(strict=True) == Path('/opt/google/chrome/chrome')
+                executable = Path(f"/proc/{window['pid']}/exe").resolve(strict=True)
+                report['browser_exe'] = str(executable)
+                assert executable == Path('/opt/google/chrome/chrome').resolve(strict=True)
                 identity = [window['id'], window['pid']]
                 assert report.setdefault('chrome_window_pid', identity) == identity
                 report['steps'].append(window['title'])
@@ -171,9 +178,11 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--launcher', action='store_true', help='search for the installed Thunar in Luma Launcher')
     parser.add_argument('--open-html', action='store_true', help='launch Thunar and open an HTML file in system Chrome')
-    parser.add_argument('--double-click', action='store_true')
+    method = parser.add_mutually_exclusive_group()
+    method.add_argument('--double-click', action='store_true')
+    method.add_argument('--keyboard-cursor', action='store_true', help='position the icon cursor with Home before Return')
     args = parser.parse_args()
-    if args.double_click:
+    if args.double_click or args.keyboard_cursor:
         args.open_html = True
     if args.open_html:
         args.launcher = True
@@ -186,6 +195,7 @@ def main():
     report = dict(passed=False, steps=[], remote_input=args.remote_input, launcher=args.launcher)
     report['open_html'] = args.open_html
     report['double_click'] = args.double_click
+    report['keyboard_cursor'] = args.keyboard_cursor
     options = ('--profile', 'release')
     if args.open_html:
         options += ('--chromium-executable', '/usr/bin/google-chrome')

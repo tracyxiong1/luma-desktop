@@ -1027,7 +1027,8 @@ def launch_generation(parser, args, core_recovery=None):
             # Keep the optional entry for this run, including when XDG_DATA_HOME is persistent.
             browser_catalog = runtime / "browser-catalog"
             browser_profile = Path(env["XDG_CONFIG_HOME"]) / "luma-chromium"
-            browser_command = [args.chromium_executable, "--ozone-platform=wayland",
+            browser_command = [sys.executable, '-I', ROOT / 'scripts/browser_activation.py',
+                               args.chromium_executable, "--ozone-platform=wayland",
                                "--no-first-run", "--no-default-browser-check",
                                f"--user-data-dir={browser_profile}"]
             if args.with_ime:
@@ -1045,7 +1046,7 @@ def launch_generation(parser, args, core_recovery=None):
                                                   icon="google-chrome" if is_chrome else "chromium",
                                                   app_ids=browser_ids,
                                                   keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
-                                                  uri_arguments=True, mime_types=web_types,
+                                                  uri_arguments=True, startup_notify=True, mime_types=web_types,
                                                   explicit_mime_types=installed_chrome_types(env, web_types) if is_chrome else ())
             # GIO uses MIME caches to discover fallback handlers for OpenURI.
             browser_entry.with_name('mimeinfo.cache').write_text(

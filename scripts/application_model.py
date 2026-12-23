@@ -48,7 +48,7 @@ def process_start(pid):
 
 
 def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False,
-                          file_arguments=False, uri_argument=False, uri_arguments=False,
+                          file_arguments=False, uri_argument=False, uri_arguments=False, startup_notify=False,
                           mime_types=(), keywords=(), try_exec=None, icon=None, desktop_actions=(), explicit_mime_types=()):
     """Install an explicit entry in this session's data tree; fixtures default hidden."""
     if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
@@ -88,6 +88,7 @@ def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, a
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text('[Desktop Entry]\nType=Application\nNoDisplay=' + ('false' if visible else 'true')
                            + '\nName=' + name + '\nExec=' + command + '\n'
+                           + ('StartupNotify=true\n' if startup_notify else '')
                            + ('TryExec=' + desktop_string(try_exec) + '\n' if try_exec else '')
                            + ('Icon=' + desktop_string(str(icon)) + '\n' if icon else '')
                            + ('X-Luma-AppIds=' + ';'.join(app_ids) + ';\n' if app_ids else '')
