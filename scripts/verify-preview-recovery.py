@@ -56,10 +56,13 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             connection['downlink_trace'] = []
         before = connection['sent_down']
         initial_queue = connection['queued_down']
+        if tracing:
+            if samples:
+                page.evaluate('window.gridTrace = []')
+            connection['delivery_trace'] = []
         if tracing and not samples:
             with ControlClient(runtime) as control:
                 assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
-            connection['delivery_trace'] = []
             frames = {}
 
             def capture_onset():
@@ -68,7 +71,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                     control.request('trace_frames', enabled=False)
 
             page.expose_function('captureGridOnset', capture_onset)
-        changes, gap, p95, gap_start, pauses, rgb = canvas.evaluate("""async (c, [x, y]) => {
+        changes, gap, p95, gap_start, pauses, rgb = canvas.evaluate("""async (c, [x, y, capture]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
             // Compare a patch spanning both sides of the original probe.
@@ -89,7 +92,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
                     clientX:box.x+x, clientY:box.y+y, deltaY:i%50 < 25 ? 12 : -12}));
                 await new Promise(resolve => setTimeout(resolve, 40));
-                if (i === 25 && window.gridTrace) window.captureGridOnset();
+                if (i === 25 && capture) window.captureGridOnset();
                 const data = ctx.getImageData(x*scale, (y-75)*scale, 1, 150*scale).data;
                 let hash = 0;
                 for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
@@ -117,13 +120,18 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             return [changes, Math.round(maxGap), Math.round(gaps[Math.ceil(.95*gaps.length)-1] || 0),
                     Math.round(gapStart), gaps.filter(g => g > 150).length,
                     {first_ms:firstRGB, max_gap_ms:Math.round(maxRGB), changes:rgbChanges}];
-        }""", [x, y])
-        if tracing and not samples:
+        }""", [x, y, tracing and not samples])
+        if tracing:
             events = page.evaluate('() => {const t = window.gridTrace; delete window.gridTrace; return t}')
             writes = connection.pop('delivery_trace').copy()
-            onset = dict(events=events, frames=frames, writes_us=writes)
-            (run.parent/'grid-onset.json').write_text(json.dumps(onset)+'\n')
-            assert writes and any('headless_export' in f for f in frames['samples'])
+            trace = dict(events=events, writes_us=writes, bps=connection['bits_per_second'])
+            filename = f'grid-round-{len(samples)+1}.json'
+            if not samples:
+                filename = 'grid-onset.json'
+                trace['frames'] = frames
+                assert any('headless_export' in f for f in frames['samples'])
+            (run.parent/filename).write_text(json.dumps(trace)+'\n')
+            assert writes and any(e[1] == 'decoded' for e in events)
         samples.append(dict(rgb=rgb, initial_queue_bytes=initial_queue, changes=changes, max_gap_ms=gap, p95_ms=p95, gap_start_ms=gap_start,
                             pauses_over_150_ms=pauses, bytes=connection['sent_down']-before,
                             bps=connection['bits_per_second'], queued=connection['queued_down']))
@@ -171,13 +179,14 @@ def exercise(run, runtime, page, proxy, results):
         page.on('websocket', track)
     if results['trace_grid']:
         source = (ROOT/'remote/viewer.js').read_text()
-        for marker, name in [('this.health?.frameDecoded(fullFrame);', 'decoded'),
+        for marker, name in [('this.frameCopied = false;', 'decoded'),
                              ('  _sendEncodings(outputBoundary = false) {', 'encoding')]:
             assert source.count(marker) == 1
-            source = source.replace(marker, marker + f"\n    window.gridMark?.('{name}');")
+            source = source.replace(marker, (f"window.gridMark?.('decoded');\n      " + marker if name == 'decoded'
+                                             else marker + f"\n    window.gridMark?.('{name}');"))
         source += """
 window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.receivedBytes,
-    rfb.scrollPreviewQuality, rfb._display.pending(), rfb.losslessBitsPerMs]);
+    rfb.scrollPreviewQuality, rfb._display.pending(), rfb.losslessBitsPerMs, Boolean(rfb.frameCopied), rfb.lastFragmentMs]);
 """
         page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
     page.goto(link.geturl())
