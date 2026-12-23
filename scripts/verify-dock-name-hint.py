@@ -732,6 +732,25 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert activate('org.luma.Notes.desktop', NOTES) == notes['id']
         assert activate(LONG[0], STUDIO) == studio
         record('launch and switch dismiss the parked pointer hint without replacing either window')
+        if position != 'bottom':
+            panel = dock()
+            row = entry(LONG[0])
+            mark = row['status_mark']
+            assert mark['kind'] == 'running' and mark['geometry']['visible'], mark
+            dot = mark['geometry']
+            cx = panel['x'] + dot['x'] + dot['width']/2
+            cy = panel['y'] + dot['y'] + dot['height']/2
+            sample = tuple(round(v*scale) for v in (cx-1, cy-1, cx+1, cy+1))
+            before = frame(report/'running-icon.png').crop(sample)
+            ink = bytes.fromhex(mark['color'].lstrip('#'))
+            assert any(max(abs(a-b) for a, b in zip(pixel, ink)) < 15 for _, pixel in before.getcolors()), mark
+            handle = row['pin_grip']
+            move(panel['x']+handle['x']+handle['width']/2, panel['y']+handle['y']+handle['height']/2)
+            wait(lambda: hint().get('source') == 'grip', 'hovering the running app shows its drag instruction')
+            after = frame(report/'running-grip.png').crop(sample)
+            changed = ImageChops.difference(before, after).getbbox()
+            record('the running dot stays visible under grip hover', sample=sample, changed=changed)
+            assert not changed, (sample, before.getcolors(), after.getcolors())
     if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):

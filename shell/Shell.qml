@@ -6012,15 +6012,20 @@ ApplicationWindow {
                                 readonly property string text: errorText || (!applicationInfo.pinned ? qsTr("Drag to pin")
                                     : applicationInfo.pin_left || applicationInfo.pin_right
                                         ? qsTr("Drag to reorder or remove") : qsTr("Drag away to remove"))
+                                // The left Dock shares this hit target with the running
+                                // indicator. Inset only the artwork, keeping the full grip.
+                                readonly property int markInset: applicationButton.sideArtwork && desktop.dockPosition === "left"
+                                    ? Math.max(10, shellWindow.dockMetric(10)) : 0
                                 Rectangle {
                                     anchors.fill: parent
+                                    anchors.leftMargin: pinGrip.markInset
                                     radius: theme.tokens.radius.small
                                     color: theme.tokens.colors.surface
                                     visible: pinGrip.showHover || pinGrip.pressed
                                 }
                                 Grid {
                                     anchors.centerIn: parent
-                                    anchors.horizontalCenterOffset: applicationButton.sideArtwork && desktop.dockPosition === "left" ? shellWindow.dockMetric(4) : 0
+                                    anchors.horizontalCenterOffset: pinGrip.markInset / 2
                                     columns: 2
                                     spacing: 2
                                     opacity: shellWindow.iconStrip ? (pinGrip.showHover || pinGrip.pressed ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
