@@ -619,8 +619,38 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         activate_window_menu(desk.control, desk.run, second[0], desk.send)
         focused('Beta | d', count=2, expected=second)
         report['steps'].append('Files restored only the last window and both windows retained their edits')
+    if report['reopen_window']:
+        fixture['documents'].launch_from_files(desk, files, home/report['pages'][0][0])
+        focused('Alpha', count=2, expected=second)
+        desk.send('key', 'j')
+        focused('Alpha | j', count=2, expected=second)
+        # Files was last active after launching this page. Switch between
+        # the two browser windows so closing one returns focus to the other.
+        activate_window_menu(desk.control, desk.run, original, desk.send)
+        focused('Alpha | a', count=2)
+        activate_window_menu(desk.control, desk.run, second[0], desk.send)
+        focused('Alpha | j', count=2, expected=second)
     desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
     focused('Alpha | a')
+    if report['reopen_window']:
+        desk.send('key', 'ctrl+shift+T' if desk.remote else 'ctrl+shift+t')
+        reopened = wait(second_window, 'Chrome restores the closed regular window', 20)
+        assert reopened['id'] != second[0] and reopened['pid'] == pid
+        restored_window = report['reopened_window_pid'] = [reopened['id'], pid]
+        # Chrome may show a cached title first. Require both restored pages
+        # to accept fresh edits rather than inferring readiness from the title.
+        focused('Alpha', count=2, expected=restored_window)
+        desk.send('key', 'ctrl+a', 'key', 'm')
+        focused('Alpha | m', count=2, expected=restored_window)
+        desk.send('key', 'ctrl+shift+Tab')
+        focused('Beta | ready', count=2, expected=restored_window)
+        desk.send('key', 'ctrl+a', 'key', 'n')
+        focused('Beta | n', count=2, expected=restored_window)
+        desk.send('key', 'ctrl+Tab')
+        focused('Alpha | m', count=2, expected=restored_window)
+        desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
+        focused('Alpha | a')
+        report['steps'].append('Both restored pages accept input and the original window keeps its edit')
     desk.send('key', 'e')
     focused('Alpha | ae')
     desk.send('key', 'BackSpace')
@@ -994,6 +1024,8 @@ def main():
     parser.add_argument('--mixed', action='store_true', help='explicitly open HTML and PNG together in Chrome')
     parser.add_argument('--cold-open', action='store_true',
                         help='start a fresh browser profile by opening the first two HTML files together')
+    parser.add_argument('--reopen-window', action='store_true',
+                        help='restore a closed window with two local pages and type into each tab')
     parser.add_argument('--reorder-tabs', action='store_true',
                         help='move the edited tab left and right and check both tab positions and focus')
     parser.add_argument('--multi-open', action='store_true',
@@ -1069,6 +1101,7 @@ def main():
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['cold_open'] = args.cold_open
+    report['reopen_window'] = args.reopen_window
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
