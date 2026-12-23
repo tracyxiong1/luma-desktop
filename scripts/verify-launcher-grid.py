@@ -139,6 +139,27 @@ def exercise(desk, result):
     margins = [first['result_popup_geometry']['x'], popup['width'] - last['x'] - last['width']]
     result['grid_margins'] = margins
     assert abs(margins[0] - margins[1]) <= 1, margins
+    columns = first['grid_columns']
+    count = len(shell()['filtered_catalog'])
+    last_row = (count - 1) // columns * columns
+    desk.send('key', 'End')
+    selected(count - 1)
+    for index in range(count - 2, last_row - 1, -1):
+        desk.send('key', 'Left')
+        selected(index)
+    # Down at the bottom must not move sideways. Follow with Up so a
+    # stale snapshot from before Down cannot satisfy the assertion.
+    desk.send('key', 'Down', 'key', 'Up')
+    selected(last_row - columns)
+    desk.send('key', 'Page_Down')
+    selected(last_row)
+    desk.send('key', 'Home')
+    selected(0)
+    desk.send('key', 'Right')
+    selected(1)
+    desk.send('key', 'Page_Up', 'key', 'Down')
+    selected(columns + 1)
+    result['vertical_navigation'] = dict(count=count, last_row=last_row)
     desk.send('key', 'Home')
     selected(0)
     for key, index in [('Right', 1), ('Down', 5), ('Left', 4), ('Up', 0),

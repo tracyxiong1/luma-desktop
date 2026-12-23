@@ -3805,14 +3805,22 @@ ApplicationWindow {
                                 forceActiveFocus()
                                 if (currentItem) currentItem.forceActiveFocus()
                             }
+                            function moveRows(rows) {
+                                // Clamp within this column, including a partial last row.
+                                const column = currentIndex % columns
+                                const lastRow = Math.floor((count - 1 - column) / columns)
+                                const row = Math.floor(currentIndex / columns)
+                                const next = Math.max(0, Math.min(row + rows, lastRow))
+                                focusResult(next * columns + column)
+                            }
                             function previousResult() {
                                 if (currentIndex < columns) applicationSearch.forceActiveFocus()
-                                else focusResult(currentIndex - columns)
+                                else moveRows(-1)
                             }
                             Keys.onPressed: event => {
                                 if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
-                                    const page = columns * Math.max(1, Math.floor(height / cellHeight))
-                                    focusResult(currentIndex + (event.key === Qt.Key_PageUp ? -page : page))
+                                    const rows = Math.max(1, Math.floor(height / cellHeight))
+                                    moveRows(event.key === Qt.Key_PageUp ? -rows : rows)
                                     event.accepted = true
                                 } else event.accepted = false
                             }
@@ -4224,7 +4232,7 @@ ApplicationWindow {
                                 GridView.onPooled: invalidate(true)
                                 Component.onDestruction: invalidate()
                                 Keys.priority: Keys.BeforeItem
-                                Keys.onDownPressed: tile ? appGrid.focusResult(index + appGrid.columns) : resultList.nextResult()
+                                Keys.onDownPressed: tile ? appGrid.moveRows(1) : resultList.nextResult()
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
                                     if (tile) return appGrid.focusResult(index + 1)
