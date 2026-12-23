@@ -335,6 +335,42 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert row['inline_label'] in ('', short_name)
         return bool(row['inline_label'])
 
+    if worktree and position != 'bottom' and width == 320:
+        panel = dock()
+        area = ui()['dock_area']
+        tool_region = tuple(round(v*scale) for v in
+                            (panel['x']+12, panel['y']+area['y']-pitch,
+                             panel['x']+panel['width']-12, panel['y']+area['y']-4))
+        idle_tools = image.crop(tool_region)
+
+        def check_row(identity, name, label):
+            def centered():
+                box = entry(identity)['geometry']
+                h = hint()
+                if (h.get('text') == name and h.get('name_presented') and not h['truncated']
+                        and abs(h['y']+h['height']/2-box['y']-box['height']/2) <= 1):
+                    return h
+            h = wait(centered, label+' name is painted on its current row')
+            sample_logical(h)
+            tools = frame(report/(label+'.png')).crop(tool_region)
+            delta = ImageChops.difference(idle_tools, tools).getbbox()
+            assert delta is None, (label, tool_region, delta)
+            record(label+' name follows the current row', geometry=h)
+            assert not h['clipped_frames'], h
+
+        # Keep the pointer stationary as the text changes from four lines
+        # to one. Then move to the other row and reverse the wheel step.
+        desk.send('click', 5)
+        wait(lambda: ui()['dock_scroll']['position'] == pitch, 'scroll the long name to the upper row')
+        check_row('org.luma.Notes.desktop', 'Luma Notes', 'lower-notes')
+        hover(LONG[0])
+        check_row(LONG[0], long_name, 'upper-studio')
+        desk.send('click', 4)
+        wait(lambda: ui()['dock_scroll']['position'] == 0, 'scroll the long name back down')
+        check_row(SHORT[0], short_name, 'upper-canvas')
+        hover(LONG[0])
+        check_row(LONG[0], long_name, 'lower-studio')
+
     crossing_started = time.monotonic()
     hover(SHORT[0])
     if short_label_visible():

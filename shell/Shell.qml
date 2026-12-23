@@ -5502,6 +5502,11 @@ ApplicationWindow {
                                     }
                                     ApplicationIcon {
                                         id: dockIcon
+                                        // Keep the monogram's vector paths inside the
+                                        // scrolling sidebar even on the software renderer.
+                                        visible: !applicationButton.sideArtwork || !monogram
+                                            || (applicationEntry.y + applicationEntry.height > dockApplications.contentY
+                                                && applicationEntry.y < dockApplications.contentY + dockApplications.height)
                                         frameExternal: shellWindow.iconStrip || applicationButton.sideArtwork
                                         artworkSamples: Math.max(2, maximumScale * outputDpr)
                                         info: applicationInfo
