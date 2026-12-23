@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare a Qt or Chrome list on isolated TigerVNC and Luma displays through the same delayed link."""
 import argparse
+import base64
 from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import groupby
@@ -298,6 +299,28 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     stock = password is not None
     messages = []
     recording = False
+    pulls = []
+    if feed and control and trace_images:
+        # CDP timestamps the actual browser send even when Python is busy.
+        # Only retain timing for standalone incremental framebuffer pulls.
+        cdp = page.context.new_cdp_session(page)
+        clocks = {}
+
+        def handshake(event):
+            clocks[event['requestId']] = event['wallTime'] - event['timestamp']
+
+        def sent(event):
+            frame = event['response']
+            offset = clocks.get(event['requestId'])
+            if offset is None or frame['opcode'] != 2 or len(frame['payloadData']) != 16:
+                return
+            data = base64.b64decode(frame['payloadData'])
+            if len(data) == 10 and data[:2] == bytes((3, 1)):
+                pulls.append((event['timestamp'] + offset) * 1000)
+
+        cdp.on('Network.webSocketWillSendHandshakeRequest', handshake)
+        cdp.on('Network.webSocketFrameSent', sent)
+        cdp.send('Network.enable')
     if trace_images:
         wire_bytes = 0
 
@@ -599,13 +622,18 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     deliveries = ws.pop('delivery_trace')
     timeline['writes'] = [(t / 1000 - epoch, size) for t, size in deliveries]
     timeline['epoch_ms'] = epoch
+    if chrome:
+        timeline['reads'] = [(t - epoch, direction, size)
+                             for t, direction, size in ws.pop('packet_times')]
+    if feed and control and trace_images:
+        cdp.detach()
+        timeline['pulls_ms'] = [round(t - epoch, 2) for t in pulls if t >= epoch]
     result['timing'] = summarize_timeline(timeline)
     screenshot.with_suffix('.timeline.json').write_text(json.dumps(timeline)+'\n')
     if chrome:
         result['onset'] = dict(
             epoch_ms=epoch, app_ms=app, canvas_ms=first,
-            reads=[(t - epoch, direction, size) for t, direction, size in ws.pop('packet_times')
-                   if 0 <= t - epoch <= first],
+            reads=[row for row in timeline['reads'] if 0 <= row[0] <= first],
             writes=[((t - epoch * 1000) / 1000, size) for t, size in deliveries
                     if 0 <= t - epoch * 1000 <= first * 1000])
     if feed and control:

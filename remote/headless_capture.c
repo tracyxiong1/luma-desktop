@@ -1349,6 +1349,14 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         restore_strip(current);
     }
     munmap(pixels, bytes);
+    // During rapid HD scrolling, prepare one frame as soon as the verified
+    // copy drains. Waiting for another pull here adds a network round trip.
+    // Keep full repaints pull-paced so slow links cannot queue stale frames.
+    if (awaiting_pull && current && current->tightQualityLevel == 0 &&
+        width * height > MAX_GRID_PIXELS && !sraRgnEmpty(current->copyRegion)) {
+        awaiting_pull = 0;
+        defer = 1;
+    }
     if (defer) awaiting_copy = 1;
 
     if (*waiting >= 0) {

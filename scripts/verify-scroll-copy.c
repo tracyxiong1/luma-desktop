@@ -290,6 +290,7 @@ static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
     close(fd);
     assert(!frame(channel[0], screen, &waiting));
     assert(!sraRgnEmpty(client->copyRegion));
+    assert(awaiting_copy && !awaiting_pull);
     assert(!resume_capture(channel[0], client));
     char byte;
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
@@ -298,6 +299,8 @@ static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
     sraRgnMakeEmpty(client->copyRegion);
     assert(!resume_capture(channel[0], client));
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
+    assert(!resume_capture(channel[0], client));
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     sraRgnOr(client->copyRegion, saved);
     sraRgnDestroy(saved);
     viewer = previous;
@@ -1109,7 +1112,17 @@ static void check_damage(rfbScreenInfoPtr screen) {
                         col < sidebar ? backing[Y + row][X + col] :
                         source < 0 || source >= LARGE ? UINT32_MAX : backing[Y + source][X + col];
             }
-            refresh(screen, (const char *)shifted, width, LARGE, X, Y, 1);
+            if (width == 2144 && abs(dy) == 36) {
+                // A fast wheel can outrun the next full pull. Each verified
+                // copy should release exactly one capture after it drains.
+                int quality = client->tightQualityLevel;
+                client->tightQualityLevel = 0;
+                check_probe_pacing(screen, client, shifted, width, LARGE);
+                client->tightQualityLevel = quality;
+                awaiting_pull = panes[i].waiting;
+            } else {
+                refresh(screen, (const char *)shifted, width, LARGE, X, Y, 1);
+            }
             assert(!memcmp(expected, backing, sizeof(backing)));
             if (rows) assert(client->copyDY == dy);
             int top = Y + (dy > 0 ? LARGE - rows : 0);
