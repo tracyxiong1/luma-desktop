@@ -199,7 +199,10 @@ def exercise(run, runtime, page, proxy, results):
         if results['vary_link']:
             with exporter.open('rb') as log:
                 log.seek(log_start)
-                results['hd_quality6_requests'] = log.read().count(b'Using image quality level 6 ')
+                negotiations = log.read()
+                for level in (3, 5, 6):
+                    results[f'hd_quality{level}_requests'] = negotiations.count(
+                        f'Using image quality level {level} '.encode())
         results['hd_peak_queue_bytes'] = first['peak_queued_down']
         page.mouse.move(box['x'] + 100, box['y'] + 100)
         page.wait_for_timeout(1500)

@@ -459,6 +459,21 @@ def measure(page, proxy, control, base, action, options):
     return result
 
 
+def compare_dock_strip(base, phase, settled, refreshed):
+    if settled == refreshed:
+        return
+    images = []
+    for label, url in [('settled', settled), ('refreshed', refreshed)]:
+        path = base / f'dock-{phase}-{label}.png'
+        path.write_bytes(base64.b64decode(url.split(',', 1)[1]))
+        with Image.open(path) as image:
+            images.append(image.convert('RGB'))
+    diff = ImageChops.difference(*images)
+    pixels = sum(pixel != (0, 0, 0) for pixel in diff.getdata())
+    raise AssertionError(f'lossless refresh changed settled Dock pixels during {phase}: '
+                         f'{pixels} pixels, bounds {diff.getbbox()}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rtt-ms', type=int, default=90, help='added round-trip delay')
@@ -663,7 +678,7 @@ window.markSettings = name => {
                     strip.getContext('2d').drawImage(c, 0, 240-c.height);
                     return strip.toDataURL();
                 }'''
-                def check_strip():
+                def check_strip(phase):
                     page.wait_for_timeout(2000)
                     settled = canvas.evaluate(snapshot)
                     page.evaluate("""() => {
@@ -677,7 +692,7 @@ window.markSettings = name => {
                             break
                     else:
                         raise AssertionError('lossless Dock refresh timed out')
-                    assert canvas.evaluate(snapshot) == settled, 'lossless refresh changed settled Dock pixels'
+                    compare_dock_strip(base, phase, settled, canvas.evaluate(snapshot))
             results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
@@ -698,7 +713,7 @@ window.markSettings = name => {
             assert not ui['dock_sweeping'] and bool(ui['dock_sweeps']) == (scale == 2), ui['dock_sweeps']
             results['dock']['settled_hint'] = hint['text']
             if args.check_dock_refinement:
-                check_strip()
+                check_strip('hover')
                 results['dock']['exact_hover'] = True
                 results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')
                 assert 'Using image quality level 6 ' in (run/'remote-exporter-1.log').read_text()
@@ -733,7 +748,7 @@ window.markSettings = name => {
                     });
                 }''')
                 page.mouse.move(310, box['y'] + 370)
-                check_strip()
+                check_strip('exit')
                 exit_changes = page.evaluate('window.dockExit')
                 assert exit_changes, 'Dock did not respond to pointer exit'
                 results['dock']['exit_changes_ms'] = exit_changes
@@ -743,7 +758,7 @@ window.markSettings = name => {
                 quality = 'Using image quality level 6 '
                 count = log.read_text().count(quality)
                 page.mouse.move(310, box['y'] + box['height'] - 42)
-                check_strip()
+                check_strip('entry')
                 assert log.read_text().count(quality) == count + 1
                 results['dock']['exact_entry'] = True
                 # Duplicate samples at a reversal must neither discard
@@ -768,7 +783,7 @@ window.markSettings = name => {
                 assert reversal['duplicate'] == reversal['before'], reversal
                 assert reversal['reverse'][0] > reversal['before'][0], reversal
                 assert not reversal['idle'][1], reversal
-                check_strip()
+                check_strip('reversal')
             if args.dock_only:
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()
