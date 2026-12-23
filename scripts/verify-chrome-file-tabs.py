@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import runpy
@@ -21,7 +22,38 @@ TEXT = 'Official Chrome · 下载内容'
 ORIGINAL = 'Existing file · 保留'
 
 
-def exercise(desk, home, report, video_session=None):
+class ViewerInput:
+    def __init__(self, page):
+        self.page = page
+        self.canvas = page.locator('#desktop canvas').first
+        self.canvas.wait_for()
+        self.canvas.focus()
+
+    def input(self, *args):
+        keys = {'ctrl': 'Control', 'shift': 'Shift', 'alt': 'Alt', 'Super_L': 'Meta',
+                'Return': 'Enter', 'space': 'Space', 'BackSpace': 'Backspace',
+                'Down': 'ArrowDown', 'Right': 'ArrowRight', 'Left': 'ArrowLeft', 'Up': 'ArrowUp'}
+        keyboard = self.page.keyboard
+        commands = iter(args)
+        for op in commands:
+            if op == 'mousemove':
+                box = self.canvas.bounding_box()
+                self.page.mouse.move(box['x'] + next(commands)*box['width']/1280,
+                                     box['y'] + next(commands)*box['height']/800)
+            elif op == 'click':
+                assert next(commands) == 1
+                self.page.mouse.down()
+                self.page.mouse.up()
+            elif op == 'type':
+                assert (next(commands), next(commands)) == ('--clearmodifiers', '--')
+                for char in next(commands):
+                    keyboard.press('Shift+' + char.lower() if char.isupper() else char, delay=15)
+            else:
+                key = '+'.join(keys.get(k, k) for k in next(commands).split('+'))
+                {'key': keyboard.press, 'keydown': keyboard.down, 'keyup': keyboard.up}[op](key)
+
+
+def exercise(desk, home, report, video_session=None, viewer=None):
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
     def focused(title, *, count=1, expected=None):
@@ -102,11 +134,69 @@ def exercise(desk, home, report, video_session=None):
 
         for channel in (2, 0, 2):
             wait(lambda: presented(channel), 'Chrome presents successive fullscreen video colors', 6)
+        if viewer:
+            canvas = viewer.locator('#desktop canvas').first
+            motion = report['viewer_motion'] = canvas.evaluate("""c => new Promise(resolve => {
+                const ctx = c.getContext('2d'), start = performance.now(), positions = [];
+                function tick(now) {
+                    const elapsed = Math.max(0, Math.round(now - start));
+                    const row = ctx.getImageData(0, Math.floor(c.height * .4), c.width, 1).data;
+                    let n = 0, sum = 0;
+                    for (let i = 0; i < row.length; i += 4) {
+                        if (row[i] > 200 && row[i+1] > 200 && row[i+2] > 200) {
+                            n++;
+                            sum += i/4;
+                        }
+                    }
+                    if (n > c.width*.04 && n < c.width*.08) {
+                        const x = Math.round(sum/n);
+                        if (positions.at(-1)?.[1] !== x) positions.push([elapsed, x]);
+                    }
+                    if (elapsed < 5000) requestAnimationFrame(tick);
+                    else resolve({positions, elapsed});
+                }
+                requestAnimationFrame(tick);
+            })""")
+            samples = motion['positions']
+            width = report['viewer_size'][0]
+            loops = sum(a[1] > width*.75 and b[1] < width*.25 for a, b in zip(samples, samples[1:]))
+            times = [0, *(sample[0] for sample in samples), motion['elapsed']]
+            gaps = sorted(b-a for a, b in zip(times, times[1:]))
+            report['viewer_gaps_ms'] = dict(p95=gaps[int(len(gaps)*.95)], longest=gaps[-1])
+            assert loops >= 2 and len(samples) >= 24, (loops, len(samples))
         desk.send('key', 'Escape')
         focused('Beta | exited b')
         wait(lambda: geometry(False, before), 'Escape restores Chrome and both desktop panels')
         desk.send('key', 'shift+Tab', 'key', 'End', 'key', 'x')
         focused('Beta | bx')
+        if viewer:
+            viewer.locator('body[data-state=connected]').wait_for(timeout=5000)
+            from base64 import b64decode
+            from io import BytesIO
+            from PIL import Image, ImageChops
+
+            # Compare the restored tab strip, excluding the blinking text caret and inline video.
+            x, y, w, _ = before
+            strip = (x+30, y+4, x+w-30, y+38)
+
+            def restored_tabs():
+                host = capture(video_session['display'], video_session['xauthority'], None,
+                               video_session['host_window']).convert('RGB').crop(strip)
+                data = canvas.evaluate('''(c, [x,y,right,bottom]) => {
+                    const patch = document.createElement('canvas');
+                    patch.width = right-x;
+                    patch.height = bottom-y;
+                    patch.getContext('2d').drawImage(c, -x, -y);
+                    return patch.toDataURL().split(',')[1];
+                }''', strip)
+                received = Image.open(BytesIO(b64decode(data))).convert('RGB')
+                received.save(desk.run/'viewer-tabs.png')
+                host.save(desk.run/'host-tabs.png')
+                diff = ImageChops.difference(host, received)
+                report['tab_difference'] = diff.getbbox()
+                return host.getextrema()[0][0] < 100 and not report['tab_difference']
+
+            wait(restored_tabs, 'viewer restores the Chrome tab strip losslessly', 6)
         desk.send('key', 'BackSpace')
         focused('Beta | b')
     for key, title in [('ctrl+1', 'Alpha | a'), ('ctrl+2', 'Beta | b'), ('ctrl+w', 'Alpha | a')]:
@@ -280,12 +370,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
+    parser.add_argument('--viewer', action='store_true', help='sample video motion in the browser viewer')
+    parser.add_argument('--standard', action='store_true',
+                        help='probe standard viewer mode against the same lossless restoration requirement')
     args = parser.parse_args()
+    if args.standard and not args.viewer:
+        parser.error('--standard requires --viewer')
+    if args.viewer and (not args.video or args.remote_input):
+        parser.error('--viewer requires --video and owns the remote connection')
     base = Path(tempfile.mkdtemp(prefix='chrome-file-tabs-', dir=fixture['ROOT']/'.local/verification'))
     print(base, flush=True)
     home, profile, run = base/'home', base/'profile', base/'session'
     home.mkdir()
-    report = dict(passed=False, remote=args.remote_input, steps=[],
+    report = dict(passed=False, remote=args.remote_input or args.viewer, viewer=args.viewer, steps=[],
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 100%.html', 'Beta', 'b')])
     (home/DOWNLOADS).mkdir()
@@ -293,7 +390,8 @@ def main():
     if args.video:
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                         'color=blue:s=320x180:r=24:d=1[b];color=red:s=320x180:r=24:d=1[r];'
-                        '[b][r]concat=n=2:v=1:a=0', '-c:v', 'libx264', '-threads', '1',
+                        '[b][r]concat=n=2:v=1:a=0[base];color=white:s=20x32:r=24:d=2[bar];'
+                        '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
     for name, title, _ in report['pages']:
@@ -338,15 +436,36 @@ document.querySelector('a').addEventListener('click', e => {{
         originals[name] = (home/name).read_bytes()
     try:
         options = ('--profile', 'release', '--chromium-executable', str(chrome))
-        with helpers.launch(run, home, profile, remote=args.remote_input, demo=False,
-                            extra_args=options) as (_, session), ControlClient(session['runtime']) as control:
+        if args.viewer:
+            options += ('--remote-fixed-size',)
+        with helpers.launch(run, home, profile, remote=args.remote_input or args.viewer, demo=False,
+                            extra_args=options) as (_, session), ControlClient(session['runtime']) as control, ExitStack() as stack:
+            viewer = None
+            if args.viewer:
+                from playwright.sync_api import sync_playwright
+                driver = stack.enter_context(sync_playwright())
+                browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+                stack.callback(browser.close)
+                viewer = browser.new_page(viewport=dict(width=1280, height=896))
+                report['viewer_mode'] = 'standard' if args.standard else 'hd'
+                query = '/?lite=1#' if args.standard else '/?lite=1&hd=1#'
+                viewer.goto((run/'remote-url').read_text().strip().replace('/#', query))
+                viewer.locator('body[data-state=connected]').wait_for(timeout=25000)
+                viewer.wait_for_function('''() => {const c = document.querySelector("#desktop canvas");
+                    return c?.width === 1280 && c.height === 800}''')
+                report['viewer_size'] = viewer.locator('#desktop canvas').first.evaluate('c => [c.width,c.height]')
+                assert report['viewer_size'] == [1280,800], report['viewer_size']
             (profile/'config/user-dirs.dirs').write_text(f'XDG_DOWNLOAD_DIR="$HOME/{DOWNLOADS}"\n')
             (profile/'config/mimeapps.list').write_text(
                 '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(helpers.Desktop(run, session, control, remote), home, report,
-                         session if args.video else None)
+                exercise(helpers.Desktop(run, session, control, ViewerInput(viewer) if viewer else remote), home, report,
+                         session if args.video else None, viewer)
+            except Exception:
+                if viewer:
+                    viewer.locator('#desktop canvas').first.screenshot(path=run/'viewer-failure.png', timeout=3000)
+                raise
             finally:
                 if remote:
                     remote.close(control)
