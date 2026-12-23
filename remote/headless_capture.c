@@ -652,6 +652,63 @@ static int send_text(rfbClientPtr client) {
     return 1;
 }
 
+// After a sweep most icons are back at rest. The magnified icon
+// prevents restoring the whole strip. Verify every row, even gaps in
+// the damage, before drawing a column from the viewer's clean snapshot.
+static int matches_strip_column(rfbScreenInfoPtr s, sraRect r, int x) {
+    int top = s->height - STRIP_ROWS;
+    for (int y = r.y1; y < r.y2; ++y) {
+        const char *old = strip.pixels + (y-top)*s->paddedWidthInBytes + x*4;
+        const char *now = s->frameBuffer + y*s->paddedWidthInBytes + x*4;
+        if (memcmp(old, now, 4)) return 0;
+    }
+    return 1;
+}
+
+// Return false only when the next pull must decide what can be restored.
+static int restore_hover(rfbClientPtr client) {
+    rfbScreenInfoPtr s = client->screen;
+    if (!strip.enabled || strip.staged || !strip.pixels || strip.width != s->width ||
+        strip.height != s->height || !sraRgnEmpty(client->copyRegion) ||
+        !sraRgnEmpty(client->modifiedRegion)) return 1;
+    sraRegion *area = sraRgnCreateRect(0, s->height - STRIP_ROWS, s->width, s->height);
+    sraRgnAnd(area, refine);
+    // SetEncodings can arrive immediately before the next pull. Small
+    // updates and partial requests keep the normal lossless path.
+    int eligible = region_pixels(area) >= 64 * 1024;
+    if (!eligible || !full_strip_requested(client)) {
+        sraRgnDestroy(area);
+        return !eligible || !sraRgnEmpty(client->requestedRegion);
+    }
+    sraRegion *box = sraRgnBBox(area);
+    sraRect r;
+    int found = sraRgnPopRect(box, &r, 0);
+    sraRgnDestroy(box);
+    sraRgnDestroy(area);
+    if (!found) return 1;
+    int sent = 0;
+    for (int x = r.x1; x < r.x2 && sent < 4; ++x) {
+        int start = x;
+        while (x < r.x2 && matches_strip_column(s, r, x)) ++x;
+        if (x - start < 64) continue;
+        sraRegion *run = sraRgnCreateRect(start, r.y1, x, r.y2);
+        sraRgnAnd(run, refine);
+        if (region_pixels(run) >= 8192) {
+            strip.rect = (sraRect){start, r.y1, x, r.y2};
+            if (!strip_message(client, 1)) {
+                sraRgnDestroy(run);
+                break;
+            }
+            sraRgnSubtract(refine, run);
+            ++sent;
+        }
+        sraRgnDestroy(run);
+    }
+    if (sent && trace_enabled) fprintf(stderr, "hover %d %zu\n", sent, region_pixels(refine));
+    if (sent && sraRgnEmpty(refine)) sraRgnMakeEmpty(client->requestedRegion);
+    return 1;
+}
+
 static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     // Standard mode returns to Tight level 7. Replace the temporary scroll
@@ -799,7 +856,8 @@ static void refine_after_scroll(rfbClientPtr client) {
             }
             sraRgnDestroy(part);
         }
-        rfbMarkRegionAsModified(client->screen, refine);
+        if (!restore_hover(client)) return;
+        if (!sraRgnEmpty(refine)) rfbMarkRegionAsModified(client->screen, refine);
     }
     clear_refinement();
 }

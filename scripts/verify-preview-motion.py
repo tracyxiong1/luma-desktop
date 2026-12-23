@@ -836,6 +836,7 @@ window.markSettings = name => {
             if args.check_dock_refinement:
                 check_strip('hover')
                 results['dock']['exact_hover'] = True
+                results['dock']['hover_restores'] = page.evaluate('window.stripRestores || 0')
                 distance = page.evaluate('window.earlySweepDistance ?? null')
                 results['dock']['early_sweep_distance'] = distance
                 if distance is not None:
