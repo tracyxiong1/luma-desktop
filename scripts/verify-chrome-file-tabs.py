@@ -487,12 +487,26 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 desk.send('key', 'ctrl+x')
                 wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation
                      and state().get('task_message') == 'Cut 1 item.', 'the selected download is cut')
+                target = home/original.name
+                if report['keep_both']:
+                    occupied = target
+                    old_page = b'<title>Existing | old file</title>'
+                    with occupied.open('xb') as old:
+                        old.write(old_page)
+                    old_inode = occupied.stat().st_ino
+                    before_move = set(home.iterdir())
                 desk.send('key', 'ctrl+shift+h')
                 fixture['recovery'].expect_tabs(desk.run, [home], 0)
                 wait(lambda: state()['ui']['listingFocused'] and state()['ui']['pasteFiles']['enabled'],
                      'Home accepts the cut download')
-                target = home/original.name
                 desk.send('key', 'ctrl+v')
+                if report['keep_both']:
+                    button = wait(lambda: ui['keepBoth'] if (ui := state()['ui']).get('conflictOpened')
+                                  and ui['keepBoth']['enabled'] else None, 'the move opens Keep Both')
+                    desk.click(revealed, button)
+                    target, = wait(lambda: set(home.iterdir()) - before_move,
+                                   'Keep Both creates a separately named download')
+                    report['download']['preserved_in_home'] = occupied.name
                 moved_row = wait(lambda: target.is_file() and not state()['task_busy'] and not state()['busy']
                      and not state()['ui']['pasteFiles']['enabled'] and visible('visibleRows', 'name', target.name),
                      'pasting moves the file and consumes the cut')
@@ -504,6 +518,9 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 report['steps'].append('Cut and paste moves the downloaded HTML to Home and selects it')
             desk.send('key', 'Return')
             focused('Downloaded | 新文件')
+            if report['keep_both']:
+                assert occupied.stat().st_ino == old_inode and occupied.read_bytes() == old_page
+                report['steps'].append('Keep Both preserves the old HTML and Enter opens the new page')
             desk.send('key', 'ctrl+w')
             focused('Download history')
             activate_window_menu(desk.control, desk.run, revealed['id'], desk.send)
@@ -609,6 +626,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--keep-both', action='store_true',
+                        help='move the download over a same-named HTML file and choose Keep Both')
     parser.add_argument('--move-download', action='store_true',
                         help='move the selected download to Home before opening it in Chrome')
     parser.add_argument('--rename-download', action='store_true',
@@ -624,6 +643,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.keep_both:
+        args.move_download = True
     if args.rename_download or args.move_download:
         args.reopen_download = True
     if args.reopen_download:
@@ -649,6 +670,7 @@ def main():
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
     report['move_download'] = args.move_download
+    report['keep_both'] = args.keep_both
     download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():
