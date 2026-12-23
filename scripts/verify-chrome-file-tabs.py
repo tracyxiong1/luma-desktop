@@ -119,7 +119,22 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
 
     if report.get('pick_file'):
-        desk.send('key', 'o')
+        if report['click_open']:
+            from capture import capture
+            from PIL import ImageChops
+
+            def file_button():
+                shot = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                red, green, blue = shot.convert('RGB').split()
+                mask = ImageChops.subtract(ImageChops.darker(red, blue), green).point(lambda v: 255 if v > 230 else 0)
+                if mask.histogram()[255] > 2000:
+                    return mask.getbbox()
+
+            x1, y1, x2, y2 = wait(file_button, 'Chrome paints the file input button')
+            report['picker_clicks'] = {'page': [(x1+x2)//2, (y1+y2)//2]}
+            desk.send('mousemove', *report['picker_clicks']['page'], 'click', 1)
+        else:
+            desk.send('key', 'o')
 
         def chooser():
             return next((w for w in desk.state()['windows'] if w['app_id'] == 'org.luma.FileChooser'
@@ -131,6 +146,21 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
         def ui():
             return helpers.read(log)
+
+        def click_picker(action, name=None, double=False):
+            def target():
+                current = ui()['ui']
+                window = chooser()
+                if (not window or window['layout_pending'] or not current.get('active')
+                        or (current['width'], current['height']) != (window['width'], window['height'])):
+                    return None
+                box = (next((r['geometry'] for r in current['rows'] if r['name'] == name), None)
+                       if name else current['accept'])
+                return desk.hit_point(window, box) if box and box['enabled'] else None
+
+            point = wait(target, 'Clickable chooser control ' + action)
+            report['picker_clicks'][action] = point
+            desk.send('mousemove', *point, 'click', 1, *(['click', 1] if double else []))
 
         folder = home/'pick'
         if report['pick_by_path']:
@@ -167,13 +197,24 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         else:
             wait(lambda: ui()['path'] == str(home) and not ui()['browser_busy'] and ui()['ui']['listingFocused'],
                  'Chooser opens with the home folder focused')
-            index = [row['name'] for row in ui()['rows']].index(folder.name)
-            desk.send('key', 'Home', *(['key', 'Down'] * index), 'key', 'Return')
+            if report['click_open']:
+                click_picker('folder', folder.name, double=True)
+            else:
+                index = [row['name'] for row in ui()['rows']].index(folder.name)
+                desk.send('key', 'Home', *(['key', 'Down'] * index), 'key', 'Return')
         wait(lambda: ui()['path'] == str(folder) and not ui()['browser_busy'] and ui()['ui']['listingFocused'],
              'Chooser lists the selection folder')
         assert [row['name'] for row in ui()['rows']] == [report['pick_file']]
-        desk.send('key', 'Home', 'key', 'Return')
+        if report['click_open']:
+            click_picker('file', report['pick_file'])
+            wait(lambda: ui()['rows'][0]['selected'], 'The file row is selected before confirming')
+            click_picker('open')
+        else:
+            desk.send('key', 'Home', 'key', 'Return')
         focused('Browser read | ' + report['pick_file'] + ' | ' + TEXT)
+        if report['click_open']:
+            # Shift+Tab selects the previous field's text. Collapse that selection.
+            desk.send('key', 'shift+Tab', 'key', 'End')
         if report['cancel_picker']:
             desk.send('key', 'o')
             reopened = wait(chooser, 'Chrome reopens the portal chooser', 15)
@@ -1136,6 +1177,8 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
+    parser.add_argument('--click-open', action='store_true',
+                        help='click the page file button, double-click its folder, select the file and click Open')
     parser.add_argument('--click-cancel', action='store_true',
                         help='click Cancel on the reopened chooser and check file retention and focus')
     parser.add_argument('--cancel-picker', action='store_true',
@@ -1187,6 +1230,10 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.click_open and args.pick_by_path:
+        parser.error('--click-open uses mouse navigation instead of --pick-by-path')
+    if args.click_open:
+        args.pick_file = True
     if args.click_cancel:
         args.cancel_picker = True
     if args.pick_by_path or args.cancel_picker:
@@ -1247,6 +1294,7 @@ def main():
                         str(home/'video.mp4')], check=True)
     originals = {}
     if args.pick_file:
+        report['click_open'] = args.click_open
         report['click_cancel'] = args.click_cancel
         report['cancel_picker'] = args.cancel_picker
         report['pick_by_path'] = args.pick_by_path
@@ -1365,7 +1413,13 @@ addEventListener('pageshow', () => {
 </script>""")
         if args.pick_file and title == 'Beta':
             with (home/name).open('a', encoding='utf-8') as page:
-                page.write('''<input type="file" hidden><script>
+                if args.click_open:
+                    page.write('''<style>input[type=file]::file-selector-button {
+    background: #ff00ff; color: black; width: 200px; height: 52px;
+}</style><input type="file">''')
+                else:
+                    page.write('<input type="file" hidden>')
+                page.write('''<script>
 const picker = document.querySelector('input[type=file]');
 document.querySelector('input').addEventListener('keydown', event => {
     if (event.key === 'o' && event.isTrusted) {
