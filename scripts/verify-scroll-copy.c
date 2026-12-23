@@ -716,6 +716,24 @@ int main(int argc, char **argv) {
     rfbScreenInfoPtr screen = rfbGetScreen(&argc, argv, PITCH, ROWS, 8, 3, 4);
     assert(screen);
     screen->frameBuffer = (char *)backing;
+    if (argc == 2 && !strcmp(argv[1], "--bench")) {
+        // Isolate the damage scan from transport and scroll matching.
+        static uint32_t frames[2][576][1152];
+        for (int span = 64; span <= 1152; span += 544) {
+            memset(backing, 0, sizeof(backing));
+            for (int y = 0; y < 576; ++y)
+                for (int x = 0; x < span; ++x)
+                    frames[1][y][x] = 1;
+            clock_t start = clock();
+            for (int i = 0; i < 400; ++i)
+                refresh(screen, (const char *)frames[!(i & 1)], 1152, 576, X, Y, 1);
+            printf("%d columns: %.1f us/frame\n", span,
+                   (clock() - start) * 1e6 / CLOCKS_PER_SEC / 400);
+            assert(!memcmp(backing, expected, sizeof(backing)));
+        }
+        rfbScreenCleanup(screen);
+        return 0;
+    }
     const int margins[] = {0, 1, 15, 32, 175, 176, 191, 192};
     for (size_t i = 0; i < sizeof(margins)/sizeof(*margins); ++i)
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)

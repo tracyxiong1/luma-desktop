@@ -572,6 +572,17 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         // Retain one rectangle per run but exclude its own unchanged rows.
         int start = width, end = 0, first = bottom, last = row;
         for (int left = 0; left < width; left += tile_width) {
+            // Skip clean groups between icons without merging separate runs.
+            if (tile_width == 8 && !end && !(left % 64) && left + 64 <= width) {
+                int y = row;
+                while (y < bottom && !memcmp(base + y * pitch + left * 4,
+                                             pixels + y * stride + left * 4, 256))
+                    ++y;
+                if (y == bottom) {
+                    left += 64 - tile_width;
+                    continue;
+                }
+            }
             int right = left + tile_width < width ? left + tile_width : width;
             size_t bytes = (right - left) * 4;
             int changed = 0;
