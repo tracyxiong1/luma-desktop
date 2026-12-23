@@ -904,7 +904,11 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         return 1;
     // A hover change can interrupt an otherwise reusable HD pane.
     // Exclude stationary margins and recheck both bands at the original stride.
-    if (large_pane && length >= height / 3 && length < height * 2 / 3 &&
+    // An off-center change can leave one band longer than two thirds.
+    // Only rescan if a second band can fit on either side of this run.
+    const int above = top - (best > 0 ? best : 0);
+    const int below = height + (best < 0 ? best : 0) - top - length;
+    if (large_pane && length >= height / 3 && (above >= height / 5 || below >= height / 5) &&
         copy_split_rows(screen, pixels + (left - inset) * 4, old + (left - inset) * 4,
                         x + left, y, right - left, height, best, stride))
         return 1;
