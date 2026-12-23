@@ -1105,6 +1105,46 @@ static void check_strip(rfbClientPtr client, int level) {
     assert(strip.pixels && !strip.staged && !strip.lossy);
     clear_refinement();
     sraRgnMakeEmpty(client->modifiedRegion);
+    // Only the departing edge is reusable. The first changed pixel
+    // on either boundary row must remain in the normal Tight update.
+    client->preferredEncoding = rfbEncodingTight;
+    client->tightQualityLevel = level;
+    sraRegion *pair = sraRgnCreateRect(0, ROWS-128, 256, ROWS);
+    // All-clean frames must still complete the normal update. A dirty
+    // pixel at each outer edge also rules out a contiguous edge restore.
+    sraRgnOr(client->modifiedRegion, pair);
+    restore_sweep_edge(client);
+    check_region(client->modifiedRegion, pair);
+    backing[ROWS-1][0] ^= 1;
+    backing[ROWS-128][255] ^= 1;
+    restore_sweep_edge(client);
+    check_region(client->modifiedRegion, pair);
+    backing[ROWS-1][0] ^= 1;
+    backing[ROWS-128][255] ^= 1;
+    sraRgnMakeEmpty(client->modifiedRegion);
+    for (int side = 0; side < 2; ++side) {
+        int x = side ? 127 : 128;
+        int y = side ? ROWS-1 : ROWS-128;
+        backing[y][x] ^= 1;
+        sraRgnOr(client->modifiedRegion, pair);
+        sraRgnOr(client->copyRegion, icon);
+        restore_sweep_edge(client);
+        check_region(client->modifiedRegion, pair);
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->requestedRegion);
+        sraRgnOr(client->requestedRegion, icon);
+        restore_sweep_edge(client);
+        check_region(client->modifiedRegion, pair);
+        sraRgnOr(client->requestedRegion, full);
+        restore_sweep_edge(client);
+        sraRegion *kept = sraRgnCreateRect(side ? 0 : 128, ROWS-128, side ? 128 : 256, ROWS);
+        check_region(client->modifiedRegion, level == 4 ? kept : pair);
+        sraRgnDestroy(kept);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        backing[y][x] ^= 1;
+    }
+    sraRgnDestroy(pair);
+    client->preferredEncoding = encoding;
     client->tightQualityLevel = -1;
     // A changed pixel at each end of a center band must prevent cache
     // reuse there. Reuse the matching spans on both sides, never the panel.

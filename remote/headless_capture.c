@@ -317,6 +317,49 @@ static int compact_menu(int width, int height) {
     return width >= 256 && width <= 384 && height >= 200 && width * height <= 128 * 1024;
 }
 
+static int matches_strip_column(rfbScreenInfoPtr s, sraRect r, int x) {
+    int top = s->height - STRIP_ROWS;
+    for (int y = r.y1; y < r.y2; ++y) {
+        const char *old = strip.pixels + (y-top)*s->paddedWidthInBytes + x*4;
+        const char *now = s->frameBuffer + y*s->paddedWidthInBytes + x*4;
+        if (memcmp(old, now, 4)) return 0;
+    }
+    return 1;
+}
+
+// During a sweep the departing icon often returns to its cached size.
+// Reuse one outside edge only, so Tight cannot merge across a restored gap.
+static void restore_sweep_edge(rfbClientPtr client) {
+    rfbScreenInfoPtr s = client->screen;
+    if (!strip.enabled || strip.staged || !strip.pixels || strip.width != s->width ||
+        strip.height != s->height || client->tightQualityLevel != 4 ||
+        client->preferredEncoding != rfbEncodingTight || !sraRgnEmpty(client->copyRegion) ||
+        region_pixels(client->modifiedRegion) < 16 * 1024 || !full_strip_requested(client)) return;
+    sraRegion *box = sraRgnBBox(client->modifiedRegion);
+    sraRect r;
+    int found = sraRgnPopRect(box, &r, 0);
+    sraRgnDestroy(box);
+    if (!found || r.y1 < s->height - 160 || r.y2 > s->height ||
+        r.x1 < 0 || r.x2 > s->width || r.x2 - r.x1 > 512) return;
+    int left = r.x1, right = r.x2;
+    while (left < right && matches_strip_column(s, r, left)) ++left;
+    if (left == right) return;
+    while (right > left && matches_strip_column(s, r, right - 1)) --right;
+    if (left - r.x1 >= r.x2 - right) r.x2 = left;
+    else r.x1 = right;
+    if (r.x2 - r.x1 < 64) return;
+    sraRegion *edge = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
+    sraRgnAnd(edge, client->modifiedRegion);
+    if (region_pixels(edge) >= 8192) {
+        strip.rect = r;
+        if (strip_message(client, 1)) {
+            sraRgnSubtract(client->modifiedRegion, edge);
+            if (trace_enabled) fprintf(stderr, "sweep_edge %zu\n", region_pixels(edge));
+        }
+    }
+    sraRgnDestroy(edge);
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
@@ -347,6 +390,7 @@ static void track_scroll_damage(rfbClientPtr client) {
         strip.lossy = !sraRgnEmpty(missing);
         sraRgnDestroy(missing);
     }
+    restore_sweep_edge(client);
     if (client->preferredEncoding == rfbEncodingTight && flat_scroll_strips(client)) {
         saved_jpeg_quality = client->turboQualityLevel;
         // Lossless Tight can clamp the compression level on the client.
@@ -704,16 +748,6 @@ static int send_text(rfbClientPtr client) {
 // After a sweep most icons are back at rest. The magnified icon
 // prevents restoring the whole strip. Verify every row, even gaps in
 // the damage, before drawing a column from the viewer's clean snapshot.
-static int matches_strip_column(rfbScreenInfoPtr s, sraRect r, int x) {
-    int top = s->height - STRIP_ROWS;
-    for (int y = r.y1; y < r.y2; ++y) {
-        const char *old = strip.pixels + (y-top)*s->paddedWidthInBytes + x*4;
-        const char *now = s->frameBuffer + y*s->paddedWidthInBytes + x*4;
-        if (memcmp(old, now, 4)) return 0;
-    }
-    return 1;
-}
-
 // Return false only when the next pull must decide what can be restored.
 static int restore_hover(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
