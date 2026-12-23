@@ -63,30 +63,58 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         assert expected == identity, (expected, identity)
         report['steps'].append(window['title'])
 
-    for name, title, key in report['pages']:
-        fixture['documents'].launch_from_files(desk, files, home/name)
-        focused('Beta | ready' if title == 'Beta' else title)
-        desk.send('key', key)
-        focused(title + ' | ' + key)
-
-    if report.get('multi_open'):
+    def open_pair(names, titles):
         activate_window_menu(desk.control, desk.run, files['id'], desk.send)
-        names = [name for name, title in report['multi_open']]
-
         def selection():
             current = fixture['recovery'].files_state(desk.run)
             return [current['rows'][i]['name'] for i in current['selected_rows']]
 
-        ui = fixture['recovery'].files_state(desk.run)['ui']
-        first = next(row['geometry'] for row in ui['visibleRows'] if row['name'] == names[0])
+        def first_row():
+            ui = fixture['recovery'].files_state(desk.run).get('ui', {})
+            return next((row['geometry'] for row in ui.get('visibleRows', []) if row['name'] == names[0]), None)
+
+        first = wait(first_row, 'the first HTML file is visible')
         desk.click(desk.window(fixture['recovery'].FILES), first)
         wait(lambda: selection() == names[:1], 'select the first HTML document')
         desk.send('key', 'shift+Down')
         wait(lambda: selection() == names, 'both HTML files are selected together in list order')
         desk.send('key', 'Return')
         wait(lambda: any(w['mapped'] and w['active'] and w['app_id'] == 'google-chrome'
-                         and w['title'].removesuffix(' - Google Chrome') in ('Gamma', 'Sigma')
+                         and w['title'].removesuffix(' - Google Chrome') in titles
                          for w in desk.control.state()['state']['windows']), 'Chrome receives the multi-file selection', 20)
+
+    if report['cold_open']:
+        profile = home.parent/'profile/config/luma-chromium'
+        assert not (profile/'SingletonLock').is_symlink() and not (profile/'Default/Preferences').exists()
+        assert not any(w['app_id'] == 'google-chrome' for w in desk.control.state()['state']['windows'])
+        assert not any(row['desktop_id'] == 'org.luma.Chromium.desktop'
+                       for row in helpers.read(desk.run/'application-launches.json'))
+        open_pair([name for name, _, _ in report['pages']], ('Alpha', 'Beta | ready'))
+
+    for index, (name, title, key) in enumerate(report['pages'], 1):
+        if report['cold_open']:
+            desk.send('key', f'ctrl+{index}')
+        else:
+            fixture['documents'].launch_from_files(desk, files, home/name)
+        focused('Beta | ready' if title == 'Beta' else title)
+        desk.send('key', key)
+        focused(title + ' | ' + key)
+
+    if report['cold_open']:
+        pid = report['window_pid'][1]
+        launches = [row for row in helpers.read(desk.run/'application-launches.json')
+                    if row['desktop_id'] == 'org.luma.Chromium.desktop']
+        assert len(launches) == 1 and launches[0]['pid'] == pid, launches
+        report['cold_launch'] = launches[0]
+        desk.send('key', 'ctrl+Tab')
+        focused('Alpha | a')
+        desk.send('key', 'ctrl+Tab')
+        focused('Beta | b')
+        report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
+
+    if report.get('multi_open'):
+        names, titles = zip(*report['multi_open'])
+        open_pair(list(names), titles)
         # Cycling from the fourth tab must land on the first. This catches
         # duplicate opens as well as a missing or replaced background tab.
         for key, title in [('ctrl+3', 'Gamma'), ('ctrl+4', 'Sigma'), ('ctrl+Tab', 'Alpha | a'),
@@ -739,6 +767,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--cold-open', action='store_true',
+                        help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--multi-open', action='store_true',
                         help='open two selected HTML files together alongside two edited Chrome tabs')
     parser.add_argument('--decoded-sibling', action='store_true',
@@ -797,6 +827,7 @@ def main():
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
+    report['cold_open'] = args.cold_open
     report['numbered_download'] = args.numbered_download
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
