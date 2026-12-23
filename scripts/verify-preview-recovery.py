@@ -2,6 +2,7 @@
 """Exercise a constrained direct preview and force connection loss on loopback."""
 import argparse
 from contextlib import closing
+from functools import cache
 import json
 from pathlib import Path
 import runpy
@@ -17,6 +18,36 @@ from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+
+
+@cache
+def resource_helpers():
+    return runpy.run_path(str(ROOT/'scripts/measure-idle-resources.py'))
+
+
+def sample_preview(run, results, phase):
+    """Track server process continuity and memory without retaining session URLs."""
+    session = json.loads((run/'session.json').read_bytes())
+    assert session['shell_restarts'] == session['remote_restarts'] == 0
+    remote = session['remote']
+    pids = dict(compositor=session['compositor_pid'], shell=session['shell_pid'],
+                gateway=remote['pid'], exporter=remote['exporter_pid'])
+    resource = resource_helpers()
+    samples = results.setdefault('resources', [])
+    rows = {}
+    for role, pid in pids.items():
+        before = resource['process_stat'](pid)
+        assert before, role
+        memory = resource['process_memory'](pid)
+        fds = len(list(Path(f'/proc/{pid}/fd').iterdir()))
+        after = resource['process_stat'](pid)
+        assert after and after['start_ticks'] == before['start_ticks'], role
+        identity = [pid, after['start_ticks']]
+        if samples:
+            assert samples[0]['processes'][role]['identity'] == identity, role
+        rows[role] = dict(identity=identity, pss_kib=memory.get('Pss:'), fds=fds,
+                          cpu_ticks=after['cpu_ticks'])
+    samples.append(dict(phase=phase, monotonic_s=round(time.monotonic(), 3), processes=rows))
 
 
 def vary_link(connection, index):
@@ -54,6 +85,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
     while (time.monotonic() - start < results['grid_seconds'] or
            (results['vary_link'] and len(samples) < 3)):
         if results['vary_link']:
+            sample_preview(run, results, mode + '_grid')
             vary_link(connection, len(samples))
             connection['downlink_trace'] = []
         before = connection['sent_down']
@@ -231,6 +263,8 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     connected.wait_for(timeout=20000)
     connected_at = time.monotonic()
     results['startup_s'] = connected_at - started
+    if results['vary_link']:
+        sample_preview(run, results, 'connected')
     canvas = page.locator('#desktop canvas').first
     if results['cold_hd'] or results['repeated']:
         assert page.locator('#preview-hd').is_checked()
@@ -357,6 +391,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         while (time.monotonic() - started < results['hd_soak_seconds'] or
                (results['vary_link'] and len(changes) < 3)):
             if results['vary_link']:
+                sample_preview(run, results, 'hd_dock')
                 vary_link(first, len(changes))
                 first['downlink_trace'] = []
             count = 0
@@ -444,6 +479,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     if results['grid_seconds']:
         scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'hd')
     if results['vary_link']:
+        sample_preview(run, results, 'before_idle')
         results['idle_s'] = 12
         page.wait_for_timeout(results['idle_s'] * 1000)
         results['sockets'] = sum(c['websocket'] for c in proxy.connections)
@@ -461,6 +497,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         page.wait_for_function("""() => document.querySelector('#desktop canvas')
             .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135""", timeout=5000)
         assert proxy.latest() is first and connected.is_visible() and not errors
+        sample_preview(run, results, 'after_idle_click')
         results['connected_s'] = time.monotonic() - connected_at
         return
     if results['brief_outages']:
