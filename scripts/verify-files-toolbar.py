@@ -651,6 +651,10 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         APP['navigate'](desk, home/'Archive')
         APP['expect_tabs'](desk.run, [home/'Archive'], 0)
         wait(lambda: view()['addressLabel'] == '~/Archive', 'the resting address uses the home prefix')
+        if check_hints:
+            wait(lambda: not view()['openFeedbackText'] and not state()['open_message']
+                 and view()['taskFeedbackVisible'], 'navigation dismisses only the stale selection notice')
+            record('switching folders clears Open With advice and preserves copy feedback')
         key('ctrl+l')
         wait(lambda: view()['address']['focused'] and view()['addressLabel'] == str(home/'Archive'),
              'editing exposes the entire path')
@@ -844,11 +848,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             assert same_targets(narrow, view()), '880px address editing moves the trailing buttons'
             key('Escape')
             wait(lambda: compact_header() and view()['listingFocused'], '880px address editor closes')
-            ui = view()
-            feedback = ui['openFeedbackGeometry']
-            assert feedback['x'] >= ui['listing']['x'] + 12
-            assert feedback['y'] + feedback['height'] <= ui['resizeFrame']['height'] - 8
-            record('open feedback clears the sidebar and bottom window edge')
+            assert not view()['openFeedbackText']
             if screenshot:
                 def painted_header():
                     window = desk.window(FILES)
@@ -862,6 +862,18 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     return image if image.getpixel((x, y))[:3] == rgb('selection' if contrast else 'accent') else None
                 wait(painted_header, 'selection returns under the one-row header').save(desk.run/'compact-header.png')
             record('the compact navigation group retains the sidebar toggle before Back')
+            click(view()['fileActionsButton'])
+            wait(lambda: focused('openWithFiles'), '880px Actions focuses Open With')
+            key('Return')
+
+            def placed_feedback():
+                ui = view()
+                feedback = ui['openFeedbackGeometry']
+                return (ui['openFeedbackText'] == 'Choose files to open with an application.'
+                        and feedback and feedback['height'] > 0 and feedback['x'] >= ui['listing']['x'] + 12
+                        and feedback['y'] + feedback['height'] <= ui['resizeFrame']['height'] - 8)
+            wait(placed_feedback, 'fresh Open With advice fits the 880px window')
+            record('open feedback clears the sidebar and bottom window edge')
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '520', '420'],
                        env=desk.env, check=True, timeout=5)
     wait(lambda: (ui := view())['compactWidth'] and not ui['shortBrowser'] and not desk.window(FILES)['layout_pending'],
@@ -956,7 +968,7 @@ def main():
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     if not bundle:
-        sources += (product/'files/PlaceSymbol.qml', product/'files/ToolbarGlyph.qml', product/'files/FileDate.qml', product/'files/menu_translations.py', product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
+        sources += (product/'files/open_content.py', product/'files/PlaceSymbol.qml', product/'files/ToolbarGlyph.qml', product/'files/FileDate.qml', product/'files/menu_translations.py', product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
     result = dict(passed=False, scheme=args.scheme, high_contrast=args.high_contrast, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,

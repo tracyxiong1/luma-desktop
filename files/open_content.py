@@ -13,6 +13,8 @@ class OpenContent(QObject):
     def __init__(self,browser):
         super().__init__(browser);self.browser=browser;self.socket=None;self.buffer=bytearray();self._message='';self.pending=None;self.terminal=False
         self.press=None;self.last_activation=None
+        self.selection_notice = False
+        browser.pathChanged.connect(self.clear_selection_notice)
 
     @Slot(result=str)
     def inputReceipt(self):
@@ -90,7 +92,16 @@ class OpenContent(QObject):
     @Property(str,notify=changed)
     def message(self):return self._message
 
-    def publish(self,message):self._message=message;self.changed.emit();self.browser.record()
+    def publish(self, message, *, selection_notice=False):
+        self.selection_notice = selection_notice
+        self._message = message
+        self.changed.emit()
+        self.browser.record()
+
+    def clear_selection_notice(self):
+        # Navigation invalidates local selection advice, never a launch result.
+        if self.selection_notice:
+            self.publish('')
 
     @Slot()
     def showSelected(self):
@@ -98,9 +109,9 @@ class OpenContent(QObject):
         if self.socket is not None:self.publish('Finish or cancel Open With before choosing another selection.');return
         rows=[row for row in self.browser.current.rows if row['_name']in self.browser.current.selection]
         if not rows:return
-        if len(rows)>64:self.publish('Choose up to 64 files.');return
-        if any(row['directory']for row in rows):self.publish('Choose files to open with an application.');return
-        if any(not row.get('_identity')for row in rows):self.publish('The selected files are unavailable. Refresh the folder and choose again.');return
+        if len(rows)>64:self.publish('Choose up to 64 files.', selection_notice=True);return
+        if any(row['directory']for row in rows):self.publish('Choose files to open with an application.', selection_notice=True);return
+        if any(not row.get('_identity')for row in rows):self.publish('The selected files are unavailable. Refresh the folder and choose again.', selection_notice=True);return
         self.connect_request(dict(sources=[dict(uri=Path(row['_path']).as_uri(),identity=row['_identity'])for row in rows]))
 
     def showPreviewed(self, row, target):
@@ -115,7 +126,7 @@ class OpenContent(QObject):
 
     def connect_request(self,value):
         self.cancel();self.pending=value
-        if len(json.dumps(self.pending,ensure_ascii=True).encode())>16384:self.publish('This file selection is too large.');return
+        if len(json.dumps(self.pending,ensure_ascii=True).encode())>16384:self.publish('This file selection is too large.', selection_notice=True);return
         peer=QLocalSocket(self);self.socket=peer;self.buffer=bytearray();self.terminal=False
         peer.connected.connect(lambda:self.connected(peer));peer.readyRead.connect(lambda:self.receive(peer))
         peer.errorOccurred.connect(lambda error:self.error(peer,error));peer.disconnected.connect(lambda:self.disconnected(peer))
