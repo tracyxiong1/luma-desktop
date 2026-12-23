@@ -5977,7 +5977,10 @@ ApplicationWindow {
                                 cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                                 property string errorText: ""
                                 Accessible.ignored: true
-                                ToolTip.visible: containsMouse && !pressed
+                                // Keep the drag target live, but a parked pointer
+                                // must not cover the keyboard selection with a tip.
+                                readonly property bool showHover: containsMouse && !applicationEntry.keyboardSelection
+                                ToolTip.visible: showHover && !pressed
                                 ToolTip.delay: 600
                                 ToolTip.text: errorText || (!applicationInfo.pinned ? qsTr("Drag to pin")
                                     : applicationInfo.pin_left || applicationInfo.pin_right
@@ -5986,14 +5989,14 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     radius: theme.tokens.radius.small
                                     color: theme.tokens.colors.surface
-                                    visible: pinGrip.containsMouse || pinGrip.pressed
+                                    visible: pinGrip.showHover || pinGrip.pressed
                                 }
                                 Grid {
                                     anchors.centerIn: parent
                                     anchors.horizontalCenterOffset: applicationButton.sideArtwork && desktop.dockPosition === "left" ? shellWindow.dockMetric(4) : 0
                                     columns: 2
                                     spacing: 2
-                                    opacity: shellWindow.iconStrip ? (pinGrip.containsMouse ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
+                                    opacity: shellWindow.iconStrip ? (pinGrip.showHover || pinGrip.pressed ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.toolArtworkEnabled ? 0 : 0.35
                                     Repeater {
                                         model: 6
                                         Rectangle {
