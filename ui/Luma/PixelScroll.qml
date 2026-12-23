@@ -9,13 +9,19 @@ WheelHandler {
     required property bool reduceMotion
     readonly property real bottom: view.originY + Math.max(0, view.contentHeight - view.height)
     readonly property real boundedY: Math.max(view.originY, Math.min(bottom, view.contentY))
+    // Keep the fractional stretch between events even when the grid
+    // rounds contentY to a whole pixel. Rebase after external movement.
+    property real lastEdge: 0
+    property real lastPosition: 0
+    property real lastStretch: 0
     property Timer settle: Timer {
         interval: 90
         onTriggered: scroll.view.returnToBounds()
     }
     onReduceMotionChanged: {
-        if (reduceMotion && view && view.contentY !== boundedY) {
-            settle.stop()
+        if (!reduceMotion || !view) return
+        settle.stop()
+        if (view.contentY !== boundedY) {
             view.cancelFlick()
             view.contentY = boundedY
         }
@@ -31,6 +37,7 @@ WheelHandler {
             return
         }
         const distance = pixels ? delta.y : delta.y * (48 / 120)
+        const continuing = settle.running && view.contentY === lastPosition && boundedY === lastEdge
         settle.stop()
         view.cancelFlick()
         const edge = Math.max(view.originY, Math.min(bottom, boundedY - distance))
@@ -40,12 +47,19 @@ WheelHandler {
             // Resist outward motion. A reversal immediately moves the list
             // back into its range without paying off the previous stretch.
             const cap = Math.min(40, view.height / 6)
-            const prior = Math.abs(view.contentY - boundedY)
+            // A reversal may cross the entire viewport's scroll range.
+            const previous = continuing ? lastStretch : view.contentY - boundedY
+            const prior = Math.max(0, Math.sign(excess) * previous)
             stretch = Math.sign(excess) * Math.min(cap,
                 prior + Math.abs(excess) * 0.4 * Math.max(0, 1 - prior / cap))
             settle.restart()
         }
         view.contentY = edge + stretch
+        if (stretch) {
+            lastEdge = edge
+            lastPosition = view.contentY
+            lastStretch = stretch
+        }
         event.accepted = true
     }
 }

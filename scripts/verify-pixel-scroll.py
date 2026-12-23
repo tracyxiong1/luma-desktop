@@ -76,5 +76,29 @@ Flickable {
         wheel(direction * 9)
         QTest.qWait(700)
         assert position() == edge, position()
+    # Tiny trackpad deltas should build up even on a pixel-aligned grid.
+    for edge, direction in ((0, 1), (400, -1)):
+        view.setProperty('contentY', edge)
+        offsets = [(edge - wheel(direction)) * direction for _ in range(10)]
+        assert offsets == sorted(offsets) and 3 <= offsets[-1] <= 4, offsets
+        assert wheel(-direction) == edge + direction, position()
+    # A rounded-away first step must expire on idle or reduced motion.
+    view.setProperty('contentY', 0)
+    assert wheel(1) == 0
+    QTest.qWait(180)
+    assert wheel(1) == 0
+    view.setProperty('reduced', True)
+    view.setProperty('reduced', False)
+    assert wheel(1) == 0, position()
+    assert wheel(1) == -1, position()
+    view.setProperty('contentY', 10)
+    assert wheel(1) == 9, position()
+    # A short menu can cross both edges in one reversal. Stretch only
+    # for the excess at the new edge.
+    view.setProperty('contentHeight', 250)
+    view.setProperty('contentY', 0)
+    assert wheel(60) == -24
+    assert wheel(-15) == 12, position()
+    assert wheel(15) == -2, position()
     print('edge resistance, return, reversal, notches and reduced motion passed')
     window.close()
