@@ -1240,6 +1240,16 @@ static void check_strip(rfbClientPtr client, int level) {
         restore_sweep_edge(client);
         sraRegion *kept = sraRgnCreateRect(side ? 0 : 128, ROWS-128, side ? 128 : 256, ROWS);
         check_region(client->modifiedRegion, level == 4 ? kept : pair);
+        if (level == 6) {
+            assert(enable_strip(client, NULL, LUMA_SWEEP));
+            restore_sweep_edge(client);
+            check_region(client->modifiedRegion, pair);
+            refine = sraRgnCreateRgn(pair);
+            restore_sweep_edge(client);
+            check_region(client->modifiedRegion, kept);
+            clear_refinement();
+            strip.sweep = 0;
+        }
         sraRgnDestroy(kept);
         sraRgnMakeEmpty(client->modifiedRegion);
         backing[y][x] ^= 1;

@@ -358,8 +358,12 @@ static int matches_strip_column(rfbScreenInfoPtr s, sraRect r, int x) {
 // Reuse one outside edge only, so Tight cannot merge across a restored gap.
 static void restore_sweep_edge(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
+    // A departing icon can already be at rest before the viewer receives
+    // the first hover frame. Only pair this quality-6 edge with clients
+    // that defer its presentation until the next rectangle arrives.
+    int entry = client->tightQualityLevel == 6 && strip.sweep && refine;
     if (!strip.enabled || strip.staged || !strip.pixels || strip.width != s->width ||
-        strip.height != s->height || client->tightQualityLevel != 4 ||
+        strip.height != s->height || (client->tightQualityLevel != 4 && !entry) ||
         client->preferredEncoding != rfbEncodingTight || !sraRgnEmpty(client->copyRegion) ||
         region_pixels(client->modifiedRegion) < 16 * 1024 || !full_strip_requested(client)) return;
     sraRegion *box = sraRgnBBox(client->modifiedRegion);
@@ -383,7 +387,7 @@ static void restore_sweep_edge(rfbClientPtr client) {
         // Tight update instead of displaying an intermediate frame.
         if (strip_message(client, strip.sweep ? 2 : 1)) {
             sraRgnSubtract(client->modifiedRegion, edge);
-            if (trace_enabled) fprintf(stderr, "sweep_edge %zu\n", region_pixels(edge));
+            if (trace_enabled) fprintf(stderr, "sweep_edge %zu %d\n", region_pixels(edge), client->tightQualityLevel);
         }
     }
     sraRgnDestroy(edge);
