@@ -416,6 +416,9 @@ ApplicationWindow {
     }
     QtObject {
         id: dockHint
+        // A native application menu can still deliver hover events to
+        // neighboring icons. Keep the shared hint surface out of its way.
+        property Popup applicationMenu: null
         property Item anchorItem: null
         property Item gripAnchor: null
         property point fileOfferPosition: Qt.point(-1, -1)
@@ -520,7 +523,7 @@ ApplicationWindow {
         readonly property string source: dragAnchor ? "drag" : fileDropAnchor
             ? (fileDropAnchor.rejectsFileDrop ? "file-rejected" : "file-drop")
             : keyboardAnchor ? "keyboard" : gripAnchor ? "grip" : trashResult ? "trash-result" : "pointer"
-        readonly property bool requested: !resettingForOutput
+        readonly property bool requested: !resettingForOutput && !applicationMenu
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
                 || gripAnchor !== null || trashResult || (pointerAnchor !== null && pointerSettled))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
@@ -6053,6 +6056,10 @@ ApplicationWindow {
                             }
                             property Component windowMenuComponent: Popup {
                                 id: windowsMenu
+                                onVisibleChanged: {
+                                    if (visible) dockHint.applicationMenu = windowsMenu
+                                    else if (dockHint.applicationMenu === windowsMenu) dockHint.applicationMenu = null
+                                }
                                 // Keep initial focus for keyboard and accessibility. The
                                 // pointer is still on the Dock, outside the command list.
                                 property bool awaitingCommand: false

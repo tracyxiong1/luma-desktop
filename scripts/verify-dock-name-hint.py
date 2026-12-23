@@ -435,9 +435,26 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         record('leaving the Dock resets the initial name delay', away=entered-left, dwell=dwell)
         assert dwell >= .25, (entered-left, dwell)
     scroll_before_menu = ui()['dock_scroll']['position']
+    menu_crossing = worktree and width == 640
+    if menu_crossing:
+        before_menu = wait(lambda: h if (h := hint()).get('name_presented') else None,
+                           'the original name is painted before opening the menu')
     desk.send('click', 3)
 
     wait(lambda: current_menu().get('native_focused') and not hint(), 'the real Dock menu replaces the passive hint')
+    if menu_crossing:
+        # The popup owns the pointer grab, so hover() cannot require the
+        # Dock window to receive these moves until Escape returns the grab.
+        panel = dock()
+        neighbor = entry(SHORT[0])
+        for box in (neighbor['geometry'], neighbor['pin_grip']):
+            move(panel['x']+box['x']+box['width']/2, panel['y']+box['y']+box['height']/2)
+            time.sleep(.72)
+            assert current_menu().get('native_focused') and not hint(), (box, hint())
+        move(*original_point)
+        time.sleep(.45)
+        assert current_menu().get('native_focused') and not hint(), hint()
+        frame(report/'dock-menu-after-crossing.png')
     desk.send('key', 'Escape')
     wait(lambda: not current_menu().get('visible') and not desk.control.request('metrics')['pointer_grabbed'],
          'Escape closes the actual menu and releases its pointer grab')
@@ -456,6 +473,11 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
 
     move(*original_point)
     returned = wait(returned_hint, 're-entering at the original coordinates restores the pointer hint')
+    if menu_crossing:
+        painted_again = wait(lambda: h if (h := returned_hint()) and h.get('name_presented') else None,
+                             'the original name is painted again after leaving and returning')
+        assert painted_again['presented_names'] == before_menu['presented_names'] + 1, (before_menu, painted_again)
+        record('the menu suppresses adjacent names and grip instructions through a pointer sweep')
     record('closing the pointer menu preserves the scroll position and original hover target',
            scroll=scroll_before_menu, point=original_point, geometry=returned)
 
