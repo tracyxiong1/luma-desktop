@@ -213,10 +213,20 @@ def exercise(run, runtime, page, proxy, results):
         # A live socket alone does not prove the canvas still paints. Track
         # the icon row, away from the clock, tooltip and local cursor.
         sample = """c => {
-            const row = c.getContext('2d').getImageData(c.width/2-450,c.height-72,900,1).data;
+            const ctx = c.getContext('2d');
+            const strip = ctx.getImageData(c.width/2-450,c.height-104,900,65).data;
+            const row = strip.subarray(32*3600,33*3600);
             let hash = 0;
             for (let i=0; i<row.length; i+=4) hash=(31*hash+row[i])|0;
-            return hash;
+            // Keep the original red-channel check. Independently sample
+            // RGB across the icon bodies and edges, excluding the hint.
+            let rgb = 0;
+            for (let y=0; y<65; y+=8) {
+                for (let i=y*3600; i<(y+1)*3600; i+=4) {
+                    rgb = Math.imul(31,rgb) + (strip[i]<<16 | strip[i+1]<<8 | strip[i+2]) | 0;
+                }
+            }
+            return [hash,rgb];
         }"""
         changes = results['hd_sweep_changes'] = []
         if results['vary_link']:
@@ -225,7 +235,7 @@ def exercise(run, runtime, page, proxy, results):
             exporter = run/'remote-exporter-1.log'
             log_start = exporter.stat().st_size
         started = time.monotonic()
-        previous = canvas.evaluate(sample)
+        previous, previous_rgb = canvas.evaluate(sample)
         while (time.monotonic() - started < results['hd_soak_seconds'] or
                (results['vary_link'] and len(changes) < 3)):
             if results['vary_link']:
@@ -238,6 +248,8 @@ def exercise(run, runtime, page, proxy, results):
             gap_bytes = 0
             last_bytes = first['sent_down']
             sweep_start = last_change
+            last_rgb = sweep_start
+            max_rgb_gap = rgb_changes = 0
             initial_queue = first['queued_down']
             observations = []
             for i in range(40):
@@ -245,10 +257,16 @@ def exercise(run, runtime, page, proxy, results):
                 page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
                                 box['y'] + box['height'] - 36)
                 page.wait_for_timeout(36)
-                current = canvas.evaluate(sample)
+                current, rgb = canvas.evaluate(sample)
                 now = time.monotonic()
+                max_rgb_gap = max(max_rgb_gap, now - last_rgb)
+                rgb_changed = rgb != previous_rgb
+                if rgb_changed:
+                    rgb_changes += 1
+                    last_rgb = now
+                    previous_rgb = rgb
                 if results['vary_link']:
-                    observations.append((now, first['queued_down'], current != previous))
+                    observations.append((now, first['queued_down'], current != previous, rgb_changed))
                 if now - last_change > max_gap:
                     max_gap = now - last_change
                     gap_start = last_change - sweep_start
@@ -269,11 +287,15 @@ def exercise(run, runtime, page, proxy, results):
                 start = sweep_start + gap_start
                 end = start + max_gap
                 window = [(t, size, ahead) for t, size, ahead, _ in trace if start <= t <= end]
-                gap_samples = [(t, queued) for t, queued, _ in observations if start < t <= end]
+                gap_samples = [(t, queued) for t, queued, _, _ in observations if start < t <= end]
                 first_change = next((round((t - sweep_start) * 1000)
-                                     for t, _, changed in observations if changed), None)
+                                     for t, _, changed, _ in observations if changed), None)
                 results.setdefault('hd_link', []).append(dict(
                     initial_queue_bytes=initial_queue, first_change_ms=first_change,
+                    rgb_changes=rgb_changes, rgb_max_gap_ms=round(max_rgb_gap * 1000),
+                    gap_other_changes_ms=[round((t - start) * 1000)
+                                          for t, _, original, other in observations
+                                          if start < t <= end and other and not original],
                     gap_samples=len(gap_samples),
                     gap_peak_queue_bytes=max((queued for _, queued in gap_samples), default=None),
                     gap_received_bytes=sum(size for _, size, _ in window),
