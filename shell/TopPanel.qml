@@ -111,7 +111,8 @@ Window {
         : batteryButton.visible && batteryButton.hovered ? batteryButton
         : networkButton.visible && networkButton.hovered ? networkButton
         : currentAppHover.hovered && currentApp.visible && currentApp.truncated ? currentApp
-        : appMenuButton.namedHeader && appMenuButton.hovered && appMenuButton.contentItem.truncated ? appMenuButton
+        : appMenuButton.namedHeader && appMenuButton.hovered && !appMenuButton.hintDismissed
+            && appMenuButton.contentItem.truncated ? appMenuButton
         : startupHover.hovered && statusLabel.visible && statusLabel.truncated ? statusLabel
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel
@@ -865,6 +866,10 @@ Window {
         }
         MenuHeader {
             id: appMenuButton
+            // Escape returns focus to the client while the pointer can remain over its name.
+            property bool hintDismissed: false
+            onHoveredChanged: if (!hovered) hintDismissed = false
+            onTextChanged: hintDismissed = false
             visible: panel.bridge.gtkMenu.entries.length > 0
                 && (!panel.pendingHeaderWindow || panel.pendingHeaderWindow !== panel.bridge.menuInfo.window)
             onVisibleChanged: {
@@ -962,7 +967,12 @@ Window {
                         }
                         parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width, headerLeft)), panel.height)
                         onOpened: Qt.callLater(panel.record)
-                        onClosed: Qt.callLater(panel.record)
+                        onClosed: {
+                            // The native popup may still own pointer focus at this point.
+                            const pos = panel.bridge.popupCursorPosition()
+                            appMenuButton.hintDismissed = appMenuButton.contains(appMenuButton.mapFromGlobal(pos.x, pos.y))
+                            Qt.callLater(panel.record)
+                        }
                         onDepthChanged: Qt.callLater(panel.record)
                         onPreviewReleasesChanged: Qt.callLater(panel.record)
                         onPreparingChanged: Qt.callLater(panel.record)

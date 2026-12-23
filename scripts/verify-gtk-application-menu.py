@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
@@ -189,6 +190,32 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         assert panel()['application_menu']['instantiated'] is True
         confirm_popup('application_menu', 'opened', 'focused')
     record('Home and End survive header withdrawal and the first popup respects the session input mode')
+
+    if not desk.remote and 'installed_bundle' not in result:
+        resize(448, 480)
+        title_button = panel()['application_menu']['button']
+        title_x = round(title_button['x'] + title_button['width']/2)
+        desk.send('mousemove', 120, 100, 'mousemove', title_x, 14)
+        wait(lambda: panel()['header_hint'].get('text') == compact['name'], 'the title receives pointer hover')
+        desk.send('click', 1)
+        wait(lambda: panel()['application_menu']['focused'], 'click opens the narrow application menu')
+        assert not panel()['header_hint']
+        confirm_popup('application_menu', 'opened', 'focused')
+        time.sleep(.8)
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'after-dismiss.png',
+                desk.session['host_window'])
+        assert not panel()['header_hint'], panel()['header_hint']
+        desk.send('mousemove', 120, 100)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'], 'the pointer leaves the bar')
+        desk.send('mousemove', title_x, 14)
+        wait(lambda: panel()['header_hint'].get('text') == panel()['name'], 'fresh hover restores the name')
+        desk.send('mousemove', 120, 100)
+        wait(lambda: not panel()['header_hint'], 'leaving the title clears the name')
+        desk.send('mousemove', title_x, 14, 'mousemove', 120, 100)
+        time.sleep(.8)
+        assert not panel()['header_hint']
+        resize(640, 480)
+        record('closing the application menu and quickly crossing its title leave no stale hints')
 
     menus = ('desktops', 'window', 'notifications', 'controls', 'clock', 'application')
     for index, name in enumerate(menus):
