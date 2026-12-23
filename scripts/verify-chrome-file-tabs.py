@@ -294,6 +294,17 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             fixture['recovery'].expect_tabs(desk.run, [home/DOWNLOADS], 0)
             desk.send('key', 'ctrl+l', 'key', 'ctrl+v')
             wait(lambda: state()['ui']['addressText'] == pasted, 'inline address receives the same Chrome URL')
+            if report['reopen_download']:
+                # A stray percent sign after the Chrome fragment must not
+                # discard a long pasted URL or move focus to the file list.
+                desk.send('type', '--clearmodifiers', '--', '%')
+                desk.send('key', 'Return')
+                wait(lambda: state()['ui']['addressError'] and state()['ui']['addressText'] == pasted + '%',
+                     'Files preserves the invalid address for a keyboard correction')
+                desk.send('key', 'BackSpace')
+                wait(lambda: not state()['ui']['addressError'] and state()['ui']['addressText'] == pasted,
+                     'Backspace restores the pasted Chrome URL without reopening the editor')
+                report['steps'].append('Corrected the pasted Chrome URL in place')
             desk.send('key', 'Return')
             selected = fixture['recovery'].expect_tabs(desk.run, [home], 0)
             assert [selected['rows'][i]['name'] for i in selected['selected_rows']] == [report['pages'][1][0]]

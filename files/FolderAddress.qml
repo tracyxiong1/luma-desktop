@@ -30,6 +30,10 @@ TextField {
             if (revealEntries) fileBrowser.cancelAddress()
             fileBrowser.refresh()
         }
+        // A rejected URL never started a lookup. Keep the draft, caret
+        // and focus so the user can correct it or dismiss it with Escape.
+        if (revealEntries && fileBrowser.addressError)
+            return
         if (revealEntries && fileBrowser.addressPending)
             edited = false
         else

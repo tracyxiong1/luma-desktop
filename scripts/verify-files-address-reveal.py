@@ -167,6 +167,24 @@ def exercise(desk, home, record, screenshot, *, worktree):
              'an invalid file URL is reported in the original view')
         assert state()['path'] == str(linked_folder) and not view()['addressPending']
         assert state()['selected_rows'] == linked_view['selected_rows']
+        if worktree:
+            assert view()['addressText'] == invalid, 'the rejected URL must remain editable'
+            key('Escape')
+            wait(lambda: view()['listingFocused'] and not view()['addressError']
+                 and view()['addressText'] == str(linked_folder), 'Escape discards the rejected URL')
+    if worktree:
+        copied = web.as_uri() + '?view=full#chapter'
+        submit(copied + '%')
+        wait(lambda: view()['addressError'] and view()['addressText'] == copied + '%',
+             'a malformed URL remains available for correction')
+        key('BackSpace')
+        wait(lambda: not view()['addressError'] and view()['addressText'] == copied,
+             'editing in place clears the error')
+        key('Return')
+        find_selection(folder, [web.name])
+        submit(linked_folder)
+        APP['expect_tabs'](desk.run, [linked_folder], 0)
+        record('a malformed local URL can be corrected in place or discarded with Escape')
     record('a broken link is revealed itself, a local directory link opens, and invalid URLs leave the location intact')
 
     def started(name):
