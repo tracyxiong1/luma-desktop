@@ -731,9 +731,9 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   RFB.messages.fbUpdateRequest = (_, ...args) => events.push(args);
   const start = now;
   hd.checked = false;
-  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued','menu','upperEdge','lowerEdge','retry','resume','queued']) {
+  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued','menu','upperEdge','lowerEdge','retry','resumedOnce','resume','queued']) {
     now = start;
-    const menu = ['menu','upperEdge','lowerEdge','retry','resume'].includes(scenario);
+    const menu = ['menu','upperEdge','lowerEdge','retry','resumedOnce','resume'].includes(scenario);
     const top = scenario === 'upperEdge' ? 4 : scenario === 'lowerEdge' ? 432 : 20;
     const gesture = {time:now - (menu ? 120.5 : 0)};
     rfb = Object.assign(new PointerProbe(), {
@@ -764,10 +764,10 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
       assert.ok(!timers.has(timer));
       continue;
     }
-    assert.equal(timer.delay,menu ? 200 : scenario === 'queued' ? 150 : 320);
+    assert.equal(timer.delay,menu ? 80 : scenario === 'queued' ? 150 : 320);
     now += timer.delay;
     if (scenario === 'retry' || scenario === 'queued') rfb.frameStart = {};
-    if (scenario === 'resume') gesture.time = now;
+    if (scenario === 'resume' || scenario === 'resumedOnce') gesture.time = now;
     if (scenario === 'newTarget') rfb.wheelAxes = null;
     if (scenario === 'resize') rfb.waitingForOutputBoundary = true;
     if (scenario === 'busy') rfb.frameStart = {};
@@ -775,22 +775,23 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     if (scenario === 'disconnect') rfb = null;
     clearTimeout(timer);
     timer.fn();
-    if (['retry','resume','busy','continued','queued'].includes(scenario)) {
+    if (['retry','resumedOnce','resume','busy','continued','queued'].includes(scenario)) {
       const waits = scenario === 'queued' ? [80,80,80,80,80] :
-        scenario === 'retry' ? [80] : menu ? [80,80,80,10] : [80,50];
+        scenario === 'retry' ? [80] : scenario === 'resumedOnce' ? [80,80,80] : menu ? [80,80,80,10] : [80,50];
       for (const wait of waits) {
         assert.deepEqual(events,[]);
         const retry = rfb.copyRepaint;
         assert.ok(timers.has(retry));
         assert.equal(retry.delay,wait);
         now += retry.delay;
+        if (scenario === 'resume') gesture.time = now;
         if (scenario === 'retry' || (scenario === 'queued' && now-start >= 940)) rfb.frameStart = null;
         clearTimeout(retry);
         retry.fn();
       }
       assert.ok(!timers.has(rfb.copyRepaint));
     }
-    if (['wheel','pixel','menu','upperEdge','lowerEdge','retry','queued'].includes(scenario)) {
+    if (['wheel','pixel','menu','upperEdge','lowerEdge','retry','resumedOnce','queued'].includes(scenario)) {
       clearTimeout(rfb.restoreTextTimer);
       rfb.restoreTextTimer.fn();
       const area = scenario === 'upperEdge' ? [false,40,0,320,376]

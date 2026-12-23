@@ -684,7 +684,6 @@ class ClearRFB extends RFB {
     if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) gesture.previewCopies = true;
     // The last copies can still be in transit when the viewer switches
     // back to standard JPEG. Keep the pane until the queued frame drains.
-    const budget = gesture.previewCopies ? 1100 : 450;
     if (performance.now() - gesture.time >= (gesture.previewCopies ? 800 : 320)) return;
     const {x, y, width, height} = this._FBU;
     const box = gesture.copies ??= {left: x, top: y, right: x + width, bottom: y + height};
@@ -694,26 +693,29 @@ class ClearRFB extends RFB {
     box.bottom = Math.max(box.bottom, y + height);
     clearTimeout(this.copyRepaint);
     // Count the network trip toward the quiet period for bounded panes.
-    const bounded = (box.right - box.left) * (box.bottom - box.top) <= 384 * 1024;
-    if (!bounded) return;
-    const delay = Math.max(150, Math.ceil(320 - (performance.now() - gesture.time)));
+    const w = box.right - box.left, h = box.bottom - box.top;
+    if (w * h > 384 * 1024) return;
+    const menu = w >= 256 && w <= 384 && h >= 200 && w*h <= 128*1024;
+    const fast = menu && !gesture.previewCopies;
+    const quiet = fast ? 200 : 320;
+    const budget = gesture.previewCopies ? 1100 : quiet + 130;
+    const delay = Math.max(fast ? 80 : 150, Math.ceil(quiet - (performance.now() - gesture.time)));
     const repaint = (retry) => {
       if (rfb !== this || !this.standardJPEG || hd.checked || !this.inputConnected() ||
           this.waitingForOutputBoundary || !this.fullFrameReady || document.hidden ||
           gesture !== (this.pixelCarry || this.wheelAxes?.y)) return;
       if (this.frameStart || this._display.pending() || this.scrollPreviewQuality ||
-          performance.now() - gesture.time < 320) {
+          performance.now() - gesture.time < quiet) {
         if (retry) {
           const wait = Math.min(retry, 80);
           this.copyRepaint = setTimeout(() => repaint(retry - wait), wait);
         }
         return;
       }
-      const w = box.right - box.left, h = box.bottom - box.top;
-      if (w * h > 384 * 1024 || box.right > this._fbWidth || box.bottom > this._fbHeight) return;
+      if (box.right > this._fbWidth || box.bottom > this._fbHeight) return;
       // A menu copy omits the newly exposed glyph rows. Include the
       // edges on both sides so reversing the gesture also restores them.
-      const margin = w >= 256 && w <= 384 && h >= 200 && w*h <= 128*1024 ? 12 : 0;
+      const margin = menu ? 12 : 0;
       const top = Math.max(0, box.top - margin);
       const bottom = Math.min(this._fbHeight, box.bottom + margin);
       this.holdLosslessPane();
