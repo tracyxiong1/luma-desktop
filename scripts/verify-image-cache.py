@@ -168,7 +168,8 @@ class PointerProbe extends class {
   _handleWheel(e) { this.notch = e.deltaY; }
   _sendMouse(...args) { this.sent = args; }
 } {
-''' + viewer[viewer.index('  _framebufferUpdate() {'):viewer.index('  _handleRect() {')] + viewer[
+''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
+        viewer.index('  _framebufferUpdate() {'):viewer.index('  _handleRect() {')] + viewer[
         viewer.index('  _handleDataRect() {'):viewer.index('  _resize(width, height) {')] + viewer[
         mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
@@ -326,6 +327,21 @@ assert.equal(pointer.scrollEnd, sweep);
 now += 10;
 pointer._sendMouse(205,950,0);
 assert.notEqual(pointer.scrollEnd, sweep);
+// Tiny tremors can continue after the preview expires. A small correction
+// must not inherit the preceding sweep and renegotiate JPEG.
+const rest = Object.assign(new PointerProbe(), pointer);
+for (let i=0; i<15; i++) {
+  now += 16;
+  rest._sendMouse(205+i%2,950,0);
+}
+rest.endHDScroll();
+const settled = rest.scrollEnd;
+now += 16;
+rest._sendMouse(213,950,0);
+assert.equal(rest.scrollEnd, settled);
+now += 16;
+rest._sendMouse(237,950,0);
+assert.notEqual(rest.scrollEnd, settled);
 now = 1000;
 function connect() {
   const socket = new EventTarget();

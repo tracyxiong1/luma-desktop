@@ -930,6 +930,14 @@ window.markSettings = name => {
                     return window.motionQuality();
                 }''')
                 assert not jitter, jitter
+                correction = results['dock']['rest_correction'] = canvas.evaluate('''async c => {
+                    const box = c.getBoundingClientRect();
+                    c.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,
+                        clientX:box.x+387, clientY:box.bottom-42}));
+                    await new Promise(resolve => setTimeout(resolve, 40));
+                    return [window.dockTravel(), window.motionQuality()];
+                }''')
+                assert 0 <= correction[0] < 32 and correction[1] == 0, correction
                 check_strip('fine-steps')
             if args.check_dock_refinement and scale == 2:
                 # Stay in the Settings cell for longer than the dwell delay.

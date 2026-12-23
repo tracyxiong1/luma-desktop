@@ -875,6 +875,10 @@ class ClearRFB extends RFB {
     clearTimeout(this.scrollEnd);
     this.scrollPreviewQuality = 0;
     this.fastWheel = false;
+    // Sub-threshold tremors can keep bottomMoveAt fresh after a sweep.
+    // Measure the next correction from rest, without reusing old travel.
+    this.bottomTravel = 0;
+    this.bottomAnchor = this.lastPointer;
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
     if (rfb !== this || !this.transportConnected) return;
