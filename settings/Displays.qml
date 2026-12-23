@@ -1098,7 +1098,7 @@ ApplicationWindow {
                 {title: "Auto appearance", section: "appearance", navigation: appearanceNavigation, destination: autoAppearance,
                     keywords: "theme schedule sunrise sunset automatic 定时 自动"},
                 {title: "Accent color", section: "appearance", navigation: appearanceNavigation, destination: accentChoice,
-                    keywords: "theme highlight 强调色 颜色"},
+                    keywords: "theme highlight graphite 强调色 颜色 石墨色"},
                 {title: "Increase contrast", section: "appearance", navigation: appearanceNavigation, destination: contrastCheck,
                     keywords: "accessibility high contrast 对比度 无障碍"},
                 {title: "Reduce motion", section: "appearance", navigation: appearanceNavigation, destination: reduceMotionCheck,

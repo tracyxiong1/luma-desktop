@@ -6,7 +6,7 @@ class PanelTranslator(QTranslator):
     labels = {
         'Displays': {
             'Light': '浅色', 'Dark': '深色', 'Auto': '自动',
-            'Default': '默认', 'Teal': '青绿', 'Purple': '紫色', 'Amber': '琥珀色', 'Rose': '玫红',
+            'Default': '默认', 'Teal': '青绿', 'Purple': '紫色', 'Amber': '琥珀色', 'Rose': '玫红', 'Graphite': '石墨色',
             'Switch between Light and Dark at the scheduled local times.': '按设定的本地时间切换浅色和深色外观。',
             'Applies to Luma’s Dock, menus, Notes, Files, System Settings, and file chooser.':
                 '适用于程序坞、菜单、备忘录、文件管理器、系统设置和文件选择器。',

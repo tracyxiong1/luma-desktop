@@ -559,6 +559,13 @@ def exercise(desk, args, record, orca, qt_libraries=None):
     assert applied['mode'] == initial['mode']
     record('Ctrl+F and Return focus the actual Dark control without changing appearance')
 
+    if not args.installed_bundle:
+        query('graphite', ['Accent color'])
+        desk.send('key', 'Return')
+        accent = page('appearance', 'accent_choice')
+        assert accent['accent'] == initial['accent'] and not accent['accent_popup']
+        record('Graphite search focuses the accent picker without applying a color')
+
     ui = query('translucent', ['Translucent menu bar', 'Translucent Dock', 'Translucent popups'])
     assert ui['current'] == 0
     desk.send('key', 'Tab')

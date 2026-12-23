@@ -574,7 +574,7 @@ def main():
                 record('the actual accent menu keeps the previous selection on a locked save')
 
                 if not (args.installed_bundle or args.small_output or portal) and args.interaction == 'pointer':
-                    for name in ('teal', 'default'):
+                    for name in ('teal', 'graphite', 'default'):
                         ui = settings()['ui']
                         dot = ui['accent_swatches'][list(tokens['accents']).index(name)]
                         w = app()
@@ -586,7 +586,12 @@ def main():
                         assert settings()['ui']['accent_displayed'] == name
                         assert not settings()['ui']['accent_popup']
                         assert json.loads(preference.read_text()).get('accent', 'default') == name
-                    record('direct swatch clicks select teal and restore the default without opening the menu')
+                        if name == 'graphite':
+                            nav = settings()['ui']['appearance']
+                            pixels('graphite-swatch-dark', dict(
+                                settings_selection=(w['x'] + nav['x'] + nav['width'] - 12,
+                                                    w['y'] + nav['y'] + nav['height']/2, 'accent')), 'dark')
+                    record('direct swatch clicks select teal and graphite and restore the default without opening the menu')
 
                 # The wide high-contrast Dock and the compact icon strip
                 # publish their new geometry after the palette acknowledgment.
@@ -598,7 +603,9 @@ def main():
                     return dock['x'], dock['width'], shell()['switcher_ui']['buttons']['desktops']
                 original_target = wait(desktop_target, 'visible Dock before changing contrast')
                 was_contrast = contrast_expected
-                for variant in ('teal', 'purple', 'amber', 'rose'):
+                for variant in tokens['accents']:
+                    if variant == 'default':
+                        continue
                     if portal and variant == 'teal':
                         previous = wait(lambda: portal_snapshot('dark'), 'initial portal accent before a real change')
                         mark = len(portal.changes)
@@ -637,7 +644,7 @@ def main():
                 wait(lambda: theme_states('dark'), 'restoring the original contrast keeps the selected accent')
                 wait(lambda: desktop_target() == original_target,
                      'the Dock restores its original bounds and Desktops target after contrast changes')
-                record('four real accent choices update original Shell and Settings pixels and the Notes palette')
+                record('all alternate accent choices update original Shell and Settings pixels and the Notes palette')
                 if portal:
                     previous = wait(lambda: portal_snapshot('dark'), 'portal steady before motion toggle')
                     mark = len(portal.changes)
