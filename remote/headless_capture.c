@@ -103,7 +103,7 @@ static void trace_delivery(rfbClientPtr client, int result) {
 // marker. Store the first clean, lossless strip before any JPEG motion.
 enum { LUMA_STRIP = 0x4c535452, STRIP_ROWS = 240 };
 static struct {
-    int enabled, width, height, lossy, pending;
+    int enabled, width, height, lossy, pending, staged;
     sraRect rect;
     char *pixels;
 } strip;
@@ -158,14 +158,19 @@ static void save_strip(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
     if (!strip.enabled || strip.pixels || strip.lossy || refine || s->height < STRIP_ROWS ||
         client->tightQualityLevel != 6 || !sraRgnEmpty(client->modifiedRegion) ||
-        !sraRgnEmpty(client->copyRegion) || !full_strip_requested(client)) return;
+        !sraRgnEmpty(client->copyRegion)) return;
+    if (!sraRgnEmpty(client->requestedRegion) && !full_strip_requested(client)) return;
     size_t len = STRIP_ROWS * s->paddedWidthInBytes;
     strip.pixels = malloc(len);
     if (!strip.pixels) return;
     strip.width = s->width;
     strip.height = s->height;
     memcpy(strip.pixels, s->frameBuffer + (s->height - STRIP_ROWS)*s->paddedWidthInBytes, len);
-    if (!strip_message(client, 0)) clear_strip();
+    // The pointer can arrive before the next pull. Preserve the clean
+    // pixels now, but only announce them before the next full-strip update.
+    strip.staged = sraRgnEmpty(client->requestedRegion);
+    if (strip.staged && s->displayFinishedHook) fprintf(stderr, "strip staged\n");
+    if (!strip.staged && !strip_message(client, 0)) clear_strip();
 }
 
 static void restore_strip(rfbClientPtr client) {
@@ -173,7 +178,7 @@ static void restore_strip(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
     if (sraRgnEmpty(client->requestedRegion)) return;
     strip.pending = 0;
-    if (!strip.enabled || refine || client->tightQualityLevel >= 0 ||
+    if (!strip.enabled || strip.staged || refine || client->tightQualityLevel >= 0 ||
         strip.width != s->width || strip.height != s->height ||
         !sraRgnEmpty(client->copyRegion) || sraRgnEmpty(client->modifiedRegion) ||
         !full_strip_requested(client)) return;
@@ -197,6 +202,17 @@ static void restore_strip(rfbClientPtr client) {
 }
 
 static void track_scroll_damage(rfbClientPtr client) {
+    if (strip.staged) {
+        // This hook runs before the first intervening framebuffer update.
+        // Never pair a later viewer image with an earlier server snapshot.
+        strip.staged = 0;
+        if (!strip.enabled || strip.width != client->screen->width ||
+            strip.height != client->screen->height || !sraRgnEmpty(client->copyRegion) ||
+            !full_strip_requested(client) || !strip_message(client, 0)) {
+            free(strip.pixels);
+            strip.pixels = NULL;
+        }
+    }
     if (!strip.pixels && client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion)) {
         strip.lossy = 1;
     } else if (strip.lossy && client->tightQualityLevel < 0 && client->preferredEncoding == rfbEncodingTight &&

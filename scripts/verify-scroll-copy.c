@@ -814,6 +814,34 @@ static void check_strip(rfbClientPtr client) {
     restore_strip(client);
     assert(!strip.pending && sraRgnEmpty(client->modifiedRegion) && sraRgnEmpty(client->requestedRegion));
     clear_strip();
+
+    // A late pull must save the pre-hover image before any JPEG damage.
+    assert(enable_strip(client, NULL, LUMA_STRIP));
+    client->tightQualityLevel = 6;
+    save_strip(client);
+    assert(strip.staged && strip.pixels);
+    backing[ROWS-1][109] ^= 1;
+    sraRgnOr(client->modifiedRegion, icon);
+    sraRgnOr(client->requestedRegion, full);
+    track_scroll_damage(client);
+    assert(!strip.staged && strip.pixels && !strip.lossy);
+    assert(memcmp(strip.pixels, &backing[ROWS-STRIP_ROWS], STRIP_ROWS*sizeof(backing[0])));
+    backing[ROWS-1][109] ^= 1;
+    clear_refinement();
+    clear_strip();
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    assert(enable_strip(client, NULL, LUMA_STRIP));
+    save_strip(client);
+    assert(strip.staged);
+    sraRgnOr(client->requestedRegion, icon);
+    sraRgnOr(client->modifiedRegion, icon);
+    track_scroll_damage(client);
+    assert(!strip.staged && !strip.pixels && strip.lossy);
+    clear_refinement();
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    clear_strip();
     client->tightQualityLevel = quality;
     sraRgnDestroy(icon);
     sraRgnDestroy(full);

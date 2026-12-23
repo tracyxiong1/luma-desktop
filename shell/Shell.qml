@@ -1564,7 +1564,7 @@ ApplicationWindow {
         readonly property real signedDistance: {
             if (!trackingWave) return 0
             const pointer = stripPointer
-            const point = button.mapFromItem(pointer.parent, pointer.point.position)
+            const point = button.mapFromItem(pointer.parent, pointer.waveX, pointer.point.position.y)
             const pitch = shellWindow.stripCell + shellWindow.stripGap
             return (button.width / 2 - point.x) / pitch
         }
@@ -2337,10 +2337,23 @@ ApplicationWindow {
                 // A slow sweep can stay inside one cell longer than the
                 // dwell delay. Keep the narrow wave until motion settles.
                 readonly property real pointerX: point.position.x
-                property real previousX: 0
+                // Filter one-pixel tremor only for the remote artwork.
+                // Hit testing uses the real pointer. Settle at its exact
+                // position after a fine adjustment stops.
+                readonly property bool remoteWave: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
+                property real waveX: 0
+                readonly property Timer settleWave: Timer {
+                    interval: 100
+                    onTriggered: stripPointer.waveX = stripPointer.pointerX
+                }
                 onPointerXChanged: {
-                    const dx = Math.abs(pointerX - previousX)
-                    previousX = pointerX
+                    const dx = Math.abs(pointerX - waveX)
+                    if (tracking && remoteWave && dx <= 1) {
+                        settleWave.restart()
+                        return
+                    }
+                    settleWave.stop()
+                    waveX = pointerX
                     if (tracking && dockHint.sweeping && dx >= 4)
                         dockHint.waitForRest()
                 }
@@ -2350,6 +2363,8 @@ ApplicationWindow {
                 function finishExit() { exiting = false }
                 onHoveredChanged: {
                     exiting = !hovered
+                    settleWave.stop()
+                    waveX = pointerX
                     if (exiting) Qt.callLater(finishExit)
                 }
                 property bool motionReady: true
@@ -5133,7 +5148,7 @@ ApplicationWindow {
                                 shellWindow.dockAxis(dockIconHover.point.position)
                                     / Math.max(1, shellWindow.dockExtent(applicationButton))))
                             readonly property real stripDistance: shellWindow.iconStrip && stripPointer.tracking
-                                ? (x + width / 2 - stripPointer.point.position.x + dockApplications.x
+                                ? (x + width / 2 - stripPointer.waveX + dockApplications.x
                                    - dockApplications.contentX + apps.x) / (width + apps.spacing) : 0
                             readonly property real magnificationWeight: {
                                 const anchor = dockApplications.magnificationAnchor
