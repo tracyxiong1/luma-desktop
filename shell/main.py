@@ -784,6 +784,7 @@ class Desktop(QObject):
     dockDropTrackingChanged = Signal(bool)
     _awaiting_dock_motion = False
     panelRootEntered = Signal(QObject)
+    panelPointerEntered = Signal(QObject)
     dockPointerPressed = Signal()
     popupPointerReleased = Signal(QObject, float, float, str)
     popupPointerMoved = Signal(QObject, float, float, bool)
@@ -1000,6 +1001,7 @@ class Desktop(QObject):
         identity = secrets.token_hex(16)
         window.setProperty('_luma_panel_root_identity', identity)
         self._panel_root_identities.add(identity)
+        window.installEventFilter(self)
         window.installEventFilter(self._popups)
         receiver = PanelEntryReceiver(self, identity)
         self._panel_entry_receivers[identity] = receiver
@@ -2060,6 +2062,8 @@ class Desktop(QObject):
 
     def eventFilter(self, window, event):
         kind = event.type()
+        if kind == QEvent.Enter and event.spontaneous() and self.is_panel_root(window):
+            self.panelPointerEntered.emit(window)
         # Qt can replay an Enter at the last drop point when another
         # surface closes. Resume the hover wave only on native motion.
         if self._awaiting_dock_motion and kind == QEvent.MouseMove and event.spontaneous() and self.is_root_window(window):

@@ -559,6 +559,14 @@ Window {
         function onDockPointerPressed() {
             if (panel.appMenu?.visible) panel.appMenu.close()
         }
+        function onPanelPointerEntered(root) {
+            // Keyboard focus can synthesize a hover at the last panel
+            // coordinates. A real entry there need not change QML hover.
+            if (root !== panel || panel.active || panel.headerMenuOpen || !panel.keyboardHint) return
+            panel.keyboardHint = false
+            for (const button of [batteryButton, networkButton, controlButton])
+                button.hintDismissed = false
+        }
         function onPanelRootEntered(root) {
             if (root === panel) panel.focusHeader(0, Qt.TabFocusReason)
         }
