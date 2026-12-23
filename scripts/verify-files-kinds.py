@@ -12,6 +12,7 @@ import traceback
 from PIL import Image
 
 from capture import capture
+from profile_record import write_private_json
 from control_client import ControlClient
 from validation import wait
 from validation_remote import RemoteInput
@@ -39,7 +40,7 @@ KINDS = {
 }
 
 
-def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree):
+def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree, scheme, contrast):
     for name in FOLDERS:
         (home/name).mkdir()
     for name in ('Note2.txt', 'Note10.txt', 'Archive.tar.gz'):
@@ -131,16 +132,34 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree)
         scale = desk.state()['outputs'][0]['scale']
         boxes = [row['geometry'] for row in ui()['visibleRows'][:3]]
 
+        palette = 'highContrastColors' if contrast else 'colors'
+        tokens = json.loads((ROOT/'ui/tokens.json').read_text())[palette][scheme]
+        fill = tuple(bytes.fromhex(tokens['selection' if contrast else 'accent'][1:]))
+        focus = tuple(bytes.fromhex(tokens['focus'][1:]))
+
         def corners(joined):
             shot = desk.run/('joined.png' if joined else 'split.png')
             frame = capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
-            def blue(box, bottom):
-                x = current['x'] - current['geometry_offset']['x'] + box['x'] + 4
-                y = current['y'] - current['geometry_offset']['y'] + box['y'] + (box['height']-1 if bottom else 0)
-                r, g, b = frame.getpixel((round(x*scale), round(y*scale)))
-                return b > r + 100
-            return [blue(box, bottom) for box in boxes for bottom in (False, True)] == [
-                False, joined, joined, joined, joined, False]
+
+            def pixel(box, dx, dy):
+                x = current['x'] - current['geometry_offset']['x'] + box['x'] + dx
+                y = current['y'] - current['geometry_offset']['y'] + box['y'] + dy
+                return frame.getpixel((round(x*scale), round(y*scale)))[:3]
+
+            if not ui()['listingFocused']:
+                return False
+            for i, box in enumerate(boxes):
+                selected = joined or i != 1
+                if (pixel(box, 210, box['height']//2) == fill) != selected:
+                    return False
+                focused = i == (2 if joined else 1)
+                if contrast and focused and pixel(box, 210, 0) != focus:
+                    return False
+                for dx in (4, box['width']-5):
+                    for dy, inside in ((0, i > 0), (box['height']-1, i < 2)):
+                        if (pixel(box, dx, dy) in (fill, focus)) != (joined and inside):
+                            return False
+            return True
 
         wait(lambda: corners(True), 'only the outside corners of the selection are rounded')
         desk.send('key', 'ctrl+Up', 'ctrl+space')
@@ -214,6 +233,8 @@ def exercise(desk, home, record, *, screenshot, artwork, folder_sorts, worktree)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
+    parser.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -223,7 +244,8 @@ def main():
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+                  scheme=args.scheme, high_contrast=args.high_contrast)
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     paths = [(product, name) for name in ('files/scan.py', 'files/main.py', 'files/Files.qml', 'scripts/content_handlers.py')]
@@ -246,10 +268,27 @@ def main():
             if bundle:
                 assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
                     product/'target'/bundle['profile']/'luma-compositor')
+            if args.scheme == 'dark' or args.high_contrast:
+                # Let first login seed the Dock, global menu and materials.
+                # Change only the requested appearance before starting Files.
+                preference = profile/'config/luma/appearance.json'
+                appearance = json.loads(preference.read_text())
+                appearance.update(scheme=args.scheme, high_contrast=args.high_contrast)
+                write_private_json(preference, appearance)
+                # A contrast change can rearrange the Dock. Wait for the
+                # Shell to load it before driving the launcher with the mouse.
+                receipt = run/'appearance'/f"{session['shell_pid']}.json"
+
+                def applied():
+                    current = json.loads(receipt.read_text())
+                    return current['scheme'] == args.scheme and current['high_contrast'] == args.high_contrast
+
+                wait(applied, 'Shell applies the requested theme before launch')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot,
-                         artwork=artwork, folder_sorts=folder_sorts, worktree=not bundle)
+                         artwork=artwork, folder_sorts=folder_sorts, worktree=not bundle,
+                         scheme=args.scheme, contrast=args.high_contrast)
             finally:
                 if remote:
                     remote.close(control)
