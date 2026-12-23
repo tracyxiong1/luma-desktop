@@ -87,8 +87,19 @@ static void clear_refinement(void) {
 
 static void track_scroll_damage(rfbClientPtr client) {
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
+        // A pending pull can send the final scroll position losslessly
+        // before refine_after_scroll runs. Only credit requested lossless pixels.
+        // Copies may still carry JPEG pixels and must remain in the repaint.
+        if (refine && client->preferredEncoding == rfbEncodingTight &&
+            client->tightQualityLevel < 0 && !sraRgnEmpty(client->modifiedRegion)) {
+            sraRegion *sent = sraRgnCreateRgn(client->modifiedRegion);
+            sraRgnAnd(sent, client->requestedRegion);
+            sraRgnSubtract(refine, sent);
+            sraRgnDestroy(sent);
+        }
         // A copy can be sent in the same dispatch as the lossless switch.
         if (refine) sraRgnOr(refine, client->copyRegion);
+        if (refine && sraRgnEmpty(refine)) clear_refinement();
         if (awaiting_refinement) background_due = monotonic_ms() + 140;
         awaiting_refinement = 0;
         return;

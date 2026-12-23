@@ -473,6 +473,45 @@ static void check_scroll_refinement(rfbClientPtr client, int scroll_level) {
     sraRgnDestroy(second);
 }
 
+static void check_partial_lossless_pull(rfbClientPtr client) {
+    int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    client->tightQualityLevel = -1;
+    assert(!refine && sraRgnEmpty(client->requestedRegion));
+    refine = sraRgnCreateRect(0, 0, 320, 120);
+    sraRegion *request = sraRgnCreateRect(0, 0, 240, 120);
+    sraRegion *dirty = sraRgnCreateRect(0, 0, 320, 80);
+    sraRegion *copy = sraRgnCreateRect(24, 16, 160, 48);
+    sraRegion *expected = sraRgnCreateRgn(refine);
+    sraRgnOr(client->requestedRegion, request);
+    sraRgnOr(client->modifiedRegion, dirty);
+    sraRgnOr(client->copyRegion, copy);
+    sraRgnAnd(dirty, request);
+    sraRgnSubtract(expected, dirty);
+    sraRgnOr(expected, copy);
+    track_scroll_damage(client);
+    check_region(refine, expected);
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnMakeEmpty(client->copyRegion);
+    refine_after_scroll(client);
+    check_damage_and_clear(client, expected);
+    assert(!refine);
+    refine = sraRgnCreateRgn(request);
+    sraRgnOr(client->requestedRegion, request);
+    sraRgnOr(client->modifiedRegion, request);
+    track_scroll_damage(client);
+    assert(!refine);
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnDestroy(request);
+    sraRgnDestroy(dirty);
+    sraRgnDestroy(copy);
+    sraRgnDestroy(expected);
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_focus_refinement(rfbClientPtr client) {
     int width = client->screen->width, encoding = client->preferredEncoding;
     int quality = client->tightQualityLevel, dy = client->copyDY;
@@ -553,6 +592,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     rfbClientPtr client = rfbNewClient(screen, sockets[0]);
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
+    check_partial_lossless_pull(client);
     check_scroll_refinement(client, 1);
     check_scroll_refinement(client, 3);
     check_scroll_refinement(client, 6);
@@ -636,7 +676,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     for (size_t i = 0; i < sizeof(panes) / sizeof(*panes); ++i) {
         int width = panes[i].width, sidebar = panes[i].sidebar;
         awaiting_pull = panes[i].waiting;
-        const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481, -640, 640, -641, 641, -768, 768, -769, 769};
+        const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481, -640, 640, -641, 641, -768, 768, -769, 769, -840, 840, -841, 841};
         const size_t count = width == 2144 ? sizeof(shifts) / sizeof(*shifts) : 2;
         for (size_t j = 0; j < count; ++j) {
             int dy = shifts[j];
