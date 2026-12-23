@@ -224,7 +224,7 @@ class PointerProbe extends class {
 } {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
         viewer.index('  observeStandardTransfer('):viewer.index('  _handleRect() {')] + viewer[
-        viewer.index('  _handleDataRect() {'):viewer.index('  _resize(width, height) {')] + viewer[
+        viewer.index('  trackStandardCopy() {'):viewer.index('  _resize(width, height) {')] + viewer[
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
@@ -531,6 +531,49 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   video.health = {limits:{recovery_quality:6},frameDecoded(){}};
   scene(); scene(); scene(); click();
   assert.equal(restores,1);
+}
+{
+  const original = RFB.messages.fbUpdateRequest;
+  const events = [];
+  RFB.messages.fbUpdateRequest = (_, ...args) => events.push(args);
+  const start = now;
+  hd.checked = false;
+  for (const scenario of ['wheel','pixel','newTarget','resize','disconnect','busy','large','continued']) {
+    now = start;
+    const gesture = {time:now};
+    rfb = Object.assign(new PointerProbe(), {
+      standardJPEG:true, transportConnected:true, fullFrameReady:true, rectComplete:true,
+      health:{limits:{recovery_quality:6}}, inputConnected:()=>true,
+      _display:{pending:()=>false}, _fbWidth:1280, _fbHeight:800,
+      _FBU:{x:40,y:20,width:600,height:300,encoding:encodings.encodingCopyRect},
+      wheelAxes:{y:gesture}, pixelCarry:scenario==='pixel' ? gesture : null,
+      _sendEncodings(){ events.push(this.restoreTextTimer ? 'lossless' : 'standard'); },
+    });
+    rfb._handleDataRect();
+    const first = rfb.copyRepaint;
+    rfb._FBU.y = scenario === 'large' ? 430 : 80;
+    rfb._handleDataRect();
+    assert.ok(!timers.has(first));
+    const timer = rfb.copyRepaint;
+    now += 450;
+    if (scenario === 'newTarget') rfb.wheelAxes = null;
+    if (scenario === 'resize') rfb.waitingForOutputBoundary = true;
+    if (scenario === 'busy') rfb.frameStart = {};
+    if (scenario === 'continued') gesture.time = now;
+    if (scenario === 'disconnect') rfb = null;
+    clearTimeout(timer);
+    timer.fn();
+    if (scenario === 'wheel' || scenario === 'pixel') {
+      clearTimeout(rfb.restoreTextTimer);
+      rfb.restoreTextTimer.fn();
+      assert.deepEqual(events.splice(0), ['lossless',[false,40,20,600,360],'standard']);
+    }
+    assert.deepEqual(events,[]);
+  }
+  now = start;
+  rfb = undefined;
+  hd.checked = true;
+  RFB.messages.fbUpdateRequest = original;
 }
 const copy = Object.assign(new PointerProbe(), {
   health:{receivedBytes:200000, frameDecoded(){}}, initialUpdateReceived:true,

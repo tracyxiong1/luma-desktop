@@ -462,6 +462,30 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         window.copyTrace.push([x, y, width, height]);
                     }
                 """)
+            if grid:
+                source += """
+                window.checkGridPixels = async (canvas, x, y, w, h) => {
+                    const read = () => new Uint32Array(canvas.getContext('2d').getImageData(x,y,w,h).data.buffer);
+                    const before = read(), start = performance.now();
+                    if (rfb.frameStart || rfb.scrollPreviewQuality || rfb._display.pending())
+                        throw Error('grid still moving');
+                    rfb.fullFrameReady = false;
+                    rfb.unpaintedFrame = [[x,y,x+w,y+h]];
+                    clearTimeout(rfb.restoreTextTimer);
+                    rfb.restoreTextTimer = setTimeout(() => {}, 15000);
+                    rfb._sendEncodings();
+                    if (rfb.standardJPEG) throw Error('expected lossless grid reference');
+                    RFB.messages.fbUpdateRequest(rfb._sock, false, x,y,w,h);
+                    while (!rfb.fullFrameReady || rfb._display.pending()) {
+                        if (performance.now()-start > 12000) throw Error('grid repaint timed out');
+                        await new Promise(requestAnimationFrame);
+                    }
+                    clearTimeout(rfb.restoreTextTimer);
+                    rfb.restoreTextTimer = null;
+                    rfb._sendEncodings();
+                    return read().reduce((n,v,i) => n + (v !== before[i]), 0);
+                };
+                """
             if feed:
                 trigger = "else if (overlap) frame.pulled = this.requestInputFrame();"
                 assert source.count(trigger) == 1
@@ -784,6 +808,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         screenshot.with_suffix('.deadline.json').write_text(json.dumps(result['deadline_diff'])+'\n')
         assert len(samples) == 1, ('feed did not settle', samples[0], samples[-1], result['feed_repaint_diff'])
         assert not result['deadline_diff']['full'], result['deadline_diff']
+    if grid and control:
+        result['grid_repaint_diff'] = canvas.evaluate(
+            '(c,[x,y]) => window.checkGridPixels(c,x-80,y-110,520,260)', point)
+        screenshot.with_suffix('.grid.json').write_text(json.dumps({'grid_repaint_diff': result['grid_repaint_diff']})+'\n')
+        if proxy.bits_per_second >= 4_000_000:
+            assert result['grid_repaint_diff'] == 0, 'standard grid retained lossy pixels'
     return result, canvas, point
 
 

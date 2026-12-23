@@ -648,6 +648,34 @@ class ClearRFB extends RFB {
     this.outputRefresh.boundaryReceived = true;
     return true;
   }
+  trackStandardCopy() {
+    // CopyRect preserves JPEG artifacts. Repaint just the moving pane
+    // after a quiet interval, without refreshing the desktop around it.
+    const gesture = this.pixelCarry || this.wheelAxes?.y;
+    if (!Number.isFinite(gesture?.time) || performance.now() - gesture.time >= 320) return;
+    const {x, y, width, height} = this._FBU;
+    const box = gesture.copies ??= {left: x, top: y, right: x + width, bottom: y + height};
+    box.left = Math.min(box.left, x);
+    box.top = Math.min(box.top, y);
+    box.right = Math.max(box.right, x + width);
+    box.bottom = Math.max(box.bottom, y + height);
+    clearTimeout(this.copyRepaint);
+    this.copyRepaint = setTimeout(() => {
+      if (rfb !== this || !this.standardJPEG || hd.checked || !this.inputConnected() ||
+          this.waitingForOutputBoundary || !this.fullFrameReady || this.frameStart ||
+          this._display.pending() || document.hidden || this.scrollPreviewQuality ||
+          gesture !== (this.pixelCarry || this.wheelAxes?.y) ||
+          performance.now() - gesture.time < 320) return;
+      const w = box.right - box.left, h = box.bottom - box.top;
+      if (w * h > 384 * 1024 || box.right > this._fbWidth || box.bottom > this._fbHeight) return;
+      this.restoreTextTimer = setTimeout(() => {
+        this.restoreTextTimer = null;
+        if (rfb === this && this.transportConnected) this._sendEncodings();
+      }, 600);
+      this._sendEncodings();
+      RFB.messages.fbUpdateRequest(this._sock, false, box.left, box.top, w, h);
+    }, 450);
+  }
   _handleDataRect() {
     const complete = super._handleDataRect();
     if (complete && this.standardJPEG && !this.health?.limits?.recovery_quality &&
@@ -663,6 +691,8 @@ class ClearRFB extends RFB {
     // Hover highlights can split one scroll into several short copies.
     // Count completed rectangles within this framebuffer update only.
     if (complete && this._FBU.encoding === encodings.encodingCopyRect && !this.frameCopied) {
+      if (this.standardJPEG && this.health?.limits?.recovery_quality)
+        this.trackStandardCopy();
       this.copiedPixels = (this.copiedPixels || 0) + this._FBU.width * this._FBU.height;
       if (this.copiedPixels < 384 * 1024) return true;
       this.frameCopied = true;
@@ -716,6 +746,7 @@ class ClearRFB extends RFB {
     return this.outputRefresh;
   }
   invalidateFrameCoverage(width, height) {
+    clearTimeout(this.copyRepaint);
     this.fullFrameReady = false;
     this.unpaintedFrame = [[0, 0, width, height]];
   }
@@ -1301,6 +1332,7 @@ class ClearRFB extends RFB {
     }
     if (down && (code === 'Escape' || code === 'F11')) this.restoreStandardText();
     if (down) {
+      clearTimeout(this.copyRepaint);
       this.sceneChanges = 0;
       this.extendLaunchPreview();
     }
@@ -1416,6 +1448,7 @@ class ClearRFB extends RFB {
     }
   }
   releaseInput(cancelTouch = true) {
+    clearTimeout(this.copyRepaint);
     this.pixelCarry = null;
     this.wheelAxes = null;
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
@@ -1507,6 +1540,7 @@ hd.addEventListener('change', () => {
   url.searchParams.set('hd', hd.checked ? '1' : '0');
   history.replaceState(history.state, '', url.pathname + url.search);
   if (rfb?.transportConnected) {
+    clearTimeout(rfb.copyRepaint);
     clearTimeout(rfb.restoreTextTimer);
     rfb.restoreTextTimer = null;
     clearTimeout(rfb.scrollEnd);
