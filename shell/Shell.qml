@@ -2405,7 +2405,9 @@ ApplicationWindow {
                     if (exiting) Qt.callLater(finishExit)
                 }
                 property bool motionReady: true
-                readonly property bool tracking: hovered && motionReady
+                // A popup still forwards hover events to the strip. Avoid
+                // enlarging a different icon beneath the open app menu.
+                readonly property bool tracking: hovered && motionReady && !dockHint.applicationMenu
                 enabled: shellWindow.iconStrip && theme.dockMagnification
                 blocking: false
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -5239,7 +5241,8 @@ ApplicationWindow {
                             // while the keyboard owns the Dock selection.
                             readonly property bool keyboardSelection: desktop.rootFocused && desktop.dockKeyboard.active
                             readonly property bool showTools: theme.highContrast || dockApplications.pinDragActive
-                                || (keyboardSelection ? applicationButton.activeFocus || windowChooser.activeFocus
+                                || (dockHint.applicationMenu ? windowMenu === dockHint.applicationMenu
+                                    : keyboardSelection ? applicationButton.activeFocus || windowChooser.activeFocus
                                     : applicationButton.hovered || windowChooser.hovered || pinGrip.containsMouse)
                             property alias inlineLabel: dockLabel
                             property alias statusMark: dockStatus

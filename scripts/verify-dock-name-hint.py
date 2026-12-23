@@ -503,9 +503,35 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         wait(lambda: current_menu().get('native_focused') and not hint(),
              'the enlarged menu edge still opens the menu')
         assert not desk.window(STUDIO)
+
+        def chooser_center(identity):
+            target = entry(identity)['geometry']
+            return panel['x']+target['x']+target['width']-5, panel['y']+target['y']+target['height']/2
+
+        def resting():
+            return all(row['icon_scale'] == 1 and row['icon_spread'] == 0 for row in ui()['dock_buttons'])
+
+        wait(resting, 'the open menu releases its magnification')
+        short_edge, long_edge = chooser_center(SHORT[0]), chooser_center(LONG[0])
+        move(*short_edge)
+        time.sleep(.45)
+        frame(report/'chooser-menu-sweep.png')
+        assert current_menu().get('native_focused') and not hint()
+        menu_scales = [row['icon_scale'] for row in ui()['dock_buttons']]
         desk.send('key', 'Escape')
         wait(lambda: not current_menu().get('visible') and desk.window(NOTES)['active'],
              'Escape returns to Notes after the edge click')
+        wait(lambda: hint().get('text') == short_name and entry(SHORT[0])['icon_scale'] > 1.08,
+             'Escape restores only the current menu edge')
+        for point in (long_edge, short_edge)*3:
+            move(*point)
+            time.sleep(.026)
+        move(window['x']+100, window['y']+106)
+        time.sleep(.45)
+        frame(report/'chooser-after-exit.png')
+        assert not hint() and resting() and not desk.control.request('metrics')['pointer_grabbed']
+        record('a menu edge sweep leaves no old hint or enlarged artwork on exit', menu_scales=menu_scales)
+        assert all(value == 1 for value in menu_scales), menu_scales
     if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:
         # Cross several targets, then verify that a single correction after
         # resting no longer inherits the sustained sweep delay.
