@@ -280,7 +280,9 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     go = shell()['top_panel']['go_button']
                     if frame.getpixel((round(go['x'])+4, 14)) != frame.getpixel((500, 14)):
                         return None
-                    cx = round(star['x'] + star['width']/2)
+                    # The hit area extends to x=0, while the symbol stays
+                    # centered at x=28 as checked in verify-menu-shadow.
+                    cx = 28
                     mark = frame.crop((cx-8, 6, cx+8, 22)).convert('L')
                     # Include the antialiased tips at one third of the
                     # measured contrast between the fill and the center.
@@ -312,7 +314,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 frame.save(run/'system-menu.png')
                 return box
         popup = wait(painted, 'system actions are painted beneath the Luma button')
-        assert popup['x'] <= star['x'] and popup['y'] == 28
+        assert (popup['x'], popup['y']) == (10, 28), popup
         def quiet_choices():
             return [row['system_action'] for row in shell()['filtered_catalog']
                     if row.get('system_action', '').startswith('system:dnd.')]

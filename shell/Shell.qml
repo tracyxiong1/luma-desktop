@@ -2615,6 +2615,9 @@ ApplicationWindow {
                         WindowMenuContent { bridge: desktop; menu: applicationDirectory; windowTarget: applicationDirectory.originalWindow }
                     }
                     function prepareHeader(header) {
+                        // Avoid converting the previous app rows to menu delegates
+                        // before startDirectory publishes the actual header actions.
+                        switchingCatalogPage = header !== topPanel.spacesAnchor && header !== topPanel.windowAnchor
                         openingHeader = header
                         const target = desktop.menuInfo
                         originalWindow = target.window
@@ -3234,9 +3237,11 @@ ApplicationWindow {
                         desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu, desktopTitleMenu, viewMenu)
                         desktop.directory.popup(true, !fromPanel)
                         if (filesMenu && !desktop.directory.showFilesMenu(goMenu)) {
+                            switchingCatalogPage = false
                             close()
                             return
                         }
+                        switchingCatalogPage = false
                         desktop.directory.refresh()
                         if (systemMenu) applicationList.focusResult(0, false, true)
                         else {
