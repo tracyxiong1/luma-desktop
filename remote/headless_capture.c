@@ -171,8 +171,14 @@ static int full_strip_requested(rfbClientPtr client) {
 static void save_strip(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
     if (!strip.enabled || strip.pixels || strip.lossy || refine || s->height < STRIP_ROWS ||
-        !dock_quality(client) || !sraRgnEmpty(client->modifiedRegion) ||
-        !sraRgnEmpty(client->copyRegion)) return;
+        !dock_quality(client) || !sraRgnEmpty(client->copyRegion)) return;
+    if (!sraRgnEmpty(client->modifiedRegion)) {
+        sraRegion *bottom = sraRgnCreateRect(0, s->height - STRIP_ROWS, s->width, s->height);
+        sraRgnAnd(bottom, client->modifiedRegion);
+        int dirty = !sraRgnEmpty(bottom);
+        sraRgnDestroy(bottom);
+        if (dirty) return;
+    }
     if (!sraRgnEmpty(client->requestedRegion) && !full_strip_requested(client)) return;
     size_t len = STRIP_ROWS * s->paddedWidthInBytes;
     strip.pixels = malloc(len);
@@ -196,19 +202,21 @@ static void restore_strip(rfbClientPtr client) {
         strip.width != s->width || strip.height != s->height ||
         !sraRgnEmpty(client->copyRegion) || sraRgnEmpty(client->modifiedRegion) ||
         !full_strip_requested(client)) return;
-    sraRect r = strip.rect;
-    sraRegion *box = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
-    sraRegion *rest = sraRgnCreateRgn(client->modifiedRegion);
-    sraRgnSubtract(rest, box);
-    int covered = sraRgnEmpty(rest);
-    sraRgnDestroy(rest);
+    // Exit can combine a full capture (tooltip removal) with a later
+    // icon update before the next pull. Check all outstanding damage,
+    // including gaps in its bounds, against the saved desktop.
+    sraRegion *box = sraRgnBBox(client->modifiedRegion);
+    sraRect r;
+    int found = sraRgnPopRect(box, &r, 0);
     sraRgnDestroy(box);
-    if (!covered) return;
+    if (!found || r.x1 < 0 || r.y1 < s->height - STRIP_ROWS ||
+        r.x2 > s->width || r.y2 > s->height || r.x1 >= r.x2 || r.y1 >= r.y2) return;
     for (int y = r.y1; y < r.y2; ++y) {
         const char *old = strip.pixels + (y - s->height + STRIP_ROWS)*s->paddedWidthInBytes;
         const char *now = s->frameBuffer + y*s->paddedWidthInBytes;
         if (memcmp(old + 4*r.x1, now + 4*r.x1, 4*(r.x2-r.x1))) return;
     }
+    strip.rect = r;
     if (strip_message(client, 1)) {
         sraRgnMakeEmpty(client->modifiedRegion);
         sraRgnMakeEmpty(client->requestedRegion);
@@ -227,6 +235,10 @@ static void track_scroll_damage(rfbClientPtr client) {
             strip.pixels = NULL;
         }
     }
+    // A panel highlight can be the first JPEG update after Dock entry.
+    // Save the untouched bottom before this unrelated update starts refinement.
+    if (!strip.pixels && !sraRgnEmpty(client->modifiedRegion) && !sraRgnEmpty(client->requestedRegion))
+        save_strip(client);
     if (!strip.pixels && client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion)) {
         strip.lossy = 1;
     } else if (strip.lossy && client->tightQualityLevel < 0 && client->preferredEncoding == rfbEncodingTight &&
@@ -1339,8 +1351,6 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         return -1;
     }
     rfbClientPtr current = screen->clientHead;
-    int strip_update = partial && current && y >= screen->height - STRIP_ROWS &&
-        sraRgnEmpty(current->modifiedRegion) && sraRgnEmpty(current->copyRegion);
     strip.pending = 0;
     if (current) save_strip(current);
     if (current && screen->displayFinishedHook) {
@@ -1355,9 +1365,8 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     if (current && screen->displayFinishedHook)
         fprintf(stderr, "damage %zu %zu %d\n", region_pixels(current->copyRegion),
             region_pixels(current->modifiedRegion), current->copyDY);
-    if (strip_update && strip.pixels && !refine && current->tightQualityLevel < 0 &&
+    if (current && strip.pixels && !refine && current->tightQualityLevel < 0 &&
         !sraRgnEmpty(current->modifiedRegion)) {
-        strip.rect = (sraRect){x, y, x + width, y + height};
         strip.pending = 1;
         restore_strip(current);
     }

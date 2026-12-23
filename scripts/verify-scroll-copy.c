@@ -925,10 +925,18 @@ static void check_strip(rfbClientPtr client, int level) {
     sraRgnMakeEmpty(client->modifiedRegion);
     client->preferredEncoding = encoding;
     client->tightQualityLevel = level;
+    sraRgnOr(client->modifiedRegion, icon);
     save_strip(client);
-    assert(strip.pixels);
+    assert(!strip.pixels);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRegion *panel = sraRgnCreateRect(0, 0, 64, 48);
+    sraRgnOr(client->modifiedRegion, panel);
+    sraRgnDestroy(panel);
+    track_scroll_damage(client);
+    assert(strip.pixels && !strip.staged && !strip.lossy);
+    clear_refinement();
+    sraRgnMakeEmpty(client->modifiedRegion);
     client->tightQualityLevel = -1;
-    strip.rect = (sraRect){10, ROWS-100, 110, ROWS};
     strip.pending = 1;
     sraRgnOr(client->modifiedRegion, full);
     restore_strip(client);
@@ -940,6 +948,16 @@ static void check_strip(rfbClientPtr client, int level) {
     restore_strip(client);
     assert(!strip.pending && !sraRgnEmpty(client->modifiedRegion));
     backing[ROWS-1][109] ^= 1;
+    // A second capture can add a disjoint icon before the pull arrives.
+    // Never overwrite unrelated pixels between the two icons.
+    sraRegion *other = sraRgnCreateRect(160, ROWS-120, 200, ROWS-20);
+    sraRgnOr(client->modifiedRegion, other);
+    sraRgnDestroy(other);
+    backing[ROWS-50][130] ^= 1;
+    strip.pending = 1;
+    restore_strip(client);
+    assert(!strip.pending && !sraRgnEmpty(client->modifiedRegion));
+    backing[ROWS-50][130] ^= 1;
     sraRgnMakeEmpty(client->requestedRegion);
     strip.pending = 1;
     restore_strip(client);
@@ -947,6 +965,8 @@ static void check_strip(rfbClientPtr client, int level) {
     sraRgnOr(client->requestedRegion, full);
     restore_strip(client);
     assert(!strip.pending && sraRgnEmpty(client->modifiedRegion) && sraRgnEmpty(client->requestedRegion));
+    assert(strip.rect.x1 == 10 && strip.rect.x2 == 200);
+    assert(strip.rect.y1 == ROWS-120 && strip.rect.y2 == ROWS);
     clear_strip();
 
     // A late pull must save the pre-hover image before any JPEG damage.

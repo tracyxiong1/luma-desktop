@@ -837,8 +837,6 @@ window.markSettings = name => {
                 results['dock']['exit_changes_ms'] = exit_changes
                 restores = page.evaluate('(window.stripRestores || 0) - window.beforeExit')
                 results['dock']['exit_restores'] = restores
-                if args.check_dock_cache:
-                    assert restores > 0, 'Dock exit did not reuse resting pixels'
                 trace = control.request('metrics')['frame_trace']
                 control.request('trace_frames', enabled=False)
                 epoch = page.evaluate('window.exitEpoch')
@@ -848,7 +846,9 @@ window.markSettings = name => {
                 writes = [[round(us / 1000 - epoch, 2), size] for us, size in exit_socket.pop('delivery_trace')
                           if 0 <= us / 1000 - epoch < 1900]
                 (base/'dock-exit.json').write_text(json.dumps(dict(epoch=epoch, exports=exports,
-                    writes=writes, changes=exit_changes), indent=2)+'\n')
+                    writes=writes, changes=exit_changes, restores=restores), indent=2)+'\n')
+                if args.check_dock_cache:
+                    assert restores > 0, 'Dock exit did not reuse resting pixels'
                 results['dock']['exact_return'] = True
                 # One vertical entry, with no horizontal sweep to extend the timer.
                 log = run/'remote-exporter-1.log'
