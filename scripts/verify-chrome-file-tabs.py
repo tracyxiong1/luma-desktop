@@ -879,6 +879,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--live-default', action='store_true',
                         help='switch the PNG default to Chrome and back in one live Files window')
+    parser.add_argument('--mixed-paths', action='store_true',
+                        help='use literal escapes and real alternative paths for the Open With selection')
     parser.add_argument('--mixed', action='store_true', help='explicitly open HTML and PNG together in Chrome')
     parser.add_argument('--cold-open', action='store_true',
                         help='start a fresh browser profile by opening the first two HTML files together')
@@ -911,7 +913,7 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
-    if args.live_default:
+    if args.live_default or args.mixed_paths:
         args.mixed = True
     if args.undo_restore:
         args.restore_keep_both = True
@@ -969,6 +971,16 @@ def main():
         from PIL import Image
         SessionProfile(profile).close()
         report['mixed'] = ['Mixed 文档.html', 'Picture.png']
+        if args.mixed_paths:
+            report['mixed'] = ['Mixed 文档 #1 + 100%2FReport.html', 'Picture 图片 #2 + 100%2FPhoto.png']
+            # Extra decoding would open two other valid files inside subfolders.
+            alternate = [unquote(name) for name in report['mixed']]
+            for name in alternate:
+                (home/name).parent.mkdir()
+            fixture['local_page'](home/alternate[0], 'Wrong document')
+            Image.new('RGB', (41, 29), 'red').save(home/alternate[1])
+            originals.update((n, (home/n).read_bytes()) for n in alternate)
+            report['mixed_alternatives'] = alternate
         fixture['local_page'](home/report['mixed'][0], 'Mixed document')
         Image.new('RGB', (23, 17), 'blue').save(home/report['mixed'][1])
         originals.update((n, (home/n).read_bytes()) for n in report['mixed'])
