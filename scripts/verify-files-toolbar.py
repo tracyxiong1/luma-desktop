@@ -845,6 +845,9 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         if check_hints:
             ui = view()
             message = ui['openFeedbackGeometry']
+            filesystem = next(row for row in ui['visiblePlaces'] if row['path'] == '/')
+            assert not filesystem['labelTruncated'], filesystem
+            record('the filesystem label fits beside the volume icon and lock at 1.5x')
             record(f"1.5x footer starts at {message['x']} beside a {ui['listing']['x']}px sidebar")
             assert message['x'] >= ui['listing']['x'] + 8, message
             assert message['y'] + message['height'] <= frame['height'] - 4, message

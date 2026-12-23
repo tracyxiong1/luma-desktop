@@ -6752,7 +6752,7 @@ ApplicationWindow {
             Item {
                 id: sidebarSlot
                 // Keep a visible parent ready for the sidebar while the layout widens.
-                Layout.preferredWidth: root.compactWidth || chrome.collapsed ? 0 : (root.width < 700 ? 130 : chrome.leadingWidth)
+                Layout.preferredWidth: root.compactWidth || chrome.collapsed ? 0 : (root.width < 700 ? 140 : chrome.leadingWidth)
                 Layout.fillHeight: true
             }
             Rectangle {
@@ -8963,6 +8963,7 @@ ApplicationWindow {
                 const item = row.button
                 if (item?.visible && item.objectName.indexOf("place-row-") === 0)
                     locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode,
+                                    labelTruncated: item.contentItem.truncated,
                                     volumeHeading: item.y > 0, geometry: box(item)});
             }
             let contextEntries = [];
