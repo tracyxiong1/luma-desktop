@@ -73,9 +73,9 @@ def render(reports):
         execution = {'passed': '通过', 'failed': '失败', 'unknown': '未知'}[r['execution']]
         yield f'<p>原脚本执行结果 {execution} · {escape(r["source"])}</p>'
         if r['samples']:
-            yield '<table><tr><th>样本</th><th>首变 ms</th><th>连续 P95 ms</th><th>最长间隔 ms</th></tr>'
+            yield '<table><tr><th>样本</th><th>首变 ms</th><th>连续 P95 ms</th><th>最长间隔 ms</th><th>连续中位数 ms</th><th>画面变化次数</th></tr>'
             for row in r['samples']:
-                yield '<tr>' + ''.join(f'<td>{escape(str(v))}</td>' for v in row) + '</tr>'
+                yield '<tr>' + ''.join(f'<td>{escape(str(v) if v is not None else "—")}</td>' for v in row) + '</tr>'
             yield '</table>'
         for message in r['issues'] + r['missing']:
             yield f'<p>{escape(message)}</p>'

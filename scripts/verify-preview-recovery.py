@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import runpy
+from statistics import median
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -166,6 +167,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
             assert len(ticks) > 1
             intervals = sorted(b-a for a, b in zip(ticks, ticks[1:]))
             samples[-1]['animation'] = dict(changes=len(ticks), callbacks=len(frames_seen)-1,
+                                            median_ms=median(intervals),
                                             p95_ms=intervals[(95*len(intervals)-1)//100],
                                             max_gap_ms=max(intervals), missed_windows=missed,
                                             input_boundary_ms=boundary,

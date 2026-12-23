@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from statistics import median
 
 # Diagnostic threshold already counted by verify-preview-recovery.py.
 STALL_MS = 150
@@ -10,7 +11,7 @@ METRICS = ('first_ms', 'motion_p95_ms', 'longest_during_scroll_ms')
 
 
 def number(row, key):
-    value = row.get(key)
+    value = row[key] if isinstance(row, list) else row.get(key)
     if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
         raise ValueError(f'invalid or missing {key}')
     return value
@@ -41,7 +42,10 @@ def grid(data, report):
         gap = number(animation, 'max_gap_ms')
         if not 0 < p95 <= gap:
             raise ValueError('invalid animation timing')
-        report['samples'].append([label, first, p95, gap])
+        typical = number(animation, 'median_ms') if 'median_ms' in animation else None
+        if typical is not None and typical > p95:
+            raise ValueError("invalid animation median")
+        report['samples'].append([label, first, p95, gap, typical, animation['changes']])
         if gap > STALL_MS:
             report['issues'].append(f'{label} canvas gap {gap} ms > {STALL_MS} ms')
     if not {30_000_000, 1_500_000, 4_000_000} <= rates:
@@ -56,7 +60,16 @@ def pair(data, report):
         first, p95, gap = (number(row, key) for key in METRICS)
         if not 0 < p95 <= gap:
             raise ValueError(f'{name} invalid motion timing')
-        report['samples'].append([name, first, p95, gap])
+        typical = None
+        if 'gaps' in row:
+            gaps = row['gaps']
+            if not isinstance(gaps, list) or len(gaps) != row['changes'] or gaps[0] != first:
+                raise ValueError(f'{name} inconsistent gap samples')
+            # The first interval is input-to-first-change, not ongoing motion.
+            typical = median(number(gaps, i) for i in range(1, len(gaps)))
+            if typical > p95:
+                raise ValueError(f"{name} inconsistent motion median")
+        report['samples'].append([name, first, p95, gap, typical, row['changes']])
     for key in ('scale', 'wheel_unit', 'page_dpr', 'cards', 'sidebar_px', 'from_dock'):
         if luma.get(key) != tiger.get(key):
             raise ValueError(f'mismatched {key}')

@@ -43,6 +43,23 @@ class ScrollHarness(unittest.TestCase):
         self.path.write_text(json.dumps(data))
         return evaluate(self.path, code)
 
+    def test_motion_median_excludes_first_response(self):
+        data = pair_result()
+        data['luma'].update(changes=7, gaps=[183, 10, 12, 20, 40, 84, 127],
+                            motion_p95_ms=127)
+        result = self.read(data, 0)
+        self.assertEqual(result['samples'][0][4:], [30, 7])
+        self.assertEqual(result['samples'][1][4:], [None, 40])
+        data['luma']['changes'] = 8
+        self.assertEqual(status(self.read(data, 0)), 2)
+
+    def test_independent_grid_median_when_available(self):
+        data = grid_result()
+        data['hd_grid'][0]['animation']['median_ms'] = 42.5
+        samples = self.read(data)['samples']
+        self.assertEqual(samples[0][4:], [42.5, 97])
+        self.assertEqual(samples[1][4:], [None, 91])
+
     def test_recovery_can_pass_during_a_stall(self):
         result = self.read(grid_result())
         self.assertEqual(result['execution'], 'passed')
