@@ -113,9 +113,16 @@ static void clear_refinement(void) {
 // keeping the negotiated quality for photographs and the following update.
 static int trace_enabled, saved_jpeg_quality = -1, saved_tight_compression;
 static int flat_scroll_strips(rfbClientPtr client) {
-    if (client->tightQualityLevel != 6 || client->turboQualityLevel < 0 ||
-        !client->copyDY || region_pixels(client->copyRegion) <= MAX_GRID_PIXELS ||
-        sraRgnEmpty(client->modifiedRegion) || region_pixels(client->modifiedRegion) > 48 * 1024 ||
+    int level = client->tightQualityLevel;
+    if ((level != 6 && level != 7) || client->turboQualityLevel < 0 || !client->copyDY) return 0;
+    size_t copied = region_pixels(client->copyRegion);
+    // A moving menu highlight separates two copied bands. The uncopied
+    // selection is mostly flat colour and glyphs, cheaper as lossless Tight.
+    if (level == 7) {
+        if (copied < 32 * 1024 || copied > 128 * 1024 || sraRgnCountRects(client->copyRegion) != 2)
+            return 0;
+    } else if (copied <= MAX_GRID_PIXELS) return 0;
+    if (sraRgnEmpty(client->modifiedRegion) || region_pixels(client->modifiedRegion) > 48 * 1024 ||
         sraRgnCountRects(client->modifiedRegion) > (size_t)client->screen->maxRectsPerUpdate) return 0;
     rfbScreenInfoPtr s = client->screen;
     size_t edges = 0, pixels = 0;
@@ -312,6 +319,12 @@ static void track_scroll_damage(rfbClientPtr client) {
         strip.lossy = !sraRgnEmpty(missing);
         sraRgnDestroy(missing);
     }
+    if (client->preferredEncoding == rfbEncodingTight && flat_scroll_strips(client)) {
+        saved_jpeg_quality = client->turboQualityLevel;
+        // Lossless Tight can clamp the compression level on the client.
+        saved_tight_compression = client->tightCompressLevel;
+        client->turboQualityLevel = -1;
+    }
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A pending pull can send the final scroll position losslessly
         // before refine_after_scroll runs. Only credit requested lossless pixels.
@@ -368,12 +381,6 @@ static void track_scroll_damage(rfbClientPtr client) {
         }
     }
     sraRgnDestroy(pending);
-    if (flat_scroll_strips(client)) {
-        saved_jpeg_quality = client->turboQualityLevel;
-        // Lossless Tight can clamp the compression level on the client.
-        saved_tight_compression = client->tightCompressLevel;
-        client->turboQualityLevel = -1;
-    }
 }
 
 // On narrow links a column of photographs can delay every text row.

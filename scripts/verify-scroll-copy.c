@@ -1274,6 +1274,35 @@ static void check_flat_strips(rfbClientPtr client) {
     clear_refinement();
     sraRgnMakeEmpty(client->copyRegion);
     sraRgnMakeEmpty(client->modifiedRegion);
+    // A standard menu copies the rows on both sides of a changed
+    // selection. Keep normal quality for one band or high-detail content.
+    client->tightQualityLevel = 7;
+    client->tightCompressLevel = 1;
+    sraRegion *upper = sraRgnCreateRect(0, 0, 338, 110);
+    sraRegion *lower = sraRgnCreateRect(0, 174, 338, 282);
+    sraRegion *selection = sraRgnCreateRect(0, 110, 338, 174);
+    sraRgnOr(client->modifiedRegion, selection);
+    sraRgnOr(client->copyRegion, upper);
+    assert(!flat_scroll_strips(client));
+    sraRgnOr(client->copyRegion, lower);
+    for (int y = 110; y < 174; ++y)
+        for (int x = 0; x < 338; ++x) backing[y][x] = x;
+    assert(!flat_scroll_strips(client));
+    memset(backing, 0, sizeof(backing));
+    for (int success = 0; success <= 1; ++success) {
+        track_scroll_damage(client);
+        assert(!refine && client->turboQualityLevel == -1);
+        assert(rfbSendRectEncodingTight(client, 0, 110, 338, 64));
+        assert(client->ublen > 0);
+        client->ublen = 0;
+        finish_delivery(client, success);
+        assert(client->turboQualityLevel == 79 && client->tightCompressLevel == 1);
+    }
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnDestroy(selection);
+    sraRgnDestroy(lower);
+    sraRgnDestroy(upper);
     sraRgnDestroy(body);
     sraRgnDestroy(edge);
     client->copyDY = 0;
