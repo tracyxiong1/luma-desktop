@@ -636,6 +636,33 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
              'the drag instruction had visible pixels')
         assert desk.window(NOTES)['active'] and not desk.control.request('metrics')['pointer_grabbed']
         record('pointer drag feedback returns outside the Dock after Escape', changed=changed, geometry=grip_hint)
+        # Leave a second grip dwell pending while sweeping across the icons.
+        # Its timer must never replace the final application's name.
+        move(gx + grip['width']/2, gy + grip['height']/2)
+        time.sleep(.12)
+        for identity in (LONG[0], SHORT[0], LONG[0]):
+            hover(identity)
+        wait(lambda: hint().get('text') == LONG[1], 'the sweep settles on Studio')
+        time.sleep(.7)
+        settled = hint()
+        assert settled.get('source') == 'pointer' and settled['text'] == LONG[1], settled
+        record('a pending grip delay cannot replace the last icon name after a sweep')
+
+        move(gx + grip['width']/2, gy + grip['height']/2)
+        wait(lambda: hint().get('source') == 'grip', 'the grip instruction returns before dragging')
+        desk.send('mousedown', 1)
+        try:
+            move(notes['x']+100, notes['y']+106)
+            wait(lambda: hint().get('source') == 'drag', 'the removal preview replaces the grip')
+            desk.send('key', 'Escape')
+            wait(lambda: not hint() and not ui().get('dock_pin_drag', {}).get('active'),
+                 'Escape cancels the preview with the button still down')
+        finally:
+            desk.send('mouseup', 1)
+        time.sleep(.7)
+        assert not hint() and not desk.control.request('metrics')['pointer_grabbed']
+        assert desk.window(NOTES)['active'] and entry(SHORT[0])['pin_grip']['visible']
+        record('Escape and release leave neither a grip nor a removal preview after the dwell delay')
     if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):
