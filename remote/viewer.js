@@ -974,21 +974,27 @@ class ClearRFB extends RFB {
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
           (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || sweeping)) {
-        const dx = this.lastPointer ? Math.abs(point[0] - this.lastPointer[0]) : 0;
-        // A repeated coordinate at a reversal carries no motion. Keep
-        // the current sweep but let the lossless refresh timer run.
-        const repeated = sweeping && this.lastPointer && !dx && point[1] === this.lastPointer[1];
-        if (!repeated) {
-          this.bottomTravel = recent && dx >= 8 &&
-            dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;
+        // Accumulate net displacement from the last accepted sample.
+        // Fine pointer steps can cross an entire icon at high refresh rates.
+        // Oscillation inside the dead zone must not renew the quality timer.
+        if (!recent || !this.bottomAnchor) {
+          this.bottomAnchor = point;
+          this.bottomTravel = 0;
         }
-        if (!repeated && this.bottomTravel >= 32) {
+        const dx = Math.abs(point[0] - this.bottomAnchor[0]);
+        const dy = Math.abs(point[1] - this.bottomAnchor[1]);
+        const advanced = dx >= 8 && dx > dy;
+        if (advanced || dy >= 8) {
+          this.bottomTravel = advanced ? this.bottomTravel + dx : 0;
+          this.bottomAnchor = point;
+        }
+        if (advanced && this.bottomTravel >= 32) {
           this.previewMotion(MEDIUM_SCROLL_QUALITY);
         } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom)) {
           // Cover the first icon update without shortening an active scroll.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
           this.dockEntryTimer = this.scrollEnd;
-        } else if (sweeping && !repeated && this.bottomTravel > 0 &&
+        } else if (sweeping && advanced && this.bottomTravel > 0 &&
                    this.dockEntryTimer === this.scrollEnd) {
           // Two 20px steps at 60ms intervals cross the sweep threshold
           // after the entry timer. Bridge just the first horizontal step,

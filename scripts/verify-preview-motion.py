@@ -901,6 +901,29 @@ window.markSettings = name => {
                 assert [row[1:] for row in steps] == [[0,6], [20,6], [40,6]], steps
                 check_strip('steps')
                 assert log.read_text().count(quality) == count + 1, steps
+                # A high-rate pointer can cross a whole cell without a
+                # single sample reaching eight framebuffer pixels.
+                fine = results['dock']['fine_steps'] = canvas.evaluate('''async c => {
+                    const box = c.getBoundingClientRect();
+                    for (let x=330; x<=382; x+=2) {
+                        c.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,
+                            clientX:box.x+x, clientY:box.bottom-42}));
+                        await new Promise(resolve => setTimeout(resolve, 16));
+                    }
+                    return [window.dockTravel(), window.motionQuality()];
+                }''')
+                assert fine[0] >= 32 and fine[1] == 6, fine
+                jitter = results['dock']['fine_jitter'] = canvas.evaluate('''async c => {
+                    const box = c.getBoundingClientRect();
+                    for (let i=0; i<24; i++) {
+                        c.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,
+                            clientX:box.x+382+(i%2), clientY:box.bottom-42}));
+                        await new Promise(resolve => setTimeout(resolve, 16));
+                    }
+                    return window.motionQuality();
+                }''')
+                assert not jitter, jitter
+                check_strip('fine-steps')
             if args.check_dock_refinement and scale == 2:
                 # Stay in the Settings cell for longer than the dwell delay.
                 # Horizontal motion should keep a single narrow wave active.
