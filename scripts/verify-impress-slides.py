@@ -8,6 +8,8 @@ import runpy
 import signal
 import subprocess
 import tempfile
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 from capture import capture
 from control_client import ControlClient
@@ -47,6 +49,19 @@ def slides():
 </office:document>'''
 
 
+EDIT = 'Luma saved'
+
+
+def saved_text(document):
+    try:
+        with ZipFile(document) as archive:
+            tree = ElementTree.fromstring(archive.read('content.xml'))
+    except (FileNotFoundError, BadZipFile):
+        return None
+    pages = tree.findall('.//{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}page')
+    return [''.join(t.itertext()).strip() for t in pages]
+
+
 def exercise(desk, base, home, report):
     session = desk.session
     original = desk.open_app('Files', APPLICATION['FILES'])
@@ -57,7 +72,21 @@ def exercise(desk, base, home, report):
                XDG_RUNTIME_DIR=session['runtime'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
     command = ['/usr/bin/libreoffice', '-env:UserInstallation=' + (base/'office').as_uri()]
     report['version'] = subprocess.check_output([*command, '--version'], env=env, text=True).strip()
-    with (base/'impress.log').open('wb') as log:
+    if report['edit_reopen']:
+        subprocess.run([*command, '--headless', '--convert-to', 'odp', '--outdir', home, document],
+                       env=env, cwd=home, check=True, timeout=30)
+        document = document.with_suffix('.odp')
+        assert saved_text(document) == ['', '']
+        run_editor(desk, base, home, report, env, command, document, original, edit=True)
+        assert saved_text(document) == [EDIT, '']
+    saved = document.read_bytes()
+    run_editor(desk, base, home, report, env, command, document, original)
+    assert document.read_bytes() == saved
+
+
+def run_editor(desk, base, home, report, env, command, document, original, *, edit=False):
+    session = desk.session
+    with (base/'impress.log').open('ab') as log:
         process = subprocess.Popen([*command, '--norestore', '--nologo', document],
                                    env=env, cwd=home, stdout=log, stderr=log, start_new_session=True)
         try:
@@ -79,40 +108,60 @@ def exercise(desk, base, home, report):
                                     app_id=editor['app_id'], backend=editor['backend'])
             if not editor['active']:
                 activate_window_menu(desk.control, desk.run, editor['id'], desk.send)
-            desk.send('key', 'Escape', 'key', 'F5')
+            if edit:
+                report['writer'] = report['editor']
+                desk.send('key', 'Escape', 'key', 'ctrl+a', 'key', 'F2')
+                desk.send('type', '--clearmodifiers', '--', EDIT)
+                desk.send('key', 'Escape', 'key', 'ctrl+s')
+                wait(lambda: saved_text(document) == [EDIT, ''], 'Ctrl+S saves text only on slide one')
+                report['steps'].append(dict(action='Ctrl+S', pages=saved_text(document)))
+            else:
+                if report['edit_reopen']:
+                    assert report['writer']['pid'] != editor['pid']
+                    report['ink_pixels'] = [None, None]
+                desk.send('key', 'Escape', 'key', 'F5')
 
-            # The X11 slideshow can cover the output while the editor
-            # remains the focused managed window. Check the visible frame.
-            def painted(index):
-                if not any(w['id'] == editor['id'] and w['active'] for w in windows()):
-                    return None
-                image = screenshot().convert('RGB')
-                if any(image.getpixel((image.width//2, y)) != (0, 0, 0)
-                       for y in (5, image.height-5)):
-                    return None
-                color = bytes.fromhex(COLORS[index][1:])
-                if all(image.getpixel((image.width*x//10, image.height*y//10)) == tuple(color)
-                       for x in (3, 5, 7) for y in (3, 5, 7)):
+                # The X11 slideshow can cover the output while the editor
+                # remains the focused managed window. Check the visible frame.
+                def painted(index):
+                    if not any(w['id'] == editor['id'] and w['active'] for w in windows()):
+                        return None
+                    image = screenshot().convert('RGB')
+                    if any(image.getpixel((image.width//2, y)) != (0, 0, 0)
+                           for y in (5, image.height-5)):
+                        return None
+                    color = tuple(bytes.fromhex(COLORS[index][1:]))
+                    if any(image.getpixel((image.width*x//10, image.height*y//10)) != color
+                           for x in (3, 5, 7) for y in (3, 5, 7)):
+                        return None
+                    if report['edit_reopen']:
+                        # Text is left aligned at the top of the colored rectangle.
+                        region = image.crop((image.width//14, image.height//6,
+                                             image.width//3, image.height//4))
+                        ink = sum(region.convert('L').histogram()[:45])
+                        if (index == 0 and ink < 100) or (index == 1 and ink != 0):
+                            return None
+                        report['ink_pixels'][index] = ink
                     return image
 
-            for key, index in ((None, 0), ('Page_Down', 1), ('Page_Up', 0), ('End', 1), ('Home', 0)):
-                if key:
-                    desk.send('key', key)
-                image = wait(lambda: painted(index), f'Impress paints slide {index+1}', 8)
-                report['steps'].append(dict(action=key or 'F5', slide=index+1))
-                if len(report['steps']) <= 2:
-                    image.save(base/f'slide-{index+1}.png')
-            desk.send('key', 'Escape')
-            wait(lambda: any(w['id'] == editor['id'] and w['active'] for w in windows())
-                 and screenshot().getpixel((30, 5)) != (0, 0, 0),
-                 'Escape restores the editor')
-            report['steps'].append(dict(action='Escape', focused=editor['id']))
+                for key, index in ((None, 0), ('Page_Down', 1), ('Page_Up', 0), ('End', 1), ('Home', 0)):
+                    if key:
+                        desk.send('key', key)
+                    image = wait(lambda: painted(index), f'Impress paints slide {index+1}', 8)
+                    report['steps'].append(dict(action=key or 'F5', slide=index+1))
+                    if key in (None, 'Page_Down'):
+                        image.save(base/f'slide-{index+1}.png')
+                desk.send('key', 'Escape')
+                wait(lambda: any(w['id'] == editor['id'] and w['active'] for w in windows())
+                     and screenshot().getpixel((30, 5)) != (0, 0, 0),
+                     'Escape restores the editor')
+                report['steps'].append(dict(action='Escape', focused=editor['id']))
             desk.send('key', 'ctrl+q')
             wait(lambda: any(w['id'] == original['id'] and w['active'] for w in windows()),
                  'Closing Impress restores Files focus')
             report['steps'].append(dict(action='Ctrl+Q', focused=original['id']))
             process.wait(timeout=10)
-            assert process.returncode == 0 and document.read_text(encoding='utf-8') == slides()
+            assert process.returncode == 0
         except Exception:
             screenshot().save(base/'failure.png')
             raise
@@ -128,6 +177,8 @@ def exercise(desk, base, home, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--edit-reopen', action='store_true',
+                        help='edit an ODP shape, save, close and present in a new Impress process')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     root = ROOT/'.local/verification'
@@ -136,7 +187,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    report = dict(passed=False, remote=args.remote_input, steps=[])
+    report = dict(passed=False, remote=args.remote_input, edit_reopen=args.edit_reopen, steps=[])
     try:
         with SESSION.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=('--profile', 'release', '--with-xwayland')) as (_, session), \
