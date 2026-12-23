@@ -48,6 +48,11 @@ const SLOW_FRAME_BITS_PER_MS = 7000;
 const DOCK_PULL_BITS_PER_MS = 2500;
 // At 50 Mbps a 400 KiB HD repaint still occupies the link for 66 ms.
 const HD_SCROLL_BITS_PER_MS = 50_000;
+// Keep the 1x layout independent of JPEG on a measured fast connection.
+// Unknown or cached startup rates retain the standard bandwidth budget.
+function fastStandardLink(bitsPerSecond, handshakeMs) {
+  return bitsPerSecond >= HD_SCROLL_BITS_PER_MS * 1000 && handshakeMs <= RECOVERED_RFB_ROUND_TRIP_MS;
+}
 const SLOW_SCROLL_QUALITY = 3;
 const MEDIUM_SCROLL_QUALITY = 6;
 
@@ -1249,9 +1254,10 @@ class ClearRFB extends RFB {
     const available = [encodings.encodingCopyRect];
     if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
-      // Let Tight use JPEG for photos and gradients, retaining lossless text tiles.
-      if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
-      else if (this.scrollPreviewQuality) {
+      // Tight can choose JPEG even for text in the same tile as an icon.
+      if (lowBandwidthPreview() && !fastStandardLink(this.startupBitsPerSecond, this.initRoundTripMs)) {
+        available.push(encodings.pseudoEncodingQualityLevel0 + 7);
+      } else if (this.scrollPreviewQuality) {
         const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
         const fast = level === 1 && this.fastWheel;
         const sweep = level === MEDIUM_SCROLL_QUALITY && this.narrowSweep;

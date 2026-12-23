@@ -161,6 +161,11 @@ def verify(version):
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')
     decoder = viewer[start:viewer.index('\n}', start)+2]
+    for marker in ('const RECOVERED_RFB_ROUND_TRIP_MS =', 'const HD_SCROLL_BITS_PER_MS ='):
+        start = viewer.index(marker)
+        decoder += '\n' + viewer[start:viewer.index(';', start)+1]
+    start = viewer.index('function fastStandardLink(')
+    decoder += '\n' + viewer[start:viewer.index('\n}', start)+2]
     start = viewer.index('function scrollWireQuality(')
     decoder += '\n' + viewer[start:viewer.index('\n}', start)+2]
     start = viewer.index('  trackHDScroll(')
@@ -205,6 +210,12 @@ const DOCK_PULL_BITS_PER_MS = 2500;
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+assert.equal(fastStandardLink(50_000_000, 80), true);
+assert.equal(fastStandardLink(49_999_999, 1), false);
+assert.equal(fastStandardLink(100_000_000, 81), false);
+assert.equal(fastStandardLink(100_000_000, undefined), false);
+assert.equal(fastStandardLink(null, 5), false);
+assert.equal(fastStandardLink(2_000_000, 90), false);
 const limits = {constrained_scroll_quality:1};
 assert.equal(scrollWireQuality(3, limits, 1500), 1);
 assert.equal(scrollWireQuality(3, limits, 2200), 3);
