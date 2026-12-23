@@ -1230,7 +1230,7 @@ class ClearRFB extends RFB {
       // Keep the stricter entry threshold, but tolerate a late pointer
       // sample during a sweep before the 240 ms lossless timer expires.
       const activeSweep = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.bottomTravel >= 32;
-      const recent = now - this.bottomMoveAt < (activeSweep ? 160 : 90);
+      const recent = now - this.bottomMoveAt < (activeSweep ? 240 : 90);
       const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
@@ -1266,6 +1266,13 @@ class ClearRFB extends RFB {
             if (this.scrollPreviewQuality) this._sendEncodings();
           }
           this.previewMotion(MEDIUM_SCROLL_QUALITY);
+          this.sweepTimer = this.scrollEnd;
+        } else if (activeSweep && recent && !dx && !dy && now - this.bottomMoveAt >= 120 &&
+                   this.sweepTimer === this.scrollEnd) {
+          // A delayed endpoint can precede a reversal by one input sample.
+          // Bridge it once, without letting stationary repeats hold JPEG.
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, 140);
+          this.sweepTimer = null;
         } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom)) {
           // Cover the first icon update without shortening an active scroll.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
@@ -1826,7 +1833,7 @@ function resumePreview() {
   void connect(true);
 }
 
-function retryPreview() {
+function retryPreview(retirement) {
   if (!interactive || !recoverable) return;
   clearTimeout(recoveryTimer);
   if (recoveryAttempts >= 3 || sessionFailures >= retryDelaysSeconds.length) {
@@ -1863,8 +1870,14 @@ function retryPreview() {
     remaining.textContent = '（1 秒）';
     recoveryTimer = setTimeout(() => {
       if (generation !== connectGeneration || !remaining.isConnected) return;
-      if (lease === retiring && acknowledgedDisconnect === retiring) resumePreview();
-      else countdown();
+      if (lease === retiring && acknowledgedDisconnect === retiring) return resumePreview();
+      countdown();
+      // A late 202 can still save the remainder of the first backoff.
+      // Keep the fallback timer for failed or missing acknowledgements.
+      retirement?.then(() => {
+        if (generation === connectGeneration && remaining.isConnected &&
+            lease === retiring && acknowledgedDisconnect === retiring) resumePreview();
+      });
     }, 200);
   } else countdown();
 }
@@ -1889,9 +1902,9 @@ function connectionLost(client, connectionLease, reason, details) {
   offerReconnect();
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
-  void retireLease(connectionLease);
+  const retirement = retireLease(connectionLease);
   if (['transport_closed', 'probe_timeout', 'graphics_timeout', 'handshake_closed',
-       'connect_timeout', 'send_timeout'].includes(reason)) retryPreview();
+       'connect_timeout', 'send_timeout'].includes(reason)) retryPreview(retirement);
 }
 
 function cancelLinkValidation() {

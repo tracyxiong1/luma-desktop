@@ -622,10 +622,10 @@ window.motionReady = () => {
                     marker = 'this._display.blitImage(x, y, width, height, pixels, 0);'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + ' window.stripRestores = (window.stripRestores || 0) + 1;')
-                    marker = 'if (!deferDockPull && !this._display.pending())'
+                    marker = 'if (!draining && !deferDockPull && !this._display.pending())'
                     assert original.count(marker) == 1
                     modified = modified.replace(marker, '''
-      if (deferDockPull && !this.frameStart && !this._display.pending())
+      if (!draining && deferDockPull && !this.frameStart && !this._display.pending())
         window.deferredDockPulls = (window.deferredDockPulls || 0) + 1;
       ''' + marker)
                     marker = 'this.narrowSweep = narrow;'

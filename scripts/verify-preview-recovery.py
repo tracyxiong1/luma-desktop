@@ -56,12 +56,17 @@ def dock_intervals(probe):
     changes = [b[0] for a, b in zip(frames, frames[1:]) if a[1] != b[1]]
     motion = [b[0] for a, b in zip(moves, moves[1:]) if a[1:] != b[1:]]
     for start, end in zip(probe['starts'], probe['starts'][1:] + [frames[-1][0]]):
+        # A bandwidth change at a reversal can straddle a long pause.
+        # Report the portion inside this sweep as well as complete intervals.
+        inside = [t for t in changes if start <= t < end]
+        edges = [start, *inside, end]
+        longest = round(max(b-a for a, b in zip(edges, edges[1:])))
         gaps = [(b-a, a, b) for a, b in zip(changes, changes[1:]) if start <= a < b < end]
         if not gaps:
-            yield None
+            yield dict(max_ms=None, including_edges_ms=longest)
             continue
         duration, left, right = max(gaps)
-        yield dict(max_ms=round(duration), start_ms=round(left-start),
+        yield dict(max_ms=round(duration), including_edges_ms=longest, start_ms=round(left-start),
                    moves=sum(left < t <= right for t in motion),
                    after_300_ms=max((round(d) for d, a, _ in gaps if a-start >= 300), default=None))
 
@@ -229,7 +234,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
         assert ui()['catalog_actions']['grid_columns'] == grid['grid_columns']
     connection['bits_per_second'] = results['bits_per_second']
     results[mode + '_grid_elapsed_s'] = time.monotonic() - start
-    if mode == 'hd' and results['interrupt_grid']:
+    if results['interrupt_grid'] and mode == results['fault_resolution']:
         results['grid_position'] = [x, y]
         return
     page.keyboard.press('Escape')
@@ -391,13 +396,17 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     results['sweeps'] = sweeps
     if results['grid_seconds']:
         scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'standard')
-    page.locator('#preview-hd').check()
-    page.wait_for_function('''() => {
-        const c = document.querySelector('#desktop canvas');
-        return document.body.dataset.state === 'connected' && c?.width === 2*innerWidth
-            && getComputedStyle(c).cursor === 'default';
-    }''', timeout=20000)
-    results['hd_width'] = canvas.evaluate('c=>c.width')
+    standard_fault = results['fault_resolution'] == 'standard'
+    if standard_fault:
+        results['standard_width'] = canvas.evaluate('c=>c.width')
+    else:
+        page.locator('#preview-hd').check()
+        page.wait_for_function('''() => {
+            const c = document.querySelector('#desktop canvas');
+            return document.body.dataset.state === 'connected' && c?.width === 2*innerWidth
+                && getComputedStyle(c).cursor === 'default';
+        }''', timeout=20000)
+        results['hd_width'] = canvas.evaluate('c=>c.width')
     assert proxy.latest() is first
     if results['foreground']:
         page.wait_for_timeout(1500)
@@ -618,7 +627,12 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
                 };
                 window.addEventListener('mousemove',move,true);
                 frame();
-                window.markDockSweep = () => trace.starts.push(stamp());
+                window.markDockSweep = async delay => {
+                    const last = trace.moves.at(-1);
+                    if (last && delay > stamp()-last[0])
+                        await new Promise(resolve => setTimeout(resolve,delay-(stamp()-last[0])));
+                    trace.starts.push(stamp());
+                };
                 window.finishDockProbe = () => {
                     cancelAnimationFrame(id);
                     window.removeEventListener('mousemove',move,true);
@@ -633,7 +647,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
                (results['vary_link'] and len(changes) < 3)):
             if results['vary_link']:
                 sample_preview(run, results, 'hd_dock')
-                canvas.evaluate('() => window.markDockSweep()')
+                canvas.evaluate('(_,delay) => window.markDockSweep(delay)', results['turn_delay_ms'])
                 vary_link(first, len(changes))
                 first['downlink_trace'] = []
             count = 0
@@ -725,7 +739,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         results['hd_peak_queue_bytes'] = first['peak_queued_down']
         page.mouse.move(box['x'] + 100, box['y'] + 100)
         page.wait_for_timeout(1500)
-    if results['grid_seconds']:
+    if results['grid_seconds'] and not standard_fault:
         scroll_grid(run, runtime, page, canvas, proxy, first, results, errors, 'hd')
     if results['vary_link']:
         sample_preview(run, results, 'before_idle')
@@ -828,8 +842,13 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         if path == '/disconnect':
             responses.append(response.status)
 
+    requests = results['recovery_requests'] = []
+
     def observe(request):
-        if urlsplit(request.url).path == '/disconnect':
+        path = urlsplit(request.url).path
+        if path in ('/disconnect', '/session', '/output'):
+            requests.append([path, request.method, round(time.monotonic() - started, 3)])
+        if path == '/disconnect':
             disconnects.append(round(time.monotonic() - started, 3))
 
     page.on('response', response_seen)
@@ -846,6 +865,13 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             else:
                 route.continue_()
         page.route('**/output?*', glitch)
+    if results['delay_ack']:
+        def delayed_ack(route):
+            response = route.fetch()
+            assert response.status == 202
+            time.sleep(.30)
+            route.fulfill(response=response)
+        page.route('**/disconnect', delayed_ack, times=1)
     if results['disconnect_failure']:
         page.route('**/disconnect', lambda route: route.fulfill(status=503, body='Unavailable'), times=1)
     if results['offline']:
@@ -1013,7 +1039,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     times = page.evaluate('window.recoveryTimes')
     results['viewer_stages_ms'] = [[state, round(t - times[0][1])] for state, t in times]
     assert times[-1][0] == 'connected', times
-    # This fixture keeps the same presented HD geometry across leases.
+    # This fixture keeps the same presented geometry across leases.
     # Require a fresh check after decoding even without a resize request.
     output = [(method, status) for path, method, _, status in stages if path == '/output']
     if results['output_glitch']:
@@ -1028,11 +1054,16 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     elif not results['offline'] and not results['reject_socket']:
         assert responses and responses[0] == 202, responses
         assert len(disconnects) == 1, disconnects
+    if results['delay_ack']:
+        ack = next(t for path, _, t, status in stages if path == '/disconnect' and status == 202)
+        check = next(t for path, method, t in requests if path == '/session')
+        results['ack_to_check_ms'] = round((check - ack) * 1000)
+        assert 0 <= results['ack_to_check_ms'] < 120, stages
     results['after_detection_s'] = results['recovery_s'] - results['detection_s']
     assert page.locator('#reconnect').inner_text() == '重新连接'
     first['blocked'].clear()
-    assert page.locator('#preview-hd').is_checked()
-    assert canvas.evaluate('c=>c.width') == results['hd_width']
+    assert page.locator('#preview-hd').is_checked() == (not standard_fault)
+    assert canvas.evaluate('c=>c.width') == results[results['fault_resolution'] + '_width']
     box = canvas.bounding_box()
     second = proxy.latest()
     assert second is not first
@@ -1076,7 +1107,8 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         page.mouse.click(box['x']+26, box['y']+14)
         page.wait_for_function("""() => {
             const c = document.querySelector('#desktop canvas');
-            return c.getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135;
+            const scale = c.width / c.getBoundingClientRect().width;
+            return c.getContext('2d').getImageData(38*scale, 55*scale, 1, 1).data[0] > 135;
         }""", timeout=5000)
         if results['interrupt_input']:
             assert masks[1][-2:] == [1, 0], masks
@@ -1088,7 +1120,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             remaining = canvas.evaluate('c => window.recoveryDiff(c)')
             assert remaining == 0, ('lossy pixels remained after recovery', cycle, remaining)
         if results['grid_seconds']:
-            scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_hd')
+            scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_' + results['fault_resolution'])
     second['blocked'].add('down')
     page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=9000)
     if results['offline']:
@@ -1109,6 +1141,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
+    parser.add_argument('--turn-delay-ms', type=int, default=0, help='minimum pointer interval at HD sweep reversals')
     parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
     parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
@@ -1116,6 +1149,8 @@ def main():
     fault.add_argument('--vary-link', action='store_true', help='cycle bandwidth on one socket without a forced outage')
     fault.add_argument('--interrupt-input', action='store_true', help='stall HD input after 65 seconds idle and verify a fresh click after recovery')
     fault.add_argument('--interrupt-grid', action='store_true', help='cut the HD downlink during a grid gesture')
+    fault.add_argument('--interrupt-standard-grid', action='store_true',
+                      help='cut the standard downlink during a grid gesture and scroll again after reconnect')
     fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
     fault.add_argument('--brief-outages', action='store_true', help='resume three short downlink stalls on the same socket')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
@@ -1128,17 +1163,24 @@ def main():
     fault.add_argument('--chrome-tabs', action='store_true', help='exercise foreground recovery with two real Chrome tabs on a private display')
     fault.add_argument('--foreground', action='store_true', help='switch away twice during HD refresh')
     fault.add_argument('--output-glitch', action='store_true', help='interrupt the HD presentation check during recovery')
+    fault.add_argument('--delay-ack', action='store_true', help='hold the first successful disconnect response for 300 ms')
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     parser.add_argument('--window-menu', action='store_true', help='probe Window instead of Luma after switching tabs')
     args = parser.parse_args()
     if args.window_menu and not (args.chrome_tabs or args.foreground):
         parser.error('--window-menu requires --chrome-tabs or --foreground')
+    if args.turn_delay_ms < 0 or (args.turn_delay_ms and not args.vary_link):
+        parser.error('--turn-delay-ms needs --vary-link and a nonnegative duration')
     if args.vary_link:
         args.hd_soak_seconds = args.hd_soak_seconds or 12
         args.grid_seconds = args.grid_seconds or 12
     if args.trace_grid and not args.grid_seconds:
         parser.error('--trace-grid requires --grid-seconds or --vary-link')
+    if args.interrupt_standard_grid:
+        if args.hd_soak_seconds or args.trace_grid:
+            parser.error('--interrupt-standard-grid does not switch to HD')
+        args.interrupt_grid = True
     if args.interrupt_grid and not args.grid_seconds:
         parser.error('--interrupt-grid requires --grid-seconds')
     if min(args.soak_seconds, args.hd_soak_seconds, args.grid_seconds) < 0:
@@ -1147,12 +1189,13 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
-                   skip_repeat=args.skip_repeat,
+    results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
+                   trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
+                   skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,
-                   disconnect_failure=args.disconnect_failure, offline=args.offline,
+                   delay_ack=args.delay_ack, disconnect_failure=args.disconnect_failure, offline=args.offline,
                    truncated_session=args.truncated_session,
                    outage=args.outage or args.truncated_session or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,

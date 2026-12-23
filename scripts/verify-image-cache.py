@@ -750,6 +750,28 @@ assert.equal(pointer.scrollEnd, sweep);
 now += 10;
 pointer._sendMouse(205,950,0);
 assert.notEqual(pointer.scrollEnd, sweep);
+// A late duplicate at the turning point gets one extension. Do not
+// restart an expired sweep or replace a timer owned by another gesture.
+for (const [age, other, bridge] of [[119,false,false],[174,false,true],
+                                    [239,false,true],[240,false,false],[174,true,false]]) {
+  const turn = Object.assign(new PointerProbe(), pointer);
+  if (other) turn.previewMotion(MEDIUM_SCROLL_QUALITY,430);
+  const original = turn.scrollEnd;
+  now = pointer.bottomMoveAt + age;
+  turn._sendMouse(205,950,0);
+  assert.equal(turn.scrollEnd !== original,bridge);
+  if (bridge) {
+    assert.deepEqual(turn.preview,[MEDIUM_SCROLL_QUALITY,140]);
+    const extended = turn.scrollEnd;
+    now += 120;
+    turn._sendMouse(205,950,0);
+    assert.equal(turn.scrollEnd,extended);
+    now += 10;
+    turn._sendMouse(185,950,0);
+    assert.notEqual(turn.scrollEnd,extended);
+  }
+}
+now = pointer.bottomMoveAt;
 // Tiny tremors can continue after the preview expires. A small correction
 // must not inherit the preceding sweep and renegotiate JPEG.
 const rest = Object.assign(new PointerProbe(), pointer);
