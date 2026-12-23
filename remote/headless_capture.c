@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -272,7 +273,7 @@ static void track_scroll_damage(rfbClientPtr client) {
     }
     // A new preview can start between lossless updates.
     // Keep the outstanding damage in refine and track the new scroll.
-    if (awaiting_refinement || next_band) forget_focus();
+    if (awaiting_refinement || next_band || text_pending) forget_focus();
     if (!sraRgnEmpty(client->copyRegion) && client->copyDY &&
         client->screen->width * client->screen->height <= 2 * 1024 * 1024) {
         forget_focus();
@@ -466,17 +467,32 @@ struct text_tile {
 };
 static struct {
     pthread_t thread;
-    int running, count;
+    int running, count, grid;
+    int64_t deadline;
     struct text_tile tiles[TEXT_TILES];
 } text_job;
 
-static void *encode_text(void *unused) {
-    (void)unused;
-    for (int i = 0; i < text_job.count; ++i) {
+static void *encode_tiles(void *arg) {
+    atomic_int *next = arg;
+    for (;;) {
+        int i = atomic_fetch_add(next, 1);
+        if (i >= text_job.count) return NULL;
         struct text_tile *tile = &text_job.tiles[i];
         tile->length = encode_snapshot(tile->pixels, tile->rect, &tile->data);
-        if (!tile->length) break;
     }
+}
+
+static void *encode_text(void *unused) {
+    (void)unused;
+    // Complete the grid snapshot before a delayed hover redraw makes
+    // it stale. A failed thread creation just leaves more work here.
+    atomic_int next = 0;
+    pthread_t helpers[3];
+    int count = 0;
+    while (text_job.grid && count < 3 && !pthread_create(&helpers[count], NULL, encode_tiles, &next))
+        ++count;
+    encode_tiles(&next);
+    while (count) pthread_join(helpers[--count], NULL);
     return NULL;
 }
 
@@ -489,9 +505,10 @@ static void discard_text(void) {
     memset(&text_job, 0, sizeof(text_job));
 }
 
-static int start_text(rfbScreenInfoPtr s, sraRegion *region) {
+static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int grid) {
     if (s->displayFinishedHook) fprintf(stderr, "early %zu %zu\n", region_pixels(region), sraRgnCountRects(region));
-    if (!webp_enabled || !dense_pending || region_pixels(region) > 2 * 1024 * 1024 || sraRgnCountRects(region) > 32)
+    if (!webp_enabled || s->serverFormat.redShift != 0 || s->serverFormat.greenShift != 8 ||
+        s->serverFormat.blueShift != 16 || region_pixels(region) > 2 * 1024 * 1024 || sraRgnCountRects(region) > 32)
         return 0;
     discard_text();
     if (text_job.running) return 0;
@@ -500,7 +517,7 @@ static int start_text(rfbScreenInfoPtr s, sraRegion *region) {
     while (sraRgnIteratorNext(it, &r)) {
         int w = r.x2 - r.x1;
         if (w <= 0 || r.x1 < 0 || r.x2 > s->width || r.y1 < 0 || r.y2 > s->height) goto fail;
-        int rows = 512 * 1024 / w;
+        int rows = grid ? (r.y2 - r.y1 + 15) / 16 : 512 * 1024 / w;
         for (int y = r.y1; y < r.y2; y += rows) {
             if (text_job.count == TEXT_TILES) goto fail;
             int h = r.y2 - y < rows ? r.y2 - y : rows;
@@ -512,6 +529,8 @@ static int start_text(rfbScreenInfoPtr s, sraRegion *region) {
                 memcpy(tile->pixels + 4*w*j, s->frameBuffer + (y+j)*s->paddedWidthInBytes + 4*r.x1, 4*w);
         }
     }
+    text_job.grid = grid;
+    text_job.deadline = monotonic_ms() + 120;
     if (!text_job.count || pthread_create(&text_job.thread, NULL, encode_text, NULL)) goto fail;
     text_job.running = 1;
     sraRgnReleaseIterator(it);
@@ -520,6 +539,10 @@ fail:
     sraRgnReleaseIterator(it);
     discard_text();
     return 0;
+}
+
+static int start_text(rfbScreenInfoPtr s, sraRegion *region) {
+    return dense_pending && start_tiles(s, region, 0);
 }
 
 static int send_text(rfbClientPtr client) {
@@ -575,10 +598,19 @@ static void refine_after_scroll(rfbClientPtr client) {
         if (text_pending) {
             if (sraRgnEmpty(client->requestedRegion)) return;
             if (text_job.running && pthread_tryjoin_np(text_job.thread, NULL)) {
+                // A delayed hover can consume the pending request. Use
+                // Tight before that happens if the CPU is still busy.
+                if (text_job.grid && monotonic_ms() >= text_job.deadline) {
+                    rfbMarkRegionAsModified(client->screen, refine);
+                    clear_refinement();
+                    return;
+                }
                 background_due = monotonic_ms() + 10;
                 return;
             }
             text_job.running = 0;
+            if (text_job.grid && client->screen->displayFinishedHook)
+                fprintf(stderr, "grid wait %ld ms\n", (long)(monotonic_ms() - text_job.deadline + 120));
             if (!send_text(client)) {
                 sraRgnAnd(text_pending, refine);
                 if (!sraRgnEmpty(text_pending)) {
@@ -589,6 +621,7 @@ static void refine_after_scroll(rfbClientPtr client) {
             sraRgnSubtract(refine, text_pending);
             sraRgnDestroy(text_pending);
             text_pending = NULL;
+            if (sraRgnEmpty(refine)) clear_refinement();
             return;
         }
         int resplit = 0;
@@ -659,6 +692,15 @@ static void refine_after_scroll(rfbClientPtr client) {
                 return;
             }
             sraRgnDestroy(rest);
+        }
+        // A compact grid can slightly exceed the per-image WebP cap.
+        // Split the final repaint without changing the viewer's limits.
+        if (scroll_focus && !next_band && !dense_pending &&
+            sraRgnCountRects(refine) == 1 && region_pixels(refine) <= MAX_GRID_PIXELS &&
+            region_pixels(refine) >= 512 * 1024 && start_tiles(client->screen, refine, 1)) {
+            text_pending = sraRgnCreateRgn(refine);
+            background_due = monotonic_ms() + 10;
+            return;
         }
         // Leave opportunities for new input between background updates.
         // Bound the number of extra pulls even if new damage arrives.

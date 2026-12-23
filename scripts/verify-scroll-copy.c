@@ -823,6 +823,77 @@ static void check_text_snapshot(rfbClientPtr client) {
     clear_refinement();
 }
 
+static void *hold_grid_worker(void *lock) {
+    assert(!pthread_mutex_lock(lock));
+    assert(!pthread_mutex_unlock(lock));
+    return NULL;
+}
+
+static void check_grid_snapshot(rfbClientPtr client) {
+    int quality = client->tightQualityLevel;
+    client->tightQualityLevel = -1;
+    for (int stale = 0; stale <= 1; ++stale) {
+        refine = sraRgnCreateRect(32, 8, 888, 640);
+        scroll_focus = sraRgnCreateRgn(refine);
+        sraRgnOr(client->requestedRegion, refine);
+        refine_after_scroll(client);
+        assert(text_pending && text_job.running && text_job.count == 16 && !dense_pending);
+        backing[639][887] ^= stale;
+        assert(!pthread_join(text_job.thread, NULL));
+        text_job.running = 0;
+        background_due = 0;
+        refine_after_scroll(client);
+        assert(!refine && !text_pending && !scroll_focus);
+        if (stale) {
+            assert(region_pixels(client->modifiedRegion) == 856*632);
+            backing[639][887] ^= 1;
+            sraRgnMakeEmpty(client->modifiedRegion);
+            sraRgnMakeEmpty(client->requestedRegion);
+        } else {
+            assert(sraRgnEmpty(client->requestedRegion) && sraRgnEmpty(client->modifiedRegion));
+        }
+        discard_text();
+    }
+    // An overloaded encoder must not consume the next pull or block
+    // the capture thread. Hold a worker past a synthetic deadline.
+    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    assert(!pthread_mutex_lock(&lock));
+    refine = sraRgnCreateRect(32, 8, 888, 640);
+    text_pending = sraRgnCreateRgn(refine);
+    sraRgnOr(client->requestedRegion, refine);
+    text_job.running = text_job.grid = 1;
+    text_job.deadline = monotonic_ms() - 1;
+    assert(!pthread_create(&text_job.thread, NULL, hold_grid_worker, &lock));
+    refine_after_scroll(client);
+    assert(!refine && !text_pending && region_pixels(client->modifiedRegion) == 856*632);
+    assert(!sraRgnEmpty(client->requestedRegion));
+    assert(!pthread_mutex_unlock(&lock));
+    assert(!pthread_join(text_job.thread, NULL));
+    assert(!pthread_mutex_destroy(&lock));
+    text_job.running = 0;
+    discard_text();
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnMakeEmpty(client->requestedRegion);
+
+    // A new JPEG gesture cancels the snapshot even before its first
+    // CopyRect. Keep the entire old region for the next refinement.
+    refine = sraRgnCreateRect(32, 8, 888, 640);
+    scroll_focus = sraRgnCreateRgn(refine);
+    refine_after_scroll(client);
+    assert(text_pending && text_job.running);
+    client->tightQualityLevel = 6;
+    int encoding = client->preferredEncoding;
+    client->preferredEncoding = rfbEncodingTight;
+    track_scroll_damage(client);
+    assert(!text_pending && region_pixels(refine) == 856*632);
+    assert(!pthread_join(text_job.thread, NULL));
+    text_job.running = 0;
+    discard_text();
+    clear_refinement();
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_dense_snapshot(rfbClientPtr client) {
     register_webp();
     if (!encode_rgb || !free_webp) return; // Optional system library.
@@ -835,6 +906,7 @@ static void check_dense_snapshot(rfbClientPtr client) {
     assert(enable_webp(client, NULL, LUMA_WEBP));
     clear_refinement();
     check_text_snapshot(client);
+    check_grid_snapshot(client);
     refine = sraRgnCreateRect(32, 8, 128, 72);
     start_dense(client->screen);
     assert(dense_pending && dense.running);
