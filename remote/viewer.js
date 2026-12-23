@@ -982,6 +982,15 @@ class ClearRFB extends RFB {
     }
     this.lastWheelAt = now;
     const sustained = continuing && this.scrollTravel >= 180;
+    // A large pixel step on a slow 2x link can queue a lossless strip
+    // before sustained motion is detected. Start with the gentler preview
+    // only when the exporter can repaint it after an isolated step.
+    if (!this.scrollPreviewQuality && !compact && !discrete && magnitude >= 60 &&
+        !continuing && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
+        this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY) {
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 240);
+      return;
+    }
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !sustained)) return;
     if (now < this.resizePreviewUntil && !sustained) {
       this.previewMotion(MEDIUM_SCROLL_QUALITY, 1500);

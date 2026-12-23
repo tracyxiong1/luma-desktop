@@ -1017,6 +1017,19 @@ shrink.trackHDScroll(1500, 12);
 assert.deepEqual(previews.pop(), [6,240]);
 const narrow = {...compact, health:{limits}, losslessBitsPerMs:1500, lastWheelAt:0,
   _fbWidth:2240, _fbHeight:1408};
+// An isolated pixel step can start a refinable preview before the
+// sustained threshold. Keep fine motion, notches and stock links lossless.
+for (const [step, discrete, change, expected] of [
+    [60,false,{},true], [59,false,{},false], [60,true,{},false],
+    [60,false,{health:{limits}},false], [60,false,{hdScrollQuality:6},false],
+    [60,false,{_fbWidth:1280},false], [60,false,{lastWheelAt:950},false],
+    [60,false,{waitingForOutputBoundary:true},false]]) {
+  const calls = [];
+  const probe = {...narrow, health:{limits:{...limits,recovery_quality:6}},
+    scrollPreviewQuality:0, previewMotion(q,hold) { calls.push([q,hold]); }, ...change};
+  probe.trackHDScroll(1000,step,discrete);
+  assert.deepEqual(calls, expected ? [[6,240]] : []);
+}
 // Limit quality zero to exporters that restore it and rapid wheel streams.
 for (const [capable, rate, interval, discrete, expected] of [
   [true, 1500, 99, true, true], [true, 1500, 100, true, false],

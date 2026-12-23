@@ -1426,6 +1426,21 @@ def main():
                                    for a, b in zip(pair, target)), travel
                     if args.trace_reversals:
                         results[name]['reversals'] = trace_reversals(canvas, point, base)
+                if args.grid and control and args.hd:
+                    # Outside the timed sweep, verify one isolated large step.
+                    # Require real displacement before comparing with lossless.
+                    canvas.evaluate("""(c,[x,y]) => {
+                        const r = c.getBoundingClientRect();
+                        c.dispatchEvent(new WheelEvent("wheel", {bubbles:true, cancelable:true,
+                            clientX:r.left+x, clientY:r.top+y, deltaY:60}));
+                    }""", point)
+                    page.wait_for_timeout(2000)
+                    after = (base/'luma-scroll.txt').read_text().splitlines()
+                    assert len(after) == len(positions) + 1 and float(after[-1]) == 48, after[-3:]
+                    diff = canvas.evaluate(
+                        '(c,[x,y,s]) => window.checkGridPixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
+                    results[name]['isolated_step_diff'] = diff
+                    assert diff == 0, diff
                 if args.tab and name == 'luma':
                     desktop_id = 'chromium.desktop' if args.chromium else 'google-chrome.desktop'
                     connection = proxy.latest()
