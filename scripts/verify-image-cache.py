@@ -340,6 +340,32 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   hd.checked = true;
   rfb = null;
 }
+{
+  let restores = 0;
+  const video = Object.assign(new PointerProbe(), {
+    standardJPEG:true, initialUpdateReceived:true, rectComplete:true,
+    _fbWidth:1000, _fbHeight:800, _FBU:{encoding:7,width:1000,height:240},
+    inputConnected:() => true, extendLaunchPreview(){}, requestInputFrame(){},
+    restoreStandardText(){ restores++; },
+  });
+  const click = () => video._handleMouse({type:'mousedown',button:0});
+  const scene = () => {
+    video._handleDataRect();
+    video._handleDataRect();
+    video._framebufferUpdate();
+  };
+  scene(); scene(); click();
+  assert.equal(restores,0);
+  scene(); scene(); scene();
+  video.sceneUntil = now;
+  click();
+  assert.equal(restores,0);
+  scene(); scene(); scene(); click(); click();
+  assert.equal(restores,1);
+  video.health = {limits:{recovery_quality:6},frameDecoded(){}};
+  scene(); scene(); scene(); click();
+  assert.equal(restores,1);
+}
 const copy = Object.assign(new PointerProbe(), {
   health:{receivedBytes:200000, frameDecoded(){}}, initialUpdateReceived:true,
   _FBU:{encoding:1,width:800,height:260}, lastWheelAt:now

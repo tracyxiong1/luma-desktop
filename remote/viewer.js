@@ -483,6 +483,14 @@ class ClearRFB extends RFB {
       // Keep the baseline across quality changes so the first small update
       // is measured against its predecessor, not the entire connection.
       this.lastUpdateBytes = this.health?.receivedBytes;
+      // Stock capture has no fullscreen signal. Repeated scene changes
+      // suggest playback. Count split rectangles once per completed update.
+      if (this.changedPixels > this._fbWidth * this._fbHeight / 2) {
+        const now = performance.now();
+        this.sceneChanges = now < this.sceneUntil ? this.sceneChanges + 1 : 1;
+        this.sceneUntil = now + 1500;
+      }
+      this.changedPixels = 0;
       this.copiedPixels = 0;
       this.frameCopied = false;
       this.health?.frameDecoded(fullFrame);
@@ -592,6 +600,10 @@ class ClearRFB extends RFB {
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
+    if (complete && this.standardJPEG && !this.health?.limits?.recovery_quality &&
+        this._FBU.encoding !== encodings.encodingCopyRect) {
+      this.changedPixels = (this.changedPixels || 0) + this._FBU.width * this._FBU.height;
+    }
     // Keep the entry encoding until the first bottom-edge image arrives.
     // Ignore fragments, tiny health responses and updates outside the strip.
     if (complete && this.awaitingDockPixels && this._FBU.width * this._FBU.height > 256 &&
@@ -824,7 +836,13 @@ class ClearRFB extends RFB {
         this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
       }
     }
-    if (event.type === 'mousedown') this.extendLaunchPreview();
+    if (event.type === 'mousedown') {
+      if (event.button === 0 && this.sceneChanges >= 3 && performance.now() < this.sceneUntil) {
+        this.restoreStandardText();
+      }
+      this.sceneChanges = 0;
+      this.extendLaunchPreview();
+    }
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
@@ -956,6 +974,7 @@ class ClearRFB extends RFB {
     this.requestInputFrame();
   }
   _handleWheel(event) {
+    this.sceneChanges = 0;
     if (this.touchInputInProgress) return stopEvent(event);
     if (!interactive || !this.inputConnected()) return super._handleWheel(event);
     stopEvent(event);
@@ -1179,10 +1198,20 @@ class ClearRFB extends RFB {
       if (!this.pinchControlSent) return;
       this.pinchControlSent = down;
     }
+    if (down && (code === 'Escape' || code === 'F11')) this.restoreStandardText();
+    if (down) {
+      this.sceneChanges = 0;
+      this.extendLaunchPreview();
+    }
+    super._handleKeyEvent(keysym, code, down);
+    if (down) this.requestInputFrame();
+    if (!down) this.resumeViewportResize();
+  }
+  restoreStandardText() {
     // Stock capture has no automatic lossless refinement. Negotiate
-    // before the key triggers the redraw so restored text stays sharp
+    // before input triggers the redraw so restored text stays sharp
     // without requesting a second full desktop over the slow link.
-    if (down && (code === 'Escape' || code === 'F11') && (this.standardJPEG || this.restoreTextTimer) &&
+    if ((this.standardJPEG || this.restoreTextTimer) &&
         !this.health?.limits?.recovery_quality && this.inputConnected() &&
         !this.waitingForOutputBoundary) {
       clearTimeout(this.restoreTextTimer);
@@ -1200,10 +1229,6 @@ class ClearRFB extends RFB {
       this.restoreTextTimer = setTimeout(resume, 1200);
       if (this.standardJPEG) this._sendEncodings();
     }
-    if (down) this.extendLaunchPreview();
-    super._handleKeyEvent(keysym, code, down);
-    if (down) this.requestInputFrame();
-    if (!down) this.resumeViewportResize();
   }
   get touchInputInProgress() {
     return this._gestures.contactsRemain && !this._gestures.discarding;
@@ -1326,6 +1351,7 @@ class ClearRFB extends RFB {
       this.clientInitSentAt = undefined;
       if (this.initRoundTripMs >= SLOW_RFB_ROUND_TRIP_MS) this.setAutomaticBandwidthSaving(true);
     }
+    this.sceneChanges = 0;
     this.standardJPEG = false;
     const available = [encodings.encodingCopyRect];
     if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {

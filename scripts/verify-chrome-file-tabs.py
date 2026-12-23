@@ -25,7 +25,7 @@ TEXT = 'Official Chrome · 下载内容'
 ORIGINAL = 'Existing file · 保留'
 
 
-def exercise(desk, home, report, video_session=None, viewer=None, link=None):
+def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
     def focused(title, *, count=1, expected=None):
@@ -145,9 +145,13 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None):
             report['video_first_ms'] = samples[0][0] if samples else None
             report['video_max_between_ms'] = max((b[0]-a[0] for a,b in zip(samples, samples[1:])), default=None)
             assert loops >= 2 and len(samples) >= 24, (loops, len(samples))
-        desk.send('key', 'Escape')
+        report["fullscreen_exit"] = "mouse" if mouse_exit else "Escape"
+        if mouse_exit:
+            desk.send("mousemove", output["width"]//2, output["height"]//2, "click", 1)
+        else:
+            desk.send("key", "Escape")
         focused('Beta | exited b')
-        wait(lambda: geometry(False, before), 'Escape restores Chrome and both desktop panels')
+        wait(lambda: geometry(False, before), 'Leaving fullscreen restores Chrome and both desktop panels')
         desk.send('key', 'shift+Tab', 'key', 'End', 'key', 'x')
         focused('Beta | bx')
         if viewer:
@@ -371,11 +375,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
+    parser.add_argument("--mouse-exit", action="store_true", help="click fullscreen video to exit")
     parser.add_argument('--viewer', action='store_true', help='sample video motion in the browser viewer')
     parser.add_argument('--standard', action='store_true',
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.mouse_exit and not args.video:
+        parser.error("--mouse-exit requires --video")
     if args.mbps is not None and not (args.viewer and math.isfinite(args.mbps) and 0.01 <= args.mbps <= 1000):
         parser.error('--mbps requires --viewer and a rate from 0.01 to 1000')
     if args.standard and not args.viewer:
@@ -419,6 +426,11 @@ addEventListener('pageshow', () => {
                 page.write("""<button>Play fullscreen</button><video muted loop src="video.mp4"></video>
 <script>
 const video = document.querySelector('video');
+video.onclick = event => {
+    if (event.isTrusted && document.fullscreenElement === video) {
+        document.exitFullscreen().then(() => document.querySelector('button').focus());
+    }
+};
 document.querySelector('button').onclick = () => {
     video.requestFullscreen();
     video.play();
@@ -494,7 +506,7 @@ document.querySelector('a').addEventListener('click', e => {{
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(helpers.Desktop(run, session, control, ViewerInput(viewer) if viewer else remote), home, report,
-                         session if args.video else None, viewer, link)
+                         session if args.video else None, viewer, link, args.mouse_exit)
                 if proxy:
                     assert proxy.latest() is link and sum(c['websocket'] for c in proxy.connections) == 1
                     assert viewer.locator('body[data-state=connected]').is_visible() and not losses, losses
