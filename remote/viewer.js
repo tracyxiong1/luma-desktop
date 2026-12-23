@@ -233,6 +233,7 @@ class ClearRFB extends RFB {
     this.hdScrollQuality = 0;
     this.fastWheel = false;
     this.lastNotch = false;
+    this.lastRapidNotch = false;
     this.scrollPreviewQuality = 0;
     this.recoveredRoundTrips = 0;
     this.previewFrame = document.createElement('div');
@@ -795,8 +796,12 @@ class ClearRFB extends RFB {
     // notches. Keep fine trackpad gestures and isolated steps at normal quality.
     const notch = discrete && magnitude >= 50;
     const rapid = notch && this.lastNotch && now - this.lastWheelAt < 100;
+    // A single late wheel event can still belong to the same gesture.
+    // Only retain an existing fast preview, never start one on a slow step.
+    const delayedNotch = notch && continuing && this.lastRapidNotch;
+    this.lastRapidNotch = rapid;
     this.lastNotch = notch;
-    if (this.fastWheel && !rapid) {
+    if (this.fastWheel && !rapid && !delayedNotch) {
       this.fastWheel = false;
       this._sendEncodings();
     }

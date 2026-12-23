@@ -565,6 +565,25 @@ for (const [capable, rate, interval, discrete, expected] of [
   assert.equal(restores, 2 * Number(expected)); // one restore, one re-entry
   clearTimeout(probe.scrollTailPull);
 }
+// Rounded intervals from a delayed Chrome wheel stream. One late event
+// inside a gesture must not renegotiate quality twice.
+for (const [intervals, transitions] of [
+  [[47,37,29,102,29,14,36,98,24,13,3,198,49,36], [false,true]],
+  [[20,46,66,108,76,48], []],
+  [[40,119,100], [false]],
+  [[40,120,40], [false,true]],
+]) {
+  const changes = [];
+  const probe = {...narrow, fastWheel:false, scrollPreviewQuality:0,
+    health:{limits:{...limits,fast_scroll_quality:0}},
+    previewMotion(q) { this.scrollPreviewQuality = q; },
+    _sendEncodings() { changes.push(this.fastWheel); }};
+  let t = 1000;
+  probe.trackHDScroll(t, 120, true);
+  for (const dt of intervals) probe.trackHDScroll(t += dt, 120, true);
+  assert.deepEqual(changes, transitions);
+  clearTimeout(probe.scrollTailPull);
+}
 narrow.trackHDScroll(1000, 120);
 narrow.trackHDScroll(1040, 60);
 assert.deepEqual(previews.pop(), [3,430]);
