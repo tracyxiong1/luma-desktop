@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check painted Settings hover states with software rendering and pixel wheels."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import statistics
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
@@ -28,6 +31,26 @@ def check(window):
 
     def sample(point):
         return window.grabWindow().pixelColor(point).name()
+
+    if args.measure_preview:
+        view = window.activePage().property("contentItem")
+        digest = hashlib.sha256()
+        samples = []
+        for i in range(330):
+            offset = abs(i % 60 - 30)
+            view.setProperty("contentY", offset)
+            start = time.thread_time_ns()
+            image = window.grabWindow()
+            elapsed = time.thread_time_ns() - start
+            assert not image.isNull() and view.property("contentY") == offset
+            if i >= 30:
+                samples.append(elapsed / 1e6)
+            if i < 60:
+                digest.update(image.constBits())
+        print("preview grab CPU ms median, p95, first cycle SHA256",
+              statistics.median(samples), sorted(samples)[284], digest.hexdigest())
+        view.setProperty("contentY", 0)
+        QTest.qWait(100)
 
     box = ui()["contrast_control"]
     point = QPoint(round(box["x"] + box["width"] - 21), round(box["y"] + box["height"] / 2))
@@ -84,6 +107,8 @@ def show(window, *args, **kwargs):
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--normal-contrast", action="store_true")
+parser.add_argument("--measure-preview", action="store_true",
+                    help="measure software window grabs while scrolling over theme previews")
 args = parser.parse_args()
 with TemporaryDirectory() as directory:
     state = Path(directory) / "state.json"

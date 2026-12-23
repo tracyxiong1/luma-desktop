@@ -158,6 +158,9 @@ ApplicationWindow {
         contentItem: Item {
             Item {
                 id: preview
+                // Reuse the miniature desktop during scroll. Pressed feedback extends
+                // four pixels outside the layer, so draw it directly while pressed.
+                layer.enabled: visible && appearancePage.visible && !scheme.down
                 visible: height > 0
                 width: Math.min(132, parent.width - 12)
                 height: parent.height < 64 ? 0 : 68
