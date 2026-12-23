@@ -245,6 +245,16 @@ sample(51,50,.75);
 now += 49;
 sample(50,50,.25);
 assert.deepEqual(packets.splice(0), [[254,0,50,0,50,0,0,0,16]]);
+sample(80,50,.75);
+now += 90;
+sample(80,50,0);
+now += 40;
+sample(80,50,.25);
+assert.equal(packets.length, 0); // empty samples cannot extend the gesture
+pad.notch = undefined;
+sample(90,50,0);
+sample(90,50,64);
+assert.equal(pad.notch, 50); // nor start an accelerated pixel stream
 now = 1000;
 function releaseCapture() {}
 const pointer = Object.assign(new PointerProbe(), {

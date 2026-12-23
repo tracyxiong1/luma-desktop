@@ -228,7 +228,7 @@ def measure(page, proxy, control, base, action, options):
         let previous, last = 0, next = 0, inputs = 0;
         const gaps = [], samples = [], costs = [];
         const epoch = Date.now() - (performance.now() - start);
-        let priorColumns, priorTarget = 0;
+        let priorColumns, priorTarget = 0, firstInput;
         if (traceScroll) window.scrollProbes = [];
         function tick() {
             const elapsed = performance.now() - start;
@@ -246,7 +246,9 @@ def measure(page, proxy, control, base, action, options):
                 gaps.push(tail_ms);
                 gaps.sort((a,b) => a-b);
                 resolve({samples, costs, epoch, inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
-                         max_ms:gaps.at(-1), first_ms, tail_ms,
+                         max_ms:gaps.at(-1), first_ms, tail_ms, first_input_ms:firstInput,
+                         input_to_change_ms:first_ms === null || firstInput == null || first_ms < firstInput
+                             ? null : Math.round(first_ms - firstInput),
                          motion_p95_ms:motion[Math.floor(motion.length*.95)],
                          motion_max_ms:motion.at(-1),
                          pauses_over_100_ms:motion.filter(g=>g>100).length});
@@ -260,6 +262,7 @@ def measure(page, proxy, control, base, action, options):
                 if (dock) {
                     options.clientX = box.x + 60 + Math.abs(elapsed%2000 - 1000)*.51;
                     options.clientY = box.bottom - 35;
+                    firstInput ??= performance.now() - start;
                     canvas.dispatchEvent(new MouseEvent('mousemove', options));
                 } else {
                     // Keep the trajectory independent of the browser refresh rate.
@@ -269,6 +272,7 @@ def measure(page, proxy, control, base, action, options):
                     options.deltaY = frameInput ? Math.round(target) - priorTarget
                                                 : (elapsed%1600 < 800 ? 18 : -18);
                     priorTarget = Math.round(target);
+                    if (options.deltaY) firstInput ??= performance.now() - start;
                     canvas.dispatchEvent(new WheelEvent('wheel', options));
                 }
             }

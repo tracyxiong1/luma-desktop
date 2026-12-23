@@ -869,7 +869,9 @@ class ClearRFB extends RFB {
     const unit = mode === WheelEvent.DOM_DELTA_PIXEL ? 1 :
       mode === WheelEvent.DOM_DELTA_PAGE ? 50 : 19;
     const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) * unit;
-    if (!event.ctrlKey && magnitude) this.trackHDScroll(now, magnitude);
+    // Empty wheel samples must neither start nor prolong a pixel gesture.
+    if (!magnitude) return;
+    if (!event.ctrlKey) this.trackHDScroll(now, magnitude);
     const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
     // Match the compositor's finger timeout. A trackpad can accelerate past
     // 50px, but keep isolated large deltas and 100/120px mouse notches discrete.
