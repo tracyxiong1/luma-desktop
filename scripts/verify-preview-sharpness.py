@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
 """Check a lossless refresh when the physical output cannot grow on a HiDPI screen."""
+import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import runpy
 import struct
 import subprocess
 import sys
-from control_client import ControlClient
-from validation import wait
 import tempfile
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
+
+from control_client import ControlClient
+from network_fault import FaultProxy
+from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
 
 
-def check(page, run, result, scale):
+def check(page, url, result, scale):
     pulls = []
     encodings = []
 
@@ -31,8 +36,7 @@ def check(page, run, result, scale):
             pulls.append(struct.unpack('!4H', frame[2:]))
 
     page.on('websocket', lambda ws: ws.on('framesent', sent) if ws.url.split('?')[0].endswith('/websocket') else None)
-    url = (run/'remote-url').read_text().strip()
-    page.goto(url.replace('?lite=1&hd=1#', '?lite=1#'))
+    page.goto(url.replace('/#', '/?lite=1#'))
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=25000)
     canvas = page.locator('#desktop canvas').first
@@ -91,7 +95,44 @@ def check_cursor(page, canvas, session, run, home, result):
             probe.wait(timeout=5)
 
 
+def check_xwayland(page, session, home, result):
+    # Use a real X11 client on the private display, with input from the
+    # same browser canvas that just exercised native Wayland cursors.
+    assert session['xwayland_status'] == session['ime_status'] == 'running'
+    env = dict(HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8',
+               DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+    title = 'Luma X11 input check'
+    with ControlClient(session['runtime']) as control:
+        app = subprocess.Popen(['/usr/bin/xmessage', '-title', title, '-buttons', 'Close:0',
+                                '-default', 'Close', 'Press Return to close'], env=env)
+        try:
+            window = wait(lambda: next((w for w in control.state()['state']['windows']
+                          if w['backend'] == 'x11' and w['mapped'] and w['visible'] and w['buffer']),
+                          None), 'visible X11 client')
+            result['x11_window'] = {k:window[k] for k in ('title','active','app_id','id','backend')}
+            assert window['title'] == title
+            if not window['active']:
+                box = page.locator('#desktop canvas').first.bounding_box()
+                page.mouse.click(box['x'] + window['x'] + window['width']/2,
+                                 box['y'] + window['y'] + 10)
+                wait(lambda: any(w['id'] == window['id'] and w['active']
+                                 for w in control.state()['state']['windows']), 'focus X11 by mouse')
+            page.keyboard.press('Enter')
+            assert app.wait(timeout=5) == 0
+            result['x11_enter'] = window['id']
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait(timeout=5)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--with-apps', action='store_true', help='enable XWayland and Fcitx and exercise X11 input')
+    args = parser.parse_args()
+    flags = ['--headless', '--desktop-preview', '--profile', 'release']
+    if args.with_apps:
+        flags.extend(['--with-xwayland', '--with-ime', '--with-x11-ime'])
     base = Path(tempfile.mkdtemp(prefix='preview-sharpness-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
@@ -99,7 +140,7 @@ def main():
     result = dict(passed=False)
     try:
         with launch(run, home, None, demo=False, remote=True,
-                    extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), sync_playwright() as driver:
+                    extra_args=flags) as (_, session), sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             try:
                 # Open the exact user-facing link before any test overrides.
@@ -122,12 +163,25 @@ def main():
                 assert toolbar['disconnectVisible'] and toolbar['content'] == toolbar['width'], toolbar
                 result['direct_hd'] = True
                 check_cursor(page, canvas, session, run, home, result)
+                if args.with_apps:
+                    check_xwayland(page, session, home, result)
+                    widths = result['toolbar_widths'] = {}
+                    for width in (1081, 1120, 1200, 1280, 1366, 1440, 1499, 1500):
+                        page.set_viewport_size(dict(width=width, height=800))
+                        available, content = page.locator('.actions').evaluate(
+                            'el => [el.clientWidth, el.scrollWidth]')
+                        widths[width] = [available, content]
+                        assert available == content, widths
                 page.close()
                 for width, ratio, scale in [(2680, 2, 1), (1120, 1, 1), (1120, 2, 2)]:
                     page = browser.new_page(viewport=dict(width=width, height=800), device_scale_factor=ratio)
                     case = result[f'{width}@{ratio}'] = {}
-                    check(page, run, case, scale)
-                    page.close()
+                    # A fast loopback connection is already lossless at 1x.
+                    # Exercise the actual JPEG-to-lossless transition over a delayed socket.
+                    url = link.read_text().strip()
+                    with closing(FaultProxy(urlsplit(url).port, delay=.045, path='/websocket')) as proxy:
+                        check(page, proxy.url(url), case, scale)
+                        page.close()
             finally:
                 browser.close()
         result['passed'] = True
