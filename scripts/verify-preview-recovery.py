@@ -240,6 +240,17 @@ def exercise(run, runtime, page, proxy, results):
         assert proxy.latest() is first and connected.is_visible() and not errors
         results['connected_s'] = time.monotonic() - connected_at
         return
+    if results['repeated']:
+        # The same static wallpaper must return losslessly across leases.
+        # Leave the clock, transient menus and animated Dock outside the probe.
+        canvas.evaluate("""c => {
+            const pixels = target => new Uint32Array(target.getContext('2d')
+                .getImageData(860, 180, 1024, 800).data.buffer);
+            const expected = pixels(c);
+            window.recoveryDiff = target => pixels(target).reduce(
+                (n, pixel, i) => n + (pixel !== expected[i]), 0);
+        }""")
+        results['wallpaper_changes'] = []
     # Locator polling can lag a transition by hundreds of milliseconds.
     page.evaluate('''() => {
         const times = window.recoveryTimes = [];
@@ -454,6 +465,10 @@ def exercise(run, runtime, page, proxy, results):
             assert canvas.evaluate('c=>c.width') == results['hd_width']
             box = canvas.bounding_box()
             results['additional_recoveries_s'].append(time.monotonic() - started)
+        if results['repeated']:
+            changed = canvas.evaluate('c => window.recoveryDiff(c)')
+            results['wallpaper_changes'].append(changed)
+            assert changed > 0, 'expected a transient compressed HD recovery frame'
         # A click after recovery must affect the actual desktop.
         page.mouse.click(box['x']+26, box['y']+14)
         page.wait_for_function("""() => {
@@ -463,6 +478,8 @@ def exercise(run, runtime, page, proxy, results):
         page.keyboard.press('Escape')
         if results['repeated']:
             page.wait_for_timeout(6500)
+            remaining = canvas.evaluate('c => window.recoveryDiff(c)')
+            assert remaining == 0, ('lossy pixels remained after recovery', cycle, remaining)
         if results['grid_seconds']:
             scroll_grid(run, runtime, page, canvas, proxy, second, results, errors, 'recovered_hd')
     second['blocked'].add('down')

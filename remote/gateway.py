@@ -284,8 +284,10 @@ class Handler(ProxyRequestHandler):
                     state['files'] = CAPABILITY if self.server.files else None
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
                     browser = BROWSER_LIMITS
-                    if self.server.input_owner.delivery == 'control':
-                        browser = dict(browser, constrained_scroll_quality=1)
+                    # Stock X11 capture also uses control input but lacks
+                    # the headless exporter's automatic lossless repaint.
+                    if self.server.interactive_preview:
+                        browser = dict(browser, constrained_scroll_quality=1, recovery_quality=6)
                     state['transport'] = {'limits': LIMITS, 'browser': browser,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
@@ -1100,6 +1102,7 @@ def main():
     server.run = args.run
     server.runtime = os.environ['XDG_RUNTIME_DIR']
     server.follow_window = args.follow_window
+    server.interactive_preview = args.interactive_preview and args.view_only_capture
     server.ime = args.ime
     server.clipboard = args.clipboard
     server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()

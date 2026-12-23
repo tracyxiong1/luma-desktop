@@ -1342,6 +1342,7 @@ let recoveryTimer;
 let recoveryAttempts = 0;
 let sessionFailures = 0;
 let recoverable = false;
+let slowRecovery = false;
 
 // Spend a retry only when starting a connection. An offline or hidden
 // viewer can outlast the entire backoff without a usable network.
@@ -1402,6 +1403,7 @@ window.addEventListener('online', resumePreview);
 
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
+  if (client?.fullFrameReady) slowRecovery = client.hdScrollQuality === SLOW_SCROLL_QUALITY;
   outputGeneration++;
   outputAbort?.abort();
   clearTimeout(outputTimer);
@@ -1428,6 +1430,7 @@ function cancelLinkValidation() {
 async function connect(recovering = false) {
   clearTimeout(recoveryTimer);
   if (!recovering) {
+    slowRecovery = false;
     recoveryAttempts = 0;
     sessionFailures = 0;
     recoverable = false;
@@ -1583,6 +1586,8 @@ async function connect(recovering = false) {
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
     client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;
     client.health = health;
+    client.previewRecovery = recovering && slowRecovery &&
+      session.transport.browser.recovery_quality === MEDIUM_SCROLL_QUALITY;
     client.imageReuse = reuse;
     rfb = client;
     client.viewOnly = true;
@@ -1814,6 +1819,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
           frameDeadline = receivingResizedFrame ? client.health.startLayoutFrame(resizedAt) : now + frameBudget;
         }
         if (refreshNeeded && !refresh) {
+          // A slow HD reconnect still requires every fresh pixel and the
+          // layout barrier. Restore lossless quality after input resumes.
+          if (initialLayoutReady && client.previewRecovery && hd.checked && !document.hidden)
+            client.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
           refresh = client.requestOutputFrame();
           if (refresh && !document.hidden) client.foregroundRefreshPending = false;
         }
@@ -1847,6 +1856,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         if (!client.health.check()) return;
         client.losslessRefreshPending = false;
         client.outputConfigurationId = output.configuration_id;
+        if (client.previewRecovery && client.scrollPreviewQuality)
+          client.previewMotion(client.scrollPreviewQuality, 800);
+        client.previewRecovery = false;
         client.viewOnly = false;
         client.secondaryConnected = secondary;
         secondaryDisplay.hidden = typeof secondary !== 'boolean';
