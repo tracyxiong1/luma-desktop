@@ -1179,6 +1179,27 @@ class ClearRFB extends RFB {
       if (!this.pinchControlSent) return;
       this.pinchControlSent = down;
     }
+    // Stock capture has no automatic lossless refinement. Negotiate
+    // before the key triggers the redraw so restored text stays sharp
+    // without requesting a second full desktop over the slow link.
+    if (down && (code === 'Escape' || code === 'F11') && (this.standardJPEG || this.restoreTextTimer) &&
+        !this.health?.limits?.recovery_quality && this.inputConnected() &&
+        !this.waitingForOutputBoundary) {
+      clearTimeout(this.restoreTextTimer);
+      const deadline = performance.now() + 3200;
+      const resume = () => {
+        // At low rates the previous window can still be draining when
+        // the redraw starts. Bound the wait even during continuous motion.
+        if (this.frameStart && performance.now() < deadline) {
+          this.restoreTextTimer = setTimeout(resume, 200);
+          return;
+        }
+        this.restoreTextTimer = null;
+        if (rfb === this && this.transportConnected) this._sendEncodings();
+      };
+      this.restoreTextTimer = setTimeout(resume, 1200);
+      if (this.standardJPEG) this._sendEncodings();
+    }
     if (down) this.extendLaunchPreview();
     super._handleKeyEvent(keysym, code, down);
     if (down) this.requestInputFrame();
@@ -1305,12 +1326,14 @@ class ClearRFB extends RFB {
       this.clientInitSentAt = undefined;
       if (this.initRoundTripMs >= SLOW_RFB_ROUND_TRIP_MS) this.setAutomaticBandwidthSaving(true);
     }
+    this.standardJPEG = false;
     const available = [encodings.encodingCopyRect];
     if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Tight can choose JPEG even for text in the same tile as an icon.
-      if (!this.scrollPreviewQuality && lowBandwidthPreview() && (this.standardConstrained ||
+      if (!this.scrollPreviewQuality && lowBandwidthPreview() && !this.restoreTextTimer && (this.standardConstrained ||
           !fastStandardLink(this.startupBitsPerSecond, this.initRoundTripMs))) {
+        this.standardJPEG = true;
         available.push(encodings.pseudoEncodingQualityLevel0 + 7);
       } else if (this.scrollPreviewQuality) {
         const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
@@ -1357,6 +1380,8 @@ hd.addEventListener('change', () => {
   url.searchParams.set('hd', hd.checked ? '1' : '0');
   history.replaceState(history.state, '', url.pathname + url.search);
   if (rfb?.transportConnected) {
+    clearTimeout(rfb.restoreTextTimer);
+    rfb.restoreTextTimer = null;
     clearTimeout(rfb.scrollEnd);
     rfb.scrollPreviewQuality = 0;
     rfb._sendEncodings();
@@ -1546,6 +1571,7 @@ function state(name, text, canCancelConnect = false) {
 function stopClient(client) {
   if (!client) return;
   if (client.inputConnected() && client._screen.isConnected) rememberNativeScroll(client);
+  clearTimeout(client.restoreTextTimer);
   clearTimeout(client.motionTimer);
   clearTimeout(client.scrollEnd);
   client.health?.stop();

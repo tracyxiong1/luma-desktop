@@ -202,6 +202,15 @@ class PointerProbe extends class {
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
+    decoder += '''class KeyProbe extends class {
+  _handleKeyEvent(symbol, code, down) { this.events.push([code,down]); }
+} {
+  inputConnected() { return true; }
+  requestInputFrame() {}
+  resumeViewportResize() {}
+  extendLaunchPreview() {}
+''' + viewer[viewer.index('  _handleKeyEvent('):viewer.index('  get touchInputInProgress()')] + viewer[
+        viewer.index('  _sendEncodings(', release):viewer.index('\n}', release)] + '}\n'
     test = """
 let now = 1000;
 let rfb;
@@ -290,7 +299,47 @@ assert.deepEqual(changes, [true, false]);
 standard.followPointerMotion();
 assert.equal(standard.motionUntil, now + 220);
 hd.checked = true;
-const encodings = {encodingCopyRect:1};
+const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
+{
+  const events = [];
+  RFB.messages.clientEncodings = (_, values) => events.push(values.includes(-25) ? 'jpeg' : 'lossless');
+  hd.checked = false;
+  rfb = Object.assign(new KeyProbe(), {events, _fbDepth:24, transportConnected:true, health:{limits:{}}});
+  rfb._sendEncodings();
+  rfb._handleKeyEvent(0,'KeyA',true);
+  for (const code of ['F11','Escape']) {
+    rfb._handleKeyEvent(0,code,true);
+    rfb._handleKeyEvent(0,code,false);
+    assert.deepEqual(events.splice(-3), ['lossless',[code,true],[code,false]]);
+    const timer = rfb.restoreTextTimer;
+    clearTimeout(timer);
+    timer.fn();
+    assert.equal(events.pop(),'jpeg');
+  }
+  rfb._handleKeyEvent(0,'F11',true);
+  const firstRestore = rfb.restoreTextTimer;
+  rfb._handleKeyEvent(0,'F11',false);
+  rfb._handleKeyEvent(0,'F11',true);
+  assert.ok(!timers.has(firstRestore) && timers.has(rfb.restoreTextTimer));
+  assert.deepEqual(events.splice(-4), ['lossless',['F11',true],['F11',false],['F11',true]]);
+  rfb.frameStart = {};
+  const startTime = now;
+  now += 1200;
+  clearTimeout(rfb.restoreTextTimer);
+  rfb.restoreTextTimer.fn();
+  assert.equal(rfb.restoreTextTimer.delay,200);
+  assert.equal(rfb.standardJPEG,false);
+  now = startTime + 3200;
+  clearTimeout(rfb.restoreTextTimer);
+  rfb.restoreTextTimer.fn();
+  assert.equal(events.pop(),'jpeg');
+  now = startTime;
+  rfb.health.limits.recovery_quality = 6;
+  rfb._handleKeyEvent(0,'Escape',true);
+  assert.deepEqual(events,['jpeg',['KeyA',true],['Escape',true]]);
+  hd.checked = true;
+  rfb = null;
+}
 const copy = Object.assign(new PointerProbe(), {
   health:{receivedBytes:200000, frameDecoded(){}}, initialUpdateReceived:true,
   _FBU:{encoding:1,width:800,height:260}, lastWheelAt:now
