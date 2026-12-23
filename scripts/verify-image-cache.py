@@ -390,7 +390,9 @@ hd.checked = true;
 {
   hd.checked = false;
   const start = now;
-  for (const [bytes, age, fragment, fresh, jpeg, requests, wire] of [
+  for (const [bytes, age, fragment, fresh, jpeg, requests, wire, copied] of [
+    [2048,0,false,false,true,1,2048,32768], [2049,0,false,false,true,0,2049,32768],
+    [2048,0,false,false,true,0,2048,0], [2048,0,true,false,true,0,2048,32768],
     [8191,0,false,false,true,1], [8192,63,false,false,true,0],
     [8192,64,false,false,true,1], [8192,65,true,false,true,0],
     [8192,0,false,true,true,1], [8192,0,false,false,false,1],
@@ -405,6 +407,10 @@ hd.checked = true;
       requestInputFrame(){ count++; return true; },
     });
     rfb = probe;
+    if (copied !== undefined) {
+      probe.pixelCarry.lastLargeUpdate = now;
+      probe.copiedPixels = copied;
+    }
     probe._framebufferUpdate();
     now += age;
     if (fresh) probe.pixelCarry = {scrolling:true,time:now};

@@ -507,8 +507,14 @@ class ClearRFB extends RFB {
       // Receipts count decoded bytes, but only the compressed payload
       // occupies the link. Pace timer pulls against that smaller amount.
       const wireBytes = this.imageReuse?.wireBytes ?? this.health?.receivedBytes;
-      if (this.standardJPEG && this.pixelCarry?.scrolling && wireBytes - this.lastWireBytes >= 8192)
-        this.pixelCarry.lastLargeUpdate = performance.now();
+      if (this.standardJPEG && this.pixelCarry?.scrolling) {
+        const bytes = wireBytes - this.lastWireBytes;
+        if (bytes >= 8192) this.pixelCarry.lastLargeUpdate = performance.now();
+        // After a highlighted row changes, a cheap verified scroll copy
+        // can already be flowing again. Resume timer pulls on that frame.
+        else if (this.copiedPixels && bytes > 0 && bytes <= 2048)
+          delete this.pixelCarry.lastLargeUpdate;
+      }
       this.lastWireBytes = wireBytes;
       this.lastUpdateBytes = this.health?.receivedBytes;
       // Stock capture has no fullscreen signal. Repeated scene changes

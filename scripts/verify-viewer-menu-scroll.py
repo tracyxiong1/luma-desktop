@@ -109,6 +109,10 @@ def exercise(page, run, control, result, proxy):
         deliveries=[[round(us/1000-origin, 2), size] for us, size in socket.pop('delivery_trace')],
         exports=[round((trace['session_epoch_us']+f['start_us']+f['total_us'])/1000-origin, 2)
                  for f in trace['samples'] if 'headless_export' in f])
+    result['scroll_bytes'] = sum(size for _, size in result['timeline']['deliveries'])
+    # Include the final repaint. Re-encoding the entire translucent menu
+    # on each move previously cost more than a megabyte at this viewport.
+    assert result['scroll_bytes'] < 768 * 1024, 'excessive menu traffic'
     assert sum(dy for _, dy in inputs) == 96
     assert sum(abs(dy) for _, dy in inputs) >= 800
     assert all(offset is not None and abs(offset) <= 17 and 22 <= rows <= 32
@@ -130,6 +134,7 @@ def exercise(page, run, control, result, proxy):
     assert result['motion']['observed'] - frames[-1][0] >= 350, 'menu did not settle'
     assert result['interval_ms']['highlight_settle'] < 500, 'queued motion after wheel release'
     wait(lambda: menu()['selection'] == 7, 'Command 05 after reversing scroll')
+    adapter.canvas.screenshot(path=run/'settled-menu.png')
     # Reverse by one row and click before a display round trip.
     if result['reverse_click']:
         result['click_delay_ms'] = canvas.evaluate("""(c, [x,y]) => {

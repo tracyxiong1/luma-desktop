@@ -597,9 +597,14 @@ Popup {
             }
         }
     }
+    // The wallpaper under translucent rows varies by screen position.
+    // Keep the reflected rim but give long remote lists a stable surface
+    // so the exporter can verify and copy the previous glyph pixels.
+    readonly property bool stableRows: bridge.headlessPreview && list.contentHeight > list.height
     background: Item {
         PopupBackdrop {
             reflectedEdge: true
+            solidCenter: !menu.cascade && menu.stableRows
             appearance: theme
             width: menu.cascade ? menu.columnWidth : parent.width
             height: menu.cascade ? menu.parentHeight : parent.height
@@ -628,6 +633,7 @@ Popup {
         }
         PopupBackdrop {
             reflectedEdge: true
+            solidCenter: menu.stableRows
             visible: menu.cascade
             appearance: theme
             x: menu.columnWidth
