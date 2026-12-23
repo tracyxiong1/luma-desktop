@@ -283,7 +283,10 @@ class Handler(ProxyRequestHandler):
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
                     state['files'] = CAPABILITY if self.server.files else None
                     state['text_input'] = {'max_bytes': TEXT_INPUT_MAX_BYTES} if self.server.ime else None
-                    state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
+                    browser = BROWSER_LIMITS
+                    if self.server.input_owner.delivery == 'control':
+                        browser = dict(browser, constrained_scroll_quality=1)
+                    state['transport'] = {'limits': LIMITS, 'browser': browser,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
         if path != '/' and path not in VIEWER_ASSETS and not path.startswith('/novnc/'):

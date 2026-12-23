@@ -70,6 +70,8 @@ def verify(version):
     viewer = (ROOT/'remote/viewer.js').read_text()
     start = viewer.index('function installImageCache(')
     decoder = viewer[start:viewer.index('\n}', start)+2]
+    start = viewer.index('function scrollWireQuality(')
+    decoder += '\n' + viewer[start:viewer.index('\n}', start)+2]
     start = viewer.index('  trackHDScroll(')
     decoder += '\nconst wheel = {\n' + viewer[start:viewer.index('  previewMotion(', start)] + '};\n'
     start = viewer.index('  extendLaunchPreview(')
@@ -88,6 +90,13 @@ const performance = {now: () => now};
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const limits = {constrained_scroll_quality:1};
+assert.equal(scrollWireQuality(3, limits, 1500), 1);
+assert.equal(scrollWireQuality(3, limits, 2200), 3);
+assert.equal(scrollWireQuality(3, limits, Infinity), 3);
+assert.equal(scrollWireQuality(3, {}, 1500), 3);
+assert.equal(scrollWireQuality(6, limits, 1500), 6);
+assert.equal(scrollWireQuality(0, limits, 1500), 0);
 function releaseCapture() {}
 const pointer = Object.assign(new PointerProbe(), {
   _mousePos:{x:150, y:950}, _mouseButtonMask:1, _fbHeight:960,
@@ -169,6 +178,11 @@ shrink.trackHDScroll(1030, 168);
 assert.deepEqual(previews.pop(), [6,160]);
 shrink.trackHDScroll(1500, 12);
 assert.deepEqual(previews.pop(), [6,240]);
+const narrow = {...compact, health:{limits}, losslessBitsPerMs:1500, lastWheelAt:0,
+  _fbWidth:2240, _fbHeight:1408};
+narrow.trackHDScroll(1000, 120);
+narrow.trackHDScroll(1040, 60);
+assert.deepEqual(previews.pop(), [3,430]);
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:2240, _fbHeight:1408, previewMotion(q, hold) { assert.equal(hold, 240); }, requestInputFrame() {pulls++; return true;}});

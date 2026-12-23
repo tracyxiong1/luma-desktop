@@ -553,6 +553,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     rfbClientPtr client = rfbNewClient(screen, sockets[0]);
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
+    check_scroll_refinement(client, 1);
     check_scroll_refinement(client, 3);
     check_scroll_refinement(client, 6);
     check_focus_refinement(client);

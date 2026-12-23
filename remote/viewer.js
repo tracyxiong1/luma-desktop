@@ -50,6 +50,13 @@ const DOCK_PULL_BITS_PER_MS = 2500;
 const HD_SCROLL_BITS_PER_MS = 50_000;
 const SLOW_SCROLL_QUALITY = 3;
 const MEDIUM_SCROLL_QUALITY = 6;
+
+// Only use stronger compression for sustained scrolling on large HD
+// desktops. Older exporters cannot restore lossless pixels at level 1.
+function scrollWireQuality(quality, limits, losslessBitsPerMs) {
+  return quality === SLOW_SCROLL_QUALITY && limits?.constrained_scroll_quality === 1 &&
+    losslessBitsPerMs < 2200 ? 1 : quality;
+}
 // Compressed 1x scroll updates can finish before a lossless 2x sample qualifies.
 const STANDARD_SAMPLE = { bytes: 12 * 1024, ms: 32 };
 const HD_SAMPLE = { bytes: 32 * 1024, ms: 80 };
@@ -215,6 +222,7 @@ class ClearRFB extends RFB {
     this.dockPullPauseUntil = 0;
     this.copyScrollUntil = 0;
     this.losslessStripBudget = false;
+    this.losslessBitsPerMs = Infinity;
     this.hdScrollQuality = 0;
     this.scrollPreviewQuality = 0;
     this.recoveredRoundTrips = 0;
@@ -386,6 +394,7 @@ class ClearRFB extends RFB {
           if (hd.checked && bytes >= 96 * 1024 && !this.scrollPreviewQuality) {
             // Keep the selected level stable for the gesture. Compressed
             // frames are poor predictors of lossless repaint time.
+            this.losslessBitsPerMs = bytes * 8 / elapsed;
             this.hdScrollQuality = slow ? SLOW_SCROLL_QUALITY
               : bytes * 8 < elapsed * HD_SCROLL_BITS_PER_MS ? MEDIUM_SCROLL_QUALITY : 0;
           }
@@ -689,7 +698,10 @@ class ClearRFB extends RFB {
     const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;
     // Allow one more wheel sample beyond the 120 ms gesture window
     // before requesting the compact view's lossless repaint.
-    const hold = compact && sustained ? 160 : 240;
+    // Let the last compressed frame drain to avoid repainting lossless pixels
+    // twice during the tail of a browser's native smooth scroll.
+    const constrained = sustained && scrollWireQuality(quality, this.health?.limits, this.losslessBitsPerMs) === 1;
+    const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
     // When repeated images fit in a few packets, waiting for completion
     // before each pull leaves the downlink idle for a full round trip.
@@ -1019,7 +1031,10 @@ class ClearRFB extends RFB {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Let Tight use JPEG for photos and gradients, retaining lossless text tiles.
       if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
-      else if (this.scrollPreviewQuality) available.push(encodings.pseudoEncodingQualityLevel0 + this.scrollPreviewQuality);
+      else if (this.scrollPreviewQuality) {
+        const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
+        available.push(encodings.pseudoEncodingQualityLevel0 + level);
+      }
     }
     RFB.messages.clientEncodings(this._sock, [
       ...available, encodings.encodingHextile, encodings.encodingRRE,

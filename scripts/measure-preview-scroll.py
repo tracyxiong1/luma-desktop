@@ -283,9 +283,15 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 """)
             if feed:
                 source += """
+                window.feedState = () => ({
+                    quality: rfb.scrollPreviewQuality, pending: rfb._display.pending(),
+                    frameAgeMs: rfb.frameStart ? Math.round(performance.now()-rfb.frameStart.time) : null,
+                    frameBytes: rfb.frameStart ? rfb.health.receivedBytes-rfb.frameStart.bytes : 0,
+                    bytes: rfb.health.receivedBytes, ms: performance.now()
+                });
                 window.repaintFeed = (x,y,w,h) => {
                     if (rfb.scrollPreviewQuality || rfb.frameStart || rfb._display.pending())
-                        throw Error('feed did not settle');
+                        throw Error('feed did not settle: ' + JSON.stringify(window.feedState()));
                     rfb.fullFrameReady = false;
                     rfb.unpaintedFrame = [[x,y,x+w,y+h]];
                     RFB.messages.fbUpdateRequest(rfb._sock, false, x,y,w,h);
@@ -494,6 +500,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     if 0 <= t - epoch * 1000 <= first * 1000])
     if feed and control:
         region = [(point[0]-sidebar-80)*scale, (point[1]-110)*scale, 520*scale, 260*scale]
+        # Preserve the original deadline even when collecting late recovery evidence.
+        samples = []
+        for _ in range(120):
+            state = page.evaluate('window.feedState()')
+            samples.append(state)
+            if not state['quality'] and not state['pending'] and state['frameAgeMs'] is None:
+                break
+            page.wait_for_timeout(50)
+        recovery = screenshot.with_suffix('.recovery.json')
+        recovery.write_text(json.dumps(samples)+'\n')
         canvas.evaluate("""(c,rect) => {
             const read = () => new Uint32Array(c.getContext('2d').getImageData(...rect).data.buffer);
             const before = read();
@@ -507,6 +523,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         else:
             raise AssertionError('feed repaint timed out')
         result['feed_repaint_diff'] = page.evaluate('window.feedDiff()')
+        assert len(samples) == 1, ('feed did not settle', samples[0], samples[-1], result['feed_repaint_diff'])
     return result, canvas, point
 
 
@@ -785,7 +802,7 @@ def main():
     content.add_argument('--cards', action='store_true', help='scroll thumbnails and variable-height browser cards')
     content.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
                         help='browser list line height in CSS pixels (default 36)')
-    parser.add_argument('--check-refinement', type=int, choices=(3, 6), nargs='?', const=3,
+    parser.add_argument('--check-refinement', type=int, choices=(1, 3, 6), nargs='?', const=3,
                         help='require temporary HD compression and exact RGB recovery on the Chrome cards')
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
@@ -1009,10 +1026,10 @@ def main():
             assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
         if args.check_refinement:
             assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
-            if args.from_dock and args.check_refinement == 3:
+            if args.from_dock and args.check_refinement in (1, 3):
                 # Renegotiation can repeat the current quality during a gesture.
                 levels = results['luma']['quality_levels']
-                assert [level for level, _ in groupby(levels)] == ['6', '3'], levels
+                assert [level for level, _ in groupby(levels)] == ['6', str(args.check_refinement)], levels
             if args.feed:
                 assert all(row['rgbDiff'] > 10000 for row in results.values())
                 assert not results['luma']['feed_repaint_diff'], results['luma']
