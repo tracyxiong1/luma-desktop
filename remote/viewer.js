@@ -45,7 +45,7 @@ const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
 // build a queue faster than it drains. Re-evaluate on the next large update.
 const SLOW_FRAME_BITS_PER_MS = 7000;
 // A 32 KiB icon update takes over 100 ms at 2.5 Mbps.
-const DOCK_PULL_BITS_PER_MS = 2500;
+const NARROW_PULL_BITS_PER_MS = 2500;
 // At 50 Mbps a 400 KiB HD repaint still occupies the link for 66 ms.
 const HD_SCROLL_BITS_PER_MS = 50_000;
 // Keep the 1x layout independent of JPEG on a measured fast connection.
@@ -408,7 +408,7 @@ class ClearRFB extends RFB {
         !(this.bottomTravel >= 32 && now - this.bottomMoveAt < 120) ||
         bytes < 5120 || bytes > 32768 || elapsed <= 0) return;
     const rate = bytes * 8 / elapsed;
-    const direction = rate < DOCK_PULL_BITS_PER_MS ? -1 : rate >= 3200 ? 1 : 0;
+    const direction = rate < NARROW_PULL_BITS_PER_MS ? -1 : rate >= 3200 ? 1 : 0;
     this.dockSamples = direction * this.dockSamples > 0 ? this.dockSamples + direction : direction;
     if (this.dockSamples <= -2) this.dockConstrained = true;
     if (this.dockSamples >= 3) this.dockConstrained = false;
@@ -439,7 +439,7 @@ class ClearRFB extends RFB {
           if (hd.checked && now - this.bottomMoveAt < 120) {
             // Leave the normal completion pull in place. A faster sample
             // or the end of this sweep restores speculative requests.
-            this.dockPullPauseUntil = slow && bytes * 8 < elapsed * DOCK_PULL_BITS_PER_MS ? now + 240 : 0;
+            this.dockPullPauseUntil = slow && bytes * 8 < elapsed * NARROW_PULL_BITS_PER_MS ? now + 240 : 0;
           }
           if (hd.checked && !this.scrollPreviewQuality) {
             this.losslessStripBudget = bytes * 8 >= elapsed * 3000;
@@ -724,6 +724,11 @@ class ClearRFB extends RFB {
     }
   }
   requestInputFrame() {
+    // Stock capture can block input while writing a large lossless update.
+    // Let the normal completion pull take over instead of stacking requests
+    // from every key and pointer timer behind an unfinished frame.
+    if (hd.checked && !this.health?.limits?.recovery_quality &&
+        this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS && this.frameStart) return false;
     // A one-pixel health response can consume the outstanding pull just as
     // input arrives. Re-arm it without waiting for another round trip.
     if (interactive && this.inputConnected() && !this.continuousUpdatesEnabled &&
@@ -764,7 +769,7 @@ class ClearRFB extends RFB {
       // pointer sample immediate, spacing only speculative sweep pulls.
       const narrowDock = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
         this.bottomTravel >= 32 && now - this.bottomMoveAt < 120 &&
-        (this.dockConstrained ?? this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS);
+        (this.dockConstrained ?? this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS);
       this.motionTimer = setTimeout(pull, narrowDock ? 64 : fastScroll ? 16 : 32);
     };
     pull();
@@ -1113,7 +1118,7 @@ class ClearRFB extends RFB {
         if (advanced && this.bottomTravel >= 32) {
           // Keep the first icon sharp. Only compress sustained sweeps when
           // the exporter can restore the full strip at this quality level.
-          const narrow = this.dockConstrained ?? this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS;
+          const narrow = this.dockConstrained ?? this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS;
           if (!!this.narrowSweep !== narrow && !this.awaitingDockPixels &&
               this.health?.limits?.dock_sweep_quality === 4 &&
               (!this.scrollPreviewQuality || this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY)) {

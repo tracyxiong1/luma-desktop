@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from urllib.parse import urlsplit
+import math
 import json
 from pathlib import Path
 import runpy
@@ -9,6 +11,7 @@ import subprocess
 import tempfile
 
 from control_client import ControlClient
+from network_fault import FaultProxy
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput, ViewerInput
@@ -22,7 +25,7 @@ TEXT = 'Official Chrome · 下载内容'
 ORIGINAL = 'Existing file · 保留'
 
 
-def exercise(desk, home, report, video_session=None, viewer=None):
+def exercise(desk, home, report, video_session=None, viewer=None, link=None):
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
     def focused(title, *, count=1, expected=None):
@@ -105,6 +108,9 @@ def exercise(desk, home, report, video_session=None, viewer=None):
             wait(lambda: presented(channel), 'Chrome presents successive fullscreen video colors', 6)
         if viewer:
             canvas = viewer.locator('#desktop canvas').first
+            if link:
+                start_bytes = link['sent_down']
+                report['video_initial_queue'] = link['queued_down']
             motion = report['viewer_motion'] = canvas.evaluate("""c => new Promise(resolve => {
                 const ctx = c.getContext('2d'), start = performance.now(), positions = [];
                 function tick(now) {
@@ -126,12 +132,18 @@ def exercise(desk, home, report, video_session=None, viewer=None):
                 }
                 requestAnimationFrame(tick);
             })""")
+            if link:
+                report['video_bytes'] = link['sent_down'] - start_bytes
+                report['video_final_queue'] = link['queued_down']
             samples = motion['positions']
             width = report['viewer_size'][0]
             loops = sum(a[1] > width*.75 and b[1] < width*.25 for a, b in zip(samples, samples[1:]))
             times = [0, *(sample[0] for sample in samples), motion['elapsed']]
             gaps = sorted(b-a for a, b in zip(times, times[1:]))
             report['viewer_gaps_ms'] = dict(p95=gaps[int(len(gaps)*.95)], longest=gaps[-1])
+            report['viewer_loops'] = loops
+            report['video_first_ms'] = samples[0][0] if samples else None
+            report['video_max_between_ms'] = max((b[0]-a[0] for a,b in zip(samples, samples[1:])), default=None)
             assert loops >= 2 and len(samples) >= 24, (loops, len(samples))
         desk.send('key', 'Escape')
         focused('Beta | exited b')
@@ -362,7 +374,10 @@ def main():
     parser.add_argument('--viewer', action='store_true', help='sample video motion in the browser viewer')
     parser.add_argument('--standard', action='store_true',
                         help='probe standard viewer mode against the same lossless restoration requirement')
+    parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.mbps is not None and not (args.viewer and math.isfinite(args.mbps) and 0.01 <= args.mbps <= 1000):
+        parser.error('--mbps requires --viewer and a rate from 0.01 to 1000')
     if args.standard and not args.viewer:
         parser.error('--standard requires --viewer')
     if args.viewer and (not args.video or args.remote_input):
@@ -429,33 +444,68 @@ document.querySelector('a').addEventListener('click', e => {{
             options += ('--remote-fixed-size',)
         with helpers.launch(run, home, profile, remote=args.remote_input or args.viewer, demo=False,
                             extra_args=options) as (_, session), ControlClient(session['runtime']) as control, ExitStack() as stack:
-            viewer = None
+            viewer = proxy = link = None
             if args.viewer:
                 from playwright.sync_api import sync_playwright
                 driver = stack.enter_context(sync_playwright())
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
-                stack.callback(browser.close)
                 viewer = browser.new_page(viewport=dict(width=1280, height=896))
                 report['viewer_mode'] = 'standard' if args.standard else 'hd'
                 query = '/?lite=1#' if args.standard else '/?lite=1&hd=1#'
-                viewer.goto((run/'remote-url').read_text().strip().replace('/#', query))
+                url = (run/'remote-url').read_text().strip()
+                if args.mbps:
+                    proxy = stack.enter_context(closing(FaultProxy(urlsplit(url).port, delay=.045,
+                        bits_per_second=round(args.mbps*1_000_000), path='/websocket')))
+                    report['network'] = dict(mbps=args.mbps, rtt_ms=90)
+                    url = proxy.url(url)
+                    losses = report['connection_losses'] = []
+                    def save_loss(event):
+                        losses.append(event)
+                        # A replacement socket overwrites the gateway's last
+                        # transport report when the session shuts down.
+                        transport = run/'remote-transport.json'
+                        if transport.exists():
+                            (base/f'transport-loss-{len(losses)}.json').write_bytes(transport.read_bytes())
+
+                    viewer.expose_function('recordLoss', save_loss)
+                    viewer.add_init_script("""new MutationObserver(changes => {
+                        for (const {target} of changes) {
+                            const {healthReason, healthDetails} = target.dataset;
+                            if (healthReason) window.recordLoss({
+                                ms: performance.now(), healthReason, healthDetails
+                            });
+                        }
+                    }).observe(document, {subtree:true, attributes:true, attributeFilter:['data-health-reason']})""")
+                # Close the browser before the relay so teardown cannot
+                # manufacture a transport failure in the viewer.
+                stack.callback(browser.close)
+                viewer.goto(url.replace('/#', query))
                 viewer.locator('body[data-state=connected]').wait_for(timeout=25000)
                 viewer.wait_for_function('''() => {const c = document.querySelector("#desktop canvas");
                     return c?.width === 1280 && c.height === 800}''')
                 report['viewer_size'] = viewer.locator('#desktop canvas').first.evaluate('c => [c.width,c.height]')
                 assert report['viewer_size'] == [1280,800], report['viewer_size']
+                if proxy:
+                    link = proxy.latest()
+                    assert link['channel'] == '/websocket' and link['bits_per_second'] == round(args.mbps*1_000_000)
             (profile/'config/user-dirs.dirs').write_text(f'XDG_DOWNLOAD_DIR="$HOME/{DOWNLOADS}"\n')
             (profile/'config/mimeapps.list').write_text(
                 '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(helpers.Desktop(run, session, control, ViewerInput(viewer) if viewer else remote), home, report,
-                         session if args.video else None, viewer)
+                         session if args.video else None, viewer, link)
+                if proxy:
+                    assert proxy.latest() is link and sum(c['websocket'] for c in proxy.connections) == 1
+                    assert viewer.locator('body[data-state=connected]').is_visible() and not losses, losses
             except Exception:
                 if viewer:
                     viewer.locator('#desktop canvas').first.screenshot(path=run/'viewer-failure.png', timeout=3000)
                 raise
             finally:
+                if proxy:
+                    report['sockets'] = sum(c['websocket'] for c in proxy.connections)
+                    report['peak_queue_bytes'] = link['peak_queued_down']
                 if remote:
                     remote.close(control)
         assert all((home/name).read_bytes() == data for name, data in originals.items())

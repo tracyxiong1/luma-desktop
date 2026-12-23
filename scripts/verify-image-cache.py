@@ -199,7 +199,7 @@ class PointerProbe extends class {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
         viewer.index('  observeStandardTransfer('):viewer.index('  _handleRect() {')] + viewer[
         viewer.index('  _handleDataRect() {'):viewer.index('  _resize(width, height) {')] + viewer[
-        viewer.index('  followPointerMotion() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
+        viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
@@ -213,7 +213,7 @@ function setTimeout(fn, delay) {
 }
 function clearTimeout(timer) { timers.delete(timer); }
 const performance = {now: () => now};
-const DOCK_PULL_BITS_PER_MS = 2500;
+const NARROW_PULL_BITS_PER_MS = 2500;
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
@@ -233,6 +233,26 @@ assert.equal(scrollWireQuality(0, limits, 1500), 0);
 const interactive = true;
 const lowBandwidthPreview = () => !hd.checked;
 const STANDARD_SAMPLE = {bytes:12288, ms:32}, SLOW_FRAME_BITS_PER_MS = 7000, SLOW_FRAME_HOLD_MS = 3000;
+let pullCount = 0;
+const RFB = {messages:{fbUpdateRequest(){ ++pullCount; }}};
+const stock = Object.assign(new PointerProbe(), {
+  inputConnected:()=>true, frameStart:{}, losslessBitsPerMs:1500, health:{limits:{}}
+});
+assert.equal(stock.requestInputFrame(), false);
+assert.equal(pullCount, 0);
+stock.frameStart = null;
+assert.equal(stock.requestInputFrame(), true);
+stock.frameStart = {};
+stock.health.limits.recovery_quality = 6;
+assert.equal(stock.requestInputFrame(), true);
+delete stock.health.limits.recovery_quality;
+stock.losslessBitsPerMs = 2500;
+assert.equal(stock.requestInputFrame(), true);
+stock.losslessBitsPerMs = 1500;
+hd.checked = false;
+assert.equal(stock.requestInputFrame(), true);
+hd.checked = true;
+assert.equal(pullCount, 4);
 const changes = [];
 const standard = Object.assign(new PointerProbe(), {
   health:{receivedBytes:0, frameDecoded(){}}, initialUpdateReceived:true,
