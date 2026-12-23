@@ -246,7 +246,7 @@ def exercise(run, runtime, page, proxy, results):
     link = urlsplit(url)._replace(netloc=urlsplit(proxy.url(url)).netloc)
     if not results['repeated'] and not results['cold_hd']:
         link = link._replace(query='lite=1')
-    if results['interrupt_input']:
+    if results['interrupt_input'] or results['chrome_tabs']:
         # Count button events separately from heartbeat traffic on each socket.
         masks = results['pointer_masks'] = []
 
@@ -402,7 +402,33 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             else:
                 route.continue_()
 
+        other = None
+        if results['chrome_tabs']:
+            page.evaluate("""() => {
+                window.tabStates = [];
+                document.addEventListener('visibilitychange', e =>
+                    tabStates.push([document.visibilityState, e.isTrusted]));
+            }""")
+
+        def window_id(tab):
+            session = tab.context.new_cdp_session(tab)
+            try:
+                return session.send('Browser.getWindowForTarget')['windowId']
+            finally:
+                session.detach()
+
         def switch_back():
+            nonlocal other
+            if results['chrome_tabs']:
+                if other is None:
+                    other = page.context.new_page()
+                    assert window_id(other) == window_id(page)
+                other.bring_to_front()
+                page.wait_for_function('() => document.hidden', polling=50, timeout=5000)
+                page.bring_to_front()
+                page.wait_for_function('() => !document.hidden', timeout=5000)
+                assert page.locator('#desktop').evaluate('el => el.inert')
+                return
             page.evaluate("""() => {
                 Object.defineProperty(document, 'hidden', {value:true, configurable:true});
                 document.dispatchEvent(new Event('visibilitychange'));
@@ -421,9 +447,21 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         results['bytes_before_confirmation'] = first['sent_down'] - before
         assert results['bytes_before_confirmation'] > 16384, checks
         switch_back()
+        if results['chrome_tabs']:
+            masks[0].clear()
+            box = canvas.bounding_box()
+            page.mouse.click(box['x'] + 26, box['y'] + 14)
+            page.wait_for_timeout(150)
+            assert 1 not in masks[0], 'click reached the stale desktop'
+            with ControlClient(runtime) as control:
+                assert not control.request('metrics')['shell_popup_geometry']
         before = first['sent_down']
         held.pop().continue_()
         page.wait_for_function("() => document.body.dataset.state === 'connected'", timeout=15000)
+        if results['chrome_tabs']:
+            results['tab_states'] = page.evaluate('tabStates')
+            assert results['tab_states'] == [['hidden', True], ['visible', True]] * 2
+            assert 1 not in masks[0], 'stale click replayed during recovery'
         results['second_refresh_bytes'] = first['sent_down'] - before
         assert results['second_refresh_bytes'] > 16384, checks
         assert len(checks) == 4, checks
@@ -432,9 +470,13 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         results['input_ready_ms'] = round((time.monotonic() - started) * 1000)
         assert canvas.evaluate('c=>c.width') == results['hd_width']
         box = canvas.bounding_box()
+        clicked = time.monotonic()
         page.mouse.click(box['x'] + 26, box['y'] + 14)
         page.wait_for_function("""() => document.querySelector('#desktop canvas')
             .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135""", timeout=5000)
+        results['click_to_menu_ms'] = round((time.monotonic() - clicked) * 1000)
+        if results['chrome_tabs']:
+            assert len(masks) == 1 and masks[0].count(1) == 1 and masks[0][-2:] == [1, 0], masks
         results['menu_visible_ms'] = round((time.monotonic() - started) * 1000)
         assert page.evaluate('returnDiff()') > 0, 'menu waited for the full lossless repaint'
         page.keyboard.press('Escape')
@@ -995,6 +1037,7 @@ def main():
     fault.add_argument('--exhaust', action='store_true', help='fail all eight session checks, then reconnect manually')
     fault.add_argument('--reject-socket', action='store_true', help='reject WebSocket upgrades while HTTP stays healthy')
     fault.add_argument('--output-failure', type=int, choices=[409, 503], help='reject presentation checks during recovery')
+    fault.add_argument('--chrome-tabs', action='store_true', help='exercise foreground recovery with two real Chrome tabs on a private display')
     fault.add_argument('--foreground', action='store_true', help='switch away twice during HD refresh')
     fault.add_argument('--output-glitch', action='store_true', help='interrupt the HD presentation check during recovery')
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
@@ -1016,7 +1059,8 @@ def main():
     results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    skip_repeat=args.skip_repeat,
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
-                   foreground=args.foreground, output_glitch=args.output_glitch, output_failure=args.output_failure,
+                   chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
+                   output_glitch=args.output_glitch, output_failure=args.output_failure,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    truncated_session=args.truncated_session,
                    outage=args.outage or args.truncated_session or args.exhaust or args.retry_now,
@@ -1030,12 +1074,24 @@ def main():
             port = urlsplit((run/'remote-url').read_text().strip()).port
             with closing(FaultProxy(port, delay=.045, bits_per_second=4000000,
                                     path=None if args.cold_hd else '/websocket', shared_rate=args.cold_hd)) as proxy, sync_playwright() as driver:
-                browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
-                try:
-                    page = browser.new_page(viewport={'width': 1120, 'height': 800}, device_scale_factor=2)
-                    exercise(run, session['runtime'], page, proxy, results)
-                finally:
-                    browser.close()
+                if args.chrome_tabs:
+                    from browser_fixture import BrowserFixture
+                    # Normal Playwright launch emulates focus even in a hidden tab.
+                    with closing(BrowserFixture(run, driver, size=(1120, 800),
+                                                chromium_executable='/usr/bin/google-chrome')) as fixture:
+                        page = fixture.page
+                        cdp = page.context.new_cdp_session(page)
+                        cdp.send('Emulation.setDeviceMetricsOverride', dict(
+                            width=1120, height=800, deviceScaleFactor=2, mobile=False))
+                        results['browser_version'] = fixture.browser.version
+                        exercise(run, session['runtime'], page, proxy, results)
+                else:
+                    browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+                    try:
+                        page = browser.new_page(viewport={'width': 1120, 'height': 800}, device_scale_factor=2)
+                        exercise(run, session['runtime'], page, proxy, results)
+                    finally:
+                        browser.close()
         results['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
