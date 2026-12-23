@@ -46,6 +46,42 @@ def exercise(desk, home, report):
         focused('Beta | ready' if title == 'Beta' else title)
         desk.send('key', key)
         focused(title + ' | ' + key)
+
+    def geometry(fullscreen, expected=None):
+        state = desk.control.state()['state']
+        window = next((w for w in state['windows'] if w['id'] == report['window_pid'][0]), None)
+        if not window or not window['active'] or window['layout_pending'] or window['fullscreen'] != fullscreen:
+            return None
+        presented = desk.control.request('metrics')['presented_windows']
+        panels = {w['shell_panel'] for w in state['windows'] if w['id'] in presented}
+        if window['id'] not in presented or (panels & {'dock', 'menu_bar'}) != (
+                set() if fullscreen else {'dock', 'menu_bar'}):
+            return None
+        rect = [window[k] for k in ('x', 'y', 'width', 'height')]
+        if expected is not None:
+            samples = report.setdefault('fullscreen_transitions', [])
+            if not samples or samples[-1] != rect:
+                samples.append(rect)
+            if rect != expected:
+                return None
+        return rect
+
+    output = desk.control.state()['state']['outputs'][0]
+    desk.send('mousemove', output['width']//2, output['height']//2)
+    before = wait(lambda: geometry(False), 'Chrome and the desktop panels are presented')
+    desk.send('key', 'F11')
+    screen = [output[k] for k in ('x', 'y', 'width', 'height')]
+    full = wait(lambda: geometry(True, screen), 'Chrome fills the output and hides both panels')
+    desk.send('key', 'ctrl+Tab')
+    focused('Alpha | a')
+    desk.send('key', 'x')
+    focused('Alpha | ax')
+    desk.send('key', 'BackSpace', 'key', 'ctrl+shift+Tab')
+    focused('Beta | b')
+    assert geometry(True) == full
+    desk.send('key', 'F11')
+    restored = wait(lambda: geometry(False, before), 'Chrome restores its original bounds and both panels')
+    report['fullscreen'] = dict(before=before, full=full, restored=restored)
     for key, title in [('ctrl+1', 'Alpha | a'), ('ctrl+2', 'Beta | b'), ('ctrl+w', 'Alpha | a')]:
         desk.send('key', key)
         focused(title)
