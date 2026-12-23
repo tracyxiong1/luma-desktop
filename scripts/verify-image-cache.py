@@ -10,11 +10,39 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'remote'), str(ROOT/'.local/remote/usr/lib/python3/dist-packages')]
-from transport import ImageCache
+from transport import ImageCache, image_chunks
 
 
 def block(i):
     return b'\xff\xd8\xff' + i.to_bytes(2, 'big') + b'x' * 260 + b'\xff\xd9'
+
+
+def check_alignment():
+    image = block(12)
+    limit = 1024
+    cache = ImageCache(2)
+    cache.encode(image)
+    for cut in range(3, len(image)):
+        prefix = b'a' * (limit - cut)
+        for tail in (b'', b'tail', b'z' * (limit + cut - len(image))):
+            data = prefix + image + tail
+            assert image_chunks(data, limit, ImageCache(2)) == (data[:limit], data[limit:])
+            chunks = image_chunks(data, limit, cache)
+            assert chunks[0] == prefix and chunks[1].startswith(image)
+            assert len(chunks) <= 3 and all(0 < len(m) <= limit for m in chunks)
+            assert b''.join(chunks) == data
+    header = b'\xff\xd8\xff' + b'h'*300
+    scan = b'\xff\xda' + b's'*500 + b'\xff\xd9'
+    cache.encode(header + scan)
+    data = b'a'*600 + header + scan
+    chunks = image_chunks(data, limit, cache)
+    assert chunks == (data[:600], header + scan)
+    assert sum(len(cache.encode(m)) for m in chunks) < 620
+    changed = data[:-3] + b'X' + data[-2:]
+    assert image_chunks(changed, limit, cache) == (changed[:limit], changed[limit:])
+    for data in (b'a' * 2048, b'a' * 900 + image[:-2], image * 3 + b'X' * 500,
+                 b'a' * 500 + image[:3] + b'z' * 1024 + image[-2:]):
+        assert image_chunks(data, limit, cache) == (data[:limit], data[limit:])
 
 
 def verify(version):
@@ -275,5 +303,6 @@ for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base6
 
 
 if __name__ == '__main__':
+    check_alignment()
     for version in (1, 2):
         verify(version)

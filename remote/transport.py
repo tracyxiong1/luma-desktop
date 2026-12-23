@@ -220,6 +220,28 @@ def next_credit(credit, elapsed):
     return credit
 
 
+def image_chunks(data, limit, cache):
+    """Split a read of up to twice the message limit into at most three parts."""
+    if len(data) <= limit:
+        return (data,)
+    # Keep a complete JPEG in the second message when it straddles the
+    # normal cut. Markers select boundaries only, never prove equality.
+    left = data.rfind(b'\xff\xd8\xff', 0, limit)
+    if left >= 256:
+        end = data.find(b'\xff\xd9', left + 3, left + limit)
+        if end >= limit - 1:
+            # A new image would spend a dictionary slot without saving
+            # bytes now. Only realign known complete images or scans.
+            scan = data.find(b'\xff\xda', left + 3, end)
+            if data[left:end+2] not in cache.index and (
+                    scan < left + 256 or data[scan:end+2] not in cache.index):
+                return data[:limit], data[limit:]
+            if len(data) <= left + limit:
+                return data[:left], data[left:]
+            return data[:left], data[left:left+limit], data[left+limit:]
+    return data[:limit], data[limit:]
+
+
 class ImageCache:
     """Connection-local FIFO. Markers choose boundaries, never establish equality."""
     def __init__(self, version=1):
@@ -468,7 +490,10 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     pass
             if target in readable:
                 try:
-                    data = target.recv(min(chunk, output_limit - output_size))
+                    # A nonblocking read can already contain both halves
+                    # of an image. Reserve room for the worst split first.
+                    pair = images and len(outgoing) + 3 <= LIMITS['queue_chunks']
+                    data = target.recv(min(2 * chunk if pair else chunk, output_limit - output_size))
                     if not data:
                         raise Expired('target_closed')
                     if capture is not None:
@@ -480,7 +505,12 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     # the byte limit and deadlock a synchronous frame writer.
                     # Never touch the head: it may already be encoded for a
                     # partial WebSocket write. Keep the oldest byte's age.
-                    if adaptive and capture is not None and len(outgoing) > 1 and len(outgoing[-1][0]) < chunk:
+                    if len(data) > chunk:
+                        blocks = image_chunks(data, chunk, images)
+                        if len(blocks[0]) < chunk:
+                            stats['aligned_images'] = stats.get('aligned_images', 0) + 1
+                        outgoing.extend((block, now) for block in blocks)
+                    elif adaptive and capture is not None and len(outgoing) > 1 and len(outgoing[-1][0]) < chunk:
                         tail, queued_at = outgoing[-1]
                         take = min(chunk - len(tail), len(data))
                         outgoing[-1] = (tail + data[:take], queued_at)
