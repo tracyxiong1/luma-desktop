@@ -191,6 +191,24 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if expect_deferred_hint:
         assert ui()['dock_name_hint_instantiated'] is False
         record('the first painted Dock and Notes have no tooltip window yet')
+    if worktree and width == 640 and position == 'bottom' and ui()['dock_magnification'] and not expect_deferred_hint:
+        panel = dock()
+        trash = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == 'trash')
+        tx = panel['x'] + trash['x'] + trash['width']/2
+        ty = panel['y'] + trash['y'] + trash['height']/2
+        for name, dy in [('bottom', 23), ('rim', -29)]:
+            move(tx, ty+dy)
+            time.sleep(.55)
+            frame(report/f'trash-{name}.png')
+            record('hover on the visible Trash '+name, geometry=trash, point=[tx, ty+dy], hint=hint())
+            assert hint().get('text', '').startswith('Trash'), (trash, tx, ty+dy, hint())
+            desk.send('click', 3)
+            wait(lambda: ui()['trash_menu'].get('native_focused'), 'the visible Trash '+name+' opens its menu')
+            desk.send('key', 'Escape')
+            wait(lambda: not ui()['trash_menu'].get('visible') and desk.window(NOTES)['active'], 'Escape restores Notes')
+        move(window['x']+100, window['y']+106)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(), 'leave Trash')
+        time.sleep(.25)
     baseline = frame()
     scan = expect_deferred_hint and worktree and position == 'bottom' and width == 640
     if scan:

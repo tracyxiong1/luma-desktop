@@ -7553,7 +7553,10 @@ ApplicationWindow {
                 enabled: windowTarget.length > 0 || launchFingerprint.length > 0
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
                 Layout.preferredWidth: shellWindow.iconStrip ? shellWindow.stripCell : shellWindow.dockMetric(shellWindow.compactBottom ? 34 : 42)
-                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
+                // The 53px artwork grows upward on hover. Keep its rim and base
+                // clickable without changing the icon center or covering the scrollbar.
+                Layout.preferredHeight: shellWindow.iconStrip ? dockLayout.height
+                    : shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
                 padding: 0
                 Accessible.name: qsTranslate("DesktopCommand", "Trash")
                 readonly property bool hasItems: desktop.dockTrash.contents === "full"
