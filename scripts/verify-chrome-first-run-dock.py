@@ -50,8 +50,11 @@ def exercise(desk, result):
         return window, dock, catalog, launch
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'Notes is visible')
-    desk.request_app(DESKTOP_ID)
+    desk.request_app(DESKTOP_ID, query="chrome")
     window, dock, catalog, launch = wait(snapshot, 'the real Chrome setup dialog appears in the Dock', 20)
+    executable = Path('/proc', str(window['pid']), 'exe').resolve(strict=True)
+    assert executable == Path('/opt/google/chrome/chrome').resolve(strict=True), executable
+    result['checks'].append('typing chrome and pressing Return launches the system Google Chrome executable')
     result['window'] = {key: window[key] for key in ('id', 'title', 'backend', 'app_id', 'launch_instance_generation')}
     result['dock'] = {key: dock[key] for key in ('id', 'name', 'desktop_id', 'identity_source', 'icon_url',
                                              'entry_fingerprint', 'desktop_actions', 'window_ids')}
@@ -191,10 +194,11 @@ def exercise_window_actions(desk, result):
     result['other_workspace_actions'] = {}
     check_actions(other_workspace, result['other_workspace_actions'])
 
-    desk.request_app(DESKTOP_ID)
+    desk.request_app(DESKTOP_ID, query='google chrome')
     wait(lambda: windows()[original['id']]['active'], 'the ordinary Open brings the existing Chrome window forward')
     assert windows()[original['id']]['workspace'] == desk.state()['workspaces']['active'] == home_workspace
-    result['checks'].append('ordinary Open follows the existing Chrome window to its original desktop')
+    assert set(windows()) == {original['id']}, list(windows())
+    result['checks'].append('searching google chrome returns to the original desktop without a duplicate window')
 
     previous = set(windows())
     with os.fdopen(os.pidfd_open(original['pid']), 'rb') as owner:
