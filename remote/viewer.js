@@ -1061,7 +1061,14 @@ class ClearRFB extends RFB {
       this._sendEncodings();
     }
     this.lastWheelAt = now;
-    const sustained = continuing && this.scrollTravel >= 180;
+    // A second large pixel step can queue another detailed strip before
+    // the third event arrives. Only accelerate an active HD preview on
+    // narrow links whose exporter can repaint after the burst.
+    const quickPair = rapid && !discrete && !compact && this.scrollTravel >= 120 &&
+      this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.hdScrollQuality === SLOW_SCROLL_QUALITY &&
+      this.health?.limits?.recovery_quality === MEDIUM_SCROLL_QUALITY &&
+      this.health?.limits?.constrained_scroll_quality === 1 && this.health?.limits?.fast_scroll_quality === 0;
+    const sustained = continuing && (this.scrollTravel >= 180 || quickPair);
     // A large pixel step on a slow 2x link can queue a lossless strip
     // before sustained motion is detected. Start with the gentler preview
     // only when the exporter can repaint it after an isolated step.
@@ -1127,7 +1134,7 @@ class ClearRFB extends RFB {
     // A brief pause resets travel before the HD preview expires. Once
     // small copies resume, avoid waiting another 180 px to overlap pulls.
     const resumed = continuing && smallCopy && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY;
-    if ((sustained || resumed) && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy) &&
+    if ((sustained || resumed) && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy || quickPair) &&
         !this.continuousUpdatesSupported && !this.initialPullDeferred && !this.frameStart &&
         now >= (this.nextReusePull || 0) && this.requestInputFrame()) {
       this.nextReusePull = now + (reused ? 32 : 56);

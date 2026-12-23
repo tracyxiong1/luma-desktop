@@ -1320,7 +1320,31 @@ for (const [capable, rate, interval, discrete, expected] of [
   assert.equal(restores, 2 * Number(expected)); // one restore, one re-entry
   clearTimeout(probe.scrollTailPull);
 }
-// A stream of 60px pixel deltas must cross the sustained travel
+// Only shorten the lead-in for a rapid pair on a refinable, large HD
+// preview. One isolated step and fine adjustments retain their quality.
+for (const [interval,step,rate,fast,expected,busy=false,constrained=1] of [
+  [40,60,1000,0,true], [40,60,1000,0,true,true],
+  [40,60,1000,0,false,false,null], [99,60,1799,0,true], [100,60,1000,0,false],
+  [40,59,1000,0,false], [40,60,1800,0,false], [40,60,1000,undefined,false],
+]) {
+  const probe = {...narrow, losslessBitsPerMs:rate, fastWheel:false, scrollPreviewQuality:0,
+    pulls:0, requestInputFrame() { this.pulls++; return true; },
+    health:{limits:{constrained_scroll_quality:constrained, recovery_quality:6, fast_scroll_quality:fast}},
+    previewMotion(q,hold) { this.scrollPreviewQuality = q; this.hold = hold; }, _sendEncodings() {}};
+  probe.trackHDScroll(1000,60);
+  assert.equal(probe.scrollPreviewQuality,6);
+  assert.equal(probe.hold,240);
+  if (busy) probe.frameStart = {};
+  probe.trackHDScroll(1000+interval,step);
+  assert.equal(probe.fastWheel,expected);
+  assert.equal(probe.scrollPreviewQuality,expected ? 3 : 6);
+  assert.equal(probe.hold,expected ? 430 : 240);
+  assert.equal(probe.pulls,Number(expected && !busy));
+  probe.trackHDScroll(1010+interval,8);
+  assert.ok(!probe.fastWheel);
+  clearTimeout(probe.scrollTailPull);
+}
+// Without the isolated-step preview a stream must cross the sustained travel
 // threshold before reducing quality. Fine motion immediately restores it.
 for (const [rate, step, expected] of [[1500,60,true],[1799,60,true],[1800,60,false],[1500,59,false]]) {
   const probe = {...narrow, losslessBitsPerMs:rate, fastWheel:false,
