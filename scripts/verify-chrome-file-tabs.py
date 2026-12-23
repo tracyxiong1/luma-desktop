@@ -240,7 +240,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     desk.send('key', 'ctrl+shift+T' if desk.remote else 'ctrl+shift+t')
     focused('Beta | ready')
     desk.send('key', 'ctrl+a', 'key', 'c')
-    focused('Beta | c')
+    focused('Beta | c focus')
 
     def copy_selection(app):
         generation = desk.control.request('metrics')['clipboard_generation']
@@ -267,10 +267,10 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         # Round-trip the real omnibox selection. A literal %2F in the filename
         # must survive URI decoding without becoming a directory separator.
         desk.send('key', 'ctrl+l')
+        # Ctrl+L and Ctrl+C can otherwise arrive in the same input burst.
+        # Check the real URL after pasting into Files in both cases.
+        focused('Beta | linked' if linked else 'Beta | c')
         if linked:
-            # Chrome must take focus from the freshly navigated document.
-            # The real URL is still checked after pasting into Files.
-            focused('Beta | linked')
             navigation['blurred_ns'] = time.monotonic_ns()
         copy_selection('Chrome address bar')
         activate_window_menu(desk.control, desk.run, files['id'], desk.send)
@@ -461,6 +461,25 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         wait(lambda: not state()['ui']['previewVisible'], 'close the downloaded text preview')
         if report['reopen_download']:
             wait(located, 'the revealed download still has keyboard focus after Quick Look')
+            if report['rename_download']:
+                original = target
+                inode = original.stat().st_ino
+                desk.send('key', 'F2')
+                editor = wait(lambda: ui if (ui := state()['ui'])['operationVisible']
+                              and ui['destination']['focused'] else None, 'F2 focuses the Rename editor')
+                assert editor['destinationText'] == original.name and editor['destinationSelection'] == original.stem
+                target = downloads/'Review + #3 %2F.html'
+                desk.send('type', '--clearmodifiers', '--', target.stem)
+                wait(lambda: state()['ui']['destinationText'] == target.name,
+                     'replacing the selected stem keeps the HTML extension')
+                desk.send('key', 'Return')
+                wait(lambda: target.is_file() and not state()['task_busy'] and not state()['ui']['operationVisible'],
+                     'the download rename finishes')
+                assert not original.exists() and target.stat().st_ino == inode and target.read_bytes() == content.encode()
+                wait(located, 'the renamed file keeps keyboard focus without another click')
+                wait(selection_frame, 'the renamed row is visibly selected').save(desk.run/'renamed.png')
+                report['download']['renamed'] = target.name
+                report['steps'].append('F2 preserves the downloaded HTML extension, file identity and selection')
             desk.send('key', 'Return')
             focused('Downloaded | 新文件')
             desk.send('key', 'ctrl+w')
@@ -560,6 +579,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--rename-download', action='store_true',
+                        help='rename a downloaded HTML file in Files before reopening it in Chrome')
     parser.add_argument('--reopen-download', action='store_true',
                         help='download HTML and open it in Chrome from the revealed Files selection')
     parser.add_argument('--show-download', action='store_true',
@@ -571,6 +592,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.rename_download:
+        args.reopen_download = True
     if args.reopen_download:
         args.show_download = True
     if args.show_download and args.viewer:
@@ -592,6 +615,7 @@ def main():
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
     report['numbered_download'] = args.numbered_download
     report['reopen_download'] = args.reopen_download
+    report['rename_download'] = args.rename_download
     download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():
@@ -612,6 +636,8 @@ def main():
                 page.write("""<script>
 document.querySelector('input').addEventListener('input', event => {
     if (event.target.value !== 'c') return;
+    addEventListener('blur', () => { document.title = 'Beta | c'; }, {once:true});
+    document.title = 'Beta | c focus';
     const link = document.createElement('a');
     link.href = '?view=full#chapter';
     link.textContent = 'Chapter';
