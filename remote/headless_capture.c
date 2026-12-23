@@ -708,12 +708,15 @@ static int listen_local(const char *path) {
     return fd;
 }
 
-struct copied_area { int left, top, right, bottom; };
+struct copied_area {
+    int left, top, right, bottom;
+    int middle_start, middle_end; // absolute rows enclosing a partial-width band
+};
 
 // Copy the two longest disjoint runs together, in LibVNCServer's scroll
 // order. Verify both runs across the proposed copy width.
 static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const char *old,
-                           int x, int y, int width, int height, int dy, size_t stride) {
+                           int x, int y, int width, int height, int dy, size_t stride, struct copied_area *copied) {
     const size_t bytes = width * 4, pitch = screen->width * 4;
     const int end = dy < 0 ? height + dy : height;
     int top = 0, length = 0, other = 0, second = 0;
@@ -777,6 +780,8 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             rfbDoCopyRegion(screen, region, 0, dy);
             sraRgnDestroy(hole);
             sraRgnDestroy(region);
+            copied->middle_start = a;
+            copied->middle_end = b;
             return 1;
         }
     }
@@ -900,7 +905,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // Keep copied empty in this case so the damage pass checks all rows.
     if (length >= height / 4 && length < height * 2 / 3 &&
         width * height > 512 * 1024 && width * height <= 576 * 1024 &&
-        copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best, stride))
+        copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best, stride, copied))
         return 1;
     // A hover change can interrupt an otherwise reusable HD pane.
     // Exclude stationary margins and recheck both bands at the original stride.
@@ -910,7 +915,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     const int below = height + (best < 0 ? best : 0) - top - length;
     if (large_pane && length >= height / 3 && (above >= height / 5 || below >= height / 5) &&
         copy_split_rows(screen, pixels + (left - inset) * 4, old + (left - inset) * 4,
-                        x + left, y, right - left, height, best, stride))
+                        x + left, y, right - left, height, best, stride, copied))
         return 1;
     if (length < min_rows) return 0;
 
@@ -929,7 +934,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         length = max_rows;
     }
     rfbDoCopyRect(screen, x + left, y + top, x + right, y + top + length, 0, best);
-    *copied = (struct copied_area){left, top, right, top + length};
+    *copied = (struct copied_area){.left = left, .top = top, .right = right, .bottom = top + length};
     return 1;
 }
 
@@ -1147,8 +1152,15 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
         small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;
-    for (int top = 0; top < height; top += tile) {
-        int bottom = top + tile < height ? top + tile : height;
+    // Never merge a full-width safety strip with the smaller hover
+    // damage beside verified copies, even when both share a tile.
+    for (int top = 0, next; top < height; top = next) {
+        next = top + tile < height ? top + tile : height;
+        if (y0 + top < copied.middle_start && y0 + next > copied.middle_start)
+            next = copied.middle_start - y0;
+        else if (y0 + top < copied.middle_end && y0 + next > copied.middle_end)
+            next = copied.middle_end - y0;
+        int bottom = next;
         int row = top;
         while (row < bottom && same_row(base, pixels, pitch, stride, row, &copied))
             ++row;
