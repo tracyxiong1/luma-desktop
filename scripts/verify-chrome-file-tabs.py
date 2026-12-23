@@ -120,18 +120,19 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('One cold launch opens exactly both selected documents and keeps their edits')
 
-    if report['nested_scroll']:
+    if report['nested_scroll'] or report['drag_text']:
         from capture import capture
         from PIL import ImageChops
 
-        def scroll_target():
+        def magenta_target():
             shot = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             red, green, blue = shot.convert('RGB').split()
             mask = ImageChops.subtract(ImageChops.darker(red, blue), green).point(lambda v: 255 if v > 230 else 0)
             if mask.histogram()[255] > 10000:
                 return mask.getbbox()
 
-        x1, y1, x2, y2 = wait(scroll_target, 'Chrome paints the nested scroll area')
+    if report['nested_scroll']:
+        x1, y1, x2, y2 = wait(magenta_target, 'Chrome paints the nested scroll area')
         point = report['scroll_point'] = [(x1+x2)//2, (y1+y2)//2]
         desk.send('mousemove', *point)
         for button, edge in [(5, 'bottom'), (4, 'top'), (5, 'bottom')]:
@@ -144,6 +145,35 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         desk.send('key', 'BackSpace')
         focused('Beta | b')
         report['steps'].append('Wheel reverses inside the page and the revealed button accepts a click')
+
+    if report['drag_text']:
+        # The line is exactly ten monospace cells wide. Leave the first
+        # and last two characters unselected to rule out whole-line copy.
+        x1, y1, x2, y2 = wait(magenta_target, 'Chrome paints the selectable text')
+        y = (y1+y2)//2
+        start, middle, end = [round(x1 + (x2-x1)*n/10) for n in (2, 5, 8)]
+        report['drag_points'] = [[start, y], [end, y]]
+        desk.send('mousemove', start, y, 'mousedown', 1, 'mousemove', middle, y,
+                  'mousemove', end, y, 'mouseup', 1)
+        focused('Beta | selected Luma42')
+        before = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+c')
+        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > before,
+             'Chrome publishes the dragged substring')
+        desk.send('key', 'ctrl+1')
+        focused('Alpha | a')
+        desk.send('key', 'End', 'key', 'ctrl+v')
+        focused('Alpha | aLuma42')
+        desk.send('key', 'ctrl+z')
+        focused('Alpha | a')
+        desk.send('key', 'ctrl+2')
+        focused('Beta | selected Luma42')
+        # Click back into the original field directly above the line.
+        desk.send('mousemove', middle, y1-40, 'click', 1, 'key', 'End', 'key', 'k')
+        focused('Beta | bk')
+        desk.send('key', 'BackSpace')
+        focused('Beta | b')
+        report['steps'].append('Dragged just Luma42, pasted into Alpha and resumed editing Beta')
 
     if report['page_zoom']:
         for shortcut, state in (('ctrl+equal', 'larger'), ('ctrl+minus', 'original'),
@@ -1432,6 +1462,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--drag-text', action='store_true',
+                        help='drag over part of a text line and paste the selection into another tab')
     parser.add_argument('--rich-copy', action='store_true',
                         help='copy a formatted path from a web editor before Chrome exits')
     parser.add_argument('--remote-input', action='store_true')
@@ -1515,6 +1547,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.drag_text and args.viewer:
+        parser.error('--drag-text requires local or --remote-input pointer events')
     if args.nested_scroll and args.viewer:
         parser.error('--nested-scroll requires local or --remote-input wheel events')
     if args.close_minimized and (args.close_to_files or args.reopen_window):
@@ -1562,6 +1596,7 @@ def main():
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
+    report['drag_text'] = args.drag_text
     report['rich_copy'] = args.rich_copy
     report['cold_open'] = args.cold_open
     report['cycle_windows'] = args.cycle_windows
@@ -1744,6 +1779,17 @@ addEventListener('pageshow', () => {
         document.title = 'Beta | scrolled click';
     });
 }
+</script>''')
+        if args.drag_text and title == 'Beta':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write('''<style>
+#pane ~ #sample { display:none; }
+#sample { font:40px/80px monospace; width:10ch; background:#ff00ff; }
+</style><div id="sample">xxLuma42yy</div>
+<script>
+document.querySelector('#sample').addEventListener('mouseup', event => {
+    if (event.isTrusted) document.title = 'Beta | selected ' + getSelection().toString();
+});
 </script>''')
         if args.page_zoom and title == 'Beta':
             with (home/name).open('a', encoding='utf-8') as page:
