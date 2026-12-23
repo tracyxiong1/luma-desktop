@@ -470,7 +470,17 @@ ApplicationWindow {
         // Skip transient tooltip windows while sweeping across magnified icons.
         // Keep the initial delay shared across entries, but only present a
         // name after the pointer has rested on its current target.
-        readonly property Timer settleDelay: Timer { interval: 160 }
+        // Timer.restart() briefly clears running. Keep the wave and hint
+        // stable across restarts instead of expanding between pointer events.
+        property bool settling: false
+        readonly property Timer settleDelay: Timer {
+            interval: 160
+            onTriggered: dockHint.settling = false
+        }
+        function waitForRest() {
+            settling = true
+            settleDelay.restart()
+        }
         property int sweepCount: 0
         // Let stripWeight propagate the narrow wave to every icon before
         // zero duration snaps any pending animation to its target.
@@ -487,8 +497,8 @@ ApplicationWindow {
         // Start with the first HD hover. Waiting for a second target sends
         // the full neighboring wave before the pointer can cross the gap.
         readonly property bool sweeping: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
-            && !theme.reduceMotion && settleDelay.running
-        readonly property bool pointerSettled: pointerReady && !settleDelay.running
+            && !theme.reduceMotion && settling
+        readonly property bool pointerSettled: pointerReady && !settling
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
             && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
             && !resultDismissed && resultMessage.length > 0
@@ -521,8 +531,11 @@ ApplicationWindow {
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
-                if (shellWindow.iconStrip && theme.dockMagnification) settleDelay.restart()
-                else settleDelay.stop()
+                if (shellWindow.iconStrip && theme.dockMagnification) waitForRest()
+                else {
+                    settleDelay.stop()
+                    settling = false
+                }
                 if (!pointerReady && !pointerDelay.running) pointerDelay.start()
             } else {
                 crossingDelay.restart()
@@ -2317,6 +2330,16 @@ ApplicationWindow {
             // Keep tracking through gaps without extending click or hint targets.
             HoverHandler {
                 id: stripPointer
+                // A slow sweep can stay inside one cell longer than the
+                // dwell delay. Keep the narrow wave until motion settles.
+                readonly property real pointerX: point.position.x
+                property real previousX: 0
+                onPointerXChanged: {
+                    const dx = Math.abs(pointerX - previousX)
+                    previousX = pointerX
+                    if (tracking && dockHint.sweeping && dx >= 4)
+                        dockHint.waitForRest()
+                }
                 // Keep direct reset local to the leave event. Leaving it on
                 // while idle also snaps transient targets during re-entry.
                 property bool exiting: false

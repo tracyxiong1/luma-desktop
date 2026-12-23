@@ -784,6 +784,24 @@ window.markSettings = name => {
                 assert reversal['reverse'][0] > reversal['before'][0], reversal
                 assert not reversal['idle'][1], reversal
                 check_strip('reversal')
+            if args.check_dock_refinement and scale == 2:
+                # Stay in the Settings cell for longer than the dwell delay.
+                # Horizontal motion should keep a single narrow wave active.
+                def dock_state():
+                    return json.loads((run/'shell-state.json').read_text())['switcher_ui']
+                before = dock_state()['dock_sweeps']
+                for i in range(12):
+                    page.mouse.move(232 + (i % 2) * 8, box['y'] + box['height'] - 42)
+                    page.wait_for_timeout(48)
+                moving = dock_state()
+                assert moving['dock_sweeping'], moving['dock_sweeps']
+                assert moving['dock_sweeps'] == before + 1, (before, moving['dock_sweeps'])
+                page.wait_for_timeout(800)
+                rested = dock_state()
+                label = rested['dock_name_hint']
+                assert not rested['dock_sweeping'] and label['name_presented'], label
+                assert label['text'] == 'System Settings', label
+                results['dock']['single_cell_sweeps'] = rested['dock_sweeps'] - before
             if args.dock_only:
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()
