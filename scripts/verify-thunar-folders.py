@@ -93,8 +93,13 @@ def exercise(desk, home, base, report):
             page.write_text('''<!doctype html><meta charset="utf-8"><title>Opening</title>
 <input autofocus><script>
 const field = document.querySelector('input');
-function update() {
-    document.title = decodeURIComponent(location.pathname.split('/').pop()) + ' | ' + (field.value || 'ready');
+// Chrome can show the closed tab's title before its document is interactive.
+const reopened = history.state?.opened;
+history.replaceState({opened: true}, '');
+function update(event) {
+    const value = reopened && event?.type !== 'input' ? 'focused' : (field.value || 'ready');
+    document.title = decodeURIComponent(location.pathname.split('/').pop()) + ' | ' +
+        (reopened ? 'reopened ' : '') + value;
 }
 field.addEventListener('input', update);
 field.addEventListener('focus', update);
@@ -193,6 +198,13 @@ if (document.activeElement === field) update();
                 # If Ctrl+W merely switched tabs, Ctrl+2 would return to Review.
                 desk.send('key', 'ctrl+2')
                 desk.send('type', '--clearmodifiers', '--', 'now')
+                chrome('workingnow')
+                desk.send('key', 'ctrl+shift+T' if desk.remote else 'ctrl+shift+t')
+                chrome('reopened focused', second)
+                desk.send('key', 'ctrl+a')
+                desk.send('type', '--clearmodifiers', '--', 'restored')
+                chrome('reopened restored', second)
+                desk.send('key', 'ctrl+w')
                 chrome('workingnow')
                 assert PEER['digest'](second) == digest
             desk.send('key', 'ctrl+w')
