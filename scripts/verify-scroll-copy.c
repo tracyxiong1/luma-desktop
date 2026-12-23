@@ -719,6 +719,49 @@ static void check_dense_snapshot(rfbClientPtr client) {
     assert(!webp_enabled);
 }
 
+static void check_strip(rfbClientPtr client) {
+    int quality = client->tightQualityLevel;
+    sraRegion *full = sraRgnCreateRect(0, 0, PITCH, ROWS);
+    sraRegion *icon = sraRgnCreateRect(10, ROWS-100, 110, ROWS);
+    clear_strip();
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnOr(client->requestedRegion, full);
+    client->tightQualityLevel = 6;
+    save_strip(client);
+    assert(!strip.pixels);
+    assert(enable_strip(client, NULL, LUMA_STRIP));
+    strip.lossy = 1;
+    save_strip(client);
+    assert(!strip.pixels);
+    strip.lossy = 0;
+    save_strip(client);
+    assert(strip.pixels);
+    client->tightQualityLevel = -1;
+    strip.rect = (sraRect){10, ROWS-100, 110, ROWS};
+    strip.pending = 1;
+    sraRgnOr(client->modifiedRegion, full);
+    restore_strip(client);
+    assert(!strip.pending && !sraRgnEmpty(client->modifiedRegion));
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnOr(client->modifiedRegion, icon);
+    backing[ROWS-1][109] ^= 1;
+    strip.pending = 1;
+    restore_strip(client);
+    assert(!strip.pending && !sraRgnEmpty(client->modifiedRegion));
+    backing[ROWS-1][109] ^= 1;
+    sraRgnMakeEmpty(client->requestedRegion);
+    strip.pending = 1;
+    restore_strip(client);
+    assert(strip.pending);
+    sraRgnOr(client->requestedRegion, full);
+    restore_strip(client);
+    assert(!strip.pending && sraRgnEmpty(client->modifiedRegion) && sraRgnEmpty(client->requestedRegion));
+    clear_strip();
+    client->tightQualityLevel = quality;
+    sraRgnDestroy(icon);
+    sraRgnDestroy(full);
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -915,6 +958,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     close(channel[0]);
     close(channel[1]);
+    check_strip(client);
     check_dense_snapshot(client);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);

@@ -97,7 +97,105 @@ static void trace_delivery(rfbClientPtr client, int result) {
         rfbStatGetMessageCountRcvd(client, rfbFramebufferUpdateRequest), rfbStatGetSentBytes(client), result);
 }
 
+// A cache entry is valid only for the client that received the save
+// marker. Store the first clean, lossless strip before any JPEG motion.
+enum { LUMA_STRIP = 0x4c535452, STRIP_ROWS = 240 };
+static struct {
+    int enabled, width, height, lossy, pending;
+    sraRect rect;
+    char *pixels;
+} strip;
+
+static void clear_strip(void) {
+    free(strip.pixels);
+    memset(&strip, 0, sizeof(strip));
+}
+
+static rfbBool enable_strip(rfbClientPtr client, void **data, int encoding) {
+    (void)client;
+    (void)data;
+    if (!encoding) strip.enabled = 0;
+    if (encoding != LUMA_STRIP) return FALSE;
+    strip.enabled = 1;
+    return TRUE;
+}
+
+static void register_strip(void) {
+    static int encodings[] = { LUMA_STRIP, 0 };
+    static rfbProtocolExtension extension = {
+        .pseudoEncodings = encodings, .enablePseudoEncoding = enable_strip
+    };
+    rfbRegisterProtocolExtension(&extension);
+}
+
+static int strip_message(rfbClientPtr client, int restore) {
+    sraRect r = restore ? strip.rect : (sraRect){0, strip.height - STRIP_ROWS, strip.width, strip.height};
+    const uint16_t header[] = {0, htons(1), htons(r.x1), htons(r.y1),
+        htons(r.x2 - r.x1), htons(r.y2 - r.y1), htons(LUMA_STRIP >> 16), htons(LUMA_STRIP & 65535)};
+    uint8_t packet[sizeof(header) + 1];
+    memcpy(packet, header, sizeof(header));
+    packet[sizeof(header)] = restore;
+    if (rfbWriteExact(client, (const char *)packet, sizeof(packet)) <= 0) {
+        rfbCloseClient(client);
+        return 0;
+    }
+    if (client->screen->displayFinishedHook) fprintf(stderr, "strip %d\n", restore);
+    return 1;
+}
+
+static int full_strip_requested(rfbClientPtr client) {
+    rfbScreenInfoPtr screen = client->screen;
+    sraRegion *area = sraRgnCreateRect(0, screen->height - STRIP_ROWS, screen->width, screen->height);
+    sraRgnSubtract(area, client->requestedRegion);
+    int full = sraRgnEmpty(area);
+    sraRgnDestroy(area);
+    return full;
+}
+
+static void save_strip(rfbClientPtr client) {
+    rfbScreenInfoPtr s = client->screen;
+    if (!strip.enabled || strip.pixels || strip.lossy || refine || s->height < STRIP_ROWS ||
+        client->tightQualityLevel != 6 || !sraRgnEmpty(client->modifiedRegion) ||
+        !sraRgnEmpty(client->copyRegion) || !full_strip_requested(client)) return;
+    size_t len = STRIP_ROWS * s->paddedWidthInBytes;
+    strip.pixels = malloc(len);
+    if (!strip.pixels) return;
+    strip.width = s->width;
+    strip.height = s->height;
+    memcpy(strip.pixels, s->frameBuffer + (s->height - STRIP_ROWS)*s->paddedWidthInBytes, len);
+    if (!strip_message(client, 0)) clear_strip();
+}
+
+static void restore_strip(rfbClientPtr client) {
+    if (!client || client->sock < 0 || !strip.pending || !strip.pixels) return;
+    rfbScreenInfoPtr s = client->screen;
+    if (sraRgnEmpty(client->requestedRegion)) return;
+    strip.pending = 0;
+    if (!strip.enabled || refine || client->tightQualityLevel >= 0 ||
+        strip.width != s->width || strip.height != s->height ||
+        !sraRgnEmpty(client->copyRegion) || sraRgnEmpty(client->modifiedRegion) ||
+        !full_strip_requested(client)) return;
+    sraRect r = strip.rect;
+    sraRegion *box = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
+    sraRegion *rest = sraRgnCreateRgn(client->modifiedRegion);
+    sraRgnSubtract(rest, box);
+    int covered = sraRgnEmpty(rest);
+    sraRgnDestroy(rest);
+    sraRgnDestroy(box);
+    if (!covered) return;
+    for (int y = r.y1; y < r.y2; ++y) {
+        const char *old = strip.pixels + (y - s->height + STRIP_ROWS)*s->paddedWidthInBytes;
+        const char *now = s->frameBuffer + y*s->paddedWidthInBytes;
+        if (memcmp(old + 4*r.x1, now + 4*r.x1, 4*(r.x2-r.x1))) return;
+    }
+    if (strip_message(client, 1)) {
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnMakeEmpty(client->requestedRegion);
+    }
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
+    if (client->tightQualityLevel >= 0 && !sraRgnEmpty(client->modifiedRegion)) strip.lossy = 1;
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A pending pull can send the final scroll position losslessly
         // before refine_after_scroll runs. Only credit requested lossless pixels.
@@ -390,6 +488,7 @@ static void refine_after_scroll(rfbClientPtr client) {
 static void disconnected(rfbClientPtr client) {
     (void) client;
     clear_refinement();
+    clear_strip();
     webp_enabled = 0;
     viewer = -1;
     awaiting_copy = 0;
@@ -963,7 +1062,18 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         munmap(pixels, bytes);
         return -1;
     }
+    rfbClientPtr current = screen->clientHead;
+    int strip_update = partial && current && y >= screen->height - STRIP_ROWS &&
+        sraRgnEmpty(current->modifiedRegion) && sraRgnEmpty(current->copyRegion);
+    strip.pending = 0;
+    if (current) save_strip(current);
     refresh(screen, pixels, width, height, x, y, partial);
+    if (strip_update && strip.pixels && !refine && current->tightQualityLevel < 0 &&
+        !sraRgnEmpty(current->modifiedRegion)) {
+        strip.rect = (sraRect){x, y, x + width, y + height};
+        strip.pending = 1;
+        restore_strip(current);
+    }
     munmap(pixels, bytes);
     if (defer) awaiting_copy = 1;
 
@@ -1024,6 +1134,7 @@ int main(int argc, char **argv) {
     screen->maxClientWait = 3000;
     screen->alwaysShared = TRUE;
     rfbSetCursor(screen, NULL);
+    register_strip();
     register_webp();
     rfbInitServer(screen);
     int waiting = -1;
@@ -1077,6 +1188,12 @@ int main(int argc, char **argv) {
         // Queue timed damage before dispatch so an already pending pull
         // can drain it even when the desktop and socket are otherwise idle.
         if (background_due) refine_after_scroll(screen->clientHead);
+        // The disappearing name hint may already have consumed the pull.
+        // Read the next request before LibVNCServer encodes the pending damage.
+        if (strip.pending && viewer >= 0 && pollset[2].revents) {
+            rfbCheckFds(screen, 0);
+            restore_strip(screen->clientHead);
+        }
         if (viewer >= 0) rfbProcessEvents(screen, 0);
         if (!background_due) refine_after_scroll(screen->clientHead);
         if (resume_capture(channel, screen->clientHead)) return 1;

@@ -502,7 +502,11 @@ def main():
                         help='time grid settling and compare settled pixels with a lossless repaint')
     parser.add_argument('--motion-jpeg', action='store_true',
                         help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
+    parser.add_argument('--check-dock-cache', action='store_true',
+                        help='require a verified cache restore on Dock exit, including refinement checks')
     args = parser.parse_args()
+    if args.check_dock_cache:
+        args.check_dock_refinement = True
     if args.resume_scroll and not args.trace_settings:
         parser.error('--resume-scroll requires --trace-settings')
     if args.trace_settings and (args.standard or args.dock_only):
@@ -596,6 +600,9 @@ window.motionReady = () => {
       return;
     }""")
                 if args.check_dock_refinement:
+                    marker = 'this._display.blitImage(x, y, width, height, pixels, 0);'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + ' window.stripRestores = (window.stripRestores || 0) + 1;')
                     marker = 'if (!deferDockPull && !this._display.pending())'
                     assert original.count(marker) == 1
                     modified = modified.replace(marker, '''
@@ -785,6 +792,8 @@ window.markSettings = name => {
                     window.dockExit = new Promise(resolve => {
                         const timeout = setTimeout(() => resolve(null), 3000);
                         c.addEventListener('mousemove', () => {
+                            window.exitEpoch = Date.now();
+                            window.beforeExit = window.stripRestores || 0;
                             const start = performance.now(), changes = [];
                             function sample() {
                                 const elapsed = Math.round(performance.now() - start);
@@ -806,11 +815,28 @@ window.markSettings = name => {
                         }, {once:true});
                     });
                 }''')
+                assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+                exit_socket = proxy.latest()
+                exit_socket['delivery_trace'] = []
                 page.mouse.move(310, box['y'] + 370)
                 check_strip('exit')
                 exit_changes = page.evaluate('window.dockExit')
                 assert exit_changes, 'Dock did not respond to pointer exit'
                 results['dock']['exit_changes_ms'] = exit_changes
+                restores = page.evaluate('(window.stripRestores || 0) - window.beforeExit')
+                results['dock']['exit_restores'] = restores
+                if args.check_dock_cache:
+                    assert restores > 0, 'Dock exit did not reuse resting pixels'
+                trace = control.request('metrics')['frame_trace']
+                control.request('trace_frames', enabled=False)
+                epoch = page.evaluate('window.exitEpoch')
+                offset = trace['session_epoch_us'] / 1000 - epoch
+                exports = [[round(offset + (f['start_us'] + f['total_us']) / 1000, 2),
+                            f['headless_export']['pixels']] for f in trace['samples'] if 'headless_export' in f]
+                writes = [[round(us / 1000 - epoch, 2), size] for us, size in exit_socket.pop('delivery_trace')
+                          if 0 <= us / 1000 - epoch < 1900]
+                (base/'dock-exit.json').write_text(json.dumps(dict(epoch=epoch, exports=exports,
+                    writes=writes, changes=exit_changes), indent=2)+'\n')
                 results['dock']['exact_return'] = True
                 # One vertical entry, with no horizontal sweep to extend the timer.
                 log = run/'remote-exporter-1.log'

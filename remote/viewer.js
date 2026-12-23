@@ -152,6 +152,7 @@ function startupDownloadRate() {
   return rates.length >= 2 ? Math.round(Math.max(...rates)) : null;
 }
 
+const LUMA_STRIP = 0x4c535452;
 const LUMA_WEBP = 0x4c574250;
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
 const FRAMEBUFFER_UPDATE = 0;
@@ -470,6 +471,28 @@ class ClearRFB extends RFB {
     return complete;
   }
   _handleRect() {
+    if (this._FBU.encoding === LUMA_STRIP) {
+      if (this._sock.rQwait('Dock cache', 1)) return false;
+      const {x, y, width, height} = this._FBU;
+      const op = this._sock.rQshift8();
+      const top = this._fbHeight - 240;
+      if (!this.health?.limits?.dock_cache || op > 1 || y < top || x + width > this._fbWidth ||
+          y + height > this._fbHeight || !width || !height) return this._fail('Invalid Dock cache region');
+      if (!op) {
+        if (x || width !== this._fbWidth || height !== 240 || this._canvas.width !== width ||
+            this._canvas.height !== this._fbHeight) return this._fail('Invalid Dock cache size');
+        this.dockStrip = this._canvas.getContext('2d').getImageData(x, y, width, height);
+      } else {
+        if (this.dockStrip?.width !== this._fbWidth) return this._fail('Missing Dock cache');
+        const pixels = new Uint8Array(4 * width * height);
+        for (let i = 0; i < height; i++) {
+          const start = 4 * ((y - top + i) * this._fbWidth + x);
+          pixels.set(this.dockStrip.data.subarray(start, start + 4 * width), 4 * i * width);
+        }
+        this._display.blitImage(x, y, width, height, pixels, 0);
+      }
+      return true;
+    }
     if (this._FBU.encoding === LUMA_WEBP) {
       const {x, y, width, height} = this._FBU;
       if (this._sock.rQwait('WebP length', 4)) return false;
@@ -1086,6 +1109,7 @@ class ClearRFB extends RFB {
       encodings.pseudoEncodingLastRect, encodings.pseudoEncodingQEMUExtendedKeyEvent,
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
       encodings.pseudoEncodingContinuousUpdates,
+      ...(this.health?.limits?.dock_cache && hd.checked ? [LUMA_STRIP] : []),
       ...(this.health?.limits?.lossless_webp ? [LUMA_WEBP] : []),
       ...(outputBoundary ? [SUPPORTED_MESSAGES] : []),
     ]);
