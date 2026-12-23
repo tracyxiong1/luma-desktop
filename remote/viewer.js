@@ -657,7 +657,12 @@ class ClearRFB extends RFB {
     // CopyRect preserves JPEG artifacts. Repaint just the moving pane
     // after a quiet interval, without refreshing the desktop around it.
     const gesture = this.pixelCarry || this.wheelAxes?.y;
-    if (!Number.isFinite(gesture?.time) || performance.now() - gesture.time >= 320) return;
+    if (!Number.isFinite(gesture?.time)) return;
+    if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) gesture.previewCopies = true;
+    // The last copies can still be in transit when the viewer switches
+    // back to standard JPEG. Keep the pane until the queued frame drains.
+    const budget = gesture.previewCopies ? 1100 : 450;
+    if (performance.now() - gesture.time >= (gesture.previewCopies ? 800 : 320)) return;
     const {x, y, width, height} = this._FBU;
     const box = gesture.copies ??= {left: x, top: y, right: x + width, bottom: y + height};
     box.left = Math.min(box.left, x);
@@ -665,17 +670,20 @@ class ClearRFB extends RFB {
     box.right = Math.max(box.right, x + width);
     box.bottom = Math.max(box.bottom, y + height);
     clearTimeout(this.copyRepaint);
-    // For small menus, count the network trip toward the quiet period.
-    // Keep the original deadline as a fallback if the decoder is busy.
-    const compact = (box.right - box.left) * (box.bottom - box.top) <= 128 * 1024;
-    const delay = compact ? Math.max(150, Math.ceil(320 - (performance.now() - gesture.time))) : 450;
+    // Count the network trip toward the quiet period for bounded panes.
+    const bounded = (box.right - box.left) * (box.bottom - box.top) <= 384 * 1024;
+    if (!bounded) return;
+    const delay = Math.max(150, Math.ceil(320 - (performance.now() - gesture.time)));
     const repaint = (retry) => {
       if (rfb !== this || !this.standardJPEG || hd.checked || !this.inputConnected() ||
           this.waitingForOutputBoundary || !this.fullFrameReady || document.hidden ||
           gesture !== (this.pixelCarry || this.wheelAxes?.y)) return;
       if (this.frameStart || this._display.pending() || this.scrollPreviewQuality ||
           performance.now() - gesture.time < 320) {
-        if (retry) this.copyRepaint = setTimeout(() => repaint(false), 450 - delay);
+        if (retry) {
+          const wait = Math.min(retry, 80);
+          this.copyRepaint = setTimeout(() => repaint(retry - wait), wait);
+        }
         return;
       }
       const w = box.right - box.left, h = box.bottom - box.top;
@@ -687,7 +695,7 @@ class ClearRFB extends RFB {
       this._sendEncodings();
       RFB.messages.fbUpdateRequest(this._sock, false, box.left, box.top, w, h);
     };
-    this.copyRepaint = setTimeout(() => repaint(compact), delay);
+    this.copyRepaint = setTimeout(() => repaint(budget - delay), delay);
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
@@ -704,7 +712,8 @@ class ClearRFB extends RFB {
     // Hover highlights can split one scroll into several short copies.
     // Count completed rectangles within this framebuffer update only.
     if (complete && this._FBU.encoding === encodings.encodingCopyRect && !this.frameCopied) {
-      if (this.standardJPEG && this.health?.limits?.recovery_quality)
+      if ((this.standardJPEG || (!hd.checked && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY)) &&
+          this.health?.limits?.recovery_quality)
         this.trackStandardCopy();
       this.copiedPixels = (this.copiedPixels || 0) + this._FBU.width * this._FBU.height;
       if (this.copiedPixels < 384 * 1024) return true;

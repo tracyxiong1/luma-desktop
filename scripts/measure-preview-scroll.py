@@ -369,7 +369,7 @@ def replay_image_cache(messages, cache_type):
                 cold_v2_aligned=total, cold_v3=packed)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120, check_cards=False):
     stock = password is not None
     messages = []
     recording = False
@@ -463,22 +463,22 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         window.copyTrace.push([x, y, width, height]);
                     }
                 """)
-            if grid:
+            if grid or check_cards:
                 source += """
-                window.checkGridPixels = async (canvas, x, y, w, h) => {
+                window.checkPanePixels = async (canvas, x, y, w, h) => {
                     const read = () => new Uint32Array(canvas.getContext('2d').getImageData(x,y,w,h).data.buffer);
                     const before = read(), start = performance.now();
                     if (rfb.frameStart || rfb.scrollPreviewQuality || rfb._display.pending())
-                        throw Error('grid still moving');
+                        throw Error('pane still moving');
                     rfb.fullFrameReady = false;
                     rfb.unpaintedFrame = [[x,y,x+w,y+h]];
                     clearTimeout(rfb.restoreTextTimer);
                     rfb.restoreTextTimer = setTimeout(() => {}, 15000);
                     rfb._sendEncodings();
-                    if (rfb.standardJPEG) throw Error('expected lossless grid reference');
+                    if (rfb.standardJPEG) throw Error('expected lossless pane reference');
                     RFB.messages.fbUpdateRequest(rfb._sock, false, x,y,w,h);
                     while (!rfb.fullFrameReady || rfb._display.pending()) {
-                        if (performance.now()-start > 12000) throw Error('grid repaint timed out');
+                        if (performance.now()-start > 12000) throw Error('pane repaint timed out');
                         await new Promise(requestAnimationFrame);
                     }
                     clearTimeout(rfb.restoreTextTimer);
@@ -839,9 +839,14 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         screenshot.with_suffix('.deadline.json').write_text(json.dumps(result['deadline_diff'])+'\n')
         assert len(samples) == 1, ('feed did not settle', samples[0], samples[-1], result['feed_repaint_diff'])
         assert not result['deadline_diff']['full'], result['deadline_diff']
+    if check_cards and control:
+        result['card_repaint_diff'] = canvas.evaluate(
+            '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
+        screenshot.with_suffix('.cards.json').write_text(json.dumps(result['card_repaint_diff'])+'\n')
+        assert result['card_repaint_diff'] == 0, 'cards retained lossy pixels'
     if grid and control:
         result['grid_repaint_diff'] = canvas.evaluate(
-            '(c,[x,y,s]) => window.checkGridPixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
+            '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
         screenshot.with_suffix('.grid.json').write_text(json.dumps({'grid_repaint_diff': result['grid_repaint_diff']})+'\n')
         if proxy.bits_per_second >= 4_000_000:
             assert result['grid_repaint_diff'] == 0, 'grid retained lossy pixels'
@@ -1182,6 +1187,7 @@ def main():
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
     parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
+    parser.add_argument('--check-card-repaint', action='store_true', help='compare settled browser cards to a lossless repaint')
     parser.add_argument('--check-cursor', action='store_true', help='verify browser link and text cursor shapes in Luma')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
@@ -1212,6 +1218,8 @@ def main():
     if args.check_cursor and not use_browser:
         parser.error('--check-cursor requires a browser')
     scale = 2 if args.hd else 1
+    if args.check_card_repaint and (not args.cards or not args.trace_frames or args.feed or args.sidebar):
+        parser.error('--check-card-repaint requires --cards --trace-frames without --feed or --sidebar')
     if args.check_refinement is not None and not (args.hd and args.cards):
         parser.error('--check-refinement requires --hd --cards')
     if args.two_axis and not use_browser:
@@ -1289,7 +1297,7 @@ def main():
                 results[name], canvas, point = measure(
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
-                    cards=args.cards, scale=scale, from_dock=args.from_dock,
+                    cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
                     resume_wheel=args.resume_wheel, steps=steps)
                 if args.feed and control:
@@ -1468,7 +1476,7 @@ def main():
                     after = (base/'luma-scroll.txt').read_text().splitlines()
                     assert len(after) == len(positions) + 1 and float(after[-1]) == 48, after[-3:]
                     diff = canvas.evaluate(
-                        '(c,[x,y,s]) => window.checkGridPixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
+                        '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
                     results[name]['isolated_step_diff'] = diff
                     assert diff == 0, diff
                 if args.tab and name == 'luma':
