@@ -28,7 +28,7 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     archive, inbox = workspace/'Archive', workspace/'Inbox'
     archive.mkdir()
     inbox.mkdir()
-    for name in ('Meeting Notes.txt', 'Notes.txt', 'Outline.txt', 'Schedule.txt', 'Summary.txt'):
+    for name in ('Meeting Notes.txt', 'Notes.txt', 'Q项目年度计划报告.txt', 'Q项目年度计划报告最终修改交付版本附录及财务数据.txt', 'Summary.txt'):
         (workspace/name).write_text(f'Contents of {name}\n')
     raw = workspace/os.fsdecode(b'draft-\xff.txt')
     raw.write_bytes(b'the original draft\x00')
@@ -151,7 +151,7 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         image = wait(grid_frame, 'both folders and the focused filename are painted')
         image.save(desk.run/'files-icons.png')
         if worktree:
-            assert view['vividSelection']
+            wait(lambda: ui()['vividSelection'], 'the grid owns selection focus after the toolbar releases it')
             cx, cy = point(tile(archive.name)['geometry'])
             scale = desk.state()['outputs'][0]['scale']
             def sample(dx, dy):
@@ -177,8 +177,12 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     if worktree:
         wrapped = tile('Meeting Notes.txt')
         assert not wrapped['nameTruncated'] and wrapped['nameLines'] == 2, wrapped
+        chinese = tile('Q项目年度计划报告.txt')
+        assert not chinese['nameTruncated'] and chinese['nameLines'] == 2, chinese
+        long_name = tile('Q项目年度计划报告最终修改交付版本附录及财务数据.txt')
+        assert long_name['nameTruncated'] and long_name['nameLines'] == 1, long_name
         assert tile(archive.name)['nameLines'] == 1
-        record('a two-word filename shows both words and its extension in the icon grid')
+        record('English and Chinese filenames wrap while overlong captions retain middle elision')
 
     names = [row['name'] for row in state()['rows']]
     columns = view['columns']
@@ -201,6 +205,8 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     wait(lambda: focus() == archive.name and ui()['contentY'] == 0, 'Home brings the first row into view')
     record('grid arrows, selection modifiers and page navigation use the shared Files selection model')
 
+    before_copy = state()['generation']
+
     def start_drag():
         x, y = point(tile(raw_label)['geometry'])
         desk.send('mousemove', x, y, 'mousedown', 1, 'sleep', .06, 'mousemove', x + 28, y)
@@ -218,6 +224,9 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     copied = inbox/raw.name
     wait(copied.is_file, 'the neighboring folder receives the raw-byte filename')
     wait(lambda: not state()['task_busy'] and not ui()['fileDragActive'], 'the Files queue has settled')
+    # A copy refreshes the grid. A press on the outgoing delegate is cancelled.
+    wait(lambda: (current := state())['generation'] > before_copy and not current['busy'],
+         'the refreshed grid is ready for the second drag')
     assert copied.read_bytes() == raw.read_bytes() and not (archive/raw.name).exists()
     record('dragging horizontally between adjacent folder icons copies into the second folder only')
 

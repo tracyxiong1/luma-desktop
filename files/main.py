@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, Property, QProcess, Qt, QTimer, QUrl,
     Signal, Slot,
 )
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QFont, QFontMetricsF, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QFont, QFontMetricsF, QGuiApplication, QKeySequence, QShortcut, QTextLayout, QTextOption
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from standard_folders import LOCATIONS, SIDEBAR_LOCATIONS, standard_folders
@@ -409,6 +409,27 @@ class Browser(QAbstractListModel):
                     dates[label] = [row['modified'] // 1_000_000 if label != '—' else None, label]
             return list(dates.values())
         return []
+
+    @Slot(str, QFont, float, result=bool)
+    def fitsIconCaption(self, name, font, width):
+        # Use the same Unicode break opportunities as Text.WordWrap, including
+        # CJK names without spaces. Oversized words still need middle elision.
+        layout = QTextLayout(name, font)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WordWrap)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        try:
+            for _ in range(2):
+                line = layout.createLine()
+                if not line.isValid():
+                    return True
+                line.setLineWidth(width)
+                if line.naturalTextWidth() > width:
+                    return False
+            return not layout.createLine().isValid()
+        finally:
+            layout.endLayout()
 
     @Slot(QFont, int, result=int)
     def fittedNameWidth(self, font, limit):

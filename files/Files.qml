@@ -8311,20 +8311,14 @@ ApplicationWindow {
                                     text: row.entryInfo.name
                                     textFormat: Text.PlainText
                                     font: row.font
-                                    // Only wrap when a word boundary leaves both lines intact.
-                                    // Otherwise keep the extension visible with middle elision.
+                                    // Keep the extension visible when two lines are insufficient.
                                     wrapMode: {
-                                        if (!row.twoLineCaption || !text.includes(" ")) return Text.NoWrap
+                                        if (!row.twoLineCaption) return Text.NoWrap
                                         const limit = row.availableWidth
                                         const extent = rowMetrics.advanceWidth(text)
                                         if (extent <= limit || extent > 2 * limit + rowMetrics.advanceWidth(" "))
                                             return Text.NoWrap
-                                        for (let i = text.indexOf(" "); i > 0; i = text.indexOf(" ", i + 1)) {
-                                            if (rowMetrics.advanceWidth(text.slice(0, i)) > limit) break
-                                            if (rowMetrics.advanceWidth(text.slice(i + 1)) <= limit)
-                                                return Text.WordWrap
-                                        }
-                                        return Text.NoWrap
+                                        return browser.fitsIconCaption(text, font, limit) ? Text.WordWrap : Text.NoWrap
                                     }
                                     elide: Text.ElideMiddle
                                     horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
