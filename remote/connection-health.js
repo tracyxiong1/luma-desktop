@@ -169,16 +169,21 @@ export class ConnectionHealth {
     const frameAge = now - this.framePending;
     const lastProgressAge = this.frameProgressAt === null ? null : now - this.frameProgressAt;
     const frameDeadline = this.layoutFrameDeadline ?? this.framePending + this.limits.graphics_progress_limit_s * 1000;
-    const progressing = this.limits.receipt_window_bytes && lastProgressAge !== null &&
-      lastProgressAge < frameTimeout && now < frameDeadline;
-    const graphicsExpired = this.framePending !== null && frameAge >= frameTimeout && !progressing;
+    // Use the same inactivity deadline for expiry and for deciding whether
+    // a long browser task crossed it. A fragment can advance this deadline
+    // past the original request timeout, but never past the hard limit.
+    const lastActivity = this.limits.receipt_window_bytes && this.frameProgressAt !== null
+      ? this.frameProgressAt : this.framePending;
+    const idleDeadline = lastActivity + frameTimeout;
+    const graphicsExpired = this.framePending !== null && frameAge >= frameTimeout &&
+      (now >= idleDeadline || now >= frameDeadline);
     if (!probeExpired && !graphicsExpired) return true;
 
     // A paused browser can wake with both a watchdog timer and real socket
     // responses already queued. Confirm once, keeping input checks strict.
     const withinFrameBudget = !graphicsExpired || now < frameDeadline;
     if (responseCheck !== null && withinFrameBudget) {
-      const responseDeadline = probeExpired ? this.pending.started + probeTimeout : this.framePending + frameTimeout;
+      const responseDeadline = probeExpired ? this.pending.started + probeTimeout : idleDeadline;
       if (this.responseRecheck === null && recheckGap === null &&
           previousCheck < responseDeadline && sinceLastCheck >= 2 * CHECK_INTERVAL_MS) {
         this.responseRecheck = setTimeout(() => {

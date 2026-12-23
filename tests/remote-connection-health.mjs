@@ -402,3 +402,35 @@ test('repeated receipts cannot extend the confirmation window for a missing echo
     assert.equal(rechecks.size, 0);
   });
 });
+
+test('a stalled browser can finish a fragmented frame after its last progress deadline', () => {
+  for (const outcome of ['decoded', 'decoder-first', 'missing', 'input']) {
+    withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+      health.limits = { ...limits, receipt_window_bytes: 65536 };
+      health.requestFrame = () => {};
+      health.framePending = 0;
+      at(2600);
+      socket.receive(new Uint8Array(32));
+      health.frameFragment();
+      at(4000);
+      assert.equal(health.check(), true);
+      // The timer wakes after the 5600 ms inactivity deadline. A queued
+      // decoder callback can still run before the single confirmation.
+      at(5650);
+      if (outcome === 'decoder-first') health.frameDecoded();
+      else health.tick();
+      assert.deepEqual(lost, []);
+      assert.equal(rechecks.size, 1);
+      if (outcome === 'input') {
+        socket.send(new Uint8Array(8));
+        assert.equal(socket.bufferedAmount, 0);
+      } else {
+        if (outcome === 'decoded') health.frameDecoded();
+        at(5750);
+        nextTask();
+      }
+      assert.deepEqual(lost, ['decoded', 'decoder-first'].includes(outcome) ? [] : ['graphics_timeout']);
+      assert.equal(rechecks.size, 0);
+    });
+  }
+});
