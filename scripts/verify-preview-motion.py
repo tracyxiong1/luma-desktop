@@ -855,17 +855,17 @@ window.markSettings = name => {
                 results['dock']['compressed_sweep'] = 'Using image quality level 4 ' in negotiation
                 if results['dock']['narrow_ticks']:
                     assert results['dock']['compressed_sweep'], 'no narrow Dock sweep negotiated'
-                # Measure the last visible change after exit separately from
-                # the forced lossless refresh used to check the final pixels.
-                canvas.evaluate('''c => {
+                # Measure vertical entry and exit separately from a sweep.
+                # Stop sampling before the forced lossless comparison.
+                watch_strip = '''c => {
                     const ctx = c.getContext('2d');
                     const read = () => new Uint32Array(ctx.getImageData(0,c.height-240,c.width,240).data.buffer);
                     let prior = read();
-                    window.dockExit = new Promise(resolve => {
+                    window.dockTransition = new Promise(resolve => {
                         const timeout = setTimeout(() => resolve(null), 3000);
                         c.addEventListener('mousemove', () => {
-                            window.exitEpoch = Date.now();
-                            window.beforeExit = window.stripRestores || 0;
+                            window.transitionEpoch = Date.now();
+                            window.beforeTransition = window.stripRestores || 0;
                             const start = performance.now(), changes = [];
                             function sample() {
                                 const elapsed = Math.round(performance.now() - start);
@@ -886,27 +886,32 @@ window.markSettings = name => {
                             requestAnimationFrame(sample);
                         }, {once:true});
                     });
-                }''')
-                assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
-                exit_socket = proxy.latest()
-                exit_socket['delivery_trace'] = []
-                page.mouse.move(310, box['y'] + 370)
-                check_strip('exit')
-                exit_changes = page.evaluate('window.dockExit')
-                assert exit_changes, 'Dock did not respond to pointer exit'
-                results['dock']['exit_changes_ms'] = exit_changes
-                restores = page.evaluate('(window.stripRestores || 0) - window.beforeExit')
-                results['dock']['exit_restores'] = restores
-                trace = control.request('metrics')['frame_trace']
-                control.request('trace_frames', enabled=False)
-                epoch = page.evaluate('window.exitEpoch')
-                offset = trace['session_epoch_us'] / 1000 - epoch
-                exports = [[round(offset + (f['start_us'] + f['total_us']) / 1000, 2),
-                            f['headless_export']['pixels']] for f in trace['samples'] if 'headless_export' in f]
-                writes = [[round(us / 1000 - epoch, 2), size] for us, size in exit_socket.pop('delivery_trace')
-                          if 0 <= us / 1000 - epoch < 1900]
-                (base/'dock-exit.json').write_text(json.dumps(dict(epoch=epoch, exports=exports,
-                    writes=writes, changes=exit_changes, restores=restores), indent=2)+'\n')
+                }'''
+                def measure_transition(phase, y):
+                    assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+                    socket = proxy.latest()
+                    socket['delivery_trace'] = []
+                    canvas.evaluate(watch_strip)
+                    page.mouse.move(310, y)
+                    check_strip(phase)
+                    changes = page.evaluate('window.dockTransition')
+                    assert changes, f'Dock did not respond to pointer {phase}'
+                    results['dock'][phase + '_changes_ms'] = changes
+                    restores = page.evaluate('(window.stripRestores || 0) - window.beforeTransition')
+                    results['dock'][phase + '_restores'] = restores
+                    trace = control.request('metrics')['frame_trace']
+                    control.request('trace_frames', enabled=False)
+                    epoch = page.evaluate('window.transitionEpoch')
+                    offset = trace['session_epoch_us'] / 1000 - epoch
+                    exports = [[round(offset + (f['start_us'] + f['total_us']) / 1000, 2),
+                                f['headless_export']['pixels']] for f in trace['samples'] if 'headless_export' in f]
+                    writes = [[round(us / 1000 - epoch, 2), size] for us, size in socket.pop('delivery_trace')
+                              if 0 <= us / 1000 - epoch < 1900]
+                    (base/f'dock-{phase}.json').write_text(json.dumps(dict(epoch=epoch, exports=exports,
+                        writes=writes, changes=changes, restores=restores), indent=2)+'\n')
+                    return restores
+
+                restores = measure_transition('exit', box['y'] + 370)
                 if args.check_dock_cache:
                     assert restores > 0, 'Dock exit did not reuse resting pixels'
                 results['dock']['exact_return'] = True
@@ -914,8 +919,7 @@ window.markSettings = name => {
                 log = run/'remote-exporter-1.log'
                 quality = 'Using image quality level 6 '
                 count = log.read_text().count(quality)
-                page.mouse.move(310, box['y'] + box['height'] - 42)
-                check_strip('entry')
+                measure_transition('entry', box['y'] + box['height'] - 42)
                 assert log.read_text().count(quality) == count + 1
                 results['dock']['exact_entry'] = True
                 # Duplicate samples at a reversal must neither discard

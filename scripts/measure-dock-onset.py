@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))['launch']
 
 
-def sample(page, canvas, connection, control, x, y):
+def sample(page, canvas, connection, control, x, y, base):
     page.mouse.move(310, 300)
     # Allow the previous exit animation and hint removal to drain on slow links.
     page.wait_for_timeout(1500)
@@ -57,13 +57,19 @@ def sample(page, canvas, connection, control, x, y):
     page.mouse.move(box['x'] + x, box['y'] + y)
     row = page.evaluate('window.dockSample')
     assert row, 'missing browser mousemove or animation frame'
-    epoch = row.pop('epoch')
+    epoch = row['epoch']
     packets = connection.pop('packet_times')
     writes = connection.pop('delivery_trace')
     metrics = control.request('metrics')
     control.request('trace_frames', enabled=False)
     row['early'] = metrics['remote_pointer_redraw_requests'] - previous
     trace = metrics['frame_trace']
+    missing = {'dock_enter_us', 'dock_enter_to_commit_us'} - trace.keys()
+    if missing:
+        path = base / 'incomplete.json'
+        path.write_text(json.dumps(dict(x=x, y=y, browser=row, trace=trace,
+                                        packets=packets, writes=writes), indent=2) + '\n')
+        raise AssertionError(f'Missing {sorted(missing)} at ({x}, {y}), see {path}')
     # The first commit after entry need not be the visible change. Keep
     # compositor timing separate from the browser's pixel observation.
     row['enter'] = round((trace['session_epoch_us'] + trace['dock_enter_us']) / 1000 - epoch, 2)
@@ -126,7 +132,7 @@ def main():
                 box = tools[name]
                 x, y = (round(panel[k] - panel['geometry_offset'][k] + box[k] + box[extent] / 2)
                         for k, extent in [('x', 'width'), ('y', 'height')])
-                row = sample(page, canvas, connection, control, x, y)
+                row = sample(page, canvas, connection, control, x, y, base)
                 assert proxy.latest() is connection
                 rows.append(dict(name=name, x=x, y=y, mbps=args.mbps, **row))
                 (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')

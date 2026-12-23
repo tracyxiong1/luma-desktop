@@ -2423,6 +2423,11 @@ ApplicationWindow {
                     settleWave.stop()
                     waveX = pointerX
                     if (exiting) Qt.callLater(finishExit)
+                    else if (remoteWave && tracking && !dockHint.settling) {
+                        // Start the narrow wave on strip entry, including
+                        // the space between buttons before an anchor exists.
+                        dockHint.waitForRest()
+                    }
                 }
                 property bool motionReady: true
                 // A popup still forwards hover events to the strip. Avoid
