@@ -42,7 +42,7 @@ Window {
     // A white overlay defeats the compositor brightness cap on pale scenes.
     // Use separate shades so a matching wallpaper cannot hide both states.
     // A popup grab can leave a sibling's last hover latched.
-    readonly property color hoverTint: headerMenuOpen || (active && keyboardHint) ? "transparent" : glass ? "#803b414b" : theme.tokens.colors.panel
+    readonly property color hoverTint: headerMenuOpen || keyboardHint ? "transparent" : glass ? "#803b414b" : theme.tokens.colors.panel
     readonly property color selectedTint: glass ? "#d85c6470" : theme.tokens.colors.selection
     readonly property int headerSize: width >= 1024 ? theme.tokens.font.control : theme.tokens.font.body
     readonly property bool compactHeaders: width < 480
@@ -132,11 +132,16 @@ Window {
         // Focus changes can deliver a synthetic hover at the same coordinates.
         readonly property point position: point.position
         onPositionChanged: panel.keyboardHint = false
+        // Re-entering at the same coordinates delivers no position change.
+        onHoveredChanged: if (!hovered && !panel.active && !panel.headerMenuOpen)
+            panel.keyboardHint = false
     }
     readonly property Item hintHeader: {
         if (!visible || headerMenuOpen || timeLabel.down || batteryButton.down || networkButton.down
                 || menuHeaders.some(button => button.down)) return null
-        if (active && keyboardHint) return focusedHeader
+        // Returning keyboard focus to an app is not new pointer input.
+        // Leave the parked header quiet until the pointer moves.
+        if (keyboardHint) return active ? focusedHeader : null
         if (hoveredHeader) return hoverHintReady ? hoveredHeader : null
         return active ? focusedHeader : null
     }

@@ -1357,6 +1357,7 @@ def exercise_header_hints(desk, record, result):
     wait(lambda: not panel()['menu']['visible'] and notes()['active'],
          'native keyboard focus returns to the original note')
     record('hover and keyboard hints disappear when the corresponding actual menus open')
+    check_dismissed_header('parked-notifications', 'notification_button', 'Notifications')
 
     desk.send('mousemove', *point(panel()['desktop_button']))
     shown('Desktops menu')
