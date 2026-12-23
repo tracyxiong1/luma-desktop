@@ -544,7 +544,7 @@ pub(crate) fn read_frame(
     write_frame(bytes, size, reverse_rows, file)
 }
 
-pub(crate) fn write_frame(
+pub(crate) fn append_frame_rows(
     bytes: &[u8],
     size: Size<i32, Physical>,
     reverse_rows: bool,
@@ -576,6 +576,16 @@ pub(crate) fn write_frame(
     } else {
         file.write_all(bytes)?;
     }
+    Ok(())
+}
+
+pub(crate) fn write_frame(
+    bytes: &[u8],
+    size: Size<i32, Physical>,
+    reverse_rows: bool,
+    file: &mut File,
+) -> Result<(), Box<dyn std::error::Error>> {
+    append_frame_rows(bytes, size, reverse_rows, file)?;
     fcntl_add_seals(
         file,
         SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,

@@ -1626,6 +1626,7 @@ pub fn init_output(
                                 &framebuffer,
                                 size,
                                 frame_render.output_damage,
+                                frame_render.bands,
                                 trace.is_some(),
                             ) {
                                 Ok(timing) => frame_render.headless_export = timing,

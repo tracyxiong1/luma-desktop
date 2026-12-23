@@ -121,8 +121,14 @@ impl FrameExport {
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
         damage: Option<Rectangle<i32, Physical>>,
+        bands: Option<[Rectangle<i32, Physical>; 2]>,
         trace: bool,
     ) -> Result<Option<ExportTiming>, ExportSkip> {
+        let bands = bands.filter(|_| {
+            self.request.get() == Some(b'N')
+                && self.last_size.get() == Some(size)
+                && self.pending_damage.get().is_none()
+        });
         let full = Rectangle::from_size(size);
         // Damage is relative to the last draw, not the last delivered frame.
         // Never reuse a baseline across a resize or a new viewer.
@@ -143,7 +149,7 @@ impl FrameExport {
         };
         self.pending_damage.set(None);
         self.last_size.set(Some(size));
-        self.send_frame(renderer, target, size, region, request, trace)
+        self.send_frame(renderer, target, size, region, bands, request, trace)
             .map_err(|error| {
                 tracing::error!(%error, "Cannot deliver headless frame");
                 let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
@@ -157,34 +163,55 @@ impl FrameExport {
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
         region: Rectangle<i32, Physical>,
+        bands: Option<[Rectangle<i32, Physical>; 2]>,
         request: u8,
         trace: bool,
     ) -> Result<Option<ExportTiming>, Error> {
         let start = trace.then(Instant::now);
-        let mapping = renderer.copy_framebuffer(
-            target,
-            Rectangle::new(
-                (region.loc.x, size.h - region.loc.y - region.size.h).into(),
-                (region.size.w, region.size.h).into(),
-            ),
-            Fourcc::Abgr8888,
-        )?;
-        // The copy can already wait for rendering on software drivers.
-        // Keep it separate from the subsequent CPU mapping in the trace.
-        let copied = start.map(|start| micros(start.elapsed()));
-        let bytes = renderer.map_texture(&mapping)?;
-        let mapped = start.map(|start| (micros(start.elapsed()), Instant::now()));
         let mut pixels = File::from(memfd_create(
             "luma-output",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?);
-        crate::screenshot::write_frame(bytes, region.size, mapping.flipped(), &mut pixels)?;
+        let regions = bands
+            .as_ref()
+            .map_or(std::slice::from_ref(&region), |b| &b[..]);
+        let (mut copied, mut readback, mut count, mut reversed) = (0, 0, 0, false);
+        for (index, region) in regions.iter().enumerate() {
+            let begin = trace.then(Instant::now);
+            let mapping = renderer.copy_framebuffer(
+                target,
+                Rectangle::new(
+                    (region.loc.x, size.h - region.loc.y - region.size.h).into(),
+                    (region.size.w, region.size.h).into(),
+                ),
+                Fourcc::Abgr8888,
+            )?;
+            if let Some(t) = begin {
+                copied += micros(t.elapsed());
+            }
+            let bytes = renderer.map_texture(&mapping)?;
+            if let Some(t) = begin {
+                readback += micros(t.elapsed());
+            }
+            count += region.size.w as u64 * region.size.h as u64;
+            reversed = mapping.flipped();
+            if index + 1 == regions.len() {
+                crate::screenshot::write_frame(bytes, region.size, reversed, &mut pixels)?;
+            } else {
+                crate::screenshot::append_frame_rows(bytes, region.size, reversed, &mut pixels)?;
+            }
+        }
         let mut header = [request; 9];
         header[1..5].copy_from_slice(&size.w.to_le_bytes());
         header[5..].copy_from_slice(&size.h.to_le_bytes());
-        if region != Rectangle::from_size(size) {
-            header[0] = b'P';
-            let bounds = [region.loc.x, region.loc.y, region.size.w, region.size.h];
+        if bands.is_some() || region != Rectangle::from_size(size) {
+            let bounds = if let Some([a, b]) = bands {
+                header[0] = b'B';
+                [a.loc.y, a.size.h, b.loc.y, b.size.h]
+            } else {
+                header[0] = b'P';
+                [region.loc.x, region.loc.y, region.size.w, region.size.h]
+            };
             for (dst, value) in header[1..].chunks_exact_mut(2).zip(bounds) {
                 dst.copy_from_slice(&u16::try_from(value)?.to_le_bytes());
             }
@@ -201,12 +228,12 @@ impl FrameExport {
             &mut ancillary,
             SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
         )?;
-        Ok(mapped.map(|(readback_us, published)| ExportTiming {
-            readback_us,
-            copy_framebuffer_us: copied.unwrap(),
-            publish_us: micros(published.elapsed()),
-            reversed: mapping.flipped(),
-            pixels: region.size.w as u64 * region.size.h as u64,
+        Ok(start.map(|start| ExportTiming {
+            readback_us: readback,
+            copy_framebuffer_us: copied,
+            publish_us: micros(start.elapsed()).saturating_sub(readback),
+            reversed,
+            pixels: count,
         }))
     }
 }

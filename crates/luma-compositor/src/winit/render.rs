@@ -360,6 +360,7 @@ impl Canvas {
                 Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
                         output_damage: Some(host_region),
+                        bands: None,
                         damage_areas: None,
                         headless_export: None,
                         headless_skip: None,
@@ -408,6 +409,7 @@ impl Canvas {
         let output_damage = if reuse {
             result
                 .damage
+                .as_deref()
                 .into_iter()
                 .flatten()
                 .copied()
@@ -415,8 +417,12 @@ impl Canvas {
         } else {
             Some(host_region)
         };
+        let bands = output_damage
+            .filter(|bounds| reuse && area(bounds) >= 512 * 1024)
+            .and_then(|bounds| damage_bands(size, result.damage.as_deref()?, area(&bounds)));
         FrameRender {
             output_damage,
+            bands,
             damage_areas: damage_rect_pixels
                 .map(|pixels| (pixels, output_damage.as_ref().map_or(0, area))),
             headless_export: None,
@@ -1532,4 +1538,43 @@ pub(super) fn capture_screenshot_window(
         request.read(renderer, &framebuffer, size)
     };
     captured.deliver(renderer);
+}
+
+// A panel and a Dock update can enclose an almost untouched desktop.
+// Only pay for a second readback if it saves at least half the pixels.
+fn damage_bands(
+    size: Size<i32, Physical>,
+    damage: &[Rectangle<i32, Physical>],
+    union_pixels: u64,
+) -> Option<[Rectangle<i32, Physical>; 2]> {
+    let mut spans = [(size.h, 0); 2];
+    for rect in damage {
+        let rect = rect.intersection(Rectangle::from_size(size))?;
+        let (lo, hi) = &mut spans[usize::from(rect.loc.y >= size.h / 2)];
+        *lo = (*lo).min(rect.loc.y);
+        *hi = (*hi).max(rect.loc.y + rect.size.h);
+    }
+    let [(a, b), (c, d)] = spans;
+    if a >= b || c >= d || b >= c || 2 * size.w as u64 * (b - a + d - c) as u64 > union_pixels {
+        return None;
+    }
+    Some(spans.map(|(y, end)| Rectangle::new((0, y).into(), (size.w, end - y).into())))
+}
+
+#[test]
+fn split_damage_preserves_rows_and_rejects_dense_updates() {
+    let size = Size::from((1000, 800));
+    let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+    let top = rect(0, 0, 1000, 30);
+    let bottom = rect(50, 700, 500, 80);
+    assert_eq!(
+        damage_bands(size, &[bottom, top, rect(30, 60, 20, 10)], 780000),
+        Some([rect(0, 0, 1000, 70), rect(0, 700, 1000, 80)])
+    );
+    assert_eq!(damage_bands(size, &[top], 30000), None);
+    assert_eq!(damage_bands(size, &[top, bottom], 180000), None);
+    assert_eq!(
+        damage_bands(size, &[top, bottom, rect(0, 20, 1000, 720)], 780000),
+        None
+    );
 }

@@ -1225,10 +1225,14 @@ static int grid_update(int partial, int area) {
 
 // Compare small tiles so a caret blink does not encode a whole desktop.
 // LibVNCServer owns the update regions. We own the writable backing pixels.
+enum refresh_mode { FULL_FRAME, PARTIAL_FRAME, FRAME_BAND };
+
 static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int height,
-                    int x, int y0, int partial) {
+                    int x, int y0, enum refresh_mode mode) {
+    // Bands share one publication. Disable scroll copies across the pair.
+    const int partial = mode == PARTIAL_FRAME;
     size_t stride = (size_t)width * 4;
-    if (!partial && (width != screen->width || height != screen->height)) {
+    if (mode == FULL_FRAME && (width != screen->width || height != screen->height)) {
         memcpy(screen->frameBuffer, pixels, stride * height);
         clear_refinement();
         shrink_pending = width * height < screen->width * screen->height &&
@@ -1400,7 +1404,20 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     memcpy(size, header + 1, sizeof(size));
     uint32_t width = le32toh(size[0]), height = le32toh(size[1]);
     int x = 0, y = 0, partial = header[0] == 'P';
-    if (partial) {
+    int first_height = 0, second_y = 0;
+    if (header[0] == 'B') {
+        // Two full-width ranges, packed top-first in the same sealed fd.
+        uint16_t rows[4];
+        memcpy(rows, header + 1, sizeof(rows));
+        y = le16toh(rows[0]);
+        first_height = le16toh(rows[1]);
+        second_y = le16toh(rows[2]);
+        int second_height = le16toh(rows[3]);
+        if (!first_height || !second_height || y + first_height >= second_y ||
+            second_y + second_height > screen->height) return -1;
+        width = screen->width;
+        height = first_height + second_height;
+    } else if (partial) {
         uint16_t rect[4];
         memcpy(rect, header + 1, sizeof(rect));
         x = le16toh(rect[0]);
@@ -1453,7 +1470,13 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
             awaiting_pull, region_pixels(current->copyRegion), region_pixels(current->modifiedRegion),
             !sraRgnEmpty(current->requestedRegion));
     }
-    refresh(screen, pixels, width, height, x, y, partial);
+    if (first_height) {
+        refresh(screen, pixels, width, first_height, 0, y, FRAME_BAND);
+        refresh(screen, (const char *)pixels + (size_t)width * first_height * 4,
+                width, height - first_height, 0, second_y, FRAME_BAND);
+    } else {
+        refresh(screen, pixels, width, height, x, y, partial ? PARTIAL_FRAME : FULL_FRAME);
+    }
     if (current && trace_enabled)
         fprintf(stderr, "damage %zu %zu %d\n", region_pixels(current->copyRegion),
             region_pixels(current->modifiedRegion), current->copyDY);

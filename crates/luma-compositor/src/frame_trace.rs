@@ -60,6 +60,8 @@ pub(crate) struct FrameRender {
     #[serde(skip)]
     pub output_damage: Option<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
     #[serde(skip)]
+    pub bands: Option<[smithay::utils::Rectangle<i32, smithay::utils::Physical>; 2]>,
+    #[serde(skip)]
     pub damage_areas: Option<(u64, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headless_export: Option<ExportTiming>,
