@@ -478,6 +478,9 @@ ApplicationWindow {
             onTriggered: dockHint.settling = false
         }
         function waitForRest() {
+            // A single step from a settled name needs only a short pause.
+            // Continued movement restarts the full sweep window.
+            settleDelay.interval = pointerSettled ? 72 : 160
             settling = true
             settleDelay.restart()
         }
@@ -600,6 +603,7 @@ ApplicationWindow {
             }
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
+                    settle_ms: dockHint.settleDelay.interval,
                     clipped_frames: clippedFrames, name_presented: namePresented,
                     x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
                     tip_x: tipHeight ? anchorPosition.x + shadowInset + tipCenter : null,

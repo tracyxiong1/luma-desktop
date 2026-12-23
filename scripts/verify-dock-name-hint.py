@@ -315,6 +315,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert row['inline_label'] in ('', short_name)
         return bool(row['inline_label'])
 
+    crossing_started = time.monotonic()
     hover(SHORT[0])
     if short_label_visible():
         wait(lambda: not hint(), 'the truncated name hint closes when leaving its entry')
@@ -325,6 +326,9 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         # Text and the native tooltip geometry can arrive on adjacent frames.
         short = wait(lambda: box if (box := hint()).get('text') == short_name
                      and not box['truncated'] else None, 'the new hint fits the complete application name')
+        crossing_elapsed = time.monotonic() - crossing_started
+        if worktree and width == 640 and position == 'bottom' and ui()['dock_magnification']:
+            assert shown['settle_ms'] == 160 and short['settle_ms'] == 72, (shown, short)
         assert sample_logical(short) != crop
         if position == 'bottom' and worktree:
             assert short.get('tip_x') is not None, short
@@ -344,7 +348,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 levels = [tip_frame.getpixel((tip_x, tip_y + dy))[0] for dy in (-5, -4, -3)]
                 assert abs(levels[1] - (levels[0] + levels[2]) / 2) <= 12, levels
                 record('the glass reflection stops at the tip opening', levels=levels)
-        record('the compact Dock hint follows the pointer to a different icon', geometry=short)
+        record('the compact Dock hint follows the pointer to a different icon', geometry=short, seconds=crossing_elapsed)
 
     if worktree and position != 'bottom' and width == 640:
         for _ in range(6):
@@ -645,8 +649,11 @@ def main():
                         help='widen the output while the pointer stays over the same left Dock button')
     parser.add_argument('--expect-deferred-hint', action='store_true', help='check first use creates the tooltip window')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--magnify', action='store_true', help='exercise the magnified bottom icon strip')
     parser.add_argument('--minimized-apps', action='store_true')
     args = parser.parse_args()
+    if args.magnify and (args.dock_position != 'bottom' or args.minimized_apps or args.installed_bundle):
+        parser.error('--magnify needs the worktree bottom icon strip')
     if args.minimized_apps and (args.dock_position != 'bottom' or args.narrow or args.pointer_resize
                                 or args.cycle_output or args.expect_deferred_hint):
         parser.error('--minimized-apps uses a wide bottom Dock')
@@ -664,7 +671,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='dock-name-hint-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme, glass=args.glass,
-                  remote=args.remote_input, cycle_output=args.cycle_output, pointer_resize=args.pointer_resize, checks=[])
+                  remote=args.remote_input, magnify=args.magnify, cycle_output=args.cycle_output, pointer_resize=args.pointer_resize, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -687,7 +694,8 @@ def main():
                                    dock_separate_minimized=True, translucent_dock=True, translucent_popups=args.glass))
             else:
                 write_private_json(config/'appearance.json',
-                                   {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position, 'translucent_popups': args.glass})
+                                   {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position, 'translucent_popups': args.glass,
+                                    **({'dock_magnification': True} if args.magnify else {})})
                 write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
                 for identity, name in ((SHORT[0], short_label(args.dock_position, not bundle)), LONG):
                     install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
@@ -715,6 +723,9 @@ def main():
                             capture(session['display'], session['xauthority'], base/'failure.png', session['host_window'])
                             raise
                     else:
+                        if args.magnify:
+                            wait(lambda: SESSION['read'](run/'shell-state.json').get('switcher_ui', {}).get('dock_magnification'),
+                                 'the Shell loads the magnified Dock')
                         exercise(desk, args.dock_position, size, args.scale, base, record,
                                  cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,
                                  expect_deferred_hint=args.expect_deferred_hint, worktree=not bundle,
