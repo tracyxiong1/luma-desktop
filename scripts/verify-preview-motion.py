@@ -776,10 +776,10 @@ window.markSettings = name => {
                 }'''
                 def check_strip(phase):
                     page.wait_for_timeout(2000)
-                    if phase == 'hover':
+                    if phase in ('hover', 'fine-steps'):
                         tail = page.evaluate('window.finishDockTail()')
-                        (base/'dock-hover-tail.json').write_text(json.dumps(tail, indent=2)+'\n')
-                        results['dock']['hover_tail'] = tail[-1]
+                        (base/f'dock-{phase}-tail.json').write_text(json.dumps(tail, indent=2)+'\n')
+                        results['dock'][phase.replace('-', '_') + '_tail'] = tail[-1]
                     settled = canvas.evaluate(snapshot)
                     page.evaluate("""() => {
                         if (window.motionQuality()) throw Error('temporary quality still active');
@@ -797,7 +797,7 @@ window.markSettings = name => {
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
             if args.check_dock_refinement:
-                canvas.evaluate('''c => {
+                start_tail = '''c => {
                     const ctx = c.getContext('2d');
                     const samples = [];
                     const start = performance.now(), bytes = window.motionBytes();
@@ -816,7 +816,8 @@ window.markSettings = name => {
                     sample();
                     const timer = setInterval(sample, 50);
                     window.finishDockTail = () => { clearInterval(timer); sample(); return samples; };
-                }''')
+                }'''
+                canvas.evaluate(start_tail)
             page.mouse.move(232, box['y'] + box['height'] - 42)
             for _ in range(40):
                 page.wait_for_timeout(50)
@@ -968,6 +969,7 @@ window.markSettings = name => {
                     assert log.read_text().count(quality) == count + 1, steps
                 # A high-rate pointer can cross a whole cell without a
                 # single sample reaching eight framebuffer pixels.
+                canvas.evaluate(start_tail)
                 fine = results['dock']['fine_steps'] = canvas.evaluate('''async c => {
                     const box = c.getBoundingClientRect();
                     for (let x=330; x<=382; x+=2) {

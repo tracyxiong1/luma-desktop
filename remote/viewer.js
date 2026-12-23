@@ -880,8 +880,13 @@ class ClearRFB extends RFB {
       // A fragmented Dock frame is still arriving even if the display
       // queue is empty. Its normal completion will request the next frame.
       const now = performance.now();
-      const deferDockPull = (this.frameStart || now < this.dockPullPauseUntil) &&
-        this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120;
+      // A small correction after settling can trigger several large
+      // lossless animation frames. Let a fragmented response finish before
+      // requesting another one, even after the preview timer expires.
+      const settlingDock = hd.checked && !this.scrollPreviewQuality && this.frameStart &&
+        this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS && now - this.bottomMoveAt < 220;
+      const deferDockPull = settlingDock || ((this.frameStart || now < this.dockPullPauseUntil) &&
+        this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120);
       // Standard JPEG menu updates can occupy the link for several
       // timer ticks. Rely on completion pulls while they keep arriving.
       const carry = this.pixelCarry;

@@ -399,6 +399,24 @@ assert.deepEqual(changes, [true, false]);
 standard.followPointerMotion();
 assert.equal(standard.motionUntil, now + 220);
 hd.checked = true;
+// A lossless Dock correction can still be arriving after JPEG expires.
+// Never suppress the first pull, fast links or unrelated hover requests.
+for (const [rate,age,fragment,expected] of [
+  [1000,0,false,1], [1000,0,true,0], [2499,219,true,0],
+  [2500,0,true,1], [1000,220,true,1], [1000,Infinity,true,1],
+]) {
+  let requests = 0;
+  rfb = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, _display:{pending:()=>false}, health:{check:()=>true},
+    losslessBitsPerMs:rate, bottomMoveAt:now-age, scrollPreviewQuality:0,
+    frameStart:fragment ? {time:now} : null,
+    requestInputFrame(){ requests++; return true; },
+  });
+  rfb.followPointerMotion();
+  assert.equal(requests,expected);
+  clearTimeout(rfb.motionTimer);
+  rfb = undefined;
+}
 // Standard wheel notches can follow cheap CopyRects at display cadence.
 // Large updates, slow transfers and target changes restore normal pacing.
 {
