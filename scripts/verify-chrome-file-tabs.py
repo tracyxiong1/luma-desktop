@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
+from html import escape
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from urllib.parse import quote, unquote, urlsplit
@@ -24,6 +25,7 @@ from validation_remote import RemoteInput, ViewerInput
 fixture = runpy.run_path(str(Path(__file__).with_name('verify-chromium-document-recovery.py')))
 helpers = fixture['helpers']
 chrome = Path('/usr/bin/google-chrome')
+RICH_FOLDER = '资料 & Notes 📂 %2F'
 DOWNLOADS = 'Received files 中文 #1'
 TEXT = 'Official Chrome · 下载内容'
 
@@ -1364,7 +1366,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
     report['steps'].append('Space toggles Quick Look and Back returns to Home')
 
-    retained = downloads/'archive'
+    retained = downloads/(RICH_FOLDER if report['rich_copy'] else 'archive')
     retained.mkdir()
     # Pass a real path through both Wayland clipboard owners. The browser
     # must provide a fresh selection before Files navigates from Home.
@@ -1395,8 +1397,12 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Alpha | ' + str(downloads))
     # Only Chrome has ever offered this path. A stale Files clipboard or
     # the preceding Chrome copy must not satisfy the post-exit paste.
-    desk.send('key', 'End', 'type', '--clearmodifiers', '--', '/archive')
-    focused('Alpha | ' + str(retained))
+    if report['rich_copy']:
+        desk.send('key', 'Tab', 'key', 'Tab')
+        focused('Alpha | rich editor')
+    else:
+        desk.send('key', 'End', 'type', '--clearmodifiers', '--', '/archive')
+        focused('Alpha | ' + str(retained))
     desk.send('key', 'ctrl+a')
     copy_selection('Chrome before exit')
     wait(lambda: desk.control.request('metrics')['clipboard_snapshot_formats'] > 0,
@@ -1426,6 +1432,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rich-copy', action='store_true',
+                        help='copy a formatted path from a web editor before Chrome exits')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--live-default', action='store_true',
                         help='switch the PNG default to Chrome and back in one live Files window')
@@ -1554,6 +1562,7 @@ def main():
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
+    report['rich_copy'] = args.rich_copy
     report['cold_open'] = args.cold_open
     report['cycle_windows'] = args.cycle_windows
     report['close_minimized'] = args.close_minimized
@@ -1830,6 +1839,9 @@ document.querySelector('a').addEventListener('click', e => {{
     if (e.isTrusted) document.title = 'Alpha | downloaded';
 }});
 </script>""")
+                if args.rich_copy:
+                    page.write(f"""<div contenteditable="true"
+onfocus="document.title='Alpha | rich editor'"><b>{escape(str(home/DOWNLOADS))}/</b><i>{escape(RICH_FOLDER)}</i></div>""")
         originals[name] = (home/name).read_bytes()
     try:
         options = ('--profile', 'release', '--chromium-executable', str(chrome))
