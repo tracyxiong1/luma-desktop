@@ -64,6 +64,9 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
         assert changes > 1 and samples[-1]['bytes'] > 0 and not errors, (samples, errors)
         assert ui()['catalog_actions']['grid_columns'] == grid['grid_columns']
     results[mode + '_grid_elapsed_s'] = time.monotonic() - start
+    if mode == 'hd' and results['interrupt_grid']:
+        results['grid_position'] = [x, y]
+        return
     page.keyboard.press('Escape')
     page.wait_for_timeout(1500)
 
@@ -182,7 +185,42 @@ def exercise(run, runtime, page, proxy, results):
                 route.fulfill(status=503, body='Service unavailable')
         page.route('**/session?*', outage)
     proxy.reject_websocket = results['reject_socket']
+    if results['interrupt_grid']:
+        def grid_offset():
+            ui = json.loads((run/'shell-state.json').read_text())['switcher_ui']
+            return ui['catalog_actions']['result_offset'] if ui['catalog_popup_native_focused'] else None
+
+        page.wait_for_timeout(400)
+        results['initial_offset'] = grid_offset()
+        assert results['initial_offset'] is not None
+        # Keep sending wheel input across the downlink cut. The uplink
+        # remains usable until the viewer detects the stalled stream.
+        canvas.evaluate('''(c, [x,y]) => new Promise(resolve => {
+            const box = c.getBoundingClientRect();
+            window.gridSteps = 0;
+            const timer = setInterval(() => {
+                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                    clientX:box.x+x, clientY:box.y+y, deltaY:12}));
+                if (++window.gridSteps === 4) resolve();
+                if (window.gridSteps === 20) clearInterval(timer);
+            }, 20);
+        })''', results['grid_position'])
+        results['steps_at_cut'] = page.evaluate('window.gridSteps')
+        assert results['steps_at_cut'] < 20
+        started = time.monotonic()
     first['blocked'].add('down')
+    if results['interrupt_grid']:
+        offsets = results['interrupted_offsets'] = []
+        # A settled offset beyond the pre-cut input proves later packets
+        # reached the desktop even though no more pixels were delivered.
+        before_cut = results['initial_offset'] + results['steps_at_cut'] * 12
+        for _ in range(30):
+            page.wait_for_timeout(60)
+            offsets.append(grid_offset())
+            if offsets[-1] is not None and offsets[-1] > before_cut:
+                break
+        else:
+            raise AssertionError(f'no grid motion beyond {before_cut}: {offsets}')
     page.locator('body[data-state=retrying]').wait_for(timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
     results['detection_s'] = time.monotonic() - started
@@ -279,6 +317,14 @@ def exercise(run, runtime, page, proxy, results):
     box = canvas.bounding_box()
     second = proxy.latest()
     assert second is not first
+    if results['interrupt_grid']:
+        # Retiring a remote seat must dismiss its popup grab. The new
+        # lease must start without the old popup holding focus.
+        assert page.evaluate('window.gridSteps') == 20
+        results['popup_after_recovery'] = grid_offset()
+        assert results['popup_after_recovery'] is None, results
+        with ControlClient(runtime) as control:
+            assert not control.request('metrics')['shell_popup_geometry']
     results['additional_recoveries_s'] = []
     for cycle in range(4 if results['repeated'] else 1):
         if cycle:
@@ -327,6 +373,7 @@ def main():
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
+    fault.add_argument('--interrupt-grid', action='store_true', help='cut the HD downlink during a grid gesture')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
@@ -335,13 +382,17 @@ def main():
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
     args = parser.parse_args()
+    if args.interrupt_grid and not args.grid_seconds:
+        parser.error('--interrupt-grid requires --grid-seconds')
     if min(args.soak_seconds, args.hd_soak_seconds, args.grid_seconds) < 0:
         parser.error('soak durations must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-recovery-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, repeated=args.repeated, disconnect_failure=args.disconnect_failure, offline=args.offline, outage=args.outage or args.exhaust or args.retry_now,
+    results = dict(passed=False, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+                   disconnect_failure=args.disconnect_failure, offline=args.offline,
+                   outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,
                    reject_socket=args.reject_socket, soak_seconds=args.soak_seconds, hd_soak_seconds=args.hd_soak_seconds,
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)

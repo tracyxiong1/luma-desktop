@@ -3693,6 +3693,7 @@ ApplicationWindow {
                             // Keep icon and label rasters reusable during elastic edge motion.
                             pixelAligned: true
                             Luma.PixelScroll { id: gridScroll; view: appGrid; reduceMotion: theme.reduceMotion }
+                            onContentYChanged: if (visible && applicationDirectory.opened) resultScrollSettled.restart()
                             reuseItems: true
                             Layout.row: 3
                             Layout.columnSpan: 2
