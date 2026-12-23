@@ -5740,22 +5740,28 @@ ApplicationWindow {
                                     cache: false
                                     Accessible.ignored: true
                                 }
-                                Rectangle {
-                                    anchors.right: parent.right
+                                Loader {
+                                    active: row.entryInfo.link
+                                    anchors.left: parent.left
                                     anchors.bottom: parent.bottom
-                                    visible: row.entryInfo.link
-                                    width: linkBadge.implicitWidth
-                                    height: linkBadge.implicitHeight
-                                    color: theme.tokens.colors.surface
-                                    radius: 3
-                                    Text {
-                                        id: linkBadge
-                                        text: row.entryInfo.unavailable ? "!" : "↗"
-                                        font.family: row.font.family
-                                        font.pixelSize: row.font.pixelSize
-                                        font.bold: true
-                                        color: theme.tokens.colors.text
+                                    transformOrigin: Item.BottomLeft
+                                    scale: Math.max(11, Math.min(22, Math.round(entryArtwork.width * 0.42))) / 18
+                                    sourceComponent: Shapes.Shape {
+                                        width: 18
+                                        height: 18
                                         Accessible.ignored: true
+                                        Shapes.ShapePath {
+                                            // Outline the mark itself instead of covering the icon with a box.
+                                            strokeColor: theme.tokens.colors.surface
+                                            strokeWidth: 1.5
+                                            joinStyle: Shapes.ShapePath.RoundJoin
+                                            fillColor: theme.tokens.colors.text
+                                            PathSvg {
+                                                path: row.entryInfo.unavailable
+                                                    ? "M7 2 H12 L11 11 H8 Z M8 13 H11 V16 H8 Z"
+                                                    : "M2 16 Q1 7 9 5 L7 2 L16 2 L13 11 L11 8 Q5 9 2 16 Z"
+                                            }
+                                        }
                                     }
                                 }
                             }

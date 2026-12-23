@@ -32,6 +32,9 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
                  'Q项目年度计划报告最终修改交付版本附录及财务数据.txt',
                  'ProjectBuild20261224.zip', 'ProjectBuild.tarball'):
         (workspace/name).write_text(f'Contents of {name}\n')
+    if worktree:
+        (workspace/'Quick Link.txt').symlink_to('ProjectBuild.tarball')
+        (workspace/'Quick Lost.txt').symlink_to('Missing.txt')
     raw = workspace/os.fsdecode(b'draft-\xff.txt')
     raw.write_bytes(b'the original draft\x00')
     raw_label = os.fsencode(raw.name).decode('utf-8', 'replace')
@@ -175,6 +178,19 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
                 x, y = point(tile(name)['geometry'])
                 return image.crop((x-18, y-38, x+18, y+5)).tobytes()
             assert document_patch('Meeting Notes.txt') == document_patch('Notes.txt')
+
+            def corner_ink(name, side):
+                x, y = point(tile(name)['geometry'])
+                patch = image.crop((x + (4 if side == 'right' else -23), y - 12,
+                                    x + (23 if side == 'right' else -4), y + 7))
+                return sum(n for n, rgb in patch.getcolors(patch.width*patch.height) if max(rgb[:3]) < 110)
+
+            arrow = corner_ink('Quick Link.txt', 'left')
+            warning = corner_ink('Quick Lost.txt', 'left')
+            assert arrow > warning > 10, (arrow, warning)
+            assert all(corner_ink(name, 'right') == 0 for name in ('Quick Link.txt', 'Quick Lost.txt'))
+            assert corner_ink('Notes.txt', 'left') == 0
+            record('link and broken-link badges occupy the lower left of the document icon only')
             # Last row of the 44px unified header meets the empty grid gutter.
             edge_x, edge_y = point(dict(x=450, y=43, width=0, height=0))
             edge = image.getpixel((edge_x, edge_y))[:3]
@@ -305,9 +321,11 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
             desk.send('mousemove', x, y, 'mousedown', 1)
             wait(lambda: selection() == pair, 'both documents remain selected')
             generation = state()['generation']
-            (workspace/second).write_text('updated in place')
+            updated = (workspace/second).write_bytes(b'updated in place')
             desk.send('key', 'F5')
-            wait(lambda: (current := state())['generation'] > generation and not current['busy'],
+            # Finishing the preceding copy can also publish a new scan.
+            wait(lambda: (current := state())['generation'] > generation and not current['busy']
+                 and any(row['name'] == second and row['size'] == updated for row in current['rows']),
                  'the scanner observes the edited second document')
             desk.send('mousemove', x + 28, y, 'sleep', .15)
             assert not ui()['fileDragActive'] and selection() == pair
