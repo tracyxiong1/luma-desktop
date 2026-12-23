@@ -807,9 +807,14 @@ class ClearRFB extends RFB {
           !this.waitingForOutputBoundary && point[1] >= bottom &&
           (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || sweeping)) {
         const dx = this.lastPointer ? Math.abs(point[0] - this.lastPointer[0]) : 0;
-        this.bottomTravel = now - this.bottomMoveAt < 90 && dx >= 8 &&
-          dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;
-        if (this.bottomTravel >= 32) {
+        // A repeated coordinate at a reversal carries no motion. Keep
+        // the current sweep but let the lossless refresh timer run.
+        const repeated = sweeping && this.lastPointer && !dx && point[1] === this.lastPointer[1];
+        if (!repeated) {
+          this.bottomTravel = now - this.bottomMoveAt < 90 && dx >= 8 &&
+            dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;
+        }
+        if (!repeated && this.bottomTravel >= 32) {
           this.previewMotion(MEDIUM_SCROLL_QUALITY);
         } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom)) {
           // Cover the first icon update without shortening an active scroll.

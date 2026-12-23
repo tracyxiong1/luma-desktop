@@ -141,6 +141,11 @@ def exercise(run, runtime, page, proxy, results):
             return hash;
         }"""
         changes = results['hd_sweep_changes'] = []
+        if results['vary_link']:
+            # Count encoder negotiations separately from pixels received.
+            # Switching back to lossless can queue a repaint during a sweep.
+            exporter = run/'remote-exporter-1.log'
+            log_start = exporter.stat().st_size
         started = time.monotonic()
         previous = canvas.evaluate(sample)
         while (time.monotonic() - started < results['hd_soak_seconds'] or
@@ -182,6 +187,10 @@ def exercise(run, runtime, page, proxy, results):
                 print('HD sweeps on the same connection:', len(changes), flush=True)
         first['bits_per_second'] = results['bits_per_second']
         results['hd_elapsed_s'] = time.monotonic() - started
+        if results['vary_link']:
+            with exporter.open('rb') as log:
+                log.seek(log_start)
+                results['hd_quality6_requests'] = log.read().count(b'Using image quality level 6 ')
         results['hd_peak_queue_bytes'] = first['peak_queued_down']
         page.mouse.move(box['x'] + 100, box['y'] + 100)
         page.wait_for_timeout(1500)

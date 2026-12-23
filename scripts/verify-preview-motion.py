@@ -531,6 +531,7 @@ def main():
                 modified = original.replace(marker, 'if (lowBandwidthPreview() || window.motionJPEG) available.push')
                 modified += """
 window.motionQuality = () => rfb.scrollPreviewQuality;
+window.dockTravel = () => rfb.bottomTravel;
 window.setMotionJPEG = (enabled, box) => {
     window.motionJPEG = enabled;
     rfb._sendEncodings();
@@ -734,6 +735,29 @@ window.markSettings = name => {
                 check_strip()
                 assert log.read_text().count(quality) == count + 1
                 results['dock']['exact_entry'] = True
+                # Duplicate samples at a reversal must neither discard
+                # accumulated motion nor keep the preview alive at rest.
+                reversal = results['dock']['reversal'] = canvas.evaluate('''async c => {
+                    const box = c.getBoundingClientRect();
+                    const move = async x => {
+                        c.dispatchEvent(new MouseEvent('mousemove', {bubbles:true,
+                            clientX:box.x+x, clientY:box.bottom-42}));
+                        await new Promise(resolve => setTimeout(resolve, 40));
+                        return [window.dockTravel(), window.motionQuality()];
+                    };
+                    for (const x of [330,350,370]) await move(x);
+                    const before = await move(390);
+                    const duplicate = await move(390);
+                    const reverse = await move(380);
+                    let idle;
+                    for (let i=0; i<9; i++) idle = await move(380);
+                    return {before, duplicate, reverse, idle};
+                }''')
+                assert reversal['before'][0] >= 32 and reversal['before'][1] == 6, reversal
+                assert reversal['duplicate'] == reversal['before'], reversal
+                assert reversal['reverse'][0] > reversal['before'][0], reversal
+                assert not reversal['idle'][1], reversal
+                check_strip()
             if args.dock_only:
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()
