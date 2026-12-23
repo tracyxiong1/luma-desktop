@@ -52,7 +52,7 @@ static int scroll_quality(rfbClientPtr client) {
 }
 
 static sraRegion *refine, *scroll_focus;
-static int awaiting_refinement, next_band;
+static int awaiting_refinement, next_band, constrained_scroll;
 static int64_t background_due;
 
 static int64_t monotonic_ms(void) {
@@ -65,6 +65,7 @@ static void forget_focus(void) {
     if (scroll_focus) sraRgnDestroy(scroll_focus);
     scroll_focus = NULL;
     next_band = 0;
+    constrained_scroll = 0;
     background_due = 0;
     awaiting_refinement = 0;
 }
@@ -113,6 +114,7 @@ static void track_scroll_damage(rfbClientPtr client) {
         if (region_pixels(client->copyRegion) >= 512 * 1024)
             scroll_focus = sraRgnBBox(client->copyRegion);
     }
+    constrained_scroll = client->tightQualityLevel == 1;
     sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
     sraRgnOr(pending, client->copyRegion);
     if (!sraRgnEmpty(pending)) {
@@ -137,12 +139,55 @@ static void track_scroll_damage(rfbClientPtr client) {
     sraRgnDestroy(pending);
 }
 
+// On narrow links a column of photographs can delay every text row.
+// Sample adjacent colours inside damaged columns. This only reorders
+// lossless updates: the second pull still covers every deferred pixel.
+static sraRegion *sparse_columns(rfbScreenInfoPtr screen, sraRegion *damage) {
+    enum { stripe = 32, columns = 3200 / stripe };
+    unsigned samples[columns] = {0}, edges[columns] = {0};
+    sraRectangleIterator *it = sraRgnGetIterator(damage);
+    sraRect r;
+    while (sraRgnIteratorNext(it, &r)) {
+        for (int y = r.y1; y < r.y2; y += 8) {
+            const char *line = screen->frameBuffer + y * screen->paddedWidthInBytes;
+            for (int x = r.x1; x + 1 < r.x2; x += 4) {
+                samples[x / stripe]++;
+                edges[x / stripe] += memcmp(line + 4*x, line + 4*x + 4, 4) != 0;
+            }
+        }
+    }
+    sraRgnReleaseIterator(it);
+    sraRegion *early = sraRgnCreateRgn(damage);
+    for (int i = 0; i < columns; ++i) {
+        if (samples[i] < 128 || edges[i] * 4 < samples[i]) continue;
+        sraRegion *dense = sraRgnCreateRect(i * stripe, 0, (i + 1) * stripe, screen->height);
+        sraRgnSubtract(early, dense);
+        sraRgnDestroy(dense);
+    }
+    return early;
+}
+
 static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
         if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;
         background_due = 0;
+        if (constrained_scroll && region_pixels(refine) >= 1024 * 1024) {
+            sraRegion *early = sparse_columns(client->screen, refine);
+            size_t area = region_pixels(early);
+            if (area >= 512 * 1024 && region_pixels(refine) - area >= 128 * 1024 &&
+                sraRgnCountRects(early) <= 32) {
+                rfbMarkRegionAsModified(client->screen, early);
+                sraRgnSubtract(refine, early);
+                sraRgnDestroy(early);
+                forget_focus();
+                next_band = 4; // The dense remainder needs only one pull.
+                awaiting_refinement = 1;
+                return;
+            }
+            sraRgnDestroy(early);
+        }
         // A launch and scroll may share one JPEG interval. Send the
         // scrolled pane first and queue the rest after its display hook.
         if (scroll_focus) {

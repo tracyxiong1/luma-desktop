@@ -586,6 +586,42 @@ static void check_focus_refinement(rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_column_refinement(rfbClientPtr client) {
+    int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    sraRegion *pane = sraRgnCreateRect(64, 8, 2080, 968);
+    sraRegion *photo = sraRgnCreateRect(128, 8, 384, 968);
+    sraRegion *text = sraRgnCreateRgn(pane);
+    sraRgnSubtract(text, photo);
+    memset(backing, 0, sizeof(backing));
+    for (int y = 8; y < 968; ++y)
+        for (int x = 128; x < 384; ++x) backing[y][x] = x;
+    for (int level = 1; level <= 3; level += 2) {
+        client->tightQualityLevel = level;
+        sraRgnOr(client->modifiedRegion, pane);
+        track_scroll_damage(client);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        client->tightQualityLevel = -1;
+        refine_after_scroll(client);
+        if (level == 1) {
+            check_damage_and_clear(client, text);
+            assert(awaiting_refinement);
+            check_region(refine, photo);
+            track_scroll_damage(client);
+            assert(background_due);
+            background_due = 1;
+            refine_after_scroll(client);
+            check_damage_and_clear(client, photo);
+        } else check_damage_and_clear(client, pane);
+        assert(!refine && !background_due && !awaiting_refinement);
+    }
+    sraRgnDestroy(pane);
+    sraRgnDestroy(photo);
+    sraRgnDestroy(text);
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -597,6 +633,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_scroll_refinement(client, 3);
     check_scroll_refinement(client, 6);
     check_focus_refinement(client);
+    check_column_refinement(client);
     check_tight_bands(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));

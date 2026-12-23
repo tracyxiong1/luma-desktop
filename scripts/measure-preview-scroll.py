@@ -500,10 +500,38 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     if 0 <= t - epoch * 1000 <= first * 1000])
     if feed and control:
         region = [(point[0]-sidebar-80)*scale, (point[1]-110)*scale, 520*scale, 260*scale]
+        # Compare the card text and thumbnail at the original deadline with
+        # a later forced lossless repaint. Keep the full-region gate below.
+        canvas.evaluate("""(c, [x,y,w,h]) => {
+            const capture = () => new Uint32Array(c.getContext('2d').getImageData(x,y,w,h).data.buffer);
+            const first = capture(), scale = w / 520;
+            const text = () => new Uint32Array(c.getContext('2d').getImageData(
+                x+306*scale,y,w-306*scale,h).data.buffer);
+            const samples = [], start = performance.now();
+            window.sampleText = () => {
+                const pixels = text(), prev = samples.at(-1);
+                if (samples.length < 12 && (!prev || !pixels.every((v,i) => prev.pixels[i] === v)))
+                    samples.push({ms: Math.round(performance.now()-start), pixels});
+            };
+            window.sampleText();
+            window.feedDeadlineDiff = () => {
+                const current = capture(), counts = {text:0, thumbnail:0, full:0};
+                for (let i = 0; i < first.length; i++) {
+                    if (first[i] === current[i]) continue;
+                    const col = (i % w) / scale;
+                    counts.full++;
+                    if (col >= 306) counts.text++;
+                    if (col >= 150 && col < 280) counts.thumbnail++;
+                }
+                const final = text();
+                counts.textMatchMs = samples.find(s => final.every((v,i) => s.pixels[i] === v))?.ms ?? null;
+                return counts;
+            };
+        }""", region)
         # Preserve the original deadline even when collecting late recovery evidence.
         samples = []
         for _ in range(120):
-            state = page.evaluate('window.feedState()')
+            state = page.evaluate('() => { window.sampleText(); return window.feedState(); }')
             samples.append(state)
             if not state['quality'] and not state['pending'] and state['frameAgeMs'] is None:
                 break
@@ -523,7 +551,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         else:
             raise AssertionError('feed repaint timed out')
         result['feed_repaint_diff'] = page.evaluate('window.feedDiff()')
+        result['deadline_diff'] = page.evaluate('window.feedDeadlineDiff()')
+        screenshot.with_suffix('.deadline.json').write_text(json.dumps(result['deadline_diff'])+'\n')
         assert len(samples) == 1, ('feed did not settle', samples[0], samples[-1], result['feed_repaint_diff'])
+        assert not result['deadline_diff']['full'], result['deadline_diff']
     return result, canvas, point
 
 
