@@ -41,12 +41,24 @@ def check(percent, charging=False, warning=False, contrast=False):
     if percent == 1:
         # A subpixel clip can disappear entirely on the software backend.
         # Check colored pixels as well as white ones beyond the first bar.
-        r, g, _ = rgb(3, 6)
+        # Sample the middle of the sliver, not its left edge, at fractional scales.
+        r, g, _ = rgb(3.5, 6)
         assert (g - r if charging else r - g) > 90, (level, scale, r, g)
         assert max(rgb(5, 6)) < 10 and max(rgb(18, 7)) < 10, (level, scale, rgb(18, 7))
     if percent == 15 and warning:
         assert rgb(4, 6)[0] > rgb(4, 6)[1] + 90
-    assert (min(rgb(18, 7)) > 150) == (percent == 100), (level, scale)
+    right = rgb(18, 7)
+    if percent == 100 and charging and not contrast:
+        assert right[1] > max(right[0], right[2]) + 80, (level, scale, right)
+    else:
+        assert (min(right) > 150) == (percent == 100), (level, scale, right)
+    if percent == 100:
+        # The battery body runs from x=1 to x=22, excluding its terminal.
+        # Compare the outer edges of its fill across the horizontal midline.
+        lit = [x for x in range(round(2 * scale), round(21 * scale))
+               if frame.pixelColor(x, int(7 * scale)).green() > 128]
+        center = (lit[0] + lit[-1] + 1) / 2
+        assert abs(center - 11.5 * scale) < 0.5, (level, scale, lit)
     QTest.qWait(30)
     assert frame == view.grabWindow(), (level, scale)
     # The same menu item survives unplugging and reconnecting the charger.
@@ -70,4 +82,6 @@ if __name__ == '__main__':
     check(64, charging=True)
     check(64, charging=True, contrast=True)
     check(100)
+    check(100, charging=True)
+    check(100, charging=True, contrast=True)
     print('Battery levels, warning and charging match the first frame')

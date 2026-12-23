@@ -45,13 +45,15 @@ Item {
     // Reveal the two sides of the gauge around the status mark. Clipping
     // the fill alone keeps the mark readable at any charge level.
     Item {
-        x: 2.5
+        // Center the fill on the rim at x=11.5. Software clipping rounds
+        // the origin to a logical pixel before applying the output scale.
+        x: 3
         y: 3
         height: 8
         // On the software renderer an empty rounded clip can reveal
         // the whole colored fill. Keep a visible sliver until zero.
         readonly property real percent: Math.min(100, battery.level.percentage ?? 0)
-        width: percent > 0 ? Math.max(1, 18 * percent / 100) : 0
+        width: percent > 0 ? Math.max(1, 17 * percent / 100) : 0
         clip: battery.warning || battery.charging
         visible: width > 0
         Rectangle {
@@ -62,7 +64,7 @@ Item {
         }
         Shape {
             visible: parent.clip
-            width: 18
+            width: 17
             height: 8
             ShapePath {
                 strokeWidth: -1
@@ -70,9 +72,9 @@ Item {
                     : battery.charging ? "#30d158" : battery.warning ? "#ff453a" : battery.ink
                 PathSvg {
                     path: "M1.5 0A1.5 1.5 0 0 0 0 1.5V6.5A1.5 1.5 0 0 0 1.5 8"
-                        + (battery.charging ? "H6.9L7.2 6H3.1L7.2 0Z M10.9 0L10.6 2H15.5L11 8"
-                           : "H7V0Z M11 0V8")
-                        + "H16.5A1.5 1.5 0 0 0 18 6.5V1.5A1.5 1.5 0 0 0 16.5 0Z"
+                        + (battery.charging ? "H6.4L6.7 6H2.6L6.7 0Z M10.4 0L10.1 2H15L10.5 8"
+                           : "H6.5V0Z M10.5 0V8")
+                        + "H15.5A1.5 1.5 0 0 0 17 6.5V1.5A1.5 1.5 0 0 0 15.5 0Z"
                 }
             }
         }
