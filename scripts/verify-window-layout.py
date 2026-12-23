@@ -759,10 +759,15 @@ def main():
                     result['unplaced_menu'] = opened
                 assert restore['visible'] and restore['window']==str(original['id']), restore
                 if args.rapid_restore:
-                    fill = next(item['geometry'] for item in opened['actions'] if item['name'] == 'Fill')
-                    target = restore['geometry']
-                    result.setdefault('rapid_targets', []).append(dict(fill=fill, restore=target))
-                    assert fill['y'] + fill['height'] <= target['y'], (fill, target)
+                    # A pending full Fill hides its forward command. Check
+                    # both neighbouring rows before clicking without a delay.
+                    rows = {item['name']: item['geometry'] for item in opened['actions']}
+                    assert 'Fill' not in rows, rows
+                    above, target, below = rows['Minimize'], restore['geometry'], rows['Full Screen']
+                    result.setdefault('rapid_targets', []).append(dict(minimize=above, restore=target, fullscreen=below))
+                    assert above['y'] + above['height'] <= target['y'], (above, target)
+                    assert target['y'] + target['height'] <= below['y'], (target, below)
+                    assert target['width'] > 0 and target['height'] > 0, target
                     click_box(target)
                 else:
                     # A popup may own keyboard focus before its first frame is presented.
