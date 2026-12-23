@@ -8089,7 +8089,14 @@ ApplicationWindow {
                                 Layout.column: listing.detailedColumns ? 3 : 2
                                 Layout.preferredWidth: listing.detailedColumns ? listing.modifiedColumnWidth : -1
                                 visible: !listing.iconView && root.width >= 760
-                                text: visible ? fileDate.label(row.entryInfo.modifiedMs, row.entryInfo.modified_label) : ""
+                                // Fit against the assigned column, independent of the text's implicit width.
+                                // Double-click sizing and accessibility still use the complete timestamp.
+                                FontMetrics { id: dateMetrics; font: row.font }
+                                readonly property string fullLabel: visible
+                                    ? fileDate.label(row.entryInfo.modifiedMs, row.entryInfo.modified_label) : ""
+                                text: listing.detailedColumns && dateMetrics.advanceWidth(fullLabel) > listing.modifiedColumnWidth
+                                    ? fileDate.compactLabel(row.entryInfo.modifiedMs, row.entryInfo.modified_label)
+                                    : fullLabel
                                 elide: Text.ElideRight
                                 font: row.font
                                 color: row.metadataInk

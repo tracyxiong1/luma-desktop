@@ -10,6 +10,7 @@ class FilesTranslator(QTranslator):
         'Block device': '块设备', 'FIFO': '命名管道',
     }
     labels = {
+        'Today': '今天', 'Yesterday': '昨天',
         'Today, %1': '今天 %1', 'Yesterday, %1': '昨天 %1',
         '{count} of {total} selected': '已选择 {count} 项，共 {total} 项',
         '{count} selected · {total} items': '已选择 {count} 项，共 {total} 项',

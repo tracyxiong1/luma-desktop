@@ -17,6 +17,16 @@ Timer {
             reference = now
     }
 
+    function compactLabel(milliseconds, fallback) {
+        if (milliseconds == null) return fallback
+        const date = new Date(milliseconds)
+        const day = date.toDateString()
+        if (day === today) return qsTranslate("Files", "Today")
+        if (day === yesterday) return qsTranslate("Files", "Yesterday")
+        return region.name === "C" ? date.toLocaleDateString(region, "yyyy-MM-dd")
+                                   : date.toLocaleDateString(region, Locale.ShortFormat)
+    }
+
     function label(milliseconds, fallback) {
         if (milliseconds == null) return fallback
         const date = new Date(milliseconds)

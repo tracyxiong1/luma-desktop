@@ -23,7 +23,7 @@ HELPERS, FILES = APP['helpers'], APP['FILES']
 Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 
 
-def exercise(desk, home, profile, record, screenshot):
+def exercise(desk, home, profile, record, screenshot, worktree):
     saved = profile/'config/luma/files-columns.json'
     saved.parent.mkdir(parents=True, exist_ok=True)
     invalid = '{"widths":[true,154,82]}'
@@ -124,6 +124,16 @@ def exercise(desk, home, profile, record, screenshot):
                 desk.send('mousemove', x + round(140*scale), y)
                 wait(lambda: column(3)['geometry']['width'] == 76, 'Kind stops at its minimum width')
                 assert saved.read_text() == invalid
+            if index == 2 and worktree:
+                full = next(r['modifiedLabel'] for r in view()['visibleRows'] if r['name'] == beta)
+                desk.send('mousemove', x + round(140*scale), y)
+                wait(lambda: columns()[2]['geometry']['width'] == 94, 'Modified stops at minimum width')
+                compact = next(r for r in view()['visibleRows'] if r['name'] == beta)
+                assert not compact['modifiedTruncated'] and full.startswith(compact['modifiedLabel'] + ' '), (
+                    compact['modifiedLabel'], full, compact['modifiedTruncated'])
+                if screenshot:
+                    capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-date.png',
+                            desk.session['host_window'])
             desk.send('mousemove', x + round(delta*scale), y)
             wait(lambda: abs(columns()[index]['geometry']['x'] - right['x'] - delta) <= 1,
                  f'divider {index} follows the pointer')
@@ -131,6 +141,9 @@ def exercise(desk, home, profile, record, screenshot):
             desk.send('mouseup', 1)
         wait(lambda: not view()['viewWarning'], 'successful resize clears the warning')
         updated = view()
+        if index == 2 and worktree:
+            assert next(r['modifiedLabel'] for r in updated['visibleRows'] if r['name'] == beta) == full
+            record('Modified shows the date without clipping and restores the time as the column expands')
         after = updated['sortColumns']
         cells = next(row['detailCells'] for row in updated['visibleRows'] if row['name'] == beta)
         for j, item in enumerate(after):
@@ -354,6 +367,8 @@ def main():
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', Path(__file__))
+    if args.worktree:
+        sources += (product/'files/FileDate.qml', product/'files/menu_translations.py')
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,
@@ -370,7 +385,7 @@ def main():
                 product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, profile, record, args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, profile, record, args.screenshot, args.worktree)
             finally:
                 if remote:
                     remote.close(control)

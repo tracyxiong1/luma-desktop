@@ -27,6 +27,10 @@ def main():
         clock.setProperty('reference', QDateTime(now))
         assert clock.label(previous.timestamp()*1000, 'old') == previous.strftime('Yesterday, %H:%M')
         assert clock.label(now.timestamp()*1000, 'old') == 'Today, 00:00'
+        assert clock.compactLabel(previous.timestamp()*1000, 'old') == 'Yesterday'
+        assert clock.compactLabel(now.timestamp()*1000, 'old') == 'Today'
+        assert clock.compactLabel(None, '—') == '—'
+        assert clock.compactLabel(0, '1970') == '1969-12-31'
         assert clock.label(None, '—') == '—'
         assert clock.label(0, '1970') == '1970'
     translator = FilesTranslator(app)
@@ -36,6 +40,9 @@ def main():
     assert clock.label(now.timestamp()*1000, 'old') == '今天 00:00'
     older = datetime(2026, 10, 30, 9, 12)
     assert clock.label(older.timestamp()*1000, 'old') == '2026/10/30 09:12'
+    assert clock.compactLabel(previous.timestamp()*1000, 'old') == '昨天'
+    assert clock.compactLabel(now.timestamp()*1000, 'old') == '今天'
+    assert clock.compactLabel(older.timestamp()*1000, 'old') == '2026/10/30'
     print('Year boundary, short and long days, missing dates and Chinese labels passed')
 
 
