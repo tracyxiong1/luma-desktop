@@ -5021,6 +5021,15 @@ ApplicationWindow {
         }
         onTriggered: command.trigger(actionItem)
     }
+    component ListingWarning: Label {
+        Layout.fillWidth: true
+        Layout.margins: 12
+        visible: text.length > 0
+        textFormat: Text.PlainText
+        color: theme.tokens.colors.errorStrong
+        wrapMode: Text.Wrap
+        Accessible.role: Accessible.AlertMessage
+    }
     component SortColumnButton: ToolButton {
         id: columnButton
         required property int sortField
@@ -7066,16 +7075,9 @@ ApplicationWindow {
                         onClicked: root.changeView(!fileWindows.iconView)
                     }
                 }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.margins: 12
-                    visible: text.length > 0
-                    text: [browser.tabSessionError, browser.favoriteWarning, fileWindows.viewWarning, browser.addressError,
+                ListingWarning {
+                    text: [browser.tabSessionError, browser.favoriteWarning, browser.addressError,
                            browser.error].filter(message => message.length > 0).join("\n")
-                    textFormat: Text.PlainText
-                    color: theme.tokens.colors.errorStrong
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.AlertMessage
                 }
                 Item {
                     id: nameFilterSlot
@@ -7997,6 +7999,9 @@ ApplicationWindow {
                         }
                     }
                 }
+                // Saving a width can clear or raise a warning. Keep the
+                // dividers and first row in place between pointer gestures.
+                ListingWarning { text: fileWindows.viewWarning }
                 Item {
                     id: bottomTrail
                     Rectangle {

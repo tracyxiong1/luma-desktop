@@ -135,6 +135,7 @@ def exercise(desk, home, profile, record, screenshot):
         cells = next(row['detailCells'] for row in updated['visibleRows'] if row['name'] == beta)
         for j, item in enumerate(after):
             box = item['geometry']
+            assert box['y'] == before[j]['geometry']['y'], ('heading moved after drag', before, after)
             shift = delta if j == index-1 else -delta if j == index else 0
             assert abs(box['width'] - before[j]['geometry']['width'] - shift) <= 1, after
             if j:
@@ -145,6 +146,11 @@ def exercise(desk, home, profile, record, screenshot):
     assert saved.stat().st_mode & 0o777 == 0o600
     record('dragging all three dividers resizes adjacent columns without sorting or losing selection')
 
+    wait(lambda: view()['listing']['height'] > area['height'],
+         'the listing reclaims the warning space')
+    assert [item['geometry']['y'] for item in columns()] == [item['geometry']['y'] for item in headings]
+    assert view()['listing']['y'] == area['y']
+    record('clearing the width warning keeps all dividers and the list origin in place')
     select_column(1)
     by_size = ready(1, False, (folder, beta, alpha, gamma))
     assert selected(by_size) == [beta]
@@ -253,12 +259,17 @@ def exercise(desk, home, profile, record, screenshot):
     wait(lambda: widths(second_columns()) == fitted, 'a second window inherits the auto-fitted widths')
     changed = [fitted[0]+16, *fitted[1:]]
     backup = saved.with_suffix('.backup')
+    heading_y = second_columns()[0]['geometry']['y']
+    tabbed_area = view()['listing']
     saved.rename(backup)
     saved.mkdir()
     try:
         widen_kind()
         wait(lambda: view()['viewWarning'] == 'Could not save the Files column widths.'
              and widths(second_columns()) == fitted, 'failed save restores the committed widths')
+        wait(lambda: view()['listing']['height'] < tabbed_area['height'], 'failed write warning occupies list space')
+        assert second_columns()[0]['geometry']['y'] == heading_y
+        assert view()['listing']['y'] == tabbed_area['y']
         assert json.loads(backup.read_text()) == {'widths': fitted}
     finally:
         saved.rmdir()
