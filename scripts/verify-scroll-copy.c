@@ -1300,6 +1300,23 @@ static void check_flat_strips(rfbClientPtr client) {
     }
     sraRgnMakeEmpty(client->copyRegion);
     sraRgnMakeEmpty(client->modifiedRegion);
+    // A stalled viewer can leave the entire pending copy overwritten.
+    // Partial coverage must not select the merged-text path.
+    sraRgnOr(client->copyRegion, upper);
+    sraRgnOr(client->copyRegion, lower);
+    sraRgnOr(client->modifiedRegion, upper);
+    sraRgnOr(client->modifiedRegion, selection);
+    sraRegion *part = sraRgnCreateRect(0, 174, 338, 240);
+    sraRgnOr(client->modifiedRegion, part);
+    sraRgnDestroy(part);
+    assert(!flat_scroll_strips(client));
+    sraRgnOr(client->modifiedRegion, lower);
+    track_scroll_damage(client);
+    assert(!refine && client->turboQualityLevel == -1);
+    finish_delivery(client, 1);
+    assert(client->turboQualityLevel == 79);
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnDestroy(selection);
     sraRgnDestroy(lower);
     sraRgnDestroy(upper);

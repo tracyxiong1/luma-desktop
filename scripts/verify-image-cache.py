@@ -422,9 +422,9 @@ for (const [rtt, limit] of [[90,160],[200,264]]) {
     health:{receivedBytes:0,check:()=>true}, pixelCarry:{scrolling:true},
     requestInputFrame(){ count++; return true; },
   });
-  function sampleQuietPull(elapsed, expected) {
+  function sampleQuietPull(elapsed, expected, age=0) {
     now = start + elapsed;
-    rfb.pixelCarry.time = now;
+    rfb.pixelCarry.time = now - age;
     rfb.motionTimer = null;
     rfb.followPointerMotion();
     clearTimeout(rfb.motionTimer);
@@ -438,6 +438,18 @@ for (const [rtt, limit] of [[90,160],[200,264]]) {
   sampleQuietPull(2*limit+10,3);
   rfb.pixelCarry = {scrolling:true};
   sampleQuietPull(2*limit+11,4);
+  const stop = 3*limit+11;
+  sampleQuietPull(stop,4);
+  sampleQuietPull(stop+96,4,96);
+  hd.checked = false;
+  rfb.standardJPEG = true;
+  sampleQuietPull(stop+96,5,96);
+  sampleQuietPull(stop+112,5,112);
+  rfb.frameStart = {};
+  sampleQuietPull(stop+210,5,100);
+  rfb.frameStart = null;
+  sampleQuietPull(stop+226,6,116);
+  hd.checked = true;
   rfb = undefined;
   now = start;
 }

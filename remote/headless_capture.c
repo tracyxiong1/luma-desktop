@@ -117,19 +117,29 @@ static int flat_scroll_strips(rfbClientPtr client) {
     if (client->turboQualityLevel < 0) return 0;
     // A panel menu may open before the Dock launch preview expires.
     // Preserve its text without forcing a repaint of the whole launch.
-    int popup = level == 4;
-    if (!popup && ((level != 6 && level != 7) || !client->copyDY)) return 0;
+    if (level != 4 && ((level != 6 && level != 7) || !client->copyDY)) return 0;
     size_t copied = region_pixels(client->copyRegion);
-    // A moving menu highlight separates two copied bands. The uncopied
-    // selection is mostly flat colour and glyphs, cheaper as lossless Tight.
-    if (level == 7) {
-        if (copied < 32 * 1024 || copied > 128 * 1024 || sraRgnCountRects(client->copyRegion) != 2)
-            return 0;
-    } else if (popup) {
-        if (copied) return 0;
-    } else if (copied <= MAX_GRID_PIXELS) return 0;
-    if (sraRgnEmpty(client->modifiedRegion) || region_pixels(client->modifiedRegion) > (popup ? 160 : 48) * 1024 ||
+    size_t changed = region_pixels(client->modifiedRegion);
+    if (!changed || changed > 160 * 1024 ||
         sraRgnCountRects(client->modifiedRegion) > (size_t)client->screen->maxRectsPerUpdate) return 0;
+    int merged = level == 7 && changed >= 64 * 1024;
+    int compact = level == 4 || merged;
+    if (level == 7) {
+        if (copied < 32 * 1024 || copied > 128 * 1024) return 0;
+        if (merged) {
+            // Several scrolls without a pull can invalidate an entire
+            // queued copy. Preserve the final text in that case.
+            sraRegion *missing = sraRgnCreateRgn(client->copyRegion);
+            sraRgnSubtract(missing, client->modifiedRegion);
+            int covered = sraRgnEmpty(missing);
+            sraRgnDestroy(missing);
+            if (!covered) return 0;
+        } else if (sraRgnCountRects(client->copyRegion) != 2) {
+            // A moving highlight separates two copied bands.
+            return 0;
+        }
+    } else if (level == 4 ? copied != 0 : copied <= MAX_GRID_PIXELS) return 0;
+    if (!compact && changed > 48 * 1024) return 0;
     rfbScreenInfoPtr s = client->screen;
     size_t edges = 0, pixels = 0;
     sraRectangleIterator *it = sraRgnGetIterator(client->modifiedRegion);
@@ -138,7 +148,7 @@ static int flat_scroll_strips(rfbClientPtr client) {
     while (sraRgnIteratorNext(it, &r)) {
         if (r.x1 < left) left = r.x1;
         if (r.x2 > right) right = r.x2;
-        if (popup && (r.y2 > s->height / 2 || right - left > 512)) {
+        if ((level == 4 && r.y2 > s->height / 2) || (compact && right - left > 512)) {
             sraRgnReleaseIterator(it);
             return 0;
         }
@@ -150,7 +160,7 @@ static int flat_scroll_strips(rfbClientPtr client) {
         }
     }
     sraRgnReleaseIterator(it);
-    if (popup) return pixels >= 256 && edges <= 24 * 1024 && 4 * edges <= pixels;
+    if (compact) return pixels >= 256 && edges <= 24 * 1024 && 4 * edges <= pixels;
     return edges <= 8192 && 3 * edges <= pixels;
 }
 

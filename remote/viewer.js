@@ -872,13 +872,18 @@ class ClearRFB extends RFB {
       // resume on incoming bytes. Input and completion pulls continue.
       let draining = false;
       if (carry?.scrolling && now - carry.time < 220) {
-        if (hd.checked && carry.pullBytes !== this.health.receivedBytes) {
+        if (carry.pullBytes !== this.health.receivedBytes) {
           carry.pullBytes = this.health.receivedBytes;
           carry.progressAt = now;
         }
         const quietLimit = Math.max(160, (this.initRoundTripMs || 90) + 64);
-        // Standard JPEG needs timely copies to schedule text restoration.
-        const stalled = hd.checked && now - carry.progressAt >= quietLimit;
+        const stalled = (hd.checked || this.standardJPEG) && now - carry.progressAt >= quietLimit;
+        // A final standard pull lets the exporter coalesce the remaining
+        // text damage before the downlink comes back.
+        if (stalled && this.standardJPEG && now - carry.time >= 96 &&
+            carry.lastSettledPull !== carry.time && !this.frameStart && !this._display.pending()) {
+          if (this.requestInputFrame()) carry.lastSettledPull = carry.time;
+        }
         draining = stalled || (this.standardJPEG && (this.frameStart || now - carry.lastLargeUpdate < 64));
       }
       if (!draining && !deferDockPull && !this._display.pending()) this.requestInputFrame();
