@@ -1338,7 +1338,11 @@ class ClearRFB extends RFB {
           // Bridge it once, without letting stationary repeats hold JPEG.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 140);
           this.sweepTimer = null;
-        } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom)) {
+        // After a pause inside the Dock, two fine steps can queue multiple
+        // lossless icons before the full sweep threshold is reached.
+        } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom ||
+                   (advanced && this.bottomTravel >= 16 && this.bottomTravel > dx &&
+                    this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS))) {
           // Cover the first icon update without shortening an active scroll.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
           this.dockEntryTimer = this.scrollEnd;

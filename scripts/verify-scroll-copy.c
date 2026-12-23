@@ -1128,9 +1128,8 @@ static void check_strip(rfbClientPtr client, int level) {
     sraRgnMakeEmpty(client->copyRegion);
     sraRgnOr(client->modifiedRegion, icon);
     assert(restore_hover(client));
-    check_region(refine, original);
+    check_region(client->modifiedRegion, icon);
     sraRgnMakeEmpty(client->modifiedRegion);
-    assert(restore_hover(client));
     sraRegion *middle = sraRgnCreateRect(500, ROWS-160, 551, ROWS);
     sraRgnOr(middle, header);
     check_region(refine, middle);
@@ -1142,6 +1141,11 @@ static void check_strip(rfbClientPtr client, int level) {
     refine_after_scroll(client);
     assert(!refine && sraRgnEmpty(client->requestedRegion) && sraRgnEmpty(client->modifiedRegion));
     sraRgnOr(client->requestedRegion, full);
+    refine = sraRgnCreateRect(0, ROWS-160, 1000, ROWS);
+    sraRgnOr(client->modifiedRegion, header);
+    refine_after_scroll(client);
+    assert(!refine && !sraRgnEmpty(client->requestedRegion));
+    check_damage_and_clear(client, header);
     sraRgnDestroy(middle);
     sraRgnDestroy(original);
     sraRgnDestroy(header);

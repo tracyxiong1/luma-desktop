@@ -718,8 +718,10 @@ static int matches_strip_column(rfbScreenInfoPtr s, sraRect r, int x) {
 static int restore_hover(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
     if (!strip.enabled || strip.staged || !strip.pixels || strip.width != s->width ||
-        strip.height != s->height || !sraRgnEmpty(client->copyRegion) ||
-        !sraRgnEmpty(client->modifiedRegion)) return 1;
+        strip.height != s->height || !sraRgnEmpty(client->copyRegion)) return 1;
+    // A new hover can arrive while the old sweep is being refined.
+    // Matching columns are safe to restore against the current buffer.
+    // Leave every pending modification and its pull intact.
     sraRegion *area = sraRgnCreateRect(0, s->height - STRIP_ROWS, s->width, s->height);
     sraRgnAnd(area, refine);
     // SetEncodings can arrive immediately before the next pull. Small
@@ -754,7 +756,8 @@ static int restore_hover(rfbClientPtr client) {
         sraRgnDestroy(run);
     }
     if (sent && trace_enabled) fprintf(stderr, "hover %d %zu\n", sent, region_pixels(refine));
-    if (sent && sraRgnEmpty(refine)) sraRgnMakeEmpty(client->requestedRegion);
+    if (sent && sraRgnEmpty(refine) && sraRgnEmpty(client->modifiedRegion))
+        sraRgnMakeEmpty(client->requestedRegion);
     return 1;
 }
 

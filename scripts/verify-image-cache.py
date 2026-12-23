@@ -912,6 +912,16 @@ assert.equal(rest.scrollEnd, settled);
 now += 16;
 rest._sendMouse(237,950,0);
 assert.notEqual(rest.scrollEnd, settled);
+for (const rate of [1500, 2500]) {
+  const fine = Object.assign(new PointerProbe(), rest, {
+    scrollPreviewQuality:0, losslessBitsPerMs:rate, bottomMoveAt:now,
+    bottomTravel:0, bottomAnchor:[200,950], lastPointer:[200,950], preview:null
+  });
+  fine._sendMouse(208,950,0);
+  assert.equal(fine.preview,null);
+  fine._sendMouse(216,950,0);
+  assert.deepEqual(fine.preview,rate < 2500 ? [MEDIUM_SCROLL_QUALITY,90] : null);
+}
 // A sweep changes the wire quality only on a capable narrow link.
 for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[false,1500,false]]) {
   let changes = 0;
