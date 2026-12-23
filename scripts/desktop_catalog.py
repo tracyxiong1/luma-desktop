@@ -358,6 +358,7 @@ class DesktopEntry:
     actions: tuple[DesktopAction, ...] = ()
     startup_notify: bool = False
     isolated: bool = False
+    explicit_mime_types: tuple[str, ...] = ()
 
     def action(self, identifier):
         action = next((item for item in self.actions if item.id == identifier), None)
@@ -481,10 +482,13 @@ def read_entry(identity, path, environment, *, for_handlers=False):
         keywords = localized(values, 'Keywords', environment, decode=search_keywords)
     except EntryError:
         keywords = ()
+    declared = tuple(dict.fromkeys(x for x in values.get('MimeType', '').split(';') if x))
+    explicit = tuple(dict.fromkeys(x for x in values.get('X-Luma-ExplicitMimeType', '').split(';')
+                                   if x and x not in declared))
     return DesktopEntry(identity, path, name, localized(values, 'Comment', environment)[:512],
                         unescape(values.get('Icon', '')), values.get('Exec', ''),
                         unescape(values.get('Path', '')), tuple(hints), unsupported,
-                        tuple(dict.fromkeys(x for x in values.get('MimeType','').split(';')if x)),
+                        declared + explicit, explicit_mime_types=explicit,
                         generic_name=generic_name, keywords=keywords, chinese_names=chinese_names(values, name),
                         terminal=values.get('Terminal') == 'true', dbus_name=dbus_name,
                         actions=read_actions(parser, values, environment, dbus_name),

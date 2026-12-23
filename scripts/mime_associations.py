@@ -79,6 +79,9 @@ class Associations:
                 for _,_,parser in self.nodes:
                     default=next((identifier for identifier in self.ids(parser,'Default Applications',content_type)if identifier in associated),None)
                     if default is not None:break
-                if default is None and associated:default=associated[0]
+                # Optional Open With handlers require an explicit default choice.
+                if default is None:
+                    default = next((identifier for identifier in associated
+                                    if content_type not in self.entries[identifier].explicit_mime_types), None)
             results.extend(identifier for identifier in associated if identifier not in results)
         return results,default

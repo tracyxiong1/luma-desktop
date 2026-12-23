@@ -82,6 +82,16 @@ def main():
             assert {'user.desktop','system.desktop','nodisplay.desktop'}<={h['desktop_id']for h in value['handlers']}
             assert 'wrong.desktop'not in {h['desktop_id']for h in value['handlers']}
             check('actual shared MIME detection and association lookup include hidden-from-menu handlers without modifying private application or config data')
+            app(user, '00-optional.desktop', '%U', 'X-Luma-ExplicitMimeType=image/png;application/pdf;\n')
+            png = query(mime_type='image/png')
+            assert png['default'] == 'wrong.desktop' and '00-optional.desktop' in {h['desktop_id'] for h in png['handlers']}
+            assert query(mime_type='application/pdf')['default'] is None
+            (config/'mimeapps.list').write_text('[Default Applications]\nimage/png=00-optional.desktop;\n')
+            assert query(mime_type='image/png')['default'] == '00-optional.desktop'
+            (config/'mimeapps.list').write_text('[Removed Associations]\nimage/png=00-optional.desktop;\n')
+            assert '00-optional.desktop' not in {h['desktop_id'] for h in query(mime_type='image/png')['handlers']}
+            (user/'applications/00-optional.desktop').unlink()
+            check('explicit handlers respect fallback, user-selected defaults and removed associations')
             (admin/'mimeapps.list').write_text('[Default Applications]\ntext/plain=system.desktop;\n')
             (config/'mimeapps.list').write_text('[Default Applications]\ntext/plain=missing.desktop;wrong.desktop;user.desktop;\n[Removed Associations]\ntext/plain=system.desktop;\n')
             value=query(mime_type='text/plain');assert value['default']=='user.desktop'and'system.desktop'not in {h['desktop_id']for h in value['handlers']}

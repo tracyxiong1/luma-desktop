@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -63,7 +64,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         assert expected == identity, (expected, identity)
         report['steps'].append(window['title'])
 
-    def open_pair(names, titles):
+    def select_pair(names):
         activate_window_menu(desk.control, desk.run, files['id'], desk.send)
         def selection():
             current = fixture['recovery'].files_state(desk.run)
@@ -77,7 +78,10 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         desk.click(desk.window(fixture['recovery'].FILES), first)
         wait(lambda: selection() == names[:1], 'select the first HTML document')
         desk.send('key', 'shift+Down')
-        wait(lambda: selection() == names, 'both HTML files are selected together in list order')
+        wait(lambda: selection() == names, 'both files are selected together in list order')
+
+    def open_pair(names, titles):
+        select_pair(names)
         desk.send('key', 'Return')
         wait(lambda: any(w['mapped'] and w['active'] and w['app_id'] == 'google-chrome'
                          and w['title'].removesuffix(' - Google Chrome') in titles
@@ -123,6 +127,61 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             desk.send('key', key)
             focused(title)
         report['steps'].append('Enter opens both selected HTML files once and preserves both edited tabs')
+
+    if report.get('mixed'):
+        names = report['mixed']
+        prefs = home.parent/'profile/config/mimeapps.list'
+        original_prefs = prefs.read_bytes()
+
+        def open_png():
+            fixture['documents'].launch_from_files(desk, files, home/names[1])
+            wait(lambda: (w := desk.window('org.luma.PictureProbe')) and w['active']
+                 and w['title'] == names[1] + ' 23x17', 'the existing PNG viewer displays the image and receives focus')
+            desk.send('key', 'ctrl+q')
+            wait(lambda: not desk.window('org.luma.PictureProbe'), 'close the PNG viewer')
+
+        def chooser():
+            return helpers.read(desk.run/'shell-state.json').get('content_open', {})
+
+        open_png()
+        select_pair(names)
+        desk.send('key', 'ctrl+o')
+        dialog = wait(lambda: next((w for w in desk.state()['windows']
+                                   if w.get('shell_panel') == 'content_dialog' and w['visible']), None), 'Open With')
+        options = wait(lambda: c if (c := chooser()).get('handlers') and not c['busy']
+                       and c['ui'].get('open', {}).get('enabled') else None, 'common handlers for the mixed files')
+        assert options['files'].splitlines() == [str(home/name) for name in names]
+        assert not any(h['default'] for h in options['handlers'])
+        index = next(i for i, h in enumerate(options['handlers']) if h['desktop_id'] == 'org.luma.Chromium.desktop')
+        button = wait(lambda: next((b for b in chooser()['ui']['handlers'] if b['index'] == index), None),
+                      'Chrome is visible in Open With')
+        desk.click(dialog, button)
+        ready = wait(lambda: c if (c := chooser()).get('selected') == index and not c['busy']
+                     and c['handlers'][index].get('entry_fingerprint') else None, 'Chrome is explicitly selected')
+        desk.click(dialog, ready['ui']['open'])
+        wait(lambda: not chooser().get('request'), 'Open With confirmed')
+        def received():
+            windows = desk.state()['windows']
+            report['mixed_windows'] = [{k: w.get(k) for k in ('id', 'active', 'title', 'app_id', 'visible')}
+                                       for w in windows if w['mapped'] and (w['active'] or w['app_id'] == 'google-chrome')]
+            return next((w for w in windows if w['mapped'] and w['active'] and w['id'] == report['window_pid'][0]
+                         and w['title'].startswith(('Mixed document', names[1]))), None)
+
+        wait(received, 'Chrome receives a selected file and focus')
+        desk.send('key', 'ctrl+3')
+        focused('Mixed document')
+        desk.send('key', 'ctrl+4')
+        focused(names[1] + ' (23×17)')
+        desk.send('key', 'ctrl+w')
+        focused('Mixed document')
+        desk.send('key', 'ctrl+w')
+        focused('Beta | b')
+        open_png()
+        assert prefs.read_bytes() == original_prefs
+        activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+        activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+        focused('Beta | b')
+        report['steps'].append('Explicit Chrome selection opens both types and preserves the existing PNG viewer')
 
     def geometry(fullscreen, expected=None):
         state = desk.control.state()['state']
@@ -767,6 +826,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--mixed', action='store_true', help='explicitly open HTML and PNG together in Chrome')
     parser.add_argument('--cold-open', action='store_true',
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--multi-open', action='store_true',
@@ -847,6 +907,38 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    if args.mixed:
+        from application_model import install_fixture_entry
+        from session_profile import SessionProfile
+        from PIL import Image
+        SessionProfile(profile).close()
+        report['mixed'] = ['Mixed 文档.html', 'Picture.png']
+        fixture['local_page'](home/report['mixed'][0], 'Mixed document')
+        Image.new('RGB', (23, 17), 'blue').save(home/report['mixed'][1])
+        originals.update((n, (home/n).read_bytes()) for n in report['mixed'])
+        probe = base/'picture.py'
+        probe.write_text(f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(fixture['ROOT']/'scripts')!r})
+from qt_runtime import preload_python_gui
+preload_python_gui()
+from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtGui import QPixmap, QShortcut, QKeySequence
+app = QApplication([sys.argv[0]])
+app.setDesktopFileName('org.luma.PictureProbe')
+image = QPixmap(sys.argv[1])
+window = QLabel()
+window.setPixmap(image)
+window.resize(360, 240)
+app.focusWindowChanged.connect(lambda active: window.setWindowTitle(
+    Path(sys.argv[1]).name + ' %dx%d' % (image.width(), image.height())) if active else None)
+close = QShortcut(QKeySequence('Ctrl+Q'), window)
+close.activated.connect(app.quit)
+window.show()
+raise SystemExit(app.exec())
+''')
+        install_fixture_entry(profile/'data', 'org.luma.PictureProbe.desktop', 'Picture Probe',
+                              [sys.executable, probe], file_argument=True, mime_types=('image/png',))
     if args.multi_open:
         report['multi_open'] = [('Gamma 报告 #3 + %2F.html', 'Gamma'), ('Sigma 结果 ?4 %20.html', 'Sigma')]
         for name, title in report['multi_open']:
@@ -979,7 +1071,8 @@ document.querySelector('a').addEventListener('click', e => {{
                     assert link['channel'] == '/websocket' and link['bits_per_second'] == round(args.mbps*1_000_000)
             (profile/'config/user-dirs.dirs').write_text(f'XDG_DOWNLOAD_DIR="$HOME/{DOWNLOADS}"\n')
             (profile/'config/mimeapps.list').write_text(
-                '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n')
+                '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n'
+                + ('image/png=org.luma.PictureProbe.desktop;\n' if args.mixed else ''))
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(helpers.Desktop(run, session, control, ViewerInput(viewer) if viewer else remote), home, report,

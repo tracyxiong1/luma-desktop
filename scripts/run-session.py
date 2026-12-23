@@ -131,6 +131,22 @@ def core_answers_stop_probe(channel):
     return False
 
 
+def installed_chrome_types(environment, web_types):
+    # Only copy capabilities from the package launcher for the isolated browser.
+    from configparser import Error as ConfigError
+    from desktop_catalog import EntryError, read_entry
+    launcher = Path('/opt/google/chrome/google-chrome').resolve()
+    for name in ('google-chrome.desktop', 'com.google.Chrome.desktop'):
+        try:
+            entry = read_entry(name, Path('/usr/share/applications')/name, environment, for_handlers=True)
+            if entry and Path(entry.argv(environment)[0]).resolve() == launcher:
+                return tuple(mime for mime in entry.mime_types
+                             if mime not in web_types and not mime.startswith('x-scheme-handler/'))
+        except (OSError, ConfigError, EntryError, UnicodeError):
+            continue
+    return ()
+
+
 def configure_gtk_decorations(env, defaults):
     """Provide per-session defaults without writing to GTK or dconf profiles."""
     for version in ('gtk-3.0', 'gtk-4.0'):
@@ -1029,7 +1045,8 @@ def launch_generation(parser, args, core_recovery=None):
                                                   icon="google-chrome" if is_chrome else "chromium",
                                                   app_ids=browser_ids,
                                                   keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
-                                                  uri_arguments=True, mime_types=web_types)
+                                                  uri_arguments=True, mime_types=web_types,
+                                                  explicit_mime_types=installed_chrome_types(env, web_types) if is_chrome else ())
             # GIO uses MIME caches to discover fallback handlers for OpenURI.
             browser_entry.with_name('mimeinfo.cache').write_text(
                 '[MIME Cache]\n' + ''.join(f'{mime}={browser_entry.name};\n' for mime in web_types))
