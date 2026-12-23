@@ -156,6 +156,10 @@ def exercise(run, runtime, page, proxy, results):
             count = 0
             last_change = time.monotonic()
             max_gap = 0
+            gap_start = 0
+            gap_bytes = 0
+            last_bytes = first['sent_down']
+            sweep_start = last_change
             for i in range(40):
                 step = i if len(changes) % 2 == 0 else 39-i
                 page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
@@ -163,8 +167,12 @@ def exercise(run, runtime, page, proxy, results):
                 page.wait_for_timeout(36)
                 current = canvas.evaluate(sample)
                 now = time.monotonic()
-                max_gap = max(max_gap, now - last_change)
+                if now - last_change > max_gap:
+                    max_gap = now - last_change
+                    gap_start = last_change - sweep_start
+                    gap_bytes = first['sent_down'] - last_bytes
                 if current != previous:
+                    last_bytes = first['sent_down']
                     count += 1
                     last_change = now
                 previous = current
@@ -178,7 +186,8 @@ def exercise(run, runtime, page, proxy, results):
                     bps=first['bits_per_second'], queued=first['queued_down'],
                     down_bytes=sum(size for _, size, _, _ in trace),
                     backlog_p95_ms=waits[int(.95 * len(waits))] if waits else None,
-                    max_gap_ms=round(max_gap * 1000)))
+                    max_gap_ms=round(max_gap * 1000), gap_start_ms=round(gap_start * 1000),
+                    gap_bytes=gap_bytes, duration_ms=round((now - sweep_start) * 1000)))
             assert connected.is_visible() and proxy.latest() is first, 'HD connection replaced'
             assert canvas.evaluate('c=>c.width') == results['hd_width']
             assert count > 0, 'no visible Dock updates during an HD sweep'

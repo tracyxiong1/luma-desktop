@@ -44,6 +44,8 @@ const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
 // An update still being received after several display frames can
 // build a queue faster than it drains. Re-evaluate on the next large update.
 const SLOW_FRAME_BITS_PER_MS = 7000;
+// A 32 KiB icon update takes over 100 ms at 2.5 Mbps.
+const DOCK_PULL_BITS_PER_MS = 2500;
 // At 50 Mbps a 400 KiB HD repaint still occupies the link for 66 ms.
 const HD_SCROLL_BITS_PER_MS = 50_000;
 const SLOW_SCROLL_QUALITY = 3;
@@ -210,6 +212,7 @@ class ClearRFB extends RFB {
     this.previewRegions = {};
     this.slowRoundTrips = 0;
     this.slowFrameUntil = 0;
+    this.dockPullPauseUntil = 0;
     this.hdScrollQuality = 0;
     this.scrollPreviewQuality = 0;
     this.recoveredRoundTrips = 0;
@@ -370,6 +373,11 @@ class ClearRFB extends RFB {
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
+          if (hd.checked && now - this.bottomMoveAt < 120) {
+            // Leave the normal completion pull in place. A faster sample
+            // or the end of this sweep restores speculative requests.
+            this.dockPullPauseUntil = slow && bytes * 8 < elapsed * DOCK_PULL_BITS_PER_MS ? now + 240 : 0;
+          }
           if (hd.checked && bytes >= 96 * 1024 && !this.scrollPreviewQuality) {
             // Keep the selected level stable for the gesture. Compressed
             // frames are poor predictors of lossless repaint time.
@@ -582,13 +590,13 @@ class ClearRFB extends RFB {
           performance.now() >= this.motionUntil || !this.health?.check()) return;
       // A fragmented Dock frame is still arriving even if the display
       // queue is empty. Its normal completion will request the next frame.
-      const dockTransfer = this.frameStart && this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
-        performance.now() - this.bottomMoveAt < 120;
-      if (!dockTransfer && !this._display.pending()) this.requestInputFrame();
+      const now = performance.now();
+      const deferDockPull = (this.frameStart || now < this.dockPullPauseUntil) &&
+        this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120;
+      if (!deferDockPull && !this._display.pending()) this.requestInputFrame();
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.
       const carry = this.pixelCarry;
-      const now = performance.now();
       const fastScroll = carry?.scrolling && now - carry.time < 120 && now >= this.slowFrameUntil;
       this.motionTimer = setTimeout(pull, fastScroll ? 16 : 32);
     };

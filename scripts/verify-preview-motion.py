@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import closing
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import runpy
 from statistics import median
@@ -461,7 +462,7 @@ def measure(page, proxy, control, base, action, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rtt-ms', type=int, default=90, help='added round-trip delay')
-    parser.add_argument('--mbps', type=int, default=30, help='link cap, 0 for unlimited')
+    parser.add_argument('--mbps', type=float, default=30, help='link cap, 0 for unlimited')
     parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
     parser.add_argument('--profile-cpu', action='store_true', help='sample browser JavaScript leaf frames')
     parser.add_argument('--standard', action='store_true', help='use the default 1x preview on the same HiDPI client')
@@ -499,6 +500,8 @@ def main():
         parser.error('motion JPEG experiment requires HD')
     if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
         parser.error('custom grid travel requires --frame-input and a positive distance')
+    if not math.isfinite(args.mbps * 1_000_000):
+        parser.error('link cap must be finite')
     if min(args.rtt_ms, args.mbps, args.settings_delay_ms, args.section_delay_ms, args.sidebar_delay_ms) < 0:
         parser.error('link parameters and settings delay must be nonnegative')
     base = Path(tempfile.mkdtemp(prefix='preview-motion-', dir=ROOT/'.local/verification'))
@@ -546,6 +549,13 @@ window.motionReady = () => {
     return rfb.fullFrameReady && !rfb._display.pending();
 };
 """
+                if args.check_dock_refinement:
+                    marker = 'if (!deferDockPull && !this._display.pending())'
+                    assert original.count(marker) == 1
+                    modified = modified.replace(marker, '''
+      if (deferDockPull && !this.frameStart && !this._display.pending())
+        window.deferredDockPulls = (window.deferredDockPulls || 0) + 1;
+      ''' + marker)
                 if args.trace_settings:
                     marker = 'const complete = super._handleDataRect();'
                     assert modified.count(marker) == 1
@@ -690,6 +700,7 @@ window.markSettings = name => {
             if args.check_dock_refinement:
                 check_strip()
                 results['dock']['exact_hover'] = True
+                results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')
                 assert 'Using image quality level 6 ' in (run/'remote-exporter-1.log').read_text()
                 # Measure the last visible change after exit separately from
                 # the forced lossless refresh used to check the final pixels.
