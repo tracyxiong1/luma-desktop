@@ -638,6 +638,22 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         change_pin(settings_entry, True)
         first = [PROBE_ENTRY, NOTES_ENTRY, settings_entry]
         saved(first)
+        # Four icons fit without scrolling at 640 px. Add two stopped
+        # applications through Launcher so the last pin is off-screen.
+        extras = ['org.luma.DragSlotA.desktop', 'org.luma.DragSlotB.desktop']
+        for identity in extras:
+            panel = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+            desk.click(panel, view()['buttons']['launcher'])
+            wait(lambda: view().get('catalog_actions', {}).get('search_focused'), 'Launcher search focus')
+            desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', identity)
+            wait(lambda: view()['catalog_actions'].get('result_desktop_id') == identity, 'stopped pin result')
+            desk.send('key', 'Down', 'key', 'Right')
+            wait(lambda: view()['catalog_actions'].get('pin_button', {}).get('focused'), 'stopped pin action')
+            desk.send('key', 'Return')
+            first.append(identity)
+            saved(first)
+            desk.send('key', 'Escape')
+            wait(lambda: not view().get('catalog_popup_native_focused'), 'Launcher closes')
         compact_output(desk)
         desk.open_app('Files', 'org.luma.Files')
 
@@ -697,7 +713,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
 
         start(PROBE_ENTRY)
         try:
-            propose_at_edge(PROBE_ENTRY, settings_entry)
+            propose_at_edge(PROBE_ENTRY, extras[-1])
             assert pin_file.read_bytes() == original and pin_file.stat().st_ino == inode
             area = view()['dock_area']
             desk.send('mousemove', *point(area['x'] + area['width']/2, area['y'] - 48))
@@ -710,7 +726,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
 
         start(PROBE_ENTRY)
         try:
-            propose_at_edge(PROBE_ENTRY, settings_entry)
+            propose_at_edge(PROBE_ENTRY, extras[-1])
             escape_drag()
         finally:
             desk.send('mouseup', 1)
@@ -720,7 +736,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
 
         if desk.remote:
             start(PROBE_ENTRY)
-            propose_at_edge(PROBE_ENTRY, settings_entry)
+            propose_at_edge(PROBE_ENTRY, extras[-1])
             desk.remote.close(desk.control)
             wait(lambda: not drag_state().get('active'), 'retiring the RFB pointer clears the held drag')
             saved(first)
@@ -730,14 +746,14 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
 
         start(PROBE_ENTRY)
         try:
-            propose_at_edge(PROBE_ENTRY, settings_entry)
+            propose_at_edge(PROBE_ENTRY, extras[-1])
             assert pin_file.read_bytes() == original and pin_file.stat().st_ino == inode
         finally:
             desk.send('mouseup', 1)
-        saved([NOTES_ENTRY, settings_entry, PROBE_ENTRY])
+        saved([NOTES_ENTRY, settings_entry, *extras, PROBE_ENTRY])
         assert row(NOTES_ENTRY)['id'] == notes_id and row(PROBE_ENTRY)['id'] == probe_id
         assert desk.window('org.luma.Settings')['id'] == settings['id']
-        record('dropping after the third pin moves the original first pin across both neighbors')
+        record('dropping after the last pin moves the original first pin across four neighbors')
 
         area = view()['dock_area']
         desk.send('mousemove', *point(area['x'] + area['width']/2, area['y'] + area['height']/2))
@@ -758,7 +774,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                  'the running-only item does not offer an insertion point')
         finally:
             desk.send('mouseup', 1)
-        saved([NOTES_ENTRY, settings_entry, PROBE_ENTRY])
+        saved([NOTES_ENTRY, settings_entry, *extras, PROBE_ENTRY])
         assert pin_file.stat().st_ino == ordered
         record('a drop over a running-only application keeps the pinned order')
 
@@ -770,6 +786,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         desk.send('mousemove', *click, 'click', 1)
         wait(lambda: desk.window(PROBE)['active'], 'clicking the main app button still activates its original window')
         record('the main Dock button still activates the original window with a pointer click')
+        for identity in reversed(extras):
+            change_pin(identity, False)
         change_pin(settings_entry, False)
         saved([NOTES_ENTRY, PROBE_ENTRY])
 
@@ -1526,6 +1544,10 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
+            if args.drag:
+                for slot in ('A', 'B'):
+                    install_fixture_entry(profile/'data', f'org.luma.DragSlot{slot}.desktop',
+                                          'Drag slot '+slot, ['/usr/bin/true'], visible=True)
             if args.drag_remove or args.drag_add or args.side_chooser:
                 settings = profile/'config/luma'
                 settings.mkdir(mode=0o700)
