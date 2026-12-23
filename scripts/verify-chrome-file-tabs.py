@@ -15,7 +15,7 @@ from validation_remote import RemoteInput
 fixture = runpy.run_path(str(Path(__file__).with_name('verify-chromium-document-recovery.py')))
 helpers = fixture['helpers']
 chrome = Path('/usr/bin/google-chrome')
-DOWNLOADS = 'Received files'
+DOWNLOADS = 'Received files 中文 #1'
 NAME = 'Luma 下载 #1.txt'
 TEXT = 'Official Chrome · 下载内容'
 ORIGINAL = 'Existing file · 保留'
@@ -108,6 +108,51 @@ def exercise(desk, home, report):
     desk.send('key', 'alt+Left')
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
     report['steps'].append('Space toggles Quick Look and Back returns to Home')
+
+    # Pass a real path through both Wayland clipboard owners. The browser
+    # must provide a fresh selection before Files navigates from Home.
+    desk.send('key', 'ctrl+alt+l')
+    fixture['recovery'].expect_tabs(desk.run, [downloads], 0)
+    desk.send('key', 'ctrl+l')
+    wait(lambda: state()['ui'].get('addressLabel') == str(downloads), 'editable Downloads path')
+
+    def copy_selection(app):
+        generation = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+c')
+        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation,
+             app + ' offers a new Wayland clipboard selection')
+
+    copy_selection('Files')
+    desk.send('key', 'Escape', 'key', 'ctrl+shift+h')
+    fixture['recovery'].expect_tabs(desk.run, [home], 0)
+    activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+    focused('Alpha | downloaded')
+    desk.send('key', 'shift+Tab', 'key', 'ctrl+a', 'key', 'ctrl+v')
+    focused('Alpha | ' + str(downloads))
+    desk.send('key', 'ctrl+z')
+    focused('Alpha | a')
+    desk.send('key', 'ctrl+shift+Z' if desk.remote else 'ctrl+shift+z')
+    focused('Alpha | ' + str(downloads))
+    desk.send('key', 'ctrl+a')
+    copy_selection('Chrome')
+    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    desk.send('key', 'ctrl+l', 'key', 'ctrl+v', 'key', 'Return')
+    fixture['recovery'].expect_tabs(desk.run, [downloads], 0)
+    report['steps'].append('Files → Chrome paste, undo, redo → Files opens the copied path')
+
+    activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+    focused('Alpha | ' + str(downloads))
+    desk.send('key', 'ctrl+w')
+
+    def returned_to_files():
+        windows = [w for w in desk.control.state()['state']['windows'] if w['mapped']]
+        return not any(w['app_id'] == 'google-chrome' for w in windows) and any(
+            w['id'] == files['id'] and w['active'] for w in windows)
+
+    wait(returned_to_files, 'closing the last Chrome tab restores Files focus')
+    desk.send('key', 'ctrl+shift+h')
+    fixture['recovery'].expect_tabs(desk.run, [home], 0)
+    report['steps'].append('Closing the last Chrome tab returns keyboard focus to Files')
 
 
 def main():
