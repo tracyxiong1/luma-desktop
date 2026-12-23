@@ -510,7 +510,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         frame(report/'missing-keyboard-name-hint.png')
         raise
     image.save(report/'dock-keyboard-name-hint.png')
-    if worktree and position != 'bottom' and width == 640:
+    if worktree and width == 640:
         # The pointer is stationary over Canvas while the keyboard is on
         # Studio. Its menu badge must match the idle row, even at 2x.
         row = entry(SHORT[0])
@@ -539,8 +539,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         time.sleep(.8)
         parked = frame(report/'dock-keyboard-grip.png')
         changed = ImageChops.difference(parked.crop(bounds), idle.crop(bounds)).getbbox()
-        tip = tuple(round(v * scale) for v in
+        tip_area = ((panel['x'] + 6, panel['y'], panel['x'] + 160, gy - 4)
+                    if position == 'bottom' else
                     (panel['x'] + 6, gy - 60, panel['x'] + panel['width'] - 6, gy - 4))
+        tip = tuple(round(v * scale) for v in tip_area)
         covered = ImageChops.difference(parked.crop(tip), idle.crop(tip)).getbbox()
         record('drag grip stays quiet during keyboard selection', bounds=bounds, changed=changed,
                tip=tip, covered=covered)
@@ -617,16 +619,23 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if expect_deferred_hint:
         assert ui()['dock_name_hint_instantiated'] is True
     record('Escape clears the keyboard hint and returns to the original Notes window')
-    if worktree and position != 'bottom' and width == 640 and not cycle_output:
+    if worktree and width == 640 and not cycle_output:
         move(gx + grip['width']/2, gy + grip['height']/2)
         wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
              'the grip is reachable after leaving keyboard mode')
-        time.sleep(.85)
+        grip_hint = wait(lambda: h if (h := hint()).get('source') == 'grip' and h.get('name_presented')
+                         else None, 'the drag instruction appears outside the Dock')
+        assert 'Drag' in grip_hint['text'] and not grip_hint['truncated'], grip_hint
+        hint_box = sample_logical(grip_hint)
         restored_grip = frame(report/'dock-pointer-grip.png')
         changed = ImageChops.difference(restored_grip.crop(bounds), idle.crop(bounds)).getbbox()
-        covered = ImageChops.difference(restored_grip.crop(tip), idle.crop(tip)).getbbox()
-        record('pointer drag feedback returns after Escape', changed=changed, covered=covered)
-        assert changed and covered, (changed, covered)
+        assert changed, bounds
+        move(notes['x']+100, notes['y']+106)
+        wait(lambda: not hint(), 'the drag instruction closes on exit')
+        wait(lambda: ImageChops.difference(restored_grip.crop(hint_box), frame().crop(hint_box)).getbbox(),
+             'the drag instruction had visible pixels')
+        assert desk.window(NOTES)['active'] and not desk.control.request('metrics')['pointer_grabbed']
+        record('pointer drag feedback returns outside the Dock after Escape', changed=changed, geometry=grip_hint)
     if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):

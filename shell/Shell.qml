@@ -417,6 +417,7 @@ ApplicationWindow {
     QtObject {
         id: dockHint
         property Item anchorItem: null
+        property Item gripAnchor: null
         property point fileOfferPosition: Qt.point(-1, -1)
         readonly property Item fileDropAnchor: {
             if (!desktop.dockGeometry.visible || !dockApplications.visible || dockApplications.moving
@@ -514,14 +515,14 @@ ApplicationWindow {
             && dockPresented && !trashDrop.containsDrag && !trashMenuLoader.item?.visible
             && !resultDismissed && resultMessage.length > 0
             && !(pointerSettled && pointerAnchor && pointerAnchor !== trashButtonArtwork)
-        readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor
+        readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor || gripAnchor
             || (trashResult ? trashButtonArtwork : pointerAnchor)
         readonly property string source: dragAnchor ? "drag" : fileDropAnchor
             ? (fileDropAnchor.rejectsFileDrop ? "file-rejected" : "file-drop")
-            : keyboardAnchor ? "keyboard" : trashResult ? "trash-result" : "pointer"
+            : keyboardAnchor ? "keyboard" : gripAnchor ? "grip" : trashResult ? "trash-result" : "pointer"
         readonly property bool requested: !resettingForOutput
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
-                || trashResult || (pointerAnchor !== null && pointerSettled))
+                || gripAnchor !== null || trashResult || (pointerAnchor !== null && pointerSettled))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
             : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTranslate("Dock", "Choose an app that opens files")
                 : qsTranslate("Dock", "Drop files on an application icon"))
@@ -5985,9 +5986,23 @@ ApplicationWindow {
                                 // Keep the drag target live, but a parked pointer
                                 // must not cover the keyboard selection with a tip.
                                 readonly property bool showHover: containsMouse && !applicationEntry.keyboardSelection
-                                ToolTip.visible: showHover && !pressed
-                                ToolTip.delay: 600
-                                ToolTip.text: errorText || (!applicationInfo.pinned ? qsTr("Drag to pin")
+                                // The attached Qt tooltip would cover the icons.
+                                // Use the same passive surface as application names.
+                                readonly property bool showGripHint: showHover && !pressed && dockHint.overDock
+                                    && applicationButton.allowFeedback
+                                onShowGripHintChanged: {
+                                    if (showGripHint) gripDelay.restart()
+                                    else {
+                                        gripDelay.stop()
+                                        if (dockHint.gripAnchor === pinGrip) dockHint.gripAnchor = null
+                                    }
+                                }
+                                Timer {
+                                    id: gripDelay
+                                    interval: 600
+                                    onTriggered: if (pinGrip.showGripHint) dockHint.gripAnchor = pinGrip
+                                }
+                                readonly property string text: errorText || (!applicationInfo.pinned ? qsTr("Drag to pin")
                                     : applicationInfo.pin_left || applicationInfo.pin_right
                                         ? qsTr("Drag to reorder or remove") : qsTr("Drag away to remove"))
                                 Rectangle {
