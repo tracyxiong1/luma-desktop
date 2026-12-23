@@ -232,9 +232,11 @@ class ViewerInput:
         commands = iter(args)
         for op in commands:
             if op == 'mousemove':
-                box = self.canvas.bounding_box()
-                self.page.mouse.move(box['x'] + next(commands)*box['width']/1280,
-                                     box['y'] + next(commands)*box['height']/800)
+                box = self.canvas.evaluate('''canvas => {
+                    const rect = canvas.getBoundingClientRect();
+                    return [rect.x, rect.y, rect.width / canvas.width, rect.height / canvas.height];
+                }''')
+                self.page.mouse.move(box[0] + next(commands)*box[2], box[1] + next(commands)*box[3])
             elif op == 'click':
                 assert next(commands) == 1
                 self.page.mouse.down()
