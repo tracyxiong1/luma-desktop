@@ -457,6 +457,11 @@ class ClearRFB extends RFB {
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
           this.observeStandardTransfer(bytes, elapsed, slow);
+          // A session that started on JPEG never enters standardConstrained.
+          // Look for a costly update during this gesture, not a slow login.
+          if (this.standardJPEG && !hd.checked && slow && bytes >= 16 * 1024 &&
+              elapsed >= 60 && now - this.lastWheelAt < 120)
+            this.standardScrollUntil = now + 240;
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
           if (hd.checked && now - this.bottomMoveAt < 120) {
             // Leave the normal completion pull in place. A faster sample
@@ -972,11 +977,12 @@ class ClearRFB extends RFB {
   trackHDScroll(now, magnitude, discrete = false) {
     if (!this.fullFrameReady || this.waitingForOutputBoundary) return;
     if (!hd.checked) {
-      if (!this.standardConstrained || this.health?.limits?.constrained_scroll_quality !== 1) return;
+      if (this.health?.limits?.constrained_scroll_quality !== 1) return;
       const continuing = now - this.lastWheelAt < 120;
       this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
       this.lastWheelAt = now;
-      if ((continuing && this.scrollTravel >= 180) || this.scrollPreviewQuality)
+      const constrained = this.standardConstrained || (this.standardJPEG && now < this.standardScrollUntil);
+      if ((constrained && continuing && this.scrollTravel >= 180) || this.scrollPreviewQuality)
         this.previewMotion(SLOW_SCROLL_QUALITY, 240);
       return;
     }

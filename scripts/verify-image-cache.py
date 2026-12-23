@@ -355,6 +355,20 @@ function transfer(ms, bytes=65536) {
 }
 standard.observeStandardTransfer(65536, 160, true); // HD uses separate motion controls
 hd.checked = false;
+standard.standardJPEG = true;
+standard.startupBitsPerSecond = 0;
+standard.lastWheelAt = now - 120;
+transfer(100);
+standard.lastWheelAt = now - 119;
+transfer(59, 16384);
+transfer(100, 16383);
+assert.equal(standard.standardScrollUntil, undefined);
+transfer(60, 16384);
+assert.equal(standard.standardScrollUntil, now + 240);
+delete standard.standardJPEG;
+delete standard.standardScrollUntil;
+standard.startupBitsPerSecond = 100000000;
+assert.deepEqual(changes, []);
 transfer(100, 32767);
 assert.deepEqual(changes, []);
 transfer(130);
@@ -947,6 +961,11 @@ const previews = [];
 const compact = {...wheel, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:1280, _fbHeight:1600, previewMotion(q, hold) { previews.push([q, hold]); }};
 hd.checked = false;
+for (const until of [80, 81]) {
+  const probe = {...compact, standardJPEG:true, standardScrollUntil:until, health:{limits}};
+  for (const t of [0,40,80]) probe.trackHDScroll(t,60);
+  assert.deepEqual(previews.splice(0), until === 81 ? [[3,240]] : []);
+}
 for (const change of [{}, {standardConstrained:false}, {health:{limits:{}}},
                       {waitingForOutputBoundary:true}, {fullFrameReady:false}]) {
   const probe = {...compact, standardConstrained:true, health:{limits}, ...change};
