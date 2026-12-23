@@ -24,19 +24,21 @@ ORIGINAL = 'Existing file · 保留'
 def exercise(desk, home, report):
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
-    def focused(title):
+    def focused(title, *, count=1, expected=None):
         def match():
             windows = [w for w in desk.control.state()['state']['windows']
                        if w['mapped'] and w['app_id'] == 'google-chrome']
             report['last_windows'] = [{k: w[k] for k in ('id', 'pid', 'title', 'active', 'backend')}
                                       for w in windows]
-            if len(windows) == 1 and windows[0]['active'] and windows[0]['title'].startswith(title):
-                return windows[0]
+            if len(windows) == count:
+                return next((w for w in windows if w['active'] and w['title'].removesuffix(' - Google Chrome') == title), None)
         window = wait(match, 'foreground Chrome tab ' + title, 20)
         assert window['backend'] == 'wayland'
         assert Path(f"/proc/{window['pid']}/exe").resolve() == Path('/opt/google/chrome/chrome').resolve(strict=True)
         identity = [window['id'], window['pid']]
-        assert report.setdefault('window_pid', identity) == identity
+        if expected is None:
+            expected = report.setdefault('window_pid', identity)
+        assert expected == identity, (expected, identity)
         report['steps'].append(window['title'])
 
     for name, title, key in report['pages']:
@@ -57,6 +59,35 @@ def exercise(desk, home, report):
     desk.send('key', 'ctrl+w')
     focused('Alpha | a')
     report['steps'].append('Reopened the closed Beta tab and edited it in the original window')
+
+    # Files should open the next document in Chrome's most recent window.
+    # Both windows have the same app ID and browser PID.
+    original, pid = report['window_pid']
+    desk.send('key', 'ctrl+n')
+
+    def second_window():
+        return next((w for w in desk.control.state()['state']['windows']
+                     if w['mapped'] and w['active'] and w['app_id'] == 'google-chrome'
+                     and w['id'] != original), None)
+
+    other = wait(second_window, 'new Chrome window receives focus', 20)
+    assert other['backend'] == 'wayland' and other['pid'] == pid
+    second = report['second_window_pid'] = [other['id'], pid]
+    fixture['documents'].launch_from_files(desk, files, home/report['pages'][1][0])
+    focused('Beta | ready', count=2, expected=second)
+    desk.send('key', 'd')
+    focused('Beta | d', count=2, expected=second)
+    activate_window_menu(desk.control, desk.run, original, desk.send)
+    focused('Alpha | a', count=2)
+    activate_window_menu(desk.control, desk.run, other['id'], desk.send)
+    focused('Beta | d', count=2, expected=second)
+    desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
+    focused('Alpha | a')
+    desk.send('key', 'e')
+    focused('Alpha | ae')
+    desk.send('key', 'BackSpace')
+    focused('Alpha | a')
+    report['steps'].append('Closed the second Chrome window and resumed editing the original')
 
     # Keep the destination open before the transfer, so success depends on
     # Files observing Chrome's rename without navigating or reloading.
