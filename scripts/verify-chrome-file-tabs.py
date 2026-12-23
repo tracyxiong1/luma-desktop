@@ -539,6 +539,11 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 desk.click(revealed, confirm)
                 wait(lambda: not target.exists() and not state()['busy'] and not state()['task_busy']
                      and not visible('visibleRows', 'name', target.name), 'the download leaves its folder')
+                if report['undo_restore']:
+                    receipt = wait(lambda: state()['task'].get('trash'), 'Files records the original Trash slot')
+                    payload, info = Path(receipt['path']), Path(receipt['info'])
+                    assert payload.stat().st_ino == inode and receipt['original'] == str(target)
+                    metadata = info.read_bytes()
                 if report['restore_keep_both']:
                     replacement = target
                     with replacement.open('xb') as old:
@@ -546,10 +551,10 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                     replacement_inode = replacement.stat().st_ino
                     before_restore = set(target.parent.iterdir())
                 action('openTrash')
-                restore = wait(lambda: next((row['restore'] for row in state()['ui']['trashRows']
+                restore = wait(lambda: next((row for row in state()['ui']['trashRows']
                                             if row['name'] == target.name and row['restore'].get('enabled')), None),
                                'the downloaded page is available to restore')
-                desk.click(revealed, restore)
+                desk.click(revealed, restore['restore'])
                 if report['restore_keep_both']:
                     ui = wait(lambda: ui if (ui := state()['ui']).get('conflictOpened')
                               and ui['keepBoth']['enabled'] else None, 'Restore offers Keep Both')
@@ -578,6 +583,36 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             activate_window_menu(desk.control, desk.run, revealed['id'], desk.send)
             wait(located, 'switching back keeps the downloaded HTML selected')
             report['steps'].append('Enter opens the downloaded HTML in the original Chrome window')
+            if report['undo_restore']:
+                assert not payload.exists() and not info.exists()
+                restore_id = state()['task']['id']
+                action('undoTask')
+                wait(lambda: not target.exists() and not (s := state())['task_busy']
+                     and s['task'].get('id') == restore_id and s['task'].get('state') == 'undone',
+                     'Undo returns only the restored download to Trash')
+                assert set(target.parent.iterdir()) == before_restore
+                assert replacement.stat().st_ino == replacement_inode
+                assert replacement.read_bytes() == b'<title>Existing | original path</title>'
+                assert payload.stat().st_ino == inode and payload.read_bytes() == content.encode()
+                assert info.read_bytes() == metadata
+                action('openTrash')
+                returned = wait(lambda: next((row for row in state()['ui']['trashRows']
+                                              if row['name'] == replacement.name and row['restore'].get('enabled')), None),
+                                'the original name is available to restore again')
+                assert returned['location'] == restore['location'] == str(replacement)
+                assert returned['deleted'] == restore['deleted'] and returned['deleted']
+                report['download']['undo'] = dict(slot=payload.name, deleted=returned['deleted'], task=restore_id)
+                report['steps'].append('Undo preserves the occupied file and returns the same download and deletion record')
+                desk.click(revealed, returned['restore'])
+                ui = wait(lambda: ui if (ui := state()['ui']).get('conflictOpened') and ui['keepBoth']['enabled']
+                          else None, 'the occupied path still requires an explicit choice')
+                assert not ui['replaceTask']['enabled']
+                desk.click(revealed, ui['keepBoth'])
+                wait(lambda: target.is_file() and not state()['task_busy'] and located(),
+                     'the restored entry is reusable after Undo')
+                assert target.stat().st_ino == inode and not payload.exists() and not info.exists()
+                assert replacement.stat().st_ino == replacement_inode
+                assert replacement.read_bytes() == b'<title>Existing | original path</title>'
         desk.send('key', 'ctrl+w')
         focused('Download history')
         wait(lambda: not any(w['id'] == revealed['id'] and w['mapped'] for w in desk.state()['windows']),
@@ -681,6 +716,8 @@ def main():
                         help='place another real HTML page at the path produced by decoding the filename twice')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--undo-restore', action='store_true',
+                        help='undo a Keep Both restore after opening the page and check the original Trash record')
     parser.add_argument('--restore-keep-both', action='store_true',
                         help='restore a download when another HTML page occupies the original path')
     parser.add_argument('--restore-download', action='store_true',
@@ -702,6 +739,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.undo_restore:
+        args.restore_keep_both = True
     if args.restore_keep_both:
         args.restore_download = True
     if args.keep_both:
@@ -736,6 +775,7 @@ def main():
     report['keep_both'] = args.keep_both
     report['restore_download'] = args.restore_download
     report['restore_keep_both'] = args.restore_keep_both
+    report['undo_restore'] = args.undo_restore
     download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():
