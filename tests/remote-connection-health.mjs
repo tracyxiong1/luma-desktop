@@ -361,3 +361,44 @@ test('partial updates cannot suppress a due graphics check or extend the layout 
     assert.equal(health.layoutFrameDeadline, null);
   });
 });
+
+test('a queued frame receipt after a browser stall lets an already queued echo run', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    health.limits = { ...limits, receipt_window_bytes: 256 * 1024 };
+    health.pending = { nonce: 'luma-health:delayed', started: 0 };
+    at(3050);
+    // A partial frame can reach the receipt threshold before the next
+    // timer, echo or completed frame gets dispatched.
+    health.receivedBytes = 32768;
+    health.acknowledgeReceived();
+    assert.deepEqual(lost, []);
+    assert.equal(rechecks.size, 1);
+    assert.equal(health.acknowledgedBytes, 0);
+    assert.equal(socket.bufferedAmount, 0);
+    socket.receive('luma-health:delayed');
+    nextTask();
+    health.tick();
+    assert.equal(health.acknowledgedBytes, 32768);
+    assert.ok(socket.bufferedAmount > 0);
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('repeated receipts cannot extend the confirmation window for a missing echo', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    health.limits = { ...limits, receipt_window_bytes: 256 * 1024 };
+    health.pending = { nonce: 'luma-health:missing', started: 0 };
+    for (const time of [3050, 3080, 3149]) {
+      at(time);
+      health.receivedBytes += 32768;
+      health.acknowledgeReceived();
+      assert.equal(rechecks.size, 1);
+      assert.equal(health.acknowledgedBytes, 0);
+    }
+    at(3150);
+    nextTask();
+    assert.deepEqual(lost, ['probe_timeout']);
+    assert.equal(socket.bufferedAmount, 0);
+    assert.equal(rechecks.size, 0);
+  });
+});

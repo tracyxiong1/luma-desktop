@@ -463,6 +463,37 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         assert proxy.latest() is first and connected.is_visible() and not errors
         results['connected_s'] = time.monotonic() - connected_at
         return
+    if results['brief_outages']:
+        box = canvas.bounding_box()
+        page.wait_for_timeout(1500)
+        samples = results['brief_recovery'] = []
+        menu_visible = """() => document.querySelector('#desktop canvas')
+            .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135"""
+        with ControlClient(runtime) as control:
+            for duration in (600, 1500, 2100):
+                assert not control.request('metrics')['shell_popup_geometry']
+                first['blocked'].add('down')
+                try:
+                    sent = first['sent_down']
+                    page.mouse.click(box['x'] + 26, box['y'] + 14)
+                    page.wait_for_timeout(duration)
+                    assert first['sent_down'] == sent
+                    assert control.request('metrics')['shell_popup_geometry']
+                    assert first['queued_down'] > 0
+                    assert not page.evaluate(menu_visible), 'menu reached the viewer during the outage'
+                    sample = dict(block_ms=duration, queued=first['queued_down'])
+                    samples.append(sample)
+                finally:
+                    first['blocked'].discard('down')
+                resumed = time.monotonic()
+                page.wait_for_function(menu_visible, timeout=4000)
+                sample['visible_ms'] = round((time.monotonic()-resumed)*1000)
+                page.keyboard.press('Escape')
+                page.wait_for_function(f'() => !({menu_visible})()', timeout=4000)
+                page.wait_for_timeout(1200)
+                assert connected.is_visible() and proxy.latest() is first and not errors
+                assert not control.request('metrics')['shell_popup_geometry']
+        assert sum(c['websocket'] for c in proxy.connections) == 1
     if results['repeated']:
         # The same static wallpaper must return losslessly across leases.
         # Leave the clock, transient menus and animated Dock outside the probe.
@@ -770,6 +801,7 @@ def main():
     fault.add_argument('--interrupt-input', action='store_true', help='stall HD input after 65 seconds idle and verify a fresh click after recovery')
     fault.add_argument('--interrupt-grid', action='store_true', help='cut the HD downlink during a grid gesture')
     fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
+    fault.add_argument('--brief-outages', action='store_true', help='resume three short downlink stalls on the same socket')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
@@ -792,7 +824,7 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     results = dict(passed=False, trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
-                   vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+                   brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,

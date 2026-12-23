@@ -106,6 +106,9 @@ export class ConnectionHealth {
     if (this.stopped || this.responseRecheck !== null || !this.limits.receipt_window_bytes ||
         this.receivedBytes === this.acknowledgedBytes ||
         this.socket.readyState !== WebSocket.OPEN) return;
+    // A receipt microtask may run before a queued echo after a long task.
+    // Defer the receipt like a timer check, without relaxing input writes.
+    if (!this.check(null, 'timer')) return;
     this.acknowledgedBytes = this.receivedBytes;
     this.socket.send(`luma-received:${this.receivedBytes.toString(16).padStart(16, '0')}`);
   }
