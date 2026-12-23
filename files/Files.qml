@@ -82,7 +82,7 @@ ApplicationWindow {
         || batchRenameDialog.visible || trashBrowser.visible
     readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
-    readonly property bool canChangeView: active && !chromeBlocked && !previewDialog.visible
+    readonly property bool canChangeView: active && !chromeBlocked && !root.previewVisible
         && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
@@ -214,7 +214,7 @@ ApplicationWindow {
     }
     onCompactWidthChanged: if (!compactWidth) {
         // Hand focus to the list before Qt restores the compact Places button.
-        if (placesDrawer.activeFocus && !popupForAddress && !previewDialog.visible && !chromeBlocked)
+        if (placesDrawer.activeFocus && !popupForAddress && !root.previewVisible && !chromeBlocked)
             focusFiles()
         placesDrawer.close()
         actionsMenu.returnFocusToList = actionsMenu.opened
@@ -344,7 +344,7 @@ ApplicationWindow {
         if (popupForAddress !== popup) return false
         popupForAddress = null
         Qt.callLater(function() {
-            if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
+            if (root.active && !placesDrawer.visible && !actionsMenu.visible && !root.previewVisible && !root.chromeBlocked)
                 root.focusAddress()
         })
         return true
@@ -356,7 +356,7 @@ ApplicationWindow {
         else if (browser.closeTab() && focusWasInStrip) tabs.focusTab(browser.activeTab)
     }
     readonly property bool canReopenTab: browser.canReopenClosedTab && !root.chromeBlocked
-        && !previewDialog.visible && !listing.Drag.active && !tabs.Drag.active
+        && !root.previewVisible && !listing.Drag.active && !tabs.Drag.active
     function reopenTab(focusTab) {
         const restoreFocus = focusTab || tabs.focusedTab !== null || reopenTabButton.activeFocus
         if (browser.reopenClosedTab() && restoreFocus) tabs.focusTab(browser.activeTab)
@@ -732,7 +732,7 @@ ApplicationWindow {
 
         function openFor(back, anchor) {
             if (!root.active || root.chromeBlocked || placesDrawer.visible || actionsMenu.visible
-                    || previewDialog.visible || listing.Drag.active || tabs.Drag.active) return
+                    || root.previewVisible || listing.Drag.active || tabs.Drag.active) return
             const choices = browser.historyEntries(back)
             if (!choices.length) return
             const point = anchor.mapToItem(parent, 0, anchor.height)
@@ -880,7 +880,7 @@ ApplicationWindow {
         }
     }
     function restoreTabMenuFocus(identity) {
-        if (!root.active || root.chromeBlocked || previewDialog.visible) return
+        if (!root.active || root.chromeBlocked || root.previewVisible) return
         const index = browser.tabs.findIndex(entry => entry.id === identity)
         if (root.shortBrowser && tabPicker.visible) tabPicker.forceActiveFocus(Qt.OtherFocusReason)
         else if (!root.shortBrowser && index >= 0) tabs.focusTab(index)
@@ -1049,7 +1049,7 @@ ApplicationWindow {
         function revealCurrent() { root.revealMenuItem(fileMenu) }
 
         function openAt(index, point) {
-            if (!root.active || root.chromeBlocked || previewDialog.visible || browser.busy || listing.Drag.active)
+            if (!root.active || root.chromeBlocked || root.previewVisible || browser.busy || listing.Drag.active)
                 return
             const options = index === -1 ? {} : browser.menuActions(index)
             if (index !== -1 && options.transfer === undefined) return
@@ -1086,7 +1086,7 @@ ApplicationWindow {
             directoryGeneration = -1
             originalSelection = []
             actions = ({})
-            if (root.active && !root.chromeBlocked && !previewDialog.visible)
+            if (root.active && !root.chromeBlocked && !root.previewVisible)
                 root.focusFiles()
         })
 
@@ -1263,7 +1263,7 @@ ApplicationWindow {
             return indexedTarget ? rowAt(event) : destinationIndex
         }
         function offersCopy(drag) {
-            return !root.chromeBlocked && !previewDialog.visible
+            return !root.chromeBlocked && !root.previewVisible
                 && drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
         }
         function clearTarget() {
@@ -1331,7 +1331,7 @@ ApplicationWindow {
         function finishProbe(kind, index) {
             if (!checkingTarget || kind !== destinationKind || index !== destinationIndex) return
             checkingTarget = false
-            if (containsDrag && !root.chromeBlocked && !previewDialog.visible) {
+            if (containsDrag && !root.chromeBlocked && !root.previewVisible) {
                 const action = fileTasks.hoverFileDrop(area, kind, index, probeSource)
                 if (action.length) showTarget(-1, action)
             }
@@ -1424,8 +1424,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Alt+Left"
         onActivated: {
-            if (previewDialog.opened && previewDialog.activeFocus && filePreview.kind === "pdf")
-                previewImageScroll.moveHistory(true)
+            if (root.previewPanel && root.previewPanel.opened && root.previewPanel.activeFocus && filePreview.kind === "pdf")
+                root.previewPanel.moveHistory(true)
             else
                 browser.back()
         }
@@ -1433,8 +1433,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Alt+Right"
         onActivated: {
-            if (previewDialog.opened && previewDialog.activeFocus && filePreview.kind === "pdf")
-                previewImageScroll.moveHistory(false)
+            if (root.previewPanel && root.previewPanel.opened && root.previewPanel.activeFocus && filePreview.kind === "pdf")
+                root.previewPanel.moveHistory(false)
             else
                 browser.forward()
         }
@@ -1464,7 +1464,7 @@ ApplicationWindow {
         onActivated: browser.setCurrentFavorite(!browser.currentFavorite)
     }
     readonly property bool listShortcutEnabled: active && listing.activeFocus && !chromeBlocked
-        && !previewDialog.visible && !browser.busy && !listing.Drag.active
+        && !root.previewVisible && !browser.busy && !listing.Drag.active
     Shortcut {
         sequence: "Ctrl+Space"
         enabled: root.listShortcutEnabled && browser.selectedRow >= 0
@@ -1517,8 +1517,56 @@ ApplicationWindow {
             cutout: theme.tokens.colors.surface
         }
     }
-    FileTaskDialog {
+    // Build the reader on first use and keep its settings for this window.
+    property var previewPanel: null
+    readonly property bool previewVisible: previewPanel !== null && previewPanel.visible
+    Component { id: previewFactory; PreviewPanel {} }
+    component PreviewPanel: FileTaskDialog {
         id: previewDialog
+        function moveHistory(backwards) { previewImageScroll.moveHistory(backwards) }
+        function diagnostics(box, rotatedBox) {
+            return {
+                previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewDialog.textFind ? previewText.text.slice(0,512) : "", previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
+                previewPdfPageText: box(previewPdfPageText), previewPdfCopyText: box(previewPdfCopyText),
+                previewPdfRecognize: previewPdfRecognize.visible ? box(previewPdfRecognize) : ({}),
+                previewPdfTextRecognized: previewDialog.pdfPageTextView.recognized,
+                previewPdfPageTextOpen: previewDialog.pdfPageTextOpen,
+                previewPdfPageTextMessage: previewDialog.pdfPageTextView.message,
+                previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit),
+                previewImageScroll: {x: previewImageScroll.contentX, y: previewImageScroll.contentY,
+                    width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving,
+                    pointerPannable: previewImageScroll.pointerPannable, pointerPanning: previewPointerPan.panning},
+                previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
+                previewRotate: box(previewRotate), previewPdfRotation: previewImage.rotation,
+                previewPdfFit: box(previewPdfFit), previewPdfFitMode: previewDialog.pdfFitMode, previewPdfFitsWidth: previewDialog.fitPdfWidth,
+                previewContents: box(previewContents), previewOutlineOpen: previewDialog.outlineOpen,
+                previewOutline: box(pdfOutline), previewOutlineIndex: pdfOutline.currentIndex,
+                previewOutlineEntry: pdfOutline.currentItem ? box(pdfOutline.currentItem) : ({}), previewOutlineStatus: outlineNotice.text,
+                previewPosition: previewPosition.visible ? previewPosition.text : "",
+                previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
+                previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
+                previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
+                previewPdfLink: rotatedBox(pdfPageLinks.itemAt(0)),
+                previewPdfBack: box(previewPdfBack), previewPdfForward: box(previewPdfForward),
+                previewPassword: box(pdfPassword),
+                previewPasswordPrompt: pdfPassword.visible ? pdfPassword.placeholderText : "",
+                previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
+                previewFindStatus: findStatus.text,
+                previewFindQuery: findQuery.visible ? box(findQuery) : ({}),
+                previewFrame: previewDialog.visible ? box(previewDialog.background) : ({}),
+                previewTools: previewTools.visible ? box(previewTools) : ({}), previewToolsOpen: previewDialog.toolsOpen,
+                previewToolsViewport: shortToolsScroll.visible ? box(shortToolsScroll) : ({}),
+                previewOpenWith: previewDialog.visible ? box(previewOpenWith) : ({}),
+                previewWrap: box(previewWrap), previewTextWrapped: previewWrap.checked,
+                previewTextContentWidth: previewTextScroll.contentWidth,
+                previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,
+                    x: previewText.x + previewText.positionToRectangle(previewText.selectionStart).x,
+                    y: previewText.y + previewText.positionToRectangle(previewText.selectionStart).y,
+                    height: previewText.positionToRectangle(previewText.selectionStart).height,
+                    scrollX: previewTextScroll.contentItem.contentX,
+                    scrollY: previewTextScroll.contentItem.contentY}
+            }
+        }
         readonly property string positionLabel: visible ? filePreview.selectionPosition : ""
         padding: shortPanel ? 3 : width < 500 ? 6 : 12
         background: Rectangle {
@@ -3021,17 +3069,19 @@ ApplicationWindow {
     Connections {
         target: filePreview
         function onSettled() {
-            if (previewDialog.pdfPageTextOpen) filePreview.loadPdfPageText()
+            if (root.previewPanel && root.previewPanel.pdfPageTextOpen) filePreview.loadPdfPageText()
         }
         function onChanged() {
             if (filePreview.opened) {
+                if (!root.previewPanel)
+                    root.previewPanel = previewFactory.createObject(root)
                 const kind = filePreview.kind
                 if (kind === "text" || kind === "pdf")
-                    previewDialog.textFindButtonLabel = kind === "text"
-                previewDialog.open()
-                Qt.callLater(previewDialog.focusContent)
-            } else {
-                previewDialog.close()
+                    root.previewPanel.textFindButtonLabel = kind === "text"
+                root.previewPanel.open()
+                Qt.callLater(root.previewPanel.focusContent)
+            } else if (root.previewPanel) {
+                root.previewPanel.close()
             }
         }
     }
@@ -3155,7 +3205,7 @@ ApplicationWindow {
             else standardButton(Dialog.Close).forceActiveFocus(Qt.OtherFocusReason)
         }
         onClosed: Qt.callLater(() => {
-            if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
+            if (root.active && !root.chromeBlocked && !root.previewVisible) root.focusFiles()
         })
 
         contentItem: TaskDialogScroll {
@@ -3238,13 +3288,13 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F2"
-        enabled: renameAction.enabled && !root.chromeBlocked && !previewDialog.visible
+        enabled: renameAction.enabled && !root.chromeBlocked && !root.previewVisible
         autoRepeat: false
         onActivated: renameAction.trigger()
     }
     Shortcut {
         sequence: "Ctrl+Shift+N"
-        enabled: browser.canCreateFolder && !root.chromeBlocked && !previewDialog.visible
+        enabled: browser.canCreateFolder && !root.chromeBlocked && !root.previewVisible
         onActivated: root.taskDialog("mkdir")
     }
     FileTaskDialog {
@@ -3278,7 +3328,7 @@ ApplicationWindow {
         onClosed: {
             fileTasks.dismissBatchRename()
             Qt.callLater(() => {
-                if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
+                if (root.active && !root.chromeBlocked && !root.previewVisible) root.focusFiles()
             })
         }
         contentItem: TaskDialogScroll {
@@ -3638,7 +3688,7 @@ ApplicationWindow {
         onClosed: {
             fileTasks.dismissQueue()
             Qt.callLater(() => {
-                if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
+                if (root.active && !root.chromeBlocked && !root.previewVisible) root.focusFiles()
             })
         }
         readonly property int page: view.page
@@ -4926,7 +4976,7 @@ ApplicationWindow {
     Action { id: newWindowAction; text: qsTr("New Window"); onTriggered: fileWindows.newWindow(browser) }
     // The native menu temporarily takes keyboard focus. Keep availability
     // tied to the owning window's dialogs and drags through that transition.
-    readonly property bool menuAvailable: !chromeBlocked && !previewDialog.visible
+    readonly property bool menuAvailable: !chromeBlocked && !root.previewVisible
         && !placesDrawer.visible && !actionsMenu.visible && !listing.Drag.active
         && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
 
@@ -5284,7 +5334,7 @@ ApplicationWindow {
             favoriteList.cancelReorder()
             if (root.finishPopupLocate(placesDrawer)) return
             Qt.callLater(function() {
-                if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
+                if (root.active && !placesDrawer.visible && !actionsMenu.visible && !root.previewVisible && !root.chromeBlocked)
                     root.focusFiles()
             })
         }
@@ -5499,7 +5549,7 @@ ApplicationWindow {
                     readonly property int keyboardIndex: focusedTab ? focusedTab.index : selectedIndex
                     readonly property real endX: Math.max(0, contentWidth - width)
                     readonly property string tabDragFormat: "application/x-luma-folder-tab"
-                    readonly property bool canReorder: root.active && !root.chromeBlocked && !previewDialog.visible
+                    readonly property bool canReorder: root.active && !root.chromeBlocked && !root.previewVisible
                         && !listing.Drag.active && tabButtons.count > 1
                     property int draggedTab: 0
                     property real dragX: -1
@@ -5529,7 +5579,7 @@ ApplicationWindow {
                         if (button) button.forceActiveFocus(Qt.TabFocusReason)
                     }
                     function activateTab(index) {
-                        if (index < 0 || !root.active || root.chromeBlocked || previewDialog.visible) return
+                        if (index < 0 || !root.active || root.chromeBlocked || root.previewVisible) return
                         if (root.shortBrowser) root.focusFiles()
                         else focusTab(index)
                         browser.switchTab(index)
@@ -7602,7 +7652,7 @@ ApplicationWindow {
                     Luma.NameJump {
                         id: nameJump
                         available: root.active && listing.activeFocus && !root.chromeBlocked
-                            && !previewDialog.visible && !browser.busy
+                            && !root.previewVisible && !browser.busy
                         modelGeneration: browser.generation
                         pick: (prefix, includeCurrent) => browser.pickNamePrefix(prefix, includeCurrent)
                     }
@@ -7672,7 +7722,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         z: 2
                         enabled: listing.iconView && root.active && !browser.busy && !root.chromeBlocked
-                            && !previewDialog.visible && !listing.Drag.active && !fileDrop.containsDrag
+                            && !root.previewVisible && !listing.Drag.active && !fileDrop.containsDrag
                         view: listing
                         scrollBar: gridScrollBar
                         columns: listing.columnCount
@@ -7824,7 +7874,7 @@ ApplicationWindow {
                             selectionEvents.queue(row, entryInfo.selected)
                         Accessible.name: entryInfo.name + ", " + kind + ", " + entryInfo.size_label + (!entryInfo.readable ? qsTr(", not accessible") : (entryInfo.read_only ? qsTr(", read-only") : ""))
                         Accessible.description: (moveTarget ? qsTr("Move here. ") : "") + qsTr("Modified %1").arg(entryInfo.modified_label)
-                        Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
+                        Accessible.onPressAction: if (root.active && !root.chromeBlocked && !root.previewVisible) selectRow()
                         Component.onCompleted: selectionEventsReady = true
                         onClicked: selectRow()
                         function selectRow() {
@@ -8723,7 +8773,7 @@ ApplicationWindow {
                     }
                 }
             }
-            browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
             folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,
@@ -8862,45 +8912,6 @@ ApplicationWindow {
                 controls: box(pageControls), label: box(detailsPageLabel),
                 first: box(detailsFirst), previous: box(detailsPrevious), next: box(detailsNext), last: box(detailsLast)
             } : {},
-            previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewDialog.textFind ? previewText.text.slice(0,512) : "", previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
-            previewPdfPageText: box(previewPdfPageText), previewPdfCopyText: box(previewPdfCopyText),
-            previewPdfRecognize: previewPdfRecognize.visible ? box(previewPdfRecognize) : ({}),
-            previewPdfTextRecognized: previewDialog.pdfPageTextView.recognized,
-            previewPdfPageTextOpen: previewDialog.pdfPageTextOpen,
-            previewPdfPageTextMessage: previewDialog.pdfPageTextView.message,
-            previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit),
-            previewImageScroll: {x: previewImageScroll.contentX, y: previewImageScroll.contentY,
-                width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving,
-                pointerPannable: previewImageScroll.pointerPannable, pointerPanning: previewPointerPan.panning},
-            previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
-            previewRotate: box(previewRotate), previewPdfRotation: previewImage.rotation,
-            previewPdfFit: box(previewPdfFit), previewPdfFitMode: previewDialog.pdfFitMode, previewPdfFitsWidth: previewDialog.fitPdfWidth,
-            previewContents: box(previewContents), previewOutlineOpen: previewDialog.outlineOpen,
-            previewOutline: box(pdfOutline), previewOutlineIndex: pdfOutline.currentIndex,
-            previewOutlineEntry: pdfOutline.currentItem ? box(pdfOutline.currentItem) : ({}), previewOutlineStatus: outlineNotice.text,
-            previewPosition: previewPosition.visible ? previewPosition.text : "",
-            previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
-            previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
-            previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
-            previewPdfLink: rotatedBox(pdfPageLinks.itemAt(0)),
-            previewPdfBack: box(previewPdfBack), previewPdfForward: box(previewPdfForward),
-            previewPassword: box(pdfPassword),
-            previewPasswordPrompt: pdfPassword.visible ? pdfPassword.placeholderText : "",
-            previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
-            previewFindStatus: findStatus.text,
-            previewFindQuery: findQuery.visible ? box(findQuery) : ({}),
-            previewFrame: previewDialog.visible ? box(previewDialog.background) : ({}),
-            previewTools: previewTools.visible ? box(previewTools) : ({}), previewToolsOpen: previewDialog.toolsOpen,
-            previewToolsViewport: shortToolsScroll.visible ? box(shortToolsScroll) : ({}),
-            previewOpenWith: previewDialog.visible ? box(previewOpenWith) : ({}),
-            previewWrap: box(previewWrap), previewTextWrapped: previewWrap.checked,
-            previewTextContentWidth: previewTextScroll.contentWidth,
-            previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,
-                x: previewText.x + previewText.positionToRectangle(previewText.selectionStart).x,
-                y: previewText.y + previewText.positionToRectangle(previewText.selectionStart).y,
-                height: previewText.positionToRectangle(previewText.selectionStart).height,
-                scrollX: previewTextScroll.contentItem.contentX,
-                scrollY: previewTextScroll.contentItem.contentY},
             selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask),
             copyFiles: {enabled: copyFilesAction.enabled}, cutFiles: {enabled: cutFilesAction.enabled},
             pasteFiles: {enabled: pasteFilesAction.enabled},
@@ -8942,7 +8953,10 @@ ApplicationWindow {
             conflictItemId: conflictDialog.opened ? fileTasks.conflictItemId : "",
             conflictApplyRemaining: applyRemaining.visible ? box(applyRemaining) : null,
             conflictApplyRemainingChecked: applyRemaining.checked,
-            visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});
+            visibleRows: rows, visiblePlaces: locations, crumbs: crumbs}
+            browser.recordUi(Object.assign(snapshot, root.previewPanel
+                ? root.previewPanel.diagnostics(box, rotatedBox)
+                : {previewVisible: false, previewOpened: false}))
         }
     }
 }
