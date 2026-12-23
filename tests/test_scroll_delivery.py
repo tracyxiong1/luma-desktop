@@ -3,8 +3,9 @@ import runpy
 import unittest
 
 
-summarize = runpy.run_path(str(Path(__file__).resolve().parents[1] /
-                              'scripts/measure-preview-scroll.py'))['summarize_delivery']
+metrics = runpy.run_path(str(Path(__file__).resolve().parents[1] /
+                              'scripts/measure-preview-scroll.py'))
+summarize = metrics['summarize_delivery']
 
 
 class DeliveryTest(unittest.TestCase):
@@ -17,3 +18,14 @@ class DeliveryTest(unittest.TestCase):
 
     def test_no_stall(self):
         self.assertEqual(summarize(dict(inputs=[0, 900], changes=[400, 549]), [])['count'], 0)
+
+    def test_panel_during_scroll(self):
+        timeline = dict(epoch_ms=58000, inputs=[0, 4700])
+        log = ('capture 59999 592 16 1616 1172 0 0 0 1\n'
+               'capture 60123 592 314 1376 874 0 0 0 1\n'
+               'capture 60400 592 16 1616 1172 0 0 0 1\n'
+               'capture 62701 2150 16 58 30 0 0 0 1\n')
+        self.assertEqual(metrics['panel_rollover'](timeline, log),
+                         dict(boundary_ms=2000, captures=[dict(ms=2400, rect=[592, 16, 1616, 1172])]))
+        timeline['inputs'] = [0, 1900]
+        self.assertFalse(metrics['panel_rollover'](timeline, log)['captures'])

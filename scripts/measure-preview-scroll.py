@@ -138,6 +138,24 @@ def continuous_motion(timeline):
     return spans, continuous
 
 
+def panel_rollover(timeline, log):
+    """Find captures covering the HD clock area after the minute boundary."""
+    epoch = timeline['epoch_ms']
+    start = epoch + timeline['inputs'][0]
+    end = epoch + timeline['inputs'][-1]
+    boundary = (int(start) // 60000 + 1) * 60000
+    captures = []
+    for line in log.splitlines():
+        if not line.startswith('capture '):
+            continue
+        stamp, x, y, width, height = map(int, line.split()[1:6])
+        # The paired viewer is 1120 CSS pixels wide at 2x. A combined
+        # capture may include the browser even when no pixels were copied.
+        if boundary <= stamp <= end and y < 56 and x + width >= 2100:
+            captures.append(dict(ms=stamp - epoch, rect=[x, y, width, height]))
+    return dict(boundary_ms=boundary - epoch, captures=captures)
+
+
 def summarize_capture(timeline, log):
     """Time from the latest exporter capture to the next local send, not presentation."""
     start = timeline['epoch_ms'] + timeline['inputs'][0]
@@ -369,7 +387,8 @@ def replay_image_cache(messages, cache_type):
                 cold_v2_aligned=total, cold_v3=packed)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120, check_cards=False):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120, check_cards=False,
+            minute_rollover=False):
     stock = password is not None
     messages = []
     recording = False
@@ -599,6 +618,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     box = canvas.bounding_box()
     page.mouse.move(box['x'] + point[0], box['y'] + point[1])
     page.wait_for_timeout(300)
+    if minute_rollover and control:
+        # Start the real wheel gesture about two seconds before the panel
+        # clock changes. Never alter the host clock or the desktop timer.
+        page.wait_for_timeout(round((57.8 - time.time() % 60) % 60 * 1000))
     if control:
         assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     ws = proxy.latest()
@@ -1228,6 +1251,7 @@ def main():
     parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
     parser.add_argument('--check-card-repaint', action='store_true', help='compare settled browser cards to a lossless repaint')
     parser.add_argument('--check-cursor', action='store_true', help='verify browser link and text cursor shapes in Luma')
+    parser.add_argument('--minute-rollover', action='store_true', help='time the Luma scroll across the next panel minute')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
@@ -1237,6 +1261,8 @@ def main():
     if args.extended_feed and (not args.feed or args.resume_wheel):
         parser.error('--extended-feed requires --feed and excludes --resume-wheel')
     steps = 240 if args.extended_feed else 120
+    if args.minute_rollover and not (args.chrome and args.hd and args.trace_frames):
+        parser.error('--minute-rollover requires --chrome --hd --trace-frames')
     if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement == 0):
         parser.error('--resume-wheel requires --feed --line-wheel --from-dock --check-refinement 0')
     if args.changing_title and not (args.tab and args.feed):
@@ -1337,14 +1363,19 @@ def main():
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
+                    minute_rollover=args.minute_rollover,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
                     resume_wheel=args.resume_wheel, steps=steps)
                 if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
-                    (base/'luma.capture.log').write_text(''.join(line for line in log.splitlines(True)
-                        if line.startswith(("capture ", "refresh_ms ", "damage ", "encode_start ", "encode_end ", "send "))))
+                    markers = ('capture ', 'refresh_ms ', 'damage ', 'encode_start ',
+                               'encode_end ', 'send ', 'sparse ', 'refine ')
+                    (base/'luma.capture.log').write_text(''.join(
+                        line for line in log.splitlines(True) if line.startswith(markers)))
                     results[name]['timing']['capture_to_send'] = summarize_capture(timeline, log)
+                    if args.minute_rollover:
+                        results[name]['panel_rollover'] = panel_rollover(timeline, log)
                 if args.check_cursor and name == 'luma':
                     box = canvas.bounding_box()
                     shapes = results[name]['cursors'] = []
@@ -1529,6 +1560,8 @@ def main():
                 page.close()
                 print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle', 'onset')}, flush=True)
                 (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
+        if args.minute_rollover:
+            assert results['luma']['panel_rollover']['captures'], 'no panel capture during the scroll'
         # Keep the sample minimum for both endpoints, but collect the other
         # endpoint even when the first has too few visible changes.
         for name, row in results.items():

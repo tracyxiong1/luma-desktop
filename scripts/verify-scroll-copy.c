@@ -699,6 +699,25 @@ static void check_panel_and_scroll(rfbClientPtr client) {
     }
     sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnMakeEmpty(client->copyRegion);
+    // At quality 3 a fragmented pane may update without a CopyRect.
+    client->tightQualityLevel = 3;
+    sraRgnOr(client->modifiedRegion, panel);
+    for (int i = 0; i < 13; ++i) {
+        sraRegion *band = sraRgnCreateRect(592, 370+i*46, 1944, 414+i*46);
+        sraRgnOr(client->modifiedRegion, band);
+        sraRgnDestroy(band);
+    }
+    assert(sraRgnCountRects(client->modifiedRegion) == 14);
+    for (int cap = 13; cap <= 14; ++cap) {
+        client->screen->maxRectsPerUpdate = cap;
+        track_scroll_damage(client);
+        sraRegion *wanted = cap == 13 ? sraRgnBBox(client->modifiedRegion) :
+                                       sraRgnCreateRgn(client->modifiedRegion);
+        check_region(refine, wanted);
+        clear_refinement();
+        sraRgnDestroy(wanted);
+    }
+    sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnDestroy(copy);
     sraRgnDestroy(edge);
     sraRgnDestroy(panel);
