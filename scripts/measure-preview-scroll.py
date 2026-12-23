@@ -327,6 +327,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 hook = 'const complete = super._handleDataRect();'
                 assert source.count(hook) == 1
                 source = source.replace(hook, hook + """
+                    if (complete && window.feedFrames && this.frameStart) {
+                        const {x, y, width, height, encoding} = this._FBU;
+                        (this.frameStart.rectangles ??= []).push({
+                            x, y, width, height, encoding, end: performance.now() - window.feedStart,
+                            pending: this._display.pending()
+                        });
+                    }
                     if (complete && window.copyTrace && this._FBU.encoding === encodings.encodingCopyRect) {
                         const {x, y, width, height} = this._FBU;
                         window.copyTrace.push([x, y, width, height]);
@@ -338,6 +345,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 source = source.replace(hook, hook + """
                     if (window.feedFrames) window.feedFrames.push({
                         start: this.frameStart.time - window.feedStart, end: now - window.feedStart,
+                        rectangles: this.frameStart.rectangles,
                         bytes, qualityAtDecode: this.scrollPreviewQuality, deferred: !!this.frameStart.deferPull
                     });
                 """)
