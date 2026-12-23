@@ -583,6 +583,7 @@ def main():
                 modified = original.replace(marker, marker.replace('if (', 'if (window.motionJPEG || '))
                 modified += """
 window.motionQuality = () => rfb.scrollPreviewQuality;
+window.motionBytes = () => rfb.health.receivedBytes;
 window.dockTravel = () => rfb.bottomTravel;
 window.scrollTravel = () => rfb.scrollTravel;
 window.setMotionJPEG = (enabled, box) => {
@@ -600,6 +601,13 @@ window.motionReady = () => {
 };
 """
                 if args.check_grid_refinement:
+                    marker = 'const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + '''
+    if (compact && !this.scrollPreviewQuality && window.gridFallback === null) {
+      window.gridFallback = {magnitude, travel:this.scrollTravel, budget:this.losslessStripBudget,
+        rate:this.losslessBitsPerMs, copyRemainingMs:Math.round(this.copyScrollUntil-now)};
+    }''')
                     marker = 'now < this.copyScrollUntil) return;'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, """
@@ -672,11 +680,17 @@ window.markSettings = name => {
                     let prior = read();
                     const baseline_ms = elapsed();
                     const changes = [], damage = [];
+                    // Count all desktop traffic, including outstanding scroll
+                    // frames. A quality switch can precede their arrival.
+                    const initialBytes = window.motionBytes();
+                    const received = () => window.motionBytes() - initialBytes;
+                    let lossless_ms = window.motionQuality() ? null : baseline_ms;
                     let reference, restart_ms, response_ms;
                     const stride = region[2], shift = 96 * stride;
                     while (elapsed() < 3000) {
                         await new Promise(resolve => setTimeout(resolve, 50));
                         const current = read();
+                        if (lossless_ms === null && !window.motionQuality()) lossless_ms = elapsed();
                         if (current.some((p,i) => p !== prior[i])) {
                             changes.push(elapsed());
                             let pixels = 0, left = stride, right = 0, top = region[3], bottom = 0;
@@ -690,7 +704,7 @@ window.markSettings = name => {
                                     bottom = y;
                                 }
                             }
-                            damage.push({pixels, bounds:[left,top,right+1,bottom+1],
+                            damage.push({pixels, received_bytes:received(), bounds:[left,top,right+1,bottom+1],
                                          quality:window.motionQuality()});
                         }
                         prior = current;
@@ -713,7 +727,7 @@ window.markSettings = name => {
                         }
                     }
                     window.regionDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
-                    return {region, baseline_ms, changes, damage, settled_ms:changes.at(-1) ?? null,
+                    return {region, baseline_ms, lossless_ms, received_bytes:received(), changes, damage, settled_ms:changes.at(-1) ?? null,
                             ...(resume ? {restart_ms, response_ms} : {})};
                   };
                 }""", [region, resume])
@@ -1160,7 +1174,7 @@ window.markSettings = name => {
                 log = run/'remote-exporter-1.log'
                 quality = 'Using image quality level 6 '
                 prior_count = log.read_text().count(quality)
-                page.evaluate('window.losslessStripSteps = 0')
+                page.evaluate('window.losslessStripSteps = 0; window.gridFallback = null')
                 # Exclude the blinking search caret above the first tile.
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 top = grid['y'] * scale
@@ -1173,6 +1187,7 @@ window.markSettings = name => {
                 settle = check_refinement()
                 settle['quality6_intervals'] = log.read_text().count(quality) - prior_count
                 settle['lossless_strip_steps'] = page.evaluate('window.losslessStripSteps')
+                settle['fallback'] = page.evaluate('window.gridFallback')
                 results['grid_refinement'] = settle
                 (base/'grid-refinement.json').write_text(json.dumps(settle)+'\n')
                 assert not settle['different_pixels'], settle
