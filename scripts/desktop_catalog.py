@@ -172,7 +172,8 @@ def tokenize_exec(value):
     return result
 
 
-def normalize_uri(uri):
+def normalize_uri(uri, *, reveal_local_file=False):
+    """Only an explicit Files lookup may discard browser navigation metadata."""
     try:length=len(uri.encode('utf-8'))if isinstance(uri,str)else 0
     except UnicodeError as error:raise EntryError('URIs must be valid UTF-8')from error
     if (not isinstance(uri,str) or not uri or length>16384
@@ -183,7 +184,9 @@ def normalize_uri(uri):
     except ValueError as error:raise EntryError('Invalid URI')from error
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*',parts.scheme):raise EntryError('An absolute URI is required')
     if parts.scheme.lower()!='file':return uri,None
-    if parts.netloc.lower()not in ('','localhost')or parts.query or parts.fragment:
+    if parts.netloc.lower() not in ('', 'localhost'):
+        raise EntryError('Only local file URIs without a query or fragment are supported')
+    if not reveal_local_file and (parts.query or parts.fragment):
         raise EntryError('Only local file URIs without a query or fragment are supported')
     raw=unquote_to_bytes(parts.path)
     if not raw.startswith(b'/')or b'\0'in raw:raise EntryError('Invalid local file URI')

@@ -62,6 +62,15 @@ def main():
                 except EntryError:pass
                 else:raise AssertionError(uri)
             check('local URI normalization retains percent-encoded filename bytes and refuses remote hosts, malformed encoding, NUL and invalid URI text')
+            for suffix in ('?page=1', '#chapter', '?x=%23#part?2'):
+                url = 'file:///tmp/a%23b%3Fc%252F' + suffix
+                assert normalize_uri(url, reveal_local_file=True) == ('file:///tmp/a%23b%3Fc%252F', '/tmp/a#b?c%2F')
+            for url in ('file://remote/tmp/a?x#part', 'file:///tmp/%00#part', 'file:///tmp/a?%ZZ',
+                        'file:///tmp/a#bad text', 'file:///tmp/a?' + 'x' * 16384):
+                try: normalize_uri(url, reveal_local_file=True)
+                except EntryError: pass
+                else: raise AssertionError(url)
+            check('explicit file reveal ignores query and fragment while validating the full URI and local authority')
             def query(**request):
                 before={str(p):sha(p)for root in [config,admin,user,system]for p in root.rglob('*')if p.is_file()}
                 completed=subprocess.run([sys.executable,str(ROOT/'scripts/content_handlers.py')],input=json.dumps(request),text=True,capture_output=True,env=env,timeout=15)

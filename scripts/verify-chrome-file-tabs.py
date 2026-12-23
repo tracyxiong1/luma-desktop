@@ -235,30 +235,35 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation,
              app + ' offers a new Wayland clipboard selection')
 
-    # Round-trip the real omnibox selection. A literal %2F in the filename
-    # must survive URI decoding without becoming a directory separator.
-    desk.send('key', 'ctrl+l')
-    copy_selection('Chrome address bar')
-    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
-    desk.send('key', 'ctrl+alt+l')
-    fixture['recovery'].expect_tabs(desk.run, [home/DOWNLOADS], 0)
-
     def state():
         return fixture['recovery'].files_state(desk.run)
 
-    desk.send('key', 'ctrl+shift+g')
-    wait(lambda: state()['ui']['goFocused'], 'Files path input receives focus')
-    desk.send('key', 'ctrl+v')
-    pasted = wait(lambda: (text := state()['ui']['addressText']).startswith('file:') and text,
-                  'Chrome provides a local file URL')
-    report['omnibox_url'] = pasted
-    desk.send('key', 'Return')
-    selected = fixture['recovery'].expect_tabs(desk.run, [home], 0)
-    assert [selected['rows'][i]['name'] for i in selected['selected_rows']] == [report['pages'][1][0]]
-    wait(lambda: state()['ui']['listingFocused'], 'Files focuses the revealed HTML file')
-    report['steps'].append('Chrome file URL selects the original HTML in Files')
-    activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
-    focused('Beta | c')
+    for linked in (False, True):
+        if linked:
+            desk.send('key', 'Escape', 'key', 'Tab', 'key', 'Return')
+            focused('Beta | linked')
+        # Round-trip the real omnibox selection. A literal %2F in the filename
+        # must survive URI decoding without becoming a directory separator.
+        desk.send('key', 'ctrl+l')
+        copy_selection('Chrome address bar')
+        activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+        desk.send('key', 'ctrl+alt+l')
+        fixture['recovery'].expect_tabs(desk.run, [home/DOWNLOADS], 0)
+
+        desk.send('key', 'ctrl+shift+g')
+        wait(lambda: state()['ui']['goFocused'], 'Files path input receives focus')
+        desk.send('key', 'ctrl+v')
+        pasted = wait(lambda: (text := state()['ui']['addressText']).startswith('file:') and text,
+                      'Chrome provides a local file URL')
+        report['linked_url' if linked else 'omnibox_url'] = pasted
+        assert pasted == (home/report['pages'][1][0]).as_uri() + ('?view=full#chapter' if linked else ''), pasted
+        desk.send('key', 'Return')
+        selected = fixture['recovery'].expect_tabs(desk.run, [home], 0)
+        assert [selected['rows'][i]['name'] for i in selected['selected_rows']] == [report['pages'][1][0]]
+        wait(lambda: state()['ui']['listingFocused'], 'Files focuses the revealed HTML file')
+        report['steps'].append('Chrome file URL selects the original HTML in Files')
+        activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+        focused('Beta | linked' if linked else 'Beta | c')
     desk.send('key', 'ctrl+w')
     focused('Alpha | a')
     report['steps'].append('Reopened the closed Beta tab and edited it in the original window')
@@ -536,7 +541,18 @@ def main():
             # receives input. Wait for the fixture's own focused frame.
             with (home/name).open('a', encoding='utf-8') as page:
                 page.write("""<script>
+document.querySelector('input').addEventListener('input', event => {
+    if (event.target.value !== 'c') return;
+    const link = document.createElement('a');
+    link.href = '?view=full#chapter';
+    link.textContent = 'Chapter';
+    event.target.after(link);
+});
 addEventListener('pageshow', () => {
+    if (location.search === '?view=full' && location.hash === '#chapter') {
+        document.title = 'Beta | linked';
+        return;
+    }
     function ready() {
         if (document.activeElement === document.querySelector('input') && document.hasFocus())
             document.title = 'Beta | ready';
