@@ -213,6 +213,19 @@ def exercise(desk, home, profile, record, screenshot):
     assert selected(ready(3, False, kind_order)) == [beta] and column(3)['mark'] == '↑'
     record('view changes preserve sorting and each tab restores its own sort field, direction and selection')
 
+    def fit_column(index):
+        before = columns()
+        right = before[index + 1]['geometry']
+        x, y = desk.hit_point(desk.window(FILES), dict(right, x=right['x']-5, width=0))
+        desk.send('mousemove', x, y, 'click', 1, 'sleep', .06, 'click', 1)
+        wait(lambda: columns()[index]['geometry']['width'] != before[index]['geometry']['width'],
+             f'column {index} adjusts to its content')
+
+    for index, attr in [(1, 'typeTruncated'), (2, 'modifiedTruncated')]:
+        fit_column(index)
+        assert not any(r[attr] for r in view()['visibleRows'])
+        assert selected(ready(3, False, kind_order)) == [beta] and column(3)['mark'] == '↑'
+    record('double-click fits Kind and Modified with selection and ordering intact')
     fitted = [item['geometry']['width'] for item in columns()[1:]]
     assert fitted != resized[1:] and json.loads(saved.read_text()) == {'widths': fitted}
     key('ctrl+n')
@@ -301,6 +314,18 @@ def exercise(desk, home, profile, record, screenshot):
     ready(0, False, tuple(names))
     record('new tabs, history and a fresh process restore folder-specific sort without storing raw paths')
     record('narrow layout preserves the stored widths across a clean Files restart')
+    key('ctrl+End')
+    wait(lambda: view()['firstVisibleIndex'] > 0 and
+         any(r['name'] == names[-1] for r in view()['visibleRows']), 'scroll to the final item')
+    right = columns()[2]['geometry']
+    x, y = desk.hit_point(desk.window(FILES), dict(right, x=right['x']-5, width=0))
+    desk.send('mousemove', x, y, 'sleep', .08, 'mousedown', 1, 'mousemove', x-round(30*scale), y, 'sleep', .08, 'mouseup', 1)
+    wait(lambda: columns()[2]['geometry']['x'] < right['x'], 'expand Modified before fitting')
+    position = view()['contentY']
+    fit_column(2)
+    assert view()['contentY'] == position and view()['firstVisibleIndex'] > 0
+    assert not any(r['modifiedTruncated'] for r in view()['visibleRows'])
+    record('fitting Modified at the end of a scrolled list keeps its vertical position')
 
 
 def main():

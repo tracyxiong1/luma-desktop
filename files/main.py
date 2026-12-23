@@ -388,6 +388,23 @@ class Browser(QAbstractListModel):
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.current.rows)
 
+    @Slot(int, result='QVariantList')
+    def columnSamples(self, column):
+        # Include offscreen entries without constructing delegates or thumbnails.
+        rows = self.current.rows
+        if column == 1:
+            return list(dict.fromkeys(row.get('type_label') or row['kind'] for row in rows))
+        if column == 2:
+            # FileDate formats to the minute. Keep its localised relative dates
+            # and C-locale fallback identical to the cells in the view.
+            dates = {}
+            for row in rows:
+                label = row['modified_label']
+                if label not in dates:
+                    dates[label] = [row['modified'] // 1_000_000 if label != '—' else None, label]
+            return list(dates.values())
+        return []
+
     @Slot(QFont, int, result=int)
     def fittedNameWidth(self, font, limit):
         metrics = QFontMetricsF(font)

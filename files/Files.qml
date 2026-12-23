@@ -7193,6 +7193,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
                         }
                     }
+                    FontMetrics { id: fitMetrics }
                     Repeater {
                         model: [sortKindColumn, sortModifiedColumn, sortSizeColumn]
                         delegate: MouseArea {
@@ -7214,21 +7215,37 @@ ApplicationWindow {
                                                sortModifiedColumn.width, sortSizeColumn.width]
                             }
                             onDoubleClicked: mouse => {
-                                if (index !== 0 || !startWidths) return
+                                if (!startWidths) return
                                 const first = listing.itemAtIndex(listing.indexAt(1, listing.contentY + 1))
                                 if (!first) return
                                 const widths = startWidths.slice()
                                 startWidths = null
                                 const minimum = listing.minimumWidths
-                                const limit = widths.reduce((a, b) => a + b, 0)
-                                    - minimum[1] - minimum[2] - minimum[3]
-                                const inset = listing.listIconWidth + listing.columnGap
-                                const target = Math.max(minimum[0], inset +
-                                    browser.fittedNameWidth(first.nameLabel.font, limit - inset))
-                                let needed = target - widths[0]
-                                for (let i = 1; i < widths.length && needed !== 0; ++i) {
+                                const limit = widths.reduce((sum, w, i) =>
+                                    sum + w - (i === index ? 0 : minimum[i]), 0)
+                                let target = minimum[index]
+                                if (index === 0) {
+                                    const inset = listing.listIconWidth + listing.columnGap
+                                    target = Math.max(target, inset +
+                                        browser.fittedNameWidth(first.nameLabel.font, limit - inset))
+                                } else {
+                                    fitMetrics.font = first.detailCells[index].font
+                                    for (const sample of browser.columnSamples(index)) {
+                                        const label = index === 1 ? qsTranslate("FilesKind", sample)
+                                            : fileDate.label(sample[0], sample[1])
+                                        target = Math.max(target, Math.ceil(fitMetrics.advanceWidth(label)) + 1)
+                                        if (target >= limit) break
+                                    }
+                                }
+                                // Grow into the columns on the right first. When
+                                // they reach their minimum, use remaining space on the left.
+                                let needed = Math.min(target, limit) - widths[index]
+                                const donors = index === 0 ? [1, 2, 3] : index === 1 ? [2, 3, 0] : [3, 0, 1]
+                                for (const i of donors) {
+                                    if (!needed) break
                                     const take = Math.min(needed, widths[i] - minimum[i])
                                     widths[i] -= take
+                                    widths[index] += take
                                     needed -= take
                                 }
                                 fileWindows.setColumnWidths(widths[1], widths[2], widths[3])
@@ -8472,7 +8489,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
-                        nameTruncated: item.nameLabel.truncated,
+                        typeTruncated: item.typeLabel.truncated, nameTruncated: item.nameLabel.truncated,
                         modifiedLabel: item.detailCells[2].text, modifiedTruncated: item.detailCells[2].truncated,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
