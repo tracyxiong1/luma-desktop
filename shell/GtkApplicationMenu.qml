@@ -691,7 +691,14 @@ Popup {
                     border.color: theme.tokens.colors.focus
                 }
                 Accessible.name: qsTr("Back to parent menu")
-                onClicked: menu.back()
+                HoverHandler { id: backPointer; blocking: false }
+                onClicked: {
+                    const parked = backPointer.hovered ? backPointer.point.scenePosition : null
+                    menu.back()
+                    // The first parent row can appear under the removed button.
+                    // Keep the originating submenu selected until actual motion.
+                    if (parked) listPointer.lastPosition = parked
+                }
             }
             Label {
                 anchors.left: parentButton.right
@@ -746,6 +753,11 @@ Popup {
             HoverHandler {
                 id: listPointer
                 property point lastPosition: Qt.point(0, 0)
+                function rowAtPointer() {
+                    const pos = point.scenePosition
+                    const local = list.contentItem.mapFromItem(null, pos.x, pos.y)
+                    return list.indexAt(local.x, local.y)
+                }
                 function followPointer(afterScroll = false) {
                     // The content item moves under a parked pointer. Compare
                     // scene positions and map into the scrolled list only once.
@@ -754,10 +766,21 @@ Popup {
                     lastPosition = pos
                     if (!menu.opened || menu.preparing || !list.enabled
                             || point.pressedButtons !== Qt.NoButton || list.moving) return
-                    const local = list.contentItem.mapFromItem(null, pos.x, pos.y)
-                    const index = list.indexAt(local.x, local.y)
+                    const index = rowAtPointer()
                     if (branchDelay.index !== index) branchDelay.stop()
-                    if (index < 0 || index >= menu.rowCount || !menu.isSelectable(menu.page.rows[index])) return
+                    if (index < 0 || index >= menu.rowCount) return
+                    if (!menu.isSelectable(menu.page.rows[index])) {
+                        // A parked pointer over a heading or disabled action
+                        // must not leave the previous command armed for Return.
+                        menu.clearLabelPrefix()
+                        if (list.currentItem) {
+                            list.currentItem.cancel()
+                            list.currentItem.focus = false
+                        }
+                        list.currentIndex = -1
+                        list.forceActiveFocus()
+                        return
+                    }
                     if (menu.page.rows[index].kind === "submenu" && !branchDelay.running
                             && 2 * Math.max(menu.singleWidth, menu.columnSize(menu.page.rows[index].children ?? []))
                                 + 24 <= menu.bridge.outputWidth
@@ -790,8 +813,13 @@ Popup {
                     if (!event.isAutoRepeat) menu.stepHeader(1)
                 } else event.accepted = false
             }
-            Keys.onUpPressed: menu.moveSelection(currentIndex < 0 ? count - 1 : currentIndex - 1, -1)
-            Keys.onDownPressed: menu.moveSelection(currentIndex + 1, 1)
+            function stepRow(direction) {
+                const anchor = currentIndex < 0 && listPointer.hovered
+                    ? listPointer.rowAtPointer() : currentIndex
+                menu.moveSelection(anchor < 0 && direction < 0 ? count - 1 : anchor + direction, direction)
+            }
+            Keys.onUpPressed: stepRow(-1)
+            Keys.onDownPressed: stepRow(1)
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Home) menu.moveSelection(0, 1)
                 else if (event.key === Qt.Key_End) menu.moveSelection(count - 1, -1)

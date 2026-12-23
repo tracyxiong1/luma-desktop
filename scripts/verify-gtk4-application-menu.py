@@ -321,11 +321,37 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
             assert current and current != opening
             opening = current
             box = bounds(height)
+            if height == 300:
+                desk.send('mousemove', box['x'] + 20, box['y'] + 21, 'click', 1)
+                wait(lambda: menu()['depth'] == 0 and menu()['selection'] == 1,
+                     'the compact back button restores the Commands row')
+                turn_page('Right', 1, 'Commands')
+                bounds(height)
+                record('the compact back button and Right preserve the original submenu')
             if height == 360:
                 x, y = box['x'] + box['width']//2, box['y'] + 189
                 desk.send('mousemove', x, y)
                 before = wait(lambda: menu().get('selection', -1) >= 4 and menu()['selection'],
                               'the pointer selects a command below the first row')
+                for offset, label in [(32, 'disabled command'), (96, 'section heading')]:
+                    desk.send('mousemove', x, y - offset)
+                    time.sleep(.2)
+                    hovered = menu()['selection']
+                    desk.send('key', 'Return')
+                    time.sleep(.2)
+                    assert hovered == -1 and menu()['opened'] and menu()['opening'] == opening, (
+                        label, hovered, title())
+                    desk.send('key', 'Down')
+                    expected = 4 if offset == 32 else 2
+                    wait(lambda: menu()['selection'] == expected, 'Down skips the ' + label)
+                    if offset == 32:
+                        desk.send('mousemove', x + 1, y - offset)
+                        wait(lambda: menu()['selection'] == -1, 'the disabled row clears keyboard selection')
+                        desk.send('key', 'Up')
+                        wait(lambda: menu()['selection'] == 2, 'Up skips the disabled row')
+                    desk.send('mousemove', x, y)
+                    wait(lambda: menu()['selection'] == before, 'the pointer reselects Command 02')
+                record('disabled rows and headings clear hover without activating the previous command')
                 desk.send('click', 5)
                 wait(lambda: menu()['selection'] > before,
                      'scrolling moves the highlight under the stationary pointer')
@@ -439,19 +465,23 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     assert title() == 'GTK 4 menu · grid on · wide'
     def radio_frame(checked_index):
         box = desk.control.request('metrics').get('shell_popup_geometry')
-        if not box or box['height'] != 146:
+        if not box or box['height'] not in (108, 146):
             return None
+        cascade = box['height'] == 108
+        column = box['width']//2 if cascade else 0
+        first = 22 if cascade else 58
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
         scale = desk.state()['outputs'][0]['scale']
-        def ink(y, selected=False):
-            x, y = box['x'] + 20, box['y'] + y
+        def ink(y, selected=False, x=column + 20):
+            x, y = box['x'] + x, box['y'] + y
             patch = frame.crop(tuple(round(v*scale) for v in (x-7, y-7, x+7, y+7))).convert('L')
             bins = patch.histogram()
             return sum(bins[180:] if selected else bins[:120]) / scale**2
-        if ink(21) < 7 or ink(58, menu()['selection'] == 0) < 12:
+        arrow = ink(22, True, column - 17) if cascade else ink(21)
+        if arrow < 7 or ink(first, menu()['selection'] == 0) < 12:
             return None
         for index in (1, 2):
-            count = ink(58 + 32*index, menu()['selection'] == index)
+            count = ink(first + 32*index, menu()['selection'] == index)
             if not (22 <= count <= 48 if index == checked_index else count <= 2):
                 return None
         return frame
@@ -483,11 +513,14 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
 
     if not orca:
         box = desk.control.request('metrics')['shell_popup_geometry']
-        desk.send('mousemove', round((box['x']+20)*scale), round((box['y']+21)*scale), 'click', 1)
+        if box['height'] == 108:
+            desk.send('key', 'Left')
+        else:
+            desk.send('mousemove', round((box['x']+20)*scale), round((box['y']+21)*scale), 'click', 1)
         wait(lambda: menu()['depth'] == 1 and menu()['title'] == 'Tools' and menu()['selection'] == 0,
-             'the parent chevron returns to Tools with View selected')
+             'return to Tools with View selected')
         turn_page('Right', 2, 'View')
-        record('the back button restores the parent command and Right reopens its submenu')
+        record('returning restores the parent command and Right reopens its submenu')
 
     def view_rows():
         return menu()['entries'][0]['children'][0]['children']
