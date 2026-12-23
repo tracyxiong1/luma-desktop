@@ -515,6 +515,13 @@ class ClearRFB extends RFB {
         else if (this.copiedPixels && bytes > 0 && bytes <= 2048)
           delete this.pixelCarry.lastLargeUpdate;
       }
+      // Reuse the faster cadence only for cheap copies on this wheel target.
+      if (!hd.checked && this.wheelAxes?.y) {
+        const bytes = wireBytes - this.lastWireBytes;
+        if (bytes >= 8192) delete this.wheelAxes.y.copyUntil;
+        else if (this.copiedPixels && bytes > 0 && bytes <= 4096)
+          this.wheelAxes.y.copyUntil = performance.now() + 120;
+      }
       this.lastWireBytes = wireBytes;
       this.lastUpdateBytes = this.health?.receivedBytes;
       // Stock capture has no fullscreen signal. Repeated scene changes
@@ -826,7 +833,10 @@ class ClearRFB extends RFB {
       if (!draining && !deferDockPull && !this._display.pending()) this.requestInputFrame();
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.
-      const fastScroll = carry?.scrolling && now - carry.time < 120 && now >= this.slowFrameUntil;
+      const wheelCopy = !hd.checked && now - this.wheelAxes?.y?.time < 120 &&
+        now < this.wheelAxes.y.copyUntil;
+      const fastScroll = (wheelCopy || (carry?.scrolling && now - carry.time < 120)) &&
+        now >= this.slowFrameUntil;
       // At 1.5 Mbps a magnified HD icon can occupy the link longer
       // than the usual 32 ms timer. Keep completion pulls and the first
       // pointer sample immediate, spacing only speculative sweep pulls.

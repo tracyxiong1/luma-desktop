@@ -385,6 +385,33 @@ assert.deepEqual(changes, [true, false]);
 standard.followPointerMotion();
 assert.equal(standard.motionUntil, now + 220);
 hd.checked = true;
+// Standard wheel notches can follow cheap CopyRects at display cadence.
+// Large updates, slow transfers and target changes restore normal pacing.
+{
+  hd.checked = false;
+  for (const [bytes, copied, age, slow, fresh, delay] of [
+    [4096,1024,119,false,false,16], [4097,1024,0,false,false,32],
+    [4096,0,0,false,false,32], [4096,1024,120,false,false,32],
+    [4096,1024,0,true,false,32], [4096,1024,0,false,true,32],
+    [8192,1024,0,false,false,32],
+  ]) {
+    const y = {time: now-age};
+    if (bytes === 8192) y.copyUntil = now+120;
+    rfb = Object.assign(new PointerProbe(), {
+      inputConnected:()=>true, _display:{pending:()=>false}, initialUpdateReceived:true,
+      health:{receivedBytes:bytes,frameDecoded(){},check:()=>true}, lastWireBytes:0,
+      wheelAxes:{y}, copiedPixels:copied, slowFrameUntil:slow ? now+10 : 0,
+      requestInputFrame(){ return true; },
+    });
+    rfb._framebufferUpdate();
+    if (fresh) rfb.wheelAxes = {y:{time:now}};
+    rfb.followPointerMotion();
+    assert.equal(rfb.motionTimer.delay,delay);
+    clearTimeout(rfb.motionTimer);
+  }
+  rfb = undefined;
+  hd.checked = true;
+}
 // Standard pixel scrolling is pull-paced only while sufficiently
 // large updates are arriving. A new gesture must not inherit old debt.
 {
