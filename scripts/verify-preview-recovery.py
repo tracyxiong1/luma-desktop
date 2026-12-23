@@ -236,6 +236,21 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
     page.wait_for_timeout(1500)
 
 
+def check_menu_damage(frames):
+    # This idle desktop has no other direct backdrop. A simultaneous clock
+    # or Dock commit may legitimately widen the single export rectangle.
+    for frame in frames['samples']:
+        if not frame['backdrop_filters']['direct_layers'] or 'headless_export' not in frame:
+            continue
+        pixels = frame['headless_export']['pixels']
+        width, height = frame['physical_size']
+        concurrent = set(frame['surface_commits']) - {'unattributed'}
+        if not concurrent:
+            assert pixels < width * height, ('menu alone invalidated the entire desktop', frame)
+        return dict(pixels=pixels, total_us=frame['total_us'], concurrent=sorted(concurrent))
+    raise AssertionError('no exported menu backdrop')
+
+
 def exercise(run, runtime, page, proxy, results):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -527,6 +542,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
                  pixels=frame['headless_export']['pixels'])
             for frame in frames['samples'] if 'headless_export' in frame]
         assert results['menu_exports']
+        results['menu_damage'] = check_menu_damage(frames)
         results['menu_bytes'] = sum(n for _, n in writes)
         (run.parent/'menu-writes.json').write_text(json.dumps(
             [[round((t-results['menu_epoch_us'])/1000, 1), n] for t, n in writes]) + '\n')

@@ -54,6 +54,31 @@ render_elements! {
 
 const CLEAR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 const LOCKED_CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+// Reserve the menu surface, shadow and blur positions while a header
+// popup is closed. Inserting all three shifts the damage tracker's z
+// indices for every window below the menu, including the wallpaper.
+static MENU_SLOTS: LazyLock<[Id; 3]> = LazyLock::new(|| std::array::from_fn(|_| Id::new()));
+
+fn reserve_menu_slots(
+    clip: Rectangle<i32, Physical>,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
+    let pixel = Rectangle::new(clip.loc, (1, 1).into());
+    for id in MENU_SLOTS.iter() {
+        elements.extend(CropRenderElement::from_element(
+            DesktopElement::Tile(SolidColorRenderElement::new(
+                id.clone(),
+                pixel,
+                CommitCounter::default(),
+                [0.0; 4],
+                Kind::Unspecified,
+            )),
+            1.0,
+            clip,
+        ));
+    }
+}
+
 static FULLSCREEN_BACKGROUND_ID: LazyLock<Id> = LazyLock::new(Id::new);
 static WORK_CARD_IDS: LazyLock<[Id; crate::grouped_work::MAX_CARDS]> =
     LazyLock::new(|| std::array::from_fn(|_| Id::new()));
@@ -902,6 +927,9 @@ fn output_elements(
                     }
                 }
             }
+            if elements.len() == window_start && state.is_menu_bar(window) {
+                reserve_menu_slots(clip, elements);
+            }
             start = elements.len();
             paint_dock_previews(renderer, elements);
             let location = window_position - window.geometry().loc - logical.loc;
@@ -915,6 +943,9 @@ fn output_elements(
             );
             append_surfaces(surfaces, scale, clip, elements);
         } else {
+            if state.is_menu_bar(window) {
+                reserve_menu_slots(clip, elements);
+            }
             start = elements.len();
             paint_thumbnail(renderer, elements);
             paint_dock_previews(renderer, elements);
