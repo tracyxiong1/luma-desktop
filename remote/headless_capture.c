@@ -750,7 +750,12 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // tile. Verify the columns beside it and exclude the changed box.
     // A 12 logical pixel wheel step moves 24 rows on a 2x grid.
     const int gap = other - top - length;
-    if (gap >= height / 5 && abs(dy) <= 24 && length + second >= height / 2) {
+    const int shift = abs(dy);
+    // Two full-width safety strips are needed around a partial copy.
+    // Skip scanning short rows when even a zero-width hole cannot pay for them.
+    const int min_saved = 8 * 1024;
+    if (shift <= 24 && length + second >= height / 2 &&
+        (gap - 2 * shift) * width >= min_saved) {
         int left = width, right = 0;
         for (int row = top + length; row < other; ++row) {
             const char *line = pixels + row * stride;
@@ -763,7 +768,8 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             right = col;
             if (right - left > width / 2) break;
         }
-        if (right > left && right - left <= width / 2) {
+        const int saved = (gap - shift) * (width - (right - left)) - shift * width;
+        if (right > left && right - left <= width / 2 && saved >= min_saved) {
             // Keep source and destination bands disjoint across the
             // change in width, regardless of rectangle traversal order.
             int above = dy < 0 ? -dy : 0, below = dy > 0 ? dy : 0;

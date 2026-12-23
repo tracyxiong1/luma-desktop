@@ -298,9 +298,9 @@ static void check_tall_damage(rfbScreenInfoPtr screen, rfbClientPtr client) {
 }
 
 // The hover box disappears as the first wheel step moves the tiles.
-static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int hd) {
+static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int hd, int hover_height) {
     enum { WIDTH = 892, LEFT = 449, RIGHT = 663 };
-    const int HEIGHT = hd ? 920 : 604, TOP = hd ? 328 : 208, END = TOP + 202;
+    const int HEIGHT = hd ? 920 : 604, TOP = hd ? 328 : 208, END = TOP + hover_height;
     static uint32_t frame[920][WIDTH];
     int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     if (hd) {
@@ -334,9 +334,13 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int h
         assert(client->copyDY == dy);
         sraRegion *copy = sraRgnCreateRect(X, Y + (dy > 0 ? dy : 0),
                                            X + WIDTH, Y + HEIGHT + (dy < 0 ? dy : 0));
-        sraRegion *hole = sraRgnCreateRect(X + LEFT, Y + TOP, X + RIGHT, Y + END);
+        // At 60 rows and a 24-row shift, the safety strips leave
+        // too little reusable area to justify splitting this rectangle.
+        int split = !(hover_height == 60 && abs(dy) == 24);
+        sraRegion *hole = sraRgnCreateRect(X + (split ? LEFT : 0), Y + TOP,
+                                           X + (split ? RIGHT : WIDTH), Y + END);
         sraRgnSubtract(copy, hole);
-        for (int boundary = TOP; boundary <= END; boundary += END - TOP) {
+        for (int boundary = TOP; split && boundary <= END; boundary += END - TOP) {
             sraRegion *strip = sraRgnCreateRect(X, Y + boundary + (dy < 0 ? dy : 0),
                                                X + WIDTH, Y + boundary + (dy > 0 ? dy : 0));
             sraRgnSubtract(copy, strip);
@@ -1065,8 +1069,11 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_hd_bands(screen, client, 230);
     check_hd_bands(screen, client, 690);
     check_tall_damage(screen, client);
-    check_grid_hover(screen, client, 0);
-    check_grid_hover(screen, client, 1);
+    check_grid_hover(screen, client, 0, 202);
+    check_grid_hover(screen, client, 1, 202);
+    check_grid_hover(screen, client, 0, 72);
+    check_grid_hover(screen, client, 1, 72);
+    check_grid_hover(screen, client, 1, 60);
     check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
