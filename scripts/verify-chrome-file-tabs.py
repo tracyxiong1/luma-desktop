@@ -285,6 +285,32 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         desk.send('key', 'BackSpace')
         focused('Beta | b')
 
+    if report['cut_between_tabs']:
+        desk.send('key', 'End')
+        desk.send('type', '--clearmodifiers', '--', 'luma')
+        focused('Beta | bluma')
+        desk.send(*(['key', 'shift+Left'] * 4))
+        before = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+x')
+        focused('Beta | b')
+        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > before,
+             'Chrome publishes the cut substring to the Wayland clipboard')
+        desk.send('key', 'ctrl+1')
+        focused('Alpha | a')
+        desk.send('key', 'End', 'key', 'ctrl+v')
+        focused('Alpha | aluma')
+        # Undo the source cut while the destination still contains the
+        # pasted text, then undo the destination edit independently.
+        redo = 'ctrl+shift+Z' if desk.remote else 'ctrl+shift+z'
+        for key, title in [('ctrl+2', 'Beta | b'), ('ctrl+z', 'Beta | bluma'),
+                           ('ctrl+1', 'Alpha | aluma'), ('ctrl+z', 'Alpha | a'),
+                           ('ctrl+2', 'Beta | bluma'), (redo, 'Beta | b'),
+                           ('ctrl+1', 'Alpha | a'), (redo, 'Alpha | aluma'),
+                           ('ctrl+z', 'Alpha | a'), ('ctrl+2', 'Beta | b')]:
+            desk.send('key', key)
+            focused(title)
+        report['steps'].append('Chrome keeps independent cut and paste histories across two tabs')
+
     if report['reorder_tabs']:
         # Moving the selected tab keeps its title. Select the opposite slot
         # after each move to prove the order changed before checking edits.
@@ -1236,6 +1262,8 @@ def main():
                         help='type the full folder path in the Chrome file chooser before selecting')
     parser.add_argument('--pick-file', action='store_true',
                         help='read a local file through the native chooser in a Chrome page')
+    parser.add_argument('--cut-between-tabs', action='store_true',
+                        help='cut part of one input, paste into another tab and undo both edits independently')
     parser.add_argument('--reorder-tabs', action='store_true',
                         help='move the edited tab left and right and check both tab positions and focus')
     parser.add_argument('--multi-open', action='store_true',
@@ -1325,6 +1353,7 @@ def main():
     report['cold_open'] = args.cold_open
     report['close_to_files'] = args.close_to_files
     report['reopen_window'] = args.reopen_window or args.close_to_files
+    report['cut_between_tabs'] = args.cut_between_tabs
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
