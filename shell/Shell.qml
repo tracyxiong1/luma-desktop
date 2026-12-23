@@ -3780,6 +3780,9 @@ ApplicationWindow {
                             clip: true
                             readonly property int columns: Math.max(3, Math.floor(width / 106))
                             cellWidth: Math.floor(width / columns)
+                            readonly property int tileGap: 4
+                            // Share the trailing gap and any spare pixels between both edges.
+                            readonly property int tileInset: Math.floor((width - columns * cellWidth + tileGap) / 2)
                             cellHeight: Math.max(94, Math.floor(height / Math.max(1, Math.floor(height / 96))))
                             model: visible ? desktop.directory.model : null
                             delegate: resultList.delegate
@@ -4054,10 +4057,11 @@ ApplicationWindow {
                                     ? !gridScroll.active && !appGrid.moving && !gridHoverDelay.running
                                     : !applicationDirectory.wideSearch || (!listScroll.active && !resultList.moving))
                                 readonly property bool currentResult: tile ? GridView.isCurrentItem : ListView.isCurrentItem
-                                width: tile ? appGrid.cellWidth - 4 : applicationDirectory.cascading
+                                width: tile ? appGrid.cellWidth - appGrid.tileGap : applicationDirectory.cascading
                                     ? applicationDirectory.columnWidth - 12 : resultList.width
                                 transform: Translate {
-                                    x: applicationResult.orderChoice ? applicationDirectory.columnWidth : 0
+                                    x: applicationResult.tile ? appGrid.tileInset
+                                        : applicationResult.orderChoice ? applicationDirectory.columnWidth : 0
                                     y: applicationResult.orderChoice ? applicationDirectory.orderTop
                                         - applicationDirectory.mainCount * applicationDirectory.menuRowHeight
                                         - applicationDirectory.sectionStarts.length * applicationDirectory.separatorHeight : 0
@@ -4087,7 +4091,7 @@ ApplicationWindow {
                                     color: shellWindow.menuDivider
                                     Accessible.ignored: true
                                 }
-                                height: tile ? appGrid.cellHeight - 4 : applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight + sectionGap : applicationDirectory.compactResultRows ? implicitHeight
+                                height: tile ? appGrid.cellHeight - appGrid.tileGap : applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight + sectionGap : applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight)
                                     : applicationDirectory.wideSearch && applicationDirectory.searchMode === "app"
                                     ? applicationList.appRowHeight : 62

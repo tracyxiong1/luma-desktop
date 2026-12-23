@@ -131,6 +131,16 @@ def exercise(desk, result):
         check_hover(scheme)
     desk.send('key', 'Down')
     wait(lambda: actions()['result_focused'], 'keyboard enters first tile')
+    # Measure the actual hit boxes at both ends of the first row.
+    for index in range(1, first['grid_columns']):
+        desk.send('key', 'Right')
+        last = selected(index)['result_popup_geometry']
+    popup = desk.control.request('metrics')['shell_popup_geometry']
+    margins = [first['result_popup_geometry']['x'], popup['width'] - last['x'] - last['width']]
+    result['grid_margins'] = margins
+    assert abs(margins[0] - margins[1]) <= 1, margins
+    desk.send('key', 'Home')
+    selected(0)
     for key, index in [('Right', 1), ('Down', 5), ('Left', 4), ('Up', 0),
                        ('End', len(shell()['filtered_catalog'])-1), ('Home', 0), ('Right', 1)]:
         desk.send('key', key)
