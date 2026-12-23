@@ -3798,6 +3798,14 @@ ApplicationWindow {
                         }
                         ListView {
                             id: resultList
+                            // Offscreen delegates queued during filtering can outlive
+                            // their rows. Keep normal prefetch for browsing and scrolling.
+                            Binding on cacheBuffer {
+                                when: !applicationDirectory.fromPanel && applicationDirectory.searchMode === "app"
+                                    && !applicationDirectory.showingActions && applicationSearch.length > 0
+                                    && !listScroll.active && !resultList.moving
+                                value: 0
+                            }
                             Luma.PixelScroll {
                                 id: listScroll
                                 view: resultList
