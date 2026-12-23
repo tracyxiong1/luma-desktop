@@ -282,6 +282,14 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     }
                 """)
             if feed:
+                hook = 'const bytes = this.health.receivedBytes - this.frameStart.bytes;'
+                assert source.count(hook) == 1
+                source = source.replace(hook, hook + """
+                    if (window.feedFrames) window.feedFrames.push({
+                        start: this.frameStart.time - window.feedStart, end: now - window.feedStart,
+                        bytes, qualityAtDecode: this.scrollPreviewQuality
+                    });
+                """)
                 source += """
                 window.feedState = () => ({
                     quality: rfb.scrollPreviewQuality, pending: rfb._display.pending(),
@@ -313,6 +321,17 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         box = canvas.bounding_box()
         page.mouse.click(box['x'] + 450, box['y'] + 380)
         page.wait_for_timeout(800)
+    if feed and stock:
+        # At 1.5 Mbps the initial desktop can still be arriving during
+        # the focus click. Require an idle baseline before sampling the rail.
+        socket = proxy.latest()
+        for _ in range(40):
+            received = socket['sent_down']
+            page.wait_for_timeout(250)
+            if socket['sent_down'] == received:
+                break
+        else:
+            raise AssertionError('initial TigerVNC frame did not settle')
     canvas.screenshot(path=screenshot)
     point = canvas.evaluate("""(c, scale) => {
         const g = c.getContext('2d');
@@ -381,6 +400,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         let railChanges = 0;
         const ticks = [], changes = [], inputs = [], gaps = [], epoch = Date.now(), start = performance.now();
         let next = 0, previous, last = 0;
+        if (window.feedState) {
+            window.feedStart = start;
+            window.feedFrames = [];
+        }
         const viewer = [];
         function tick() {
             const t = performance.now() - start;
@@ -472,7 +495,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['card_ink'] = [initial_cards, card_ink()]
     assert not result['railChanges'], result
     gaps = sorted(result['gaps'])
-    assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) > 5, result
+    assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) >= 2, result
     motion = sorted(result['gaps'][1:])
     result.update(motion_p95_ms=motion[int(len(motion)*.95)],
                   pauses_over_100_ms=sum(gap > 100 for gap in motion))
@@ -536,6 +559,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             if not state['quality'] and not state['pending'] and state['frameAgeMs'] is None:
                 break
             page.wait_for_timeout(50)
+        frames = page.evaluate('() => { const frames = window.feedFrames; delete window.feedFrames; return frames; }')
+        screenshot.with_suffix('.delivery.json').write_text(json.dumps(frames, indent=2)+'\n')
         recovery = screenshot.with_suffix('.recovery.json')
         recovery.write_text(json.dumps(samples)+'\n')
         canvas.evaluate("""(c,rect) => {
@@ -1042,6 +1067,10 @@ def main():
                 page.close()
                 print(name, {k: v for k, v in results[name].items() if k not in ('gaps', 'idle', 'onset')}, flush=True)
                 (base/'result.json').write_text(json.dumps(results, indent=2)+'\n')
+        # Keep the sample minimum for both endpoints, but collect the other
+        # endpoint even when the first has too few visible changes.
+        for name, row in results.items():
+            assert row["changes"] > 5, (name, row["gaps"])
         if use_browser:
             # Native smooth scrolling interpolates different numbers of steps.
             # Both lists must cover comparable distances and return to the start.
