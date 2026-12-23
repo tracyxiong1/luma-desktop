@@ -611,7 +611,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
             commands += actions
             if all(actions):
                 gaps = [b['x'] - a['x'] - a['width'] for a, b in zip(actions, actions[1:])]
-                if gaps != ([0, 10, 0, 0] if view.get('undoTaskVisible', True) else [0, 10, 0]):
+                if gaps != ([0, 10, 0, 0] if view.get('undoTaskVisible', True) else [0, 10 + view.get('undoReservedWidth', 0), 0]):
                     return None
         if (not commands or any(b['width'] < 26 or b['y'] + b['height']/2 != lights['y'] + lights['height']/2 for b in commands)
                 or any(a['x'] + a['width'] > b['x'] for a, b in zip(commands, commands[1:]))

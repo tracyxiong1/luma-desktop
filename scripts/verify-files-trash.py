@@ -1711,6 +1711,10 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         assert not worktree or volume is not None
     assert report.read_bytes() == b'existing original location' and (trash/'files/first').read_bytes() == b'trashed report'
     assert (trash/'info/first.trashinfo').is_file()
+    stable_actions = worktree and undo_restore and volume is None
+    if stable_actions:
+        original_actions = wait(lambda: view['fileActionsButton'] if not (view := ui())['undoTaskVisible']
+                                and view['undoReservedWidth'] > 0 else None, 'Undo is hidden before the restore')
     preserved = report.with_name('Preserved report.txt')
     report.rename(preserved)
     action('openTrash')
@@ -1721,6 +1725,17 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     assert report.read_bytes() == b'trashed report' and preserved.read_bytes() == b'existing original location'
     assert not (trash/'info/first.trashinfo').exists() and not (trash/'files/first').exists()
     record('a collision preserves both objects and a new restore uses the original path and retires the exact metadata')
+
+    if stable_actions:
+        wait(lambda: ui()['undoTaskVisible'], 'Undo appears after restoring the report')
+        click(original_actions)
+        _, view = wait(opened_actions, 'the old Actions position opens the menu after Undo appears')
+        assert report.is_file() and view['undoTaskVisible']
+        for key in ('x', 'y', 'width', 'height'):
+            assert original_actions[key] == view['fileActionsButton'][key]
+        record(f"Actions stays at x={original_actions['x']} and the original click opens the menu after Undo appears")
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['compactActionsOpen'], 'close the Actions menu')
 
     if undo_restore:
         meta = trash/'info/first.trashinfo'

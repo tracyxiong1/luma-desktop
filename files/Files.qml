@@ -6662,6 +6662,13 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 implicitWidth: taskToolbar.inlineActions ? 10 : 0
             }
+            // Keep Actions under the pointer while a task enables or disables Undo.
+            Item {
+                id: undoPlaceholder
+                visible: !root.compactWidth && !undoTask.visible
+                implicitWidth: undoTask.implicitWidth
+                implicitHeight: undoTask.implicitHeight
+            }
             ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth && undoAction.enabled; action: undoAction }
             ToolbarSymbol {
                 id: queueButton
@@ -9126,6 +9133,7 @@ ApplicationWindow {
             selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask),
             copyFiles: {enabled: copyFilesAction.enabled}, cutFiles: {enabled: cutFilesAction.enabled},
             pasteFiles: {enabled: pasteFilesAction.enabled},
+            undoReservedWidth: undoPlaceholder.visible ? undoPlaceholder.width : 0,
             undoTask: box(undoTask), undoTaskVisible: undoTask.visible, taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
             taskProgressVisible: taskProgress.visible, taskCancelVisible: cancelTask.visible,
