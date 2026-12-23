@@ -1485,7 +1485,8 @@ ApplicationWindow {
                             anchors.fill: parent
                             anchors.margins: -theme.tokens.space.xs
                             radius: theme.tokens.radius.control
-                            visible: restoreButton.artworkPress && restoreButton.down
+                            visible: restoreButton.artworkPress && (restoreButton.down
+                                || dockHint.applicationMenu?.minimizedAnchor === minimizedEntry)
                             color: theme.tokens.colors.selection
                             Accessible.ignored: true
                         }
@@ -5255,8 +5256,11 @@ ApplicationWindow {
                             // Keep a parked pointer from marking a second entry
                             // while the keyboard owns the Dock selection.
                             readonly property bool keyboardSelection: desktop.rootFocused && desktop.dockKeyboard.active
+                            // A separate preview can open the same menu without selecting the app icon.
+                            readonly property bool ownsWindowMenu: !!windowMenu && windowMenu === dockHint.applicationMenu
+                                && !windowMenu.minimizedAnchor?.previewOnly
                             readonly property bool showTools: theme.highContrast || dockApplications.pinDragActive
-                                || (dockHint.applicationMenu ? windowMenu === dockHint.applicationMenu
+                                || (dockHint.applicationMenu ? ownsWindowMenu
                                     : keyboardSelection ? applicationButton.activeFocus || windowChooser.activeFocus
                                     : applicationButton.hovered || windowChooser.hovered || pinGrip.containsMouse)
                             property alias inlineLabel: dockLabel
@@ -5532,7 +5536,7 @@ ApplicationWindow {
                                         artworkSamples: Math.max(2, maximumScale * outputDpr)
                                         info: applicationInfo
                                         // Keep the context menu owner distinct after the pointer leaves.
-                                        opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.windowMenu?.visible
+                                        opacity: !theme.highContrast && (contextTap.pressed || applicationEntry.ownsWindowMenu
                                             || ((applicationButton.sideArtwork || applicationButton.artworkPress) && applicationButton.down))
                                             ? 0.72 : 1
                                         onOpacityChanged: Qt.callLater(shellWindow.recordSwitcherUi)

@@ -1137,7 +1137,28 @@ def minimized_apps(desk, scale, report, record, *, portrait=False, dark=False):
             hover(window)
         if portrait and window == files:
             x, y, width, height = previews()[files['id']]
+            def switcher():
+                return SESSION['read'](desk.run/'shell-state.json')['switcher_ui']
+
+            desk.send('click', 3)
+            wait(lambda: any(m.get('native_focused') and any(row['focused'] and row['window'] == str(files['id'])
+                             for row in m['items']) for m in switcher()['window_menus']),
+                 'the preview menu selects the original Files window')
+            time.sleep(.25)
+            menu_frame = capture(desk.session['display'], desk.session['xauthority'], report/'preview-menu.png',
+                                 desk.session['host_window'])
+            opacities = [b['icon_opacity'] for b in switcher()['dock_buttons']]
+            assert all(value == 1 for value in opacities), opacities
+            desk.send('key', 'Escape')
+            wait(lambda: not any(m.get('visible') for m in switcher()['window_menus']) and hint().get('name_presented'),
+                 'Escape returns to the preview name')
             idle = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            # Sample the plate below the preview, clear of both the compositor's image and the popup shadow.
+            probe = (round((x+width/2)*scale), round((y+height+3)*scale))
+            selected = menu_frame.getpixel(probe)[:3]
+            normal = idle.getpixel(probe)[:3]
+            assert max(abs(a-b) for a, b in zip(selected, normal)) > 12, (selected, normal)
+            record('the window menu marks only the preview and Escape clears it', selected=selected, normal=normal)
             desk.send('mousedown', 1)
             try:
                 def pressed_feedback():
