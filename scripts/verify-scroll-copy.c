@@ -715,23 +715,30 @@ static void check_partial_lossless_pull(rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
-static void check_focus_refinement(rfbClientPtr client) {
+static void check_focus_refinement(rfbClientPtr client, int menu) {
     int width = client->screen->width, encoding = client->preferredEncoding;
     int quality = client->tightQualityLevel, dy = client->copyDY;
     client->screen->width = 1280;
     client->preferredEncoding = rfbEncodingTight;
     client->copyDY = -12;
     sraRegion *full = sraRgnCreateRect(0, 0, 1280, 960);
-    sraRegion *pane = sraRgnCreateRect(352, 96, 1248, 944);
+    sraRegion *pane = menu ? sraRgnCreateRect(50, 70, 388, 352)
+                           : sraRgnCreateRect(352, 96, 1248, 944);
+    sraRegion *edge = sraRgnCreateRect(50, 340, 388, 352);
     sraRegion *rest = sraRgnCreateRgn(full);
     sraRgnSubtract(rest, pane);
     for (int repeat = 0; repeat < 2; ++repeat) {
-        client->tightQualityLevel = 6;
+        client->tightQualityLevel = menu ? 4 : 6;
         sraRgnOr(client->modifiedRegion, full);
         track_scroll_damage(client);
         sraRgnMakeEmpty(client->modifiedRegion);
         sraRgnOr(client->copyRegion, pane);
+        if (menu) {
+            sraRgnSubtract(client->copyRegion, edge);
+            sraRgnOr(client->modifiedRegion, edge);
+        }
         track_scroll_damage(client);
+        sraRgnMakeEmpty(client->modifiedRegion);
         sraRgnMakeEmpty(client->copyRegion);
         client->tightQualityLevel = -1;
         refine_after_scroll(client);
@@ -740,7 +747,7 @@ static void check_focus_refinement(rfbClientPtr client) {
         check_region(refine, rest);
         check_damage_and_clear(client, pane);
         if (repeat) {
-            client->tightQualityLevel = 6;
+            client->tightQualityLevel = menu ? 4 : 6;
             sraRgnOr(client->modifiedRegion, pane);
         }
         track_scroll_damage(client);
@@ -780,7 +787,25 @@ static void check_focus_refinement(rfbClientPtr client) {
         }
         assert(!refine && !scroll_focus && !awaiting_refinement && !next_band && !background_due);
     }
+    if (menu) {
+        // The background alone falls between the menu and pane thresholds.
+        sraRegion *small = sraRgnCreateRect(0, 0, 512, 384);
+        refine = sraRgnCreateRgn(small);
+        client->tightQualityLevel = 4;
+        sraRgnOr(client->copyRegion, pane);
+        track_scroll_damage(client);
+        sraRgnMakeEmpty(client->copyRegion);
+        client->tightQualityLevel = -1;
+        refine_after_scroll(client);
+        assert(awaiting_refinement);
+        check_damage_and_clear(client, pane);
+        sraRgnSubtract(small, pane);
+        check_region(refine, small);
+        clear_refinement();
+        sraRgnDestroy(small);
+    }
     sraRgnDestroy(rest);
+    sraRgnDestroy(edge);
     sraRgnDestroy(pane);
     sraRgnDestroy(full);
     client->screen->width = width;
@@ -1370,7 +1395,8 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_scroll_refinement(client, 3);
     check_scroll_refinement(client, 4);
     check_scroll_refinement(client, 6);
-    check_focus_refinement(client);
+    check_focus_refinement(client, 0);
+    check_focus_refinement(client, 1);
     check_column_refinement(client);
     check_tight_bands(screen, client);
     check_dock_bands(screen, client);

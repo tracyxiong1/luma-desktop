@@ -313,6 +313,10 @@ static sraRegion *refinement_bounds(rfbScreenInfoPtr screen, sraRegion *damage) 
     return bounds;
 }
 
+static int compact_menu(int width, int height) {
+    return width >= 256 && width <= 384 && height >= 200 && width * height <= 128 * 1024;
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
@@ -370,15 +374,25 @@ static void track_scroll_damage(rfbClientPtr client) {
     // A new preview can start between lossless updates.
     // Keep the outstanding damage in refine and track the new scroll.
     if (awaiting_refinement || next_band || text_pending) forget_focus();
+    sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
+    sraRgnOr(pending, client->copyRegion);
     if (!sraRgnEmpty(client->copyRegion) && client->copyDY &&
         client->screen->width * client->screen->height <= 2 * 1024 * 1024) {
         forget_focus();
         if (region_pixels(client->copyRegion) >= 512 * 1024)
             scroll_focus = sraRgnBBox(client->copyRegion);
+        else if (dock_quality(client) && refine) {
+            // A compact menu can share the launch preview with a much
+            // larger window. Include the newly exposed edge in its first
+            // lossless update, without pulling in distant damage.
+            sraRegion *box = sraRgnBBox(pending);
+            sraRect r;
+            if (sraRgnPopRect(box, &r, 0) && compact_menu(r.x2 - r.x1, r.y2 - r.y1))
+                scroll_focus = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
+            sraRgnDestroy(box);
+        }
     }
     constrained_scroll = client->tightQualityLevel == 0 || client->tightQualityLevel == 1;
-    sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
-    sraRgnOr(pending, client->copyRegion);
     if (!sraRgnEmpty(pending)) {
         if (!refine) refine = sraRgnCreate();
         // Keep sparse updates separate so a distant hover and scroll do
@@ -843,7 +857,12 @@ static void refine_after_scroll(rfbClientPtr client) {
             sraRgnAnd(scroll_focus, refine);
             sraRegion *rest = sraRgnCreateRgn(refine);
             sraRgnSubtract(rest, scroll_focus);
-            if (!sraRgnEmpty(scroll_focus) && region_pixels(rest) >= 256 * 1024) {
+            // A small menu can be surrounded by sparse, expensive
+            // wallpaper and window damage from the preceding launch.
+            size_t focus_pixels = region_pixels(scroll_focus);
+            size_t threshold = focus_pixels <= 128 * 1024 ? 64 * 1024 : 256 * 1024;
+            if (focus_pixels && region_pixels(rest) >= threshold) {
+                if (trace_enabled) fprintf(stderr, "focus %zu %zu\n", focus_pixels, region_pixels(rest));
                 rfbMarkRegionAsModified(client->screen, scroll_focus);
                 sraRgnDestroy(refine);
                 refine = rest;
@@ -957,10 +976,6 @@ struct copied_area {
     int left, top, right, bottom;
     int middle_start, middle_end; // absolute rows enclosing a partial-width band
 };
-
-static int compact_menu(int width, int height) {
-    return width >= 256 && width <= 384 && height >= 200 && width * height <= 128 * 1024;
-}
 
 // Copy the two longest disjoint runs together, in LibVNCServer's scroll
 // order. Verify both runs across the proposed copy width.
