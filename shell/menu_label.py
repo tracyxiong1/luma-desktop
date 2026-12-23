@@ -53,14 +53,20 @@ def menu_label(window, application, launches, translate=None):
     if not application:
         return window['title']
     # The first mapped frame can precede the application's desktop ID claim.
-    # Require both the compositor's launch generation and the exact Wayland ID.
+    # An unnamed first-run dialog instead needs explicit window membership
+    # and the same process as its live launch. Never infer from the title.
     generation = window.get('launch_instance_generation')
     app_id = window.get('app_id')
     if (application.get('identity_source') == 'window' and not application.get('desktop_id')
-            and window.get('backend') == 'wayland' and app_id and generation is not None):
+            and window.get('backend') == 'wayland' and generation is not None):
         for launch in launches:
             if (launch.get('instance_generation') == generation
                     and launch['state'] in ('starting', 'running_no_window', 'running')
-                    and launch['desktop_id'] == app_id + '.desktop' and launch.get('name')):
-                return application_label(launch['desktop_id'], launch['name'], translate)
+                    and launch.get('name')):
+                if app_id and launch['desktop_id'] == app_id + '.desktop':
+                    return application_label(launch['desktop_id'], launch['name'], translate)
+                if (app_id == '' and not window.get('app_id_truncated')
+                        and window.get('pid') and window['pid'] == launch.get('pid')
+                        and window.get('id') in launch.get('window_ids', ())):
+                    return application_label(launch['desktop_id'], launch['name'], translate)
     return application_label(application.get('desktop_id'), application['name'], translate)

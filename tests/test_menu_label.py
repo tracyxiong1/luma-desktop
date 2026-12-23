@@ -44,6 +44,17 @@ class MenuLabelTests(unittest.TestCase):
             self.assertEqual(menu_label(dict(self.window, **change), self.app, [self.launch]),
                              self.app['name'])
 
+    def test_first_run_dialog_without_app_id_needs_live_window_membership(self):
+        window = dict(self.window, id=4, pid=42, app_id='')
+        launch = dict(self.launch, desktop_id='google-chrome.desktop', name='Google Chrome',
+                      pid=42, window_ids=[4], state='running')
+        self.assertEqual(menu_label(window, self.app, [launch]), 'Google Chrome')
+        for change in (dict(pid=43), dict(window_ids=[]), dict(window_ids=[5]),
+                       dict(instance_generation='2'), dict(state='failed')):
+            self.assertEqual(menu_label(window, self.app, [dict(launch, **change)]), self.app['name'])
+        for change in (dict(app_id='other'), dict(backend='x11'), dict(app_id_truncated=True)):
+            self.assertEqual(menu_label(dict(window, **change), self.app, [launch]), self.app['name'])
+
     def test_existing_names_take_precedence(self):
         self.assertEqual(menu_label(None, None, []), 'Desktop')
         self.assertEqual(menu_label(self.window, None, [self.launch]), self.window['title'])
