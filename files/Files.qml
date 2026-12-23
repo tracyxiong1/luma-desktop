@@ -5375,6 +5375,24 @@ ApplicationWindow {
         wrapMode: Text.Wrap
         Accessible.role: Accessible.AlertMessage
     }
+    // Share one popup across virtualized rows. Only abbreviated cells track hover.
+    component DetailHover: HoverHandler {
+        property string label: parent.text
+        enabled: parent.truncated || parent.text !== label
+        onHoveredChanged: {
+            if (hovered) detailHint.target = this
+            else if (detailHint.target === this) detailHint.target = null
+        }
+    }
+    Luma.WindowHint {
+        id: detailHint
+        property var target: null
+        parent: target?.parent ?? root.contentItem
+        appearance: theme
+        text: target?.label ?? ""
+        visible: !!target && target.hovered && target.enabled && root.active && root.menuAvailable
+            && !goPanel.visible && !fileMenu.visible && !listing.moving && !listingScroll.active
+    }
     component SortColumnButton: ToolButton {
         id: columnButton
         required property int sortField
@@ -8293,6 +8311,7 @@ ApplicationWindow {
                             }
                             Text {
                                 id: fileType
+                                DetailHover {}
                                 parent: listing.detailedColumns ? rowColumns : fileNameStack
                                 Layout.row: listing.detailedColumns ? 0 : 1
                                 Layout.column: listing.detailedColumns ? 2 : 0
@@ -8309,6 +8328,7 @@ ApplicationWindow {
                             }
                             Text {
                                 id: fileModified
+                                DetailHover { label: fileModified.fullLabel }
                                 Layout.row: 0
                                 Layout.column: listing.detailedColumns ? 3 : 2
                                 Layout.preferredWidth: listing.detailedColumns ? listing.modifiedColumnWidth : -1
@@ -9071,6 +9091,7 @@ ApplicationWindow {
             pathBarVisible: breadcrumbs.visible,
             trailBox: box(breadcrumbs), breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             placesOffset: places.contentY - places.originY, placesLimit: Math.max(0, places.contentHeight - places.height),
+            detailHintText: detailHint.visible ? detailHint.text : "",
             sortColumns: sortColumns, emptyBands: emptyBands.count, listBase: listing.listBase.toString(),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteDisclosure: disclosure.visible ? box(disclosure) : ({}),

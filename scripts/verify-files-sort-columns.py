@@ -134,6 +134,17 @@ def exercise(desk, home, profile, record, screenshot, worktree):
                 if screenshot:
                     capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-date.png',
                             desk.session['host_window'])
+                desk.send('mouseup', 1)
+                desk.send('mousemove', *desk.hit_point(window, compact['detailCells'][2]))
+                wait(lambda: view()['detailHintText'] == full, 'hover restores the time in a compact date')
+                if screenshot:
+                    capture(desk.session['display'], desk.session['xauthority'], desk.run/'date-hint.png',
+                            desk.session['host_window'])
+                narrowed = columns()[2]['geometry']
+                edge = dict(narrowed, x=narrowed['x']-5, width=0)
+                desk.send('mousemove', *desk.hit_point(window, edge), 'mousedown', 1)
+                wait(lambda: not view()['detailHintText'], 'leaving the compact date clears its hint')
+                record('the compact Modified cell reveals its full timestamp on hover')
             desk.send('mousemove', x + round(delta*scale), y)
             wait(lambda: abs(columns()[index]['geometry']['x'] - right['x'] - delta) <= 1,
                  f'divider {index} follows the pointer')
@@ -164,6 +175,18 @@ def exercise(desk, home, profile, record, screenshot, worktree):
     assert [item['geometry']['y'] for item in columns()] == [item['geometry']['y'] for item in headings]
     assert view()['listing']['y'] == area['y']
     record('clearing the width warning keeps all dividers and the list origin in place')
+    if worktree:
+        clipped = next(r for r in view()['visibleRows'] if r['name'] == alpha)
+        assert clipped['typeTruncated']
+        desk.send('mousemove', *desk.hit_point(window, clipped['detailCells'][1]))
+        wait(lambda: view()['detailHintText'] == clipped['typeLabel'], 'hover reveals the complete file kind')
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'kind-hint.png',
+                    desk.session['host_window'])
+        desk.send('mousemove', *desk.hit_point(window, clipped['detailCells'][2]))
+        wait(lambda: not view()['detailHintText'], 'unclipped date clears the file kind hint')
+        assert selected(state()) == [beta]
+        record('a clipped Kind cell reveals its complete label without selecting the row')
     select_column(1)
     by_size = ready(1, False, (folder, beta, alpha, gamma))
     assert selected(by_size) == [beta]
