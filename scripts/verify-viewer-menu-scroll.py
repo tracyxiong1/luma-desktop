@@ -60,6 +60,7 @@ def exercise(page, run, control, result, proxy):
     result['popup'] = box
     canvas.evaluate("""(c, [box,x,y]) => { window.menuMotion = (async () => {
         const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
+        window.openingText = ctx.getImageData(box.x+24,box.y+50,122,box.height-57).data;
         const frames = [], inputs = [];
         const start = performance.now(), epoch = Date.now();
         let prior = 0, previousHash;
@@ -190,6 +191,9 @@ def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
     assert menu()['selection'] == 7
     # The highlight has the same height after three rows. Check the text
     # as well as the selection, before and after the link resumes.
+    result['opening_diff'] = page.evaluate('distance(openingText,menuStart)')
+    if not result['standard'] and result['mbps'] <= 2:
+        assert result['opening_diff'] == 0, 'panel text still differs after 900 ms'
     result['text_distance'] = page.evaluate('separation')
     assert result['text_distance'] > 0
     for dy, selection, reference in [(-4, 4, 'menuStart'), (4, 7, 'menuEnd')]:
