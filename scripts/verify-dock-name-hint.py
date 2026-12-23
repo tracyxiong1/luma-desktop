@@ -360,7 +360,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 assert current['clipped_frames'] == 0, current
         record('side Dock switches between long and short names without a truncated frame')
 
-    if worktree and position == 'bottom' and width == 640 and not ui()['dock_magnification']:
+    if worktree and width == 640 and (position != 'bottom' or not ui()['dock_magnification']):
         # A steady sequence of short crossings should never paint the
         # intermediate names, even with the magnification wave disabled.
         initial = wait(lambda: value if (value := hint()).get('name_presented') else None,
