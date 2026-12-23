@@ -43,6 +43,16 @@ footer { display: grid; grid-template-columns: min(12em, 54%) minmax(0, 1fr); ga
   font-variant-numeric: tabular-nums; }
 #render-scale { overflow: hidden; text-overflow: ellipsis; }
 #input-hint { overflow-wrap: anywhere; }
+/* Keep the direct preview controls on one row without taking height
+   from the desktop. Extra session controls can still scroll horizontally. */
+@media (1080px < width < 1440px) and (height > 320px) {
+  header { gap: 10px; padding-inline: 12px; grid-template-columns: max-content 6rem minmax(0, 1fr); }
+  header:has(.fullscreen-control:not([hidden])) {
+    grid-template-columns: max-content 6rem minmax(0, 1fr) max-content;
+  }
+  .actions { gap: clamp(6px, 3vw - 28px, 12px); font-size: 13px; }
+  .actions button, #preview-fullscreen { padding-inline: clamp(6px, 3vw - 28px, 12px); }
+}
 @media (max-width: 1080px) {
   /* Keep the toolbar row independent of the connection status width. */
   header { grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }

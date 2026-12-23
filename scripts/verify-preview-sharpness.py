@@ -112,6 +112,14 @@ def main():
                 assert page.evaluate("!location.hash && !location.search.includes('token')")
                 canvas = page.locator('#desktop canvas').first
                 assert canvas.evaluate("c => getComputedStyle(c).cursor === 'default' && c.width === 2240")
+                toolbar = page.locator('.actions').evaluate('''el => {
+                    const bounds = el.getBoundingClientRect();
+                    const end = document.querySelector('#disconnect').getBoundingClientRect();
+                    return {width: el.clientWidth, content: el.scrollWidth,
+                            disconnectVisible: end.width > 0 && end.left >= bounds.left && end.right <= bounds.right};
+                }''')
+                result['direct_toolbar'] = toolbar
+                assert toolbar['disconnectVisible'] and toolbar['content'] == toolbar['width'], toolbar
                 result['direct_hd'] = True
                 check_cursor(page, canvas, session, run, home, result)
                 page.close()
