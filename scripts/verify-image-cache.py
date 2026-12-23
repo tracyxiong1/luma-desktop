@@ -113,13 +113,33 @@ const pointer = Object.assign(new PointerProbe(), {
   clearPendingMouseMove(){}, resumeViewportResize(){}, followPointerMotion(){},
   fullFrameReady:true, hdScrollQuality:SLOW_SCROLL_QUALITY,
   sendInputCleanup(held, release) { assert.equal(held, true); release(); },
-  previewMotion(...args) { this.preview = args; }
+  previewMotion(...args) { this.preview = args; this.scrollEnd = {}; }
 });
 pointer.releaseInput();
 assert.deepEqual(pointer.sent, [150,950,0]);
 assert.equal(pointer.preview, undefined);
 pointer._sendMouse(150,950,0);
 assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
+pointer.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
+const entry = pointer.scrollEnd;
+now += 60;
+pointer._sendMouse(170,950,0);
+assert.notEqual(pointer.scrollEnd, entry);
+assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
+const extension = pointer.scrollEnd;
+now += 10;
+pointer._sendMouse(170,950,0);
+assert.equal(pointer.scrollEnd, extension);
+now += 50;
+pointer._sendMouse(190,950,0);
+assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY]);
+const sweep = pointer.scrollEnd;
+now += 10;
+pointer._sendMouse(191,950,0);
+now += 10;
+pointer._sendMouse(205,950,0);
+assert.equal(pointer.scrollEnd, sweep);
+now = 1000;
 function connect() {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;

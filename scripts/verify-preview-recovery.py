@@ -238,6 +238,8 @@ def exercise(run, runtime, page, proxy, results):
             gap_bytes = 0
             last_bytes = first['sent_down']
             sweep_start = last_change
+            initial_queue = first['queued_down']
+            observations = []
             for i in range(40):
                 step = i if len(changes) % 2 == 0 else 39-i
                 page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
@@ -245,6 +247,8 @@ def exercise(run, runtime, page, proxy, results):
                 page.wait_for_timeout(36)
                 current = canvas.evaluate(sample)
                 now = time.monotonic()
+                if results['vary_link']:
+                    observations.append((now, first['queued_down'], current != previous))
                 if now - last_change > max_gap:
                     max_gap = now - last_change
                     gap_start = last_change - sweep_start
@@ -260,7 +264,20 @@ def exercise(run, runtime, page, proxy, results):
                 # Queue length divided by the new rate cannot recover it.
                 trace = first.pop('downlink_trace').copy()
                 waits = sorted(round(ahead * 1000) for _, _, ahead, _ in trace)
+                # Keep the same pixel probe and thresholds. Distinguish
+                # inherited backlog from new traffic during the longest gap.
+                start = sweep_start + gap_start
+                end = start + max_gap
+                window = [(t, size, ahead) for t, size, ahead, _ in trace if start <= t <= end]
+                gap_samples = [(t, queued) for t, queued, _ in observations if start < t <= end]
+                first_change = next((round((t - sweep_start) * 1000)
+                                     for t, _, changed in observations if changed), None)
                 results.setdefault('hd_link', []).append(dict(
+                    initial_queue_bytes=initial_queue, first_change_ms=first_change,
+                    gap_samples=len(gap_samples),
+                    gap_peak_queue_bytes=max((queued for _, queued in gap_samples), default=None),
+                    gap_received_bytes=sum(size for _, size, _ in window),
+                    gap_peak_backlog_ms=round(max((ahead for _, _, ahead in window), default=0) * 1000),
                     bps=first['bits_per_second'], queued=first['queued_down'],
                     down_bytes=sum(size for _, size, _, _ in trace),
                     backlog_p95_ms=waits[int(.95 * len(waits))] if waits else None,
