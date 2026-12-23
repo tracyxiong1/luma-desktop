@@ -74,6 +74,7 @@ class NavigationProbe:
     target_identity: dict | None = None
     result_identity: dict | None = None
     result_completed: Callable[[str], None] | None = None
+    directory_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -284,6 +285,7 @@ class Browser(QAbstractListModel):
     changed = Signal()
     folderMatches = Signal('QStringList')
     folderChecked = Signal(str)
+    addressResolved = Signal()
     nameFilterChanged = Signal()
     renderScaleChanged = Signal()
     pathChanged = Signal()
@@ -1468,6 +1470,17 @@ class Browser(QAbstractListModel):
             raise ValueError(self.tr('The path is not valid.'))
         return os.path.abspath(os.path.join(self.current.path, os.path.expanduser(path))), path.endswith('/')
 
+    def location_error(self, reply, *, folder=False):
+        reason = (reply or {}).get('reason')
+        if reason == 'denied':
+            return self.tr('You do not have permission to open this folder.')
+        if reason == 'not_directory':
+            return self.tr('This path is not a folder.')
+        if reason == 'missing':
+            return (self.tr('Folder not found. Check the path and try again.') if folder
+                    else self.tr('File or folder not found. Check the path and try again.'))
+        return self.tr('This location could not be opened.')
+
     @Slot(str)
     def checkFolder(self, text):
         # The popup's lookup and submit share one cancellation scope. Never
@@ -1492,16 +1505,7 @@ class Browser(QAbstractListModel):
                 self.folderChecked.emit(self.tr('The current folder changed. Try again.'))
                 return
             if not reply or reply.get('event') != 'address_probe' or 'identity' not in reply:
-                reason = (reply or {}).get('reason')
-                if reason == 'denied':
-                    message = self.tr('You do not have permission to open this folder.')
-                elif reason == 'not_directory':
-                    message = self.tr('This path is not a folder.')
-                elif reason == 'missing':
-                    message = self.tr('Folder not found. Check the path and try again.')
-                else:
-                    message = self.tr('This location could not be opened.')
-                self.folderChecked.emit(message)
+                self.folderChecked.emit(self.location_error(reply, folder=True))
                 return
             self.folderChecked.emit('')
             if reply['identity']:
@@ -1527,10 +1531,10 @@ class Browser(QAbstractListModel):
             self._address_error = str(error)
             self.publish()
             return
-        if directory_only or resolved == self.current.path:
+        if resolved == self.current.path:
             self.go(resolved)
             return
-        self._address_probe = NavigationProbe(resolved, self._navigation_revision)
+        self._address_probe = NavigationProbe(resolved, self._navigation_revision, directory_only=directory_only)
         self.start_address_reader()
         self.publish()
 
@@ -1599,10 +1603,15 @@ class Browser(QAbstractListModel):
                 else:
                     probe.result_completed(self.tr('The task result has changed or is no longer available.'))
                     self.publish()
-            elif reply and reply.get('event') == 'address_probe' and (identity := reply.get('identity')):
-                self.reveal_address_entry(path, identity)
+            elif not reply or reply.get('event') != 'address_probe' or 'identity' not in reply:
+                self._address_error = self.location_error(reply, folder=probe.directory_only)
+                self.publish()
             else:
-                self.go(path)
+                self.addressResolved.emit()
+                if reply['identity']:
+                    self.reveal_address_entry(path, reply['identity'])
+                else:
+                    self.go(path)
 
         operation, details = 'address_probe', {}
         if original:
@@ -1611,6 +1620,8 @@ class Browser(QAbstractListModel):
         elif result:
             operation = 'task_result_probe'
             details = dict(result_identity=probe.result_identity)
+        else:
+            details = dict(check_access=True, directory_only=probe.directory_only)
         self.start_metadata_reader(process, path, operation,
                                    lambda: self._address_probe is probe, completed, **details)
 

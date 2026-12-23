@@ -106,6 +106,21 @@ def exercise(desk, home, record, screenshot, *, worktree):
 
     key('Home')
     find_selection(home, [folder.name])
+    if worktree:
+        draft = str(folder.relative_to(home)) + 'X'
+        submit(draft)
+        wait(lambda: view()['addressError'] or state()['path'] != str(home), 'missing directory lookup finishes')
+        assert state()['path'] == str(home) and view()['addressText'] == draft
+        find_selection(home, [folder.name])
+        key('BackSpace')
+        wait(lambda: not view()['addressError'] and view()['addressText'] == folder.name,
+             'a missing directory can be corrected without reopening the address bar')
+        key('Return')
+        APP['expect_tabs'](desk.run, [folder], 0)
+        wait(lambda: view()['listingFocused'], 'the corrected folder returns focus to the list')
+        key('alt+Left')
+        find_selection(home, [folder.name])
+        record('a missing address preserves the selection and history and can be corrected with Backspace')
     submit(str(path.relative_to(home)))
     find_selection(folder, [path.name])
 

@@ -16,6 +16,7 @@ class FilesTranslator(QTranslator):
         'The current folder changed. Try again.': '当前文件夹已更改，请重试。',
         'You do not have permission to open this folder.': '你没有权限打开此文件夹。',
         'This path is not a folder.': '此路径指向的不是文件夹。',
+        'File or folder not found. Check the path and try again.': '找不到文件或文件夹。请检查路径后重试。',
         'Folder not found. Check the path and try again.': '找不到文件夹。请检查路径后重试。',
         'This location could not be opened.': '无法打开此位置。',
     }

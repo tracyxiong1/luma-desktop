@@ -5625,6 +5625,12 @@ ApplicationWindow {
                         listing.forceActiveFocus()
                         chrome.pathOpen = false
                     }
+                    Connections {
+                        target: browser
+                        function onAddressResolved() {
+                            if (address.activeFocus) address.submitted()
+                        }
+                    }
                     Keys.onEscapePressed: dismiss()
                 }
                 ToolbarSymbol {
