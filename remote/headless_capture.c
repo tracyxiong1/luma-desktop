@@ -631,7 +631,44 @@ static void refine_after_scroll(rfbClientPtr client) {
     clear_refinement();
 }
 
+// Forward standard shape names independently of image damage. A new
+// viewer gets the latest name only after negotiating the extension.
+enum { LUMA_CURSOR = 0x4c435552 };
+static char cursor_name[16] = "default";
+static int cursor_enabled, cursor_dirty;
+
+static rfbBool enable_cursor(rfbClientPtr client, void **data, int encoding) {
+    (void)client;
+    (void)data;
+    if (!encoding) cursor_enabled = 0;
+    if (encoding != LUMA_CURSOR) return FALSE;
+    cursor_enabled = 1;
+    return TRUE;
+}
+
+static void register_cursor(void) {
+    static int encodings[] = { LUMA_CURSOR, 0 };
+    static rfbProtocolExtension extension = {
+        .pseudoEncodings = encodings, .enablePseudoEncoding = enable_cursor
+    };
+    rfbRegisterProtocolExtension(&extension);
+}
+
+static void send_cursor(rfbClientPtr client) {
+    if (!cursor_enabled || !cursor_dirty || !client || client->sock < 0 ||
+        !rfbStatGetMessageCountRcvd(client, rfbFramebufferUpdateRequest)) return;
+    uint16_t header[] = {0, htons(1), 0, 0, htons(1), htons(1),
+                         htons(LUMA_CURSOR >> 16), htons(LUMA_CURSOR & 65535)};
+    uint8_t packet[sizeof(header) + sizeof(cursor_name)];
+    memcpy(packet, header, sizeof(header));
+    memcpy(packet + sizeof(header), cursor_name, sizeof(cursor_name));
+    if (rfbWriteExact(client, (char *)packet, sizeof(packet)) <= 0) rfbCloseClient(client);
+    cursor_dirty = 0;
+}
+
 static void disconnected(rfbClientPtr client) {
+    cursor_enabled = 0;
+    cursor_dirty = memcmp(cursor_name, "default", 8) != 0;
     (void) client;
     clear_refinement();
     clear_strip();
@@ -1155,6 +1192,15 @@ static int receive_fd(int channel, void *header, size_t length) {
 
 static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     unsigned char header[9];
+    if (recv(channel, header, 1, MSG_PEEK) == 1 && header[0] == 'C') {
+        char packet[17];
+        if (recv(channel, packet, sizeof(packet), MSG_TRUNC) != sizeof(packet)) return -1;
+        if (memcmp(cursor_name, packet + 1, sizeof(cursor_name))) {
+            memcpy(cursor_name, packet + 1, sizeof(cursor_name));
+            cursor_dirty = 1;
+        }
+        return 0;
+    }
     int fd = receive_fd(channel, header, sizeof(header));
     if (fd < 0) return -1;
     // A previous viewer may have left a next-frame request in flight. Never
@@ -1280,6 +1326,7 @@ int main(int argc, char **argv) {
     screen->maxClientWait = 3000;
     screen->alwaysShared = TRUE;
     rfbSetCursor(screen, NULL);
+    register_cursor();
     register_strip();
     register_webp();
     rfbInitServer(screen);
@@ -1342,6 +1389,7 @@ int main(int argc, char **argv) {
             restore_strip(screen->clientHead);
         }
         if (viewer >= 0) rfbProcessEvents(screen, 0);
+        if (viewer >= 0) send_cursor(screen->clientHead);
         if (!background_due) refine_after_scroll(screen->clientHead);
         if (resume_capture(channel, screen->clientHead)) return 1;
     }

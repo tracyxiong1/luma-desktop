@@ -659,7 +659,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -713,6 +713,9 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         html = html.replace(b'<article>Document', b"""<article style="--crop:'+(i*37%101)+'% '+(i*53%97)+'%">Document""")
         html = html.replace(b'center/cover', b'var(--crop)/320px 192px')
     html = html.replace(b'DETAILS', details)
+    if check_cursor:
+        html = html.replace(b'<header></header>', b"""<header><a href="#notes" style="display:inline-block;width:100px;height:28px"></a><span
+        style="display:inline-block;width:100px;height:28px;cursor:text"></span></header>""")
     if sidebar:
         rail = f"""<aside style="position:fixed;top:28px;bottom:0;width:{sidebar}px;
             background:#eef0f4;line-height:34px;text-indent:16px">
@@ -866,6 +869,7 @@ def main():
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
     parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
+    parser.add_argument('--check-cursor', action='store_true', help='verify browser link and text cursor shapes in Luma')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
@@ -885,6 +889,8 @@ def main():
     if not math.isfinite(args.mbps * 1_000_000) or args.mbps <= 0:
         parser.error('--mbps must be finite and positive')
     use_browser = args.chrome or args.chromium or args.tab
+    if args.check_cursor and not use_browser:
+        parser.error('--check-cursor requires a browser')
     scale = 2 if args.hd else 1
     if args.check_refinement and not (args.hd and args.cards):
         parser.error('--check-refinement requires --hd --cards')
@@ -939,7 +945,7 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -963,6 +969,17 @@ def main():
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed)
+                if args.check_cursor and name == 'luma':
+                    box = canvas.bounding_box()
+                    shapes = results[name]['cursors'] = []
+                    for dx, shape in [(50, 'pointer'), (150, 'text'), (250, 'default')]:
+                        page.mouse.move(box['x'] + point[0] - args.sidebar - 120 + dx,
+                                        box['y'] + point[1] - 166)
+                        page.wait_for_function('''expected =>
+                            getComputedStyle(document.querySelector('#desktop canvas')).cursor === expected''',
+                            arg=shape, timeout=3500)
+                        shapes.append(shape)
+                    page.mouse.move(box['x'] + point[0], box['y'] + point[1])
                 if args.check_webp and name == 'luma':
                     log = (run/'remote-exporter-1.log').read_text()
                     sizes = re.findall(r'^dense \d+ \d+ (\d+) 1$', log, re.M)

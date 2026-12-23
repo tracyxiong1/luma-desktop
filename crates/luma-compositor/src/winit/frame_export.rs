@@ -100,6 +100,21 @@ impl FrameExport {
         }))
     }
 
+    // Pointer shape can change without any damage or outstanding frame pull.
+    // The private seqpacket channel preserves boundaries with frame descriptors.
+    pub fn cursor(&self, name: &str) {
+        let mut packet = [0u8; 17];
+        packet[0] = b'C';
+        if name.len() <= 16 {
+            packet[1..1 + name.len()].copy_from_slice(name.as_bytes());
+        }
+        let _ = rustix::net::send(
+            self.socket.as_fd(),
+            &packet,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        );
+    }
+
     pub fn present(
         &self,
         renderer: &mut GlesRenderer,

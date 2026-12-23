@@ -751,6 +751,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
     env.pop('LUMA_HEADLESS', None)
     env.pop('LUMA_HEADLESS_FRAME_FD', None)
+    env.pop('LUMA_HEADLESS_CURSOR', None)
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
@@ -1219,6 +1220,8 @@ def launch_generation(parser, args, core_recovery=None):
                 frame_core, frame_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 frame_fd = peers.enter_context(frame_core).fileno()
                 compositor_env['LUMA_HEADLESS_FRAME_FD'] = str(frame_fd)
+                if args.desktop_preview:
+                    compositor_env['LUMA_HEADLESS_CURSOR'] = '1'
                 core_fds += (frame_fd,)
             if args.with_portal:
                 screenshot_core, screenshot_portal = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

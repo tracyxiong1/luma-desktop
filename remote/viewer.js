@@ -152,6 +152,11 @@ function startupDownloadRate() {
   return rates.length >= 2 ? Math.round(Math.max(...rates)) : null;
 }
 
+const LUMA_CURSOR = 0x4c435552;
+const cursorNames = new Set(`default context-menu help pointer progress wait cell crosshair text vertical-text
+  alias copy move no-drop not-allowed grab grabbing e-resize n-resize ne-resize nw-resize s-resize
+  se-resize sw-resize w-resize ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize
+  all-scroll zoom-in zoom-out`.split(/\s+/));
 const LUMA_STRIP = 0x4c535452;
 const LUMA_WEBP = 0x4c574250;
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
@@ -482,6 +487,13 @@ class ClearRFB extends RFB {
     return complete;
   }
   _handleRect() {
+    if (this._FBU.encoding === LUMA_CURSOR) {
+      if (!interactive || !this.health?.limits?.named_cursor) return this._fail('Unexpected cursor shape');
+      if (this._sock.rQwait('Cursor shape', 16)) return false;
+      const name = String.fromCharCode(...this._sock.rQshiftBytes(16)).replace(/\0+$/, '');
+      this._canvas.style.setProperty('--luma-cursor', cursorNames.has(name) ? name : 'default');
+      return true;
+    }
     if (this._FBU.encoding === LUMA_STRIP) {
       if (this._sock.rQwait('Dock cache', 1)) return false;
       const {x, y, width, height} = this._FBU;
@@ -1133,6 +1145,7 @@ class ClearRFB extends RFB {
       encodings.pseudoEncodingLastRect, encodings.pseudoEncodingQEMUExtendedKeyEvent,
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
       encodings.pseudoEncodingContinuousUpdates,
+      ...(interactive && this.health?.limits?.named_cursor ? [LUMA_CURSOR] : []),
       ...(this.health?.limits?.dock_cache && hd.checked ? [LUMA_STRIP] : []),
       ...(this.health?.limits?.lossless_webp ? [LUMA_WEBP] : []),
       ...(outputBoundary ? [SUPPORTED_MESSAGES] : []),

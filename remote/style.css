@@ -182,4 +182,4 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Keep local pointer motion independent of the remote cursor image. */
-body.interactive-preview #desktop canvas { cursor: default !important; }
+body.interactive-preview #desktop canvas { cursor: var(--luma-cursor, default) !important; }

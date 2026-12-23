@@ -1202,6 +1202,7 @@ pub fn init_output(
         OutputBackend::Headless { .. } => false,
     };
     let headless = backend.window().is_none();
+    let export_cursor = std::env::var_os("LUMA_HEADLESS_CURSOR").is_some();
     let exporter = frame_export::FrameExport::install(&state.loop_handle, headless)?;
     let egl = backend.renderer().egl_context().display();
     let retain_host = !egl.supports_damage()
@@ -1433,6 +1434,9 @@ pub fn init_output(
                         state.host_cursor_icon()
                     };
                     if applied_cursor != icon {
+                        if let Some(exporter) = exporter.as_ref().filter(|_| export_cursor) {
+                            exporter.cursor(icon.unwrap_or(CursorIcon::Default).name());
+                        }
                         if let Some(window) = backend.window() {
                             if let Some(icon) = icon {
                                 window.set_cursor(icon);

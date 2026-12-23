@@ -4,6 +4,10 @@ import json
 from pathlib import Path
 import runpy
 import struct
+import subprocess
+import sys
+from control_client import ControlClient
+from validation import wait
 import tempfile
 
 from playwright.sync_api import sync_playwright
@@ -64,6 +68,29 @@ def check(page, run, result, scale):
     assert connected.is_visible()
 
 
+def check_cursor(page, canvas, session, run, home, result):
+    env = runpy.run_path(str(ROOT/'scripts/verify-cursor.py'))['probe_environment'](session, run, home)
+    with (run/'cursor-client.log').open('wb') as log, ControlClient(session['runtime']) as control:
+        probe = subprocess.Popen([sys.executable, str(ROOT/'tests/clients/cursor_probe.py'), '--named'],
+                                 env=env, stdout=log, stderr=log)
+        try:
+            window = wait(lambda: next((w for w in control.state()['state']['windows']
+                          if w['pid'] == probe.pid and w['mapped'] and w['buffer']), None), 'cursor probe')
+            box = canvas.bounding_box()
+            shapes = result['cursors'] = []
+            for x, shape in [(50, 'default'), (150, 'wait'), (250, 'text'), (350, 'pointer'),
+                             (450, 'ew-resize'), (550, 'default'), (250, 'text'), (50, 'default')]:
+                page.mouse.move(box['x'] + window['x'] - window['geometry_offset']['x'] + x,
+                                box['y'] + window['y'] - window['geometry_offset']['y'] + 55)
+                page.wait_for_function("""expected =>
+                    getComputedStyle(document.querySelector('#desktop canvas')).cursor === expected""",
+                    arg=shape, timeout=3000)
+                shapes.append(shape)
+        finally:
+            probe.terminate()
+            probe.wait(timeout=5)
+
+
 def main():
     base = Path(tempfile.mkdtemp(prefix='preview-sharpness-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -72,7 +99,7 @@ def main():
     result = dict(passed=False)
     try:
         with launch(run, home, None, demo=False, remote=True,
-                    extra_args=['--headless', '--desktop-preview', '--profile', 'release']), sync_playwright() as driver:
+                    extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             try:
                 # Open the exact user-facing link before any test overrides.
@@ -86,6 +113,7 @@ def main():
                 canvas = page.locator('#desktop canvas').first
                 assert canvas.evaluate("c => getComputedStyle(c).cursor === 'default' && c.width === 2240")
                 result['direct_hd'] = True
+                check_cursor(page, canvas, session, run, home, result)
                 page.close()
                 for width, ratio, scale in [(2680, 2, 1), (1120, 1, 1), (1120, 2, 2)]:
                     page = browser.new_page(viewport=dict(width=width, height=800), device_scale_factor=ratio)

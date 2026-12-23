@@ -15,19 +15,20 @@ app = QApplication(sys.argv)
 app.setDesktopFileName('org.luma.CursorProbe')
 window = QWidget()
 window.setWindowTitle('Cursor Probe')
-window.setFixedSize(400, 160)
 layout = QHBoxLayout(window)
 layout.setContentsMargins(0, 0, 0, 0)
 layout.setSpacing(0)
 
 bitmap = QPixmap(23, 17)
 bitmap.fill(QColor('#db239d'))
-for name, cursor in (
-    ('Default', Qt.CursorShape.ArrowCursor),
-    ('Wait', Qt.CursorShape.WaitCursor),
-    ('Custom', QCursor(bitmap, 7, 9)),
-    ('Hidden', Qt.CursorShape.BlankCursor),
-):
+regions = [('Default', Qt.CursorShape.ArrowCursor), ('Wait', Qt.CursorShape.WaitCursor)]
+if '--named' in sys.argv:
+    regions.extend([('Text', Qt.CursorShape.IBeamCursor),
+                    ('Link', Qt.CursorShape.PointingHandCursor),
+                    ('Resize', Qt.CursorShape.SizeHorCursor)])
+regions.extend([('Custom', QCursor(bitmap, 7, 9)), ('Hidden', Qt.CursorShape.BlankCursor)])
+window.setFixedSize(100 * len(regions), 160)
+for name, cursor in regions:
     label = QLabel(name)
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     label.setFixedWidth(100)
