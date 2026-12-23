@@ -23,6 +23,8 @@ scripts/run-session.sh --desktop-preview --with-remote
 
 启动器会打印会话目录。保持终端运行，在同一台机器的浏览器中打开该目录下 `remote-url` 文件里的完整链接。链接包含认证凭据，请勿贴到公开日志或提交到仓库。
 
+在没有 GPU 的 Devbox 上体验[高清直连](GUIDE.md#高清与轻量直连)时，用 `scripts/run-session.sh --headless --desktop-preview --with-remote` 启动。生成的链接默认启用高清、本地箭头和自动重连。带宽有限时可取消勾选 **高清**。
+
 从另一台电脑访问时，按[浏览器连接说明](GUIDE.md#浏览器连接)建立 SSH 端口转发。结束体验时，在启动终端按 **Ctrl+C**。
 
 ### 只运行本地测试会话

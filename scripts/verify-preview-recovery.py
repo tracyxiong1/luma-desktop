@@ -91,12 +91,24 @@ def exercise(run, runtime, page, proxy, results):
     page.on('pageerror', lambda error: errors.append(str(error)))
     url = (run/'remote-url').read_text().strip()
     started = time.monotonic()
-    page.goto(proxy.url(url).replace('/#', '/?lite=1#'))
+    # Preserve the generated preview mode through the fault proxy. Other
+    # cases still start in standard resolution to exercise the HD toggle.
+    link = urlsplit(url)._replace(netloc=urlsplit(proxy.url(url)).netloc)
+    if not results['repeated']:
+        link = link._replace(query='lite=1')
+    page.goto(link.geturl())
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=20000)
     connected_at = time.monotonic()
     results['startup_s'] = connected_at - started
     canvas = page.locator('#desktop canvas').first
+    if results['repeated']:
+        assert page.locator('#preview-hd').is_checked()
+        assert canvas.evaluate("c => getComputedStyle(c).cursor === 'default' && c.width === 2*innerWidth")
+        results['direct_hd'] = True
+        page.locator('#preview-hd').uncheck()
+        page.wait_for_function('''() => document.body.dataset.state === 'connected'
+            && document.querySelector('#desktop canvas')?.width === innerWidth''', timeout=20000)
     assert canvas.evaluate("c=>getComputedStyle(c).cursor === 'default' && c.width <= innerWidth")
     first = proxy.latest()
     results['initial_bytes'] = first['sent_down']

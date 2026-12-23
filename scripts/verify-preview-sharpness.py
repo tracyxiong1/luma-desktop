@@ -28,7 +28,7 @@ def check(page, run, result, scale):
 
     page.on('websocket', lambda ws: ws.on('framesent', sent) if ws.url.split('?')[0].endswith('/websocket') else None)
     url = (run/'remote-url').read_text().strip()
-    page.goto(url.replace('/#', '/?lite=1#'))
+    page.goto(url.replace('?lite=1&hd=1#', '?lite=1#'))
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=25000)
     canvas = page.locator('#desktop canvas').first
@@ -75,6 +75,18 @@ def main():
                     extra_args=['--headless', '--desktop-preview', '--profile', 'release']), sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             try:
+                # Open the exact user-facing link before any test overrides.
+                page = browser.new_page(viewport=dict(width=1120, height=800), device_scale_factor=2)
+                link = run/'remote-url'
+                assert link.stat().st_mode & 0o777 == 0o600
+                page.goto(link.read_text().strip())
+                page.locator('body.interactive-preview[data-state=connected]').wait_for(timeout=25000)
+                assert page.locator('#preview-hd').is_checked()
+                assert page.evaluate("!location.hash && !location.search.includes('token')")
+                canvas = page.locator('#desktop canvas').first
+                assert canvas.evaluate("c => getComputedStyle(c).cursor === 'default' && c.width === 2240")
+                result['direct_hd'] = True
+                page.close()
                 for width, ratio, scale in [(2680, 2, 1), (1120, 1, 1), (1120, 2, 2)]:
                     page = browser.new_page(viewport=dict(width=width, height=800), device_scale_factor=ratio)
                     case = result[f'{width}@{ratio}'] = {}

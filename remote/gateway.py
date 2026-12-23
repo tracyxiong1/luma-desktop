@@ -1048,6 +1048,7 @@ def main():
     parser.add_argument('--exporter-pid', type=int, required=True)
     parser.add_argument('--exporter-start-ticks', required=True)
     parser.add_argument('--view-only-capture', action='store_true')
+    parser.add_argument('--interactive-preview', action='store_true')
     parser.add_argument('--listen-port', type=int, default=0)
     parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
@@ -1149,7 +1150,8 @@ def main():
         server.input_owner.fail('source_fault_recorded')
     base_url = 'http://127.0.0.1:' + str(server.server_address[1])
     link = args.run / 'remote-url'
-    link.write_text(base_url + '/#token=' + server.secret + '\n')
+    query = '?lite=1&hd=1' if args.interactive_preview else ''
+    link.write_text(base_url + '/' + query + '#token=' + server.secret + '\n')
     link.chmod(0o600)
     metadata = {'url': base_url + '/', 'port': server.server_address[1], 'pid': os.getpid(),
                 'url_file': str(link), 'transport': 'lossless RFB over authenticated loopback WebSocket',

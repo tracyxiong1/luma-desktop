@@ -1799,6 +1799,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--view-only-capture'] if args.remote_stock_capture or args.headless else []),
+                              *(['--interactive-preview'] if args.desktop_preview and args.headless else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
@@ -1850,7 +1851,8 @@ def launch_generation(parser, args, core_recovery=None):
                 raise RuntimeError('The retiring remote lease has no terminal boundary')
             link = (run/'remote-url').read_text().strip()
             port = manifest['remote']['port']
-            match = re.fullmatch(rf'http://127\.0\.0\.1:{port}/#token=([A-Za-z0-9_-]{{43}})', link)
+            query = re.escape('?lite=1&hd=1') if args.desktop_preview and args.headless else ''
+            match = re.fullmatch(rf'http://127\.0\.0\.1:{port}/{query}#token=([A-Za-z0-9_-]{{43}})', link)
             if match is None:
                 raise RuntimeError('Cannot preserve the remote browser session')
             identity = exporter_build.verify_process(exporter, rfb_socket, source_epoch)
