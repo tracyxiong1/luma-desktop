@@ -108,6 +108,8 @@ def main():
     parser.add_argument("--mbps", type=float, default=30, help="downlink cap in Mbps")
     parser.add_argument('--check-entry-quality', action='store_true',
                         help='require one temporary quality 6 interval per entry on slow HD links')
+    parser.add_argument('--near-center', action='store_true',
+                        help='vary repeated landings by one or two logical pixels')
     args = parser.parse_args()
     if not math.isfinite(args.mbps * 1000000) or args.mbps <= 0:
         parser.error("--mbps must be finite and positive")
@@ -133,13 +135,15 @@ def main():
             tools = {c['key']: c['geometry'] for c in data['switcher_ui']['dock_controls']}
             connection = proxy.latest()
             rows = []
-            for name in ('launcher', 'trash', 'windows', 'apps') * 4:
+            for index, name in enumerate(('launcher', 'trash', 'windows', 'apps') * 4):
                 box = tools[name]
                 x, y = (round(panel[k] - panel['geometry_offset'][k] + box[k] + box[extent] / 2)
                         for k, extent in [('x', 'width'), ('y', 'height')])
+                offset = (0, -1, 1, 2)[index // 4] if args.near_center else 0
+                x += offset
                 row = sample(page, canvas, connection, control, x, y, base)
                 assert proxy.latest() is connection
-                rows.append(dict(name=name, x=x, y=y, mbps=args.mbps, **row))
+                rows.append(dict(name=name, x=x, y=y, offset=offset, mbps=args.mbps, **row))
                 (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')
             if args.check_entry_quality:
                 log = (run / 'remote-exporter-1.log').read_text()
@@ -148,6 +152,12 @@ def main():
                 assert levels == ['6'] * len(rows), levels
                 exports = [row['entry_exports'] for row in rows]
                 assert exports == [1] * len(rows), exports
+                if args.near_center:
+                    # The first export should cover the same icon bounds at
+                    # every landing. Wire bytes may include unrelated updates.
+                    for first in rows[:4]:
+                        areas = [r['export_pixels'] for r in rows if r['name'] == first['name']]
+                        assert areas[0] and areas == [areas[0]] * 4, (first['name'], areas)
             disabled = control.request('metrics')['frame_trace']
             assert not disabled['enabled'] and 'dock_enter_us' not in disabled
             assert 'dock_enter_to_commit_us' not in disabled

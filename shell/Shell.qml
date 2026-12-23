@@ -196,6 +196,12 @@ ApplicationWindow {
         // both neighbors near their shared boundary. Match the slope
         // of the two halves and ease to zero at two thirds of a cell.
         if (dockHint.sweeping) {
+            // Keep near-center HD landings pixel-identical for image reuse.
+            // Ease into the original curve before reaching the next icon.
+            if (distance < 0.15) {
+                const u = Math.max(0, (distance - 0.05) / 0.10)
+                return 1 - 2 * distance * distance * u * u * (3 - 2 * u)
+            }
             if (distance <= 0.5) return 1 - 2 * distance * distance
             const t = Math.max(0, 4 - 6 * distance)
             return t * t * (7 - 4 * t) / 6
