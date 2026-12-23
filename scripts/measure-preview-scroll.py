@@ -225,7 +225,7 @@ def repeated_images(messages):
                 image_bytes=sum(map(len, images)), repeated_bytes=repeated)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False):
     stock = password is not None
     messages = []
     recording = False
@@ -388,7 +388,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
-    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed]) => new Promise(resolve => {
+    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed,lineWheel]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -411,7 +411,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             ticks.push(t);
             if (next < 120 && t >= next*40) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
-                    clientY:rect.top+y, deltaY: feed || next%40<20 ? 60 : -60}));
+                    clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,
+                    deltaY:(feed || next%40<20 ? 1 : -1) * (lineWheel ? 3 : 60)}));
                 inputs.push(t);
                 next++;
             }
@@ -454,7 +455,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed])
+    })""", [*point, sidebar, from_dock, feed, line_wheel])
+    result['wheel_unit'] = 'line' if line_wheel else 'pixel'
     recording = False
     if trace_images:
         result['reuse'] = repeated_images(messages)
@@ -866,6 +868,8 @@ def main():
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--line-wheel', action='store_true',
+                        help='send three-line wheel steps to both viewers instead of 60 pixel steps')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
     parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
@@ -968,7 +972,7 @@ def main():
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
-                    trace_images=args.trace_images and name == 'luma', feed=args.feed)
+                    trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel)
                 if args.check_cursor and name == 'luma':
                     box = canvas.bounding_box()
                     shapes = results[name]['cursors'] = []
