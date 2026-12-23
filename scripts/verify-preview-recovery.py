@@ -48,6 +48,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
     page.mouse.move(box['x'] + x, box['y'] + y)
     page.wait_for_timeout(500)
     samples = results[mode + '_grid'] = []
+    last_input = None
     start = time.monotonic()
     while (time.monotonic() - start < results['grid_seconds'] or
            (results['vary_link'] and len(samples) < 3)):
@@ -71,7 +72,7 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                     control.request('trace_frames', enabled=False)
 
             page.expose_function('captureGridOnset', capture_onset)
-        changes, gap, p95, gap_start, pauses, rgb = canvas.evaluate("""async (c, [x, y, capture]) => {
+        changes, gap, p95, gap_start, pauses, rgb, probe = canvas.evaluate("""async (c, [x, y, capture]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
             // Compare a patch spanning both sides of the original probe.
@@ -83,19 +84,34 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                     hash = Math.imul(31,hash) + (data[j]<<16 | data[j+1]<<8 | data[j+2]) | 0;
                 return hash;
             };
+            const column = () => {
+                const data = ctx.getImageData(x*scale, (y-75)*scale, 1, 150*scale).data;
+                let hash = 0;
+                for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
+                return hash;
+            };
+            // Read the same column independently of the input timer. A browser
+            // animation callback observes canvas contents before presentation.
+            const probe = window.gridTrace ? {frames: [], timers: [], inputs: []} : null;
+            let frameId;
+            const sample = () => {
+                probe.frames.push([Date.now(), column()]);
+                frameId = requestAnimationFrame(sample);
+            };
+            if (probe) sample();
             let previous = patch();
             window.gridMark?.('wheel');
             const started = performance.now(), gaps = [];
             let firstRGB = null, lastRGB = started, maxRGB = 0, rgbChanges = 0;
             let last, changes = 0, maxGap = 0, lastChange = started, gapStart = 0;
             for (let i = 0; i < 100; i++) {
+                probe?.inputs.push(Date.now());
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
                     clientX:box.x+x, clientY:box.y+y, deltaY:i%50 < 25 ? 12 : -12}));
                 await new Promise(resolve => setTimeout(resolve, 40));
                 if (i === 25 && capture) window.captureGridOnset();
-                const data = ctx.getImageData(x*scale, (y-75)*scale, 1, 150*scale).data;
-                let hash = 0;
-                for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
+                const hash = column();
+                probe?.timers.push([Date.now(), hash]);
                 const now = performance.now();
                 const current = patch();
                 maxRGB = Math.max(maxRGB, now - lastRGB);
@@ -116,15 +132,16 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 }
                 last = hash;
             }
+            if (probe) cancelAnimationFrame(frameId);
             gaps.sort((a,b) => a-b);
             return [changes, Math.round(maxGap), Math.round(gaps[Math.ceil(.95*gaps.length)-1] || 0),
                     Math.round(gapStart), gaps.filter(g => g > 150).length,
-                    {first_ms:firstRGB, max_gap_ms:Math.round(maxRGB), changes:rgbChanges}];
+                    {first_ms:firstRGB, max_gap_ms:Math.round(maxRGB), changes:rgbChanges}, probe];
         }""", [x, y, tracing and not samples])
         if tracing:
             events = page.evaluate('() => {const t = window.gridTrace; delete window.gridTrace; return t}')
             writes = connection.pop('delivery_trace').copy()
-            trace = dict(events=events, writes_us=writes, bps=connection['bits_per_second'])
+            trace = dict(events=events, writes_us=writes, probe=probe, bps=connection['bits_per_second'])
             filename = f'grid-round-{len(samples)+1}.json'
             if not samples:
                 filename = 'grid-onset.json'
@@ -135,6 +152,24 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
         samples.append(dict(rgb=rgb, initial_queue_bytes=initial_queue, changes=changes, max_gap_ms=gap, p95_ms=p95, gap_start_ms=gap_start,
                             pauses_over_150_ms=pauses, bytes=connection['sent_down']-before,
                             bps=connection['bits_per_second'], queued=connection['queued_down']))
+        if tracing:
+            frames_seen = probe['frames']
+            timers, inputs = probe['timers'], probe['inputs']
+            assert len(timers) == len(inputs) == 100 and len(frames_seen) > 1
+            # Only count an intermediate state when both adjacent timer
+            # readings differ from it. Exclude ambiguous timestamp ties.
+            missed = sum(any(a < t < b and h not in (left, right) for t, h in frames_seen)
+                         for (a, left), (b, right) in zip(timers, timers[1:]))
+            boundary = inputs[0] - last_input if last_input is not None else None
+            last_input = inputs[-1]
+            ticks = [b[0] for a, b in zip(frames_seen, frames_seen[1:]) if a[1] != b[1]]
+            assert len(ticks) > 1
+            intervals = sorted(b-a for a, b in zip(ticks, ticks[1:]))
+            samples[-1]['animation'] = dict(changes=len(ticks), callbacks=len(frames_seen)-1,
+                                            p95_ms=intervals[(95*len(intervals)-1)//100],
+                                            max_gap_ms=max(intervals), missed_windows=missed,
+                                            input_boundary_ms=boundary,
+                                            max_input_ms=max(b-a for a, b in zip(inputs, inputs[1:])))
         if results['vary_link']:
             waits = sorted(round(ahead * 1000) for _, _, ahead, _ in connection.pop('downlink_trace').copy())
             samples[-1]['backlog_p95_ms'] = waits[int(.95 * len(waits))] if waits else None
