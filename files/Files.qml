@@ -39,7 +39,7 @@ ApplicationWindow {
         }
         Luma.WindowHint {
             appearance: theme
-            visible: favoriteControl.hovered && !favoriteControl.down
+            visible: !goPanel.visible && favoriteControl.hovered && !favoriteControl.down
             text: visible || favoriteControl.hovered ? favoriteControl.Accessible.name : ""
         }
     }
@@ -48,7 +48,7 @@ ApplicationWindow {
         required property ListView list
         required property bool receivingDrag
         appearance: theme
-        visible: row.hovered && !row.down && row.visible && !list.moving
+        visible: !goPanel.visible && row.hovered && !row.down && row.visible && !list.moving
             && !receivingDrag && !listing.Drag.active && !tabs.Drag.active
             && !favoriteList.dragKey && !favoriteOrderMenu.visible
         text: row.Accessible.description
@@ -566,9 +566,11 @@ ApplicationWindow {
         property color glyphInk: chrome.headerTabs && !hovered ? chrome.captionInk : theme.tokens.colors.text
         property string hintText: Accessible.name
         property bool hintEnabled: !actionsMenu.visible
+        readonly property alias hintVisible: toolbarHint.visible
         Luma.WindowHint {
+            id: toolbarHint
             appearance: theme
-            visible: control.hovered && !control.down && control.hintEnabled
+            visible: !goPanel.visible && control.hovered && !control.down && control.hintEnabled
             text: visible || control.hovered ? control.hintText : ""
         }
         background: ToolbarFeedback { button: control }
@@ -599,7 +601,7 @@ ApplicationWindow {
         rightPadding: picker.symbolOnly ? 0 : 24
         Luma.WindowHint {
             appearance: theme
-            visible: picker.hovered && !picker.down
+            visible: !goPanel.visible && picker.hovered && !picker.down
             text: visible || picker.hovered ? picker.Accessible.name + " · " + picker.displayText : ""
         }
         background: Rectangle {
@@ -1462,6 +1464,7 @@ ApplicationWindow {
         contentItem: Column {
             spacing: 4
             Label {
+                id: goTitle
                 text: qsTr("Go to Folder")
                 font.bold: true
                 leftPadding: 6
@@ -1474,7 +1477,8 @@ ApplicationWindow {
                 height: 36
                 leftPadding: 38
                 selectByMouse: true
-                Accessible.name: qsTr("Go to Folder")
+                Accessible.name: goTitle.text
+                Accessible.description: goFeedback.visible ? goFeedback.text : ""
                 color: theme.tokens.colors.text
                 background: Rectangle {
                     radius: 9
@@ -6119,7 +6123,7 @@ ApplicationWindow {
                                 }
                                 Luma.WindowHint {
                                     appearance: theme
-                                    visible: tabButton.hovered && !tabClose.hovered && !tabs.Drag.active
+                                    visible: !goPanel.visible && tabButton.hovered && !tabClose.hovered && !tabs.Drag.active
                                     delay: 650
                                     text: tabEntry.location + (tabButtons.count > 1 ? "\nDrag to reorder · Ctrl+Shift+←/→" : "")
                                 }
@@ -8590,7 +8594,7 @@ ApplicationWindow {
                         appearance: theme
                         y: -height - 5
                         text: root.browsingStatus
-                        visible: statusHover.hovered && browser.selectedCount === 1
+                        visible: !goPanel.visible && statusHover.hovered && browser.selectedCount === 1
                             && listingStatus.visible && listingStatus.text !== root.browsingStatus
                     }
                     textFormat: Text.PlainText
@@ -8972,7 +8976,7 @@ ApplicationWindow {
                     }
                 }
             }
-            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goFailure: goPanel.failure, goFeedbackBox: box(goFeedback), goChecking: goPanel.checking, goFocused: goDestination.activeFocus, goChoices: goPanel.choices, back: box(back), forward: box(forward), up: box(up),
+            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goTitle: goTitle.text, backHintVisible: back.hintVisible, goFailure: goPanel.failure, goFeedbackBox: box(goFeedback), goChecking: goPanel.checking, goFocused: goDestination.activeFocus, goChoices: goPanel.choices, back: box(back), forward: box(forward), up: box(up),
             folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,

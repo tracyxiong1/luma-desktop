@@ -10,7 +10,20 @@ class FilesTranslator(QTranslator):
         'Unavailable link': '不可用的链接', 'Socket': '套接字', 'Character device': '字符设备',
         'Block device': '块设备', 'FIFO': '命名管道',
     }
+    address_errors = {
+        'Enter a valid local file URL.': '请输入有效的本地文件网址。',
+        'The path is not valid.': '路径无效。',
+        'The current folder changed. Try again.': '当前文件夹已更改，请重试。',
+        'You do not have permission to open this folder.': '你没有权限打开此文件夹。',
+        'This path is not a folder.': '此路径指向的不是文件夹。',
+        'Folder not found. Check the path and try again.': '找不到文件夹。请检查路径后重试。',
+        'This location could not be opened.': '无法打开此位置。',
+    }
     labels = {
+        'Go to Folder': '前往文件夹', 'Finding path…': '正在查找路径…',
+        'Filter history by path': '按路径筛选历史记录',
+        'Back history': '后退历史记录', 'Forward history': '前进历史记录',
+        'Back History…': '后退历史记录…', 'Forward History…': '前进历史记录…',
         'Today': '今天', 'Yesterday': '昨天',
         'Today, %1': '今天 %1', 'Yesterday, %1': '昨天 %1',
         '{count} of {total} selected': '已选择 {count} 项，共 {total} 项',
@@ -71,6 +84,8 @@ class FilesTranslator(QTranslator):
         return False
 
     def translate(self, context, sourceText, disambiguation=None, n=-1):
+        if context == 'Browser':
+            return self.address_errors.get(sourceText)
         if context == 'FilesKind':
             # GIO localizes the MIME description before the scanner appends
             # its link suffix. Keep specific labels such as Broken link first.

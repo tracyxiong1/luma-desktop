@@ -21,7 +21,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, record, *, worktree):
+def exercise(desk, home, record, *, worktree, chinese):
     first, second = (home/name/'Shared' for name in ('Source', 'Target'))
     for path in (first, second):
         path.mkdir(parents=True)
@@ -116,6 +116,7 @@ def exercise(desk, home, record, *, worktree):
     if worktree:
         desk.send('key', 'ctrl+shift+g')
         wait(lambda: ui()['goVisible'], 'Go to Folder opens')
+        assert ui()['goTitle'] == ('前往文件夹' if chinese else 'Go to Folder'), ui()['goTitle']
         desk.send('type', '--clearmodifiers', '--', str(home/'Locat'))
         wait(lambda: ui()['goChoices'] == [str(path)+'/' for path in extra[:6]], 'matching folders')
         if not desk.remote:
@@ -129,9 +130,10 @@ def exercise(desk, home, record, *, worktree):
         wait(lambda: ui()['goFocused'], 'path input receives focus')
         desk.send('type', '--clearmodifiers', '--', str(latest) + 'X')
         desk.send('key', 'Return')
-        wait(lambda: ui()['goFocused'] and 'not found' in ui()['goFailure']
+        wait(lambda: ui()['goFocused'] and ('找不到文件夹' if chinese else 'not found') in ui()['goFailure']
              and ui()['addressText'] == str(latest)+'X', 'missing folder keeps editable draft')
         expect(second)
+        assert not ui()['backHintVisible']
         if not desk.remote:
             def error_frame():
                 # The diagnostic state can precede presentation by a frame.
@@ -246,16 +248,22 @@ def exercise(desk, home, record, *, worktree):
     wait(lambda: ui().get('shortBrowser') and desk.window(FILES)['id'] == window['id'],
          'the same Files window reaches compact height')
     desk.click(desk.window(FILES), ui()['compactActionsButton'])
-    for _ in range(35):
-        actions = ui().get('compactActions', ())
-        if any(item['name'] == 'forwardHistory' and item['geometry']['focused'] and item['inView']
-               for item in actions):
+    view = wait(lambda: (v := ui()).get('compactActionsOpen') and v, 'compact Actions opens')
+    visited = set()
+    while view['compactActionsIndex'] not in visited:
+        before = view['compactActionsIndex']
+        visited.add(before)
+        if any(item['name'] == 'forwardHistory' and item['index'] == before
+               for item in view['compactActions']):
+            # focusMenuFrom schedules revealMenuItem on the next event loop turn.
+            wait(lambda: any(item['name'] == 'forwardHistory' and item['geometry']['focused'] and item['inView']
+                             for item in ui()['compactActions']), 'Forward History receives focus and scrolls into view')
             break
-        before = ui().get('compactActionsIndex')
         desk.send('key', 'Down')
-        wait(lambda: ui().get('compactActionsIndex') != before, 'the compact Actions focus moves')
+        view = wait(lambda: (v := ui()).get('compactActionsOpen') and v['compactActionsIndex'] != before
+                    and v, 'the compact Actions focus moves')
     else:
-        raise AssertionError('Forward History… did not receive compact Actions focus')
+        raise AssertionError(('Forward History is unreachable', visited, view['compactActions']))
     desk.send('key', 'Return')
     view = expect_menu(False, count)
     desk.click(desk.window(FILES), view['filter'])
@@ -285,7 +293,10 @@ def exercise(desk, home, record, *, worktree):
         denied = home/'Private'
         denied.mkdir(mode=0)
         try:
-            for path, reason in [(str(denied)+'/', 'permission'), (str(first/'Keep.txt')+'/', 'not a folder')]:
+            for path, reason in [
+                    (str(denied)+'/', '没有权限' if chinese else 'permission'),
+                    (str(first/'Keep.txt')+'/', '不是文件夹' if chinese else 'not a folder'),
+                    ('file://remote.invalid/path', '本地文件网址' if chinese else 'local file URL')]:
                 desk.send('key', 'ctrl+shift+g')
                 wait(lambda: ui()['goFocused'], 'open compact path input')
                 desk.send('type', '--clearmodifiers', '--', path)
@@ -297,11 +308,12 @@ def exercise(desk, home, record, *, worktree):
                 expect(branch)
         finally:
             denied.chmod(0o700)
-        record('Denied folders and file paths with trailing slashes leave the current folder intact')
+        record('Denied folders, files with trailing slashes and remote file URLs leave the current folder intact')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--chinese', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -311,11 +323,13 @@ def main():
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, chinese=args.chinese, remote_input=args.remote_input, checks=[])
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     paths = ((product, 'files/main.py'), (product, 'files/Files.qml'), (product, 'files/scan.py'),
              (ROOT, 'scripts/verify-files-navigation-history.py'))
+    if not bundle:
+        paths += ((ROOT, 'files/menu_translations.py'),)
     result['sources'] = {path: hashlib.sha256((directory/path).read_bytes()).hexdigest()
                          for directory, path in paths}
 
@@ -325,6 +339,7 @@ def main():
 
     try:
         with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_env={'LC_ALL': 'zh_CN.UTF-8'} if args.chinese else {},
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             result['core'] = session['compositor_build']['sha256']
             if bundle:
@@ -333,7 +348,7 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, record,
-                         worktree=not bundle)
+                         worktree=not bundle, chinese=args.chinese)
             finally:
                 if remote:
                     remote.close(control)
