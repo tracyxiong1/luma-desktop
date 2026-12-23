@@ -38,6 +38,7 @@ def exercise(desk, result):
     def click(box, button=1):
         popup = desk.control.request('metrics')['shell_popup_geometry']
         x, y = (round(popup[k] + box[k] + box[size] / 2) for k, size in [('x','width'), ('y','height')])
+        result.setdefault("clicks", []).append(dict(x=x, y=y, popup=popup, box=box, button=button))
         desk.send('mousemove', x, y, 'click', button)
 
     def painted(name, item):
@@ -195,12 +196,31 @@ def exercise(desk, result):
             wait(lambda: 20 < action_ink() < 500, 'Open returns when the list stops')
             assert selected(1, 0)['search_focused']
 
+        # The shell reports its material before Wayland applies the new
+        # anchor. A click at the previous center can now be outside the popup.
+        def anchored(contrast):
+            snapshot = shell()
+            if snapshot['popup_material_radius'] != (None if contrast else 24):
+                return None
+            button = snapshot['switcher_ui']['buttons']['launcher']
+            dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+            cx, _ = desk.hit_point(dock, button)
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            if not popup or abs(popup['x'] + popup['width']/2 - cx) > 1:
+                return None
+            return popup
+
+        original = wait(lambda: anchored(False), 'launcher centered on the icon Dock')
         check_scroll_label('scroll_action_ink')
         write_private_json(preference, dict(appearance, scheme='light', high_contrast=True))
-        wait(lambda: not shell()['popup_material_radius'], 'high contrast disables launcher blur')
+        def moved():
+            popup = anchored(True)
+            return popup if popup and popup != original else None
+        contrast = wait(moved, 'opaque launcher centered on the labelled Dock')
         check_scroll_label('contrast_scroll_action_ink')
         write_private_json(preference, dict(appearance, scheme='light'))
-        wait(lambda: shell()['popup_material_radius'] == 24, 'launcher blur restored')
+        wait(lambda: anchored(False) == original, 'launcher returns to the icon Dock with blur')
+        result['popup_positions'] = dict(normal=original, contrast=contrast)
         # The scroll and contrast changes above can relayout the list.
         # Target the current Terminal row after restoring the theme.
         result['before_scroll_box'] = row['result_popup_geometry']
