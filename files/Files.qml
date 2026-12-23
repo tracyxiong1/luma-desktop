@@ -5382,6 +5382,20 @@ ApplicationWindow {
                         id: fileDrop
                         parent: listing
                         anchors.fill: parent
+                        // A stationary pointer sends no position change when the folder
+                        // watcher reloads the grid. Recheck only the original binding.
+                        readonly property bool recheckPending: containsDrag && !!boundRow && mode.length > 0
+                            && generation !== browser.generation && !browser.busy
+                        onRecheckPendingChanged: if (recheckPending) Qt.callLater(recheckFolder)
+                        function recheckFolder() {
+                            if (!recheckPending) return
+                            listing.forceLayout()
+                            const index = rowAt(fileDrop.drag)
+                            if (index === boundRow.index && fileTasks.fileDropTargetCurrent(fileDrop, "row", index))
+                                generation = browser.generation
+                            else
+                                clearTarget()
+                        }
                         readonly property int folderRow: {
                             const item = listing.itemAtIndex(row)
                             return item && item.entryInfo.directory ? row : -1

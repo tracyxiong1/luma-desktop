@@ -304,17 +304,32 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         activate_box(tile(first)['geometry'])
         desk.send('key', 'shift+Right')
         wait(lambda: selection() == pair, 'two documents are selected for a single copy')
-        try:
-            start_drag(first, refresh=True)
-            desk.send('mousemove', *point(tile(archive.name)['geometry']))
-            wait(lambda: tile(archive.name)['dropTarget'], 'the new folder accepts the pair')
-        finally:
-            desk.send('mouseup', 1)
-        wait(lambda: all((archive/name).is_file() for name in pair) and not state()['task_busy']
-             and not ui()['fileDragActive'], 'both documents arrive after the refresh')
-        assert set(archive.iterdir()) == {archive/name for name in pair}
-        assert all((archive/name).read_bytes() == (workspace/name).read_bytes() for name in pair)
+        def copy_pair(folder, *, refresh_on_hover=False):
+            try:
+                start_drag(first, refresh=not refresh_on_hover)
+                desk.send('mousemove', *point(tile(folder.name)['geometry']))
+                wait(lambda: tile(folder.name)['dropTarget'], 'the folder accepts the pair')
+                if refresh_on_hover:
+                    # A background download can refresh the grid under a stationary pointer.
+                    generation = state()['generation']
+                    arrival = workspace/'zz-background-download.txt'
+                    arrival.touch()
+                    wait(lambda: (current := state())['generation'] > generation and not current['busy']
+                         and any(item['name'] == arrival.name for item in current['rows']),
+                         'the folder refreshes underneath a stationary drag')
+                    wait(lambda: ui()['fileDragActive'] and tile(folder.name)['dropTarget'],
+                         'the original target regains its highlight without pointer motion', timeout=4)
+            finally:
+                desk.send('mouseup', 1)
+            wait(lambda: all((folder/name).is_file() for name in pair) and not state()['task_busy']
+                 and not ui()['fileDragActive'], 'both documents arrive after the refresh')
+            assert set(folder.iterdir()) == {folder/name for name in pair}
+            assert all((folder/name).read_bytes() == (workspace/name).read_bytes() for name in pair)
+
+        copy_pair(archive)
         record('a refresh during the press preserves the entire copy selection')
+        copy_pair(moved, refresh_on_hover=True)
+        record('a second copy keeps the same drop target through a background refresh')
 
         x, y = point(tile(first)['geometry'])
         try:
