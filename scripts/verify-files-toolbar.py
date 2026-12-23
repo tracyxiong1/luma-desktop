@@ -86,6 +86,9 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             toggle = wide['sidebarButton']
             assert toggle['x'] + toggle['width'] < wide['listing']['x'] < wide['back']['x']
             assert wide['forward']['x'] + wide['forward']['width'] < wide['tabs']['x']
+            favorite = wide['favoriteToggle']
+            assert toggle['x'] + toggle['width']/2 == favorite['x'] + favorite['width']/2, (toggle, favorite)
+            record('the sidebar toggle aligns with the favorite star above mounted locations')
             record('history controls sit above the listing between the sidebar and folder title')
         else:
             assert wide['forward']['x'] + wide['forward']['width'] <= wide['listing']['x']

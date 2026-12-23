@@ -194,7 +194,8 @@ ApplicationWindow {
         ToolbarSymbol {
             id: sidebarButton
             visible: chrome.unified
-            x: chrome.splitNavigation ? chrome.leadingWidth - 42 : historyPair.x - width
+            // Align the standalone toggle with the favorite button below it.
+            x: chrome.splitNavigation ? chrome.leadingWidth - 8 - chrome.sidebarFrameWidth - width : historyPair.x - width
             anchors.verticalCenter: parent.verticalCenter
             width: chrome.historyWidth
             glyph: chrome.collapsed ? "sidebarClosed" : "sidebar"
@@ -7643,7 +7644,8 @@ ApplicationWindow {
                                 startWidths = null
                             }
                             Rectangle {
-                                anchors.centerIn: parent
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: Math.round((parent.width - width) / 2)
                                 width: divider.pressed || divider.containsMouse ? 2 : 1
                                 height: divider.pressed || divider.containsMouse ? 20 : 14
                                 radius: 1
