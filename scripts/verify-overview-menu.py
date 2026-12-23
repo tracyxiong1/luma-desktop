@@ -1190,6 +1190,28 @@ def exercise_header_hints(desk, record, result):
         desk.send('key', 'Escape')
         wait(lambda: notes()['active'], 'Escape returns to the original note')
         record('Home and End match the visible endpoints of wide menu bar navigation')
+
+        def system_ready():
+            ui = helpers.read(desk.run/'shell-state.json')['switcher_ui']
+            actions = ui['catalog_actions']
+            return (ui['catalog_popup_native_focused'] and actions['result_focused']
+                    and actions['result_desktop_id'] == 'system:desktop.show')
+
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel()['native_focused'], 'the wide menu bar regains keyboard focus')
+        desk.send('key', 'Home', 'key', 'Down')
+        wait(system_ready, 'the Luma menu opens at Show Desktop')
+        desk.send('key', 'Left')
+        wait(lambda: panel()['menu']['focused_action'] == 'Activate Window',
+             'Left wraps the open Luma menu to Window')
+        desk.send('key', 'Right')
+        wait(system_ready, 'Right returns the open Window menu to Luma')
+        desk.send('key', 'Escape')
+        wait(lambda: panel()['native_focused'] and panel()['selected_menu'] == 'system',
+             'Escape closes the popup and restores the Luma header')
+        desk.send('key', 'Escape')
+        wait(lambda: notes()['active'], 'Escape after switching open menus restores Notes')
+        record('Left and Right traverse the Luma and Window menus in both directions')
     resize(320, 240)
     wait(lambda: (window := notes()) and window['maximized'] and not window['layout_pending'],
          'the same Notes fills the short work area')

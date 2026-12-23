@@ -371,7 +371,9 @@ Window {
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
-            if (fileButton.visible && !desktopMenu.editingName) {
+            // The system menu remains reachable with an application in
+            // front, even when the desktop's File menu is hidden.
+            if (systemButton.visible && !desktopMenu.editingName) {
                 stepCatalogHeader(desktopMenu, direction)
                 return
             }
