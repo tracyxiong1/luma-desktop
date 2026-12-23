@@ -135,6 +135,7 @@ def verify(version):
 function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
   _handleMouse() {}
+  _handleWheel(e) { this.notch = e.deltaY; }
   _sendMouse(...args) { this.sent = args; }
 } {
 ''' + viewer[mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[wheel:viewer.index('  // On constrained links', start)] + viewer[
@@ -161,7 +162,11 @@ assert.equal(scrollWireQuality(3, {}, 1500), 3);
 assert.equal(scrollWireQuality(6, limits, 1500), 6);
 assert.equal(scrollWireQuality(0, limits, 1500), 0);
 const interactive = true;
-const WheelEvent = {DOM_DELTA_PIXEL:0, DOM_DELTA_PAGE:2};
+class WheelEvent {
+  static DOM_DELTA_PIXEL = 0;
+  static DOM_DELTA_PAGE = 2;
+  constructor(type, init) { Object.assign(this, init); }
+}
 function stopEvent() {}
 const packets = [];
 const pad = Object.assign(new PointerProbe(), {
@@ -183,6 +188,23 @@ sample(12,20,.25,true); // expired
 assert.equal(packets.length, 0);
 sample(12,20,.75,true);
 assert.deepEqual(packets.splice(0), [[254,0,12,0,20,0,0,0,16]]);
+sample(40,50,8.5);
+sample(41,50,50);
+sample(40,50,83.5);
+sample(41,50,6);
+assert.deepEqual(packets.splice(0).map(p => [p[2], (p[7]*256+p[8])/16]),
+                 [[40,8],[41,50],[40,42],[40,42],[41,6]]);
+assert.equal(pad.notch, undefined);
+for (const dy of [100,120]) {
+  sample(40,50,8);
+  sample(41,50,dy);
+  assert.equal(pad.notch, 50);
+  pad.notch = undefined;
+}
+sample(40,50,8);
+sample(42,50,64);
+assert.equal(pad.notch, 50);
+assert.equal(packets.length, 3);
 now = 1000;
 function releaseCapture() {}
 const pointer = Object.assign(new PointerProbe(), {

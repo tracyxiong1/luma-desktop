@@ -1103,31 +1103,32 @@ def main():
                     assert sum(v for v in observed if v > 0) == 12 and sum(observed) == 0, observed
                     assert abs(fractional[0] - 12) <= 1 and abs(fractional[1]) <= 1, fractional
                     results[name]['fractional_offsets'] = fractional
-                    # Dispatch a complete touchpad burst at the same point so
+                    # Dispatch each touchpad burst in one browser task so
                     # automation round trips cannot end the gesture prematurely.
-                    fast = []
-                    for sign in (1, -1):
-                        if args.trace_pointer:
-                            start_byte = (base/'process.log').stat().st_size
-                        canvas.evaluate("""(c, [x, y, sign]) => {
-                            const rect = c.getBoundingClientRect();
-                            for (const dy of [8.5, 50, 83.5, 6]) {
-                                c.dispatchEvent(new WheelEvent('wheel', {
-                                    bubbles: true, cancelable: true, clientX: rect.left+x,
-                                    clientY: rect.top+y, deltaY: dy*sign
-                                }));
-                            }
-                        }""", [*point, sign])
-                        page.wait_for_timeout(900)
-                        current = (base/'luma-scroll.txt').read_text().splitlines()
-                        fast.append(float(current[-1]) - positions[-1])
-                        if args.trace_pointer:
-                            counts = pointer_events(base/'process.log', start_byte)
-                            results[name].setdefault('fast_pointer_events', []).append(counts)
-                            assert counts == dict(motion=1, axis=5), counts
-                    print('fast scroll offsets', fast, flush=True)
-                    assert abs(fast[0] - 148) <= 1 and abs(fast[1]) <= 1, fast
-                    results[name]['fast_scroll_offsets'] = fast
+                    for jitter, key in ((0, 'fast_scroll_offsets'), (1, 'fast_drift_offsets')):
+                        fast = []
+                        for sign in (1, -1):
+                            if args.trace_pointer and not jitter:
+                                start_byte = (base/'process.log').stat().st_size
+                            canvas.evaluate("""(c, [x, y, sign, jitter]) => {
+                                const rect = c.getBoundingClientRect();
+                                for (const [i, dy] of [8.5, 50, 83.5, 6].entries()) {
+                                    c.dispatchEvent(new WheelEvent('wheel', {
+                                        bubbles: true, cancelable: true, clientX: rect.left+x+(i%2)*jitter,
+                                        clientY: rect.top+y, deltaY: dy*sign
+                                    }));
+                                }
+                            }""", [*point, sign, jitter])
+                            page.wait_for_timeout(900)
+                            current = (base/'luma-scroll.txt').read_text().splitlines()
+                            fast.append(float(current[-1]) - positions[-1])
+                            if args.trace_pointer and not jitter:
+                                counts = pointer_events(base/'process.log', start_byte)
+                                results[name].setdefault('fast_pointer_events', []).append(counts)
+                                assert counts == dict(motion=1, axis=5), counts
+                        print(key, fast, flush=True)
+                        assert abs(fast[0] - 148) <= 1 and abs(fast[1]) <= 1, fast
+                        results[name][key] = fast
                     # A one-pixel pointer tremor must not erase subpixel travel.
                     drift = []
                     for sign in (1, -1):

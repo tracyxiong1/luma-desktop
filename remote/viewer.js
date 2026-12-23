@@ -874,25 +874,18 @@ class ClearRFB extends RFB {
     // Match the compositor's finger timeout. A trackpad can accelerate past
     // 50px, but keep isolated large deltas and 100/120px mouse notches discrete.
     let carry = this.pixelCarry;
-    const continuing = carry && now - carry.time < 120 && posKey.every((v, i) => v === carry.key[i]);
+    // Anchor jitter tolerance to the gesture start. A one-pixel tremor
+    // must not turn accelerated finger motion into discrete mouse notches.
+    const continuing = carry && now - carry.time < 120 &&
+      Math.abs(event.clientX - carry.key[0]) <= 1 &&
+      Math.abs(event.clientY - carry.key[1]) <= 1 &&
+      posKey.slice(2).every((v, i) => v === carry.key[i + 2]);
     if (this.pixelScroll && !this.previewRegions[this.previewView] &&
         mode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
         magnitude < (continuing ? 100 : 50)) {
       // Qt Wayland can turn each fractional sample into a whole pixel.
       // Carry signed fractions across the gesture, including reversals.
-      if (!continuing) {
-        // Keep only subpixel travel across one CSS pixel of pointer jitter.
-        // Anchor the tolerance so a moving pointer cannot drag a remainder
-        // across the screen. Acceleration and pull history stay point-local.
-        const near = carry && now - carry.time < 120 &&
-          Math.abs(event.clientX - carry.origin[0]) <= 1 &&
-          Math.abs(event.clientY - carry.origin[1]) <= 1 &&
-          posKey.slice(2).every((v, i) => v === carry.key[i + 2]);
-        carry = this.pixelCarry = {
-          key: posKey, origin: near ? carry.origin : posKey,
-          x: near ? carry.x : 0, y: near ? carry.y : 0, travelX: 0, travelY: 0,
-        };
-      }
+      if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0, travelX: 0, travelY: 0};
       carry.time = now;
       carry.x += event.deltaX;
       carry.y += event.deltaY;
