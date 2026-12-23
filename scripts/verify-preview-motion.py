@@ -539,8 +539,31 @@ def main():
             sockets = []
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on('websocket', lambda socket: sockets.append(socket)
-                    if urlsplit(socket.url).path == '/websocket' else None)
+            def opened(socket):
+                if urlsplit(socket.url).path != '/websocket':
+                    return
+                if sockets:
+                    # The gateway replaces this file when the next lease closes.
+                    previous = run/'remote-transport.json'
+                    if previous.exists():
+                        (base/f'transport-before-retry-{len(sockets)}.json').write_bytes(previous.read_bytes())
+                sockets.append(socket)
+            page.on('websocket', opened)
+            if args.trace_settings:
+                def record_loss(event):
+                    with (base/'connection-loss.jsonl').open('a') as stream:
+                        stream.write(json.dumps(event)+'\n')
+                page.expose_function('recordConnectionLoss', record_loss)
+                page.add_init_script('''
+                    new MutationObserver(changes => {
+                        for (const change of changes) {
+                            const {healthReason, healthDetails} = change.target.dataset;
+                            if (healthReason) window.recordConnectionLoss({
+                                ms: performance.now(), healthReason, healthDetails
+                            });
+                        }
+                    }).observe(document, {subtree:true, attributes:true, attributeFilter:['data-health-reason']});
+                ''')
             scale = 1 if args.standard else 2
             if args.motion_jpeg or args.check_dock_refinement or args.check_grid_refinement or args.trace_settings:
                 original = (ROOT/'remote/viewer.js').read_text()
@@ -1305,6 +1328,7 @@ window.markSettings = name => {
                 results['sidebar_refinement'] = settle
             results['sidebar'] = [start, moved['sidebar_y']]
             assert not errors, errors
+            assert len(sockets) == 1 and not sockets[0].is_closed(), 'unexpected desktop reconnect'
             results['wheel_steps_verified'] = True
             browser.close()
     transport = json.loads((run/'remote-transport.json').read_text())

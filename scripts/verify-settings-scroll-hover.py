@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check painted Settings hover states with software rendering and pixel wheels."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -44,11 +45,12 @@ def check(window):
     QTest.qWait(350)
     settled = sample(track)
     print("switch idle, hover, moving, settled", idle, hover, moving, settled)
-    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, track)
+    if not args.normal_contrast:
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, track)
     window.resize(740, 360)
     QTest.qWait(300)
     info = ui()
-    assert info["high_contrast"] and info["sidebar_limit"] > 0, info["sidebar_limit"]
+    assert info["high_contrast"] == (not args.normal_contrast) and info["sidebar_limit"] > 0, info["sidebar_limit"]
     row = info["applications"]
     point = QPoint(round(row["x"] + row["width"] - 10), round(row["y"] + row["height"] / 2))
     base = sample(point)
@@ -80,6 +82,9 @@ def show(window, *args, **kwargs):
     QTimer.singleShot(400, run)
 
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--normal-contrast", action="store_true")
+args = parser.parse_args()
 with TemporaryDirectory() as directory:
     state = Path(directory) / "state.json"
     os.environ.update(HOME=directory, XDG_RUNTIME_DIR=directory, XDG_CONFIG_HOME=directory,

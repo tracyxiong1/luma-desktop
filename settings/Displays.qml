@@ -698,7 +698,7 @@ ApplicationWindow {
             color: entry.current ? chrome.sidebarHighlight(entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
                 : entry.down || (theme.highContrast && entry.showHover) ? theme.tokens.colors.selection
                 : entry.showHover
-                    ? Qt.alpha(theme.tokens.colors.text, 0.09) : "transparent"
+                    ? Qt.alpha(theme.tokens.colors.text, 0.11) : "transparent"
             border.color: entry.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
             border.width: window.active && entry.visualFocus ? 2 : theme.highContrast && entry.current ? 1 : 0
         }
