@@ -20,12 +20,22 @@ fixture = runpy.run_path(str(Path(__file__).with_name('verify-chromium-document-
 helpers = fixture['helpers']
 chrome = Path('/usr/bin/google-chrome')
 DOWNLOADS = 'Received files 中文 #1'
-NAME = 'Luma 下载 #1.txt'
 TEXT = 'Official Chrome · 下载内容'
-ORIGINAL = 'Existing file · 保留'
+
+
+def download_case(numbered):
+    # A literal plus and percent escape must survive the browser-to-portal
+    # URI round trip. The numbered sibling is a different, older download.
+    stem = 'Luma 下载 #1 + %2F' if numbered else 'Luma 下载 #1'
+    name = stem + '.txt'
+    existing = {name: 'Existing file · 保留'}
+    if numbered:
+        existing[stem + ' (1).txt'] = 'Previous download · 上次下载'
+    return name, existing, f'{stem} ({len(existing)}).txt'
 
 
 def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
+    download_name, existing, saved_name = download_case(report['numbered_download'])
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
     def focused(title, *, count=1, expected=None):
@@ -335,7 +345,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
     place = wait(lambda: visible('visiblePlaces', 'path', str(downloads)), 'configured Downloads location')
     desk.click(desk.window(fixture['recovery'].FILES), place)
-    wait(lambda: state().get('path') == str(downloads) and visible('visibleRows', 'name', NAME),
+    wait(lambda: state().get('path') == str(downloads) and visible('visibleRows', 'name', download_name),
          'Files lists the original download')
     desk.send('key', 'ctrl+shift+h')
     fixture['recovery'].expect_tabs(desk.run, [home], 0)
@@ -346,13 +356,15 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Alpha | a')
     desk.send('key', 'Tab', 'key', 'Return')
     focused('Alpha | downloaded')
-    target = downloads/'Luma 下载 #1 (1).txt'
+    target = downloads/saved_name
+    expected_names = set(existing) | {target.name}
     wait(lambda: target.is_file() and target.read_bytes() == TEXT.encode(), 'Chrome saves a distinct download', 15)
-    assert (downloads/NAME).read_bytes() == ORIGINAL.encode()
-    wait(lambda: {p.name for p in downloads.iterdir()} == {NAME, target.name}, 'no partial download remains')
-    wait(lambda: {r['name'] for r in state().get('rows', [])} == {NAME, target.name},
-         'background Files lists both final names without temporary rows')
-    report['download'] = dict(directory=downloads.name, original=NAME, saved=target.name, bytes=target.stat().st_size)
+    assert all((downloads/name).read_bytes() == data.encode() for name, data in existing.items())
+    wait(lambda: {p.name for p in downloads.iterdir()} == expected_names, 'no partial download remains')
+    wait(lambda: {r['name'] for r in state().get('rows', [])} == expected_names,
+         'background Files lists all final names without temporary rows')
+    report['download'] = dict(directory=downloads.name, original=download_name, preserved=list(existing),
+                              saved=target.name, bytes=target.stat().st_size)
     if report.get('show_download'):
         from capture import capture
 
@@ -413,7 +425,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Download history')
         wait(lambda: not any(w['id'] == revealed['id'] and w['mapped'] for w in desk.state()['windows']),
              'the reveal window closes')
-        assert target.read_bytes() == TEXT.encode() and (downloads/NAME).read_bytes() == ORIGINAL.encode()
+        assert target.read_bytes() == TEXT.encode()
         desk.send('key', 'ctrl+w')
         focused('Alpha | downloaded')
         report['steps'].append('Chrome Show in folder selects the new file and closing Files returns to Chrome')
@@ -499,6 +511,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--numbered-download', action='store_true',
+                        help='download a name containing + and %%2F with the first numbered copy already present')
     parser.add_argument('--show-download', action='store_true',
                         help='exercise Show in folder in the Chrome 151 download history via the system portal')
     parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
@@ -525,8 +539,11 @@ def main():
     report = dict(passed=False, remote=args.remote_input or args.viewer, viewer=args.viewer, steps=[],
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
+    report['numbered_download'] = args.numbered_download
+    download_name, existing, _ = download_case(args.numbered_download)
     (home/DOWNLOADS).mkdir()
-    (home/DOWNLOADS/NAME).write_text(ORIGINAL, encoding='utf-8')
+    for name, data in existing.items():
+        (home/DOWNLOADS/name).write_text(data, encoding='utf-8')
     if args.video:
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                         'color=blue:s=320x180:r=24:d=1[b];color=red:s=320x180:r=24:d=1[r];'
@@ -583,7 +600,7 @@ document.onfullscreenchange = () => {
 </script>""")
         if title == 'Alpha':
             with (home/name).open('a', encoding='utf-8') as page:
-                page.write(f"""<a download="{NAME}" href="data:text/plain;charset=utf-8,{TEXT}">Download</a>
+                page.write(f"""<a download="{download_name}" href="data:text/plain;charset=utf-8,{TEXT}">Download</a>
 <script>
 document.querySelector('a').addEventListener('click', e => {{
     if (e.isTrusted) document.title = 'Alpha | downloaded';
@@ -663,6 +680,7 @@ document.querySelector('a').addEventListener('click', e => {{
                     report['peak_queue_bytes'] = link['peak_queued_down']
                 if remote:
                     remote.close(control)
+        assert all((home/DOWNLOADS/name).read_bytes() == data.encode() for name, data in existing.items())
         assert all((home/name).read_bytes() == data for name, data in originals.items())
         report['passed'] = True
     finally:
