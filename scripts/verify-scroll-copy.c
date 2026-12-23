@@ -1149,12 +1149,55 @@ static void check_compact_text(rfbScreenInfoPtr screen, rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_flat_strips(rfbClientPtr client) {
+    int encoding = client->preferredEncoding, level = client->tightQualityLevel;
+    int quality = client->turboQualityLevel;
+    client->preferredEncoding = rfbEncodingTight;
+    client->turboQualityLevel = 79;
+    client->tightQualityLevel = 6;
+    client->copyDY = -12;
+    sraRegion *body = sraRgnCreateRect(0, 0, 1600, 500);
+    sraRegion *edge = sraRgnCreateRect(0, 500, 800, 512);
+    memset(backing, 0, sizeof(backing));
+    sraRgnOr(client->modifiedRegion, edge);
+    assert(!flat_scroll_strips(client));
+    sraRgnOr(client->copyRegion, edge);
+    assert(!flat_scroll_strips(client));
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnOr(client->copyRegion, body);
+    for (int success = 0; success <= 1; ++success) {
+        track_scroll_damage(client);
+        assert(client->turboQualityLevel == -1 && refine);
+        finish_delivery(client, success);
+        assert(client->turboQualityLevel == 79 && saved_jpeg_quality == -1);
+    }
+    client->tightQualityLevel = 4;
+    assert(!flat_scroll_strips(client));
+    client->tightQualityLevel = 6;
+    for (int y = 500; y < 512; ++y)
+        for (int x = 0; x < 800; ++x) backing[y][x] = x;
+    assert(!flat_scroll_strips(client));
+    memset(backing, 0, sizeof(backing));
+    sraRgnOr(client->modifiedRegion, body);
+    assert(!flat_scroll_strips(client));
+    clear_refinement();
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnDestroy(body);
+    sraRgnDestroy(edge);
+    client->copyDY = 0;
+    client->turboQualityLevel = quality;
+    client->tightQualityLevel = level;
+    client->preferredEncoding = encoding;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     rfbClientPtr client = rfbNewClient(screen, sockets[0]);
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
+    check_flat_strips(client);
     check_partial_lossless_pull(client);
     check_scroll_refinement(client, 0);
     check_scroll_refinement(client, 1);

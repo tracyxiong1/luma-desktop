@@ -108,7 +108,38 @@ static void clear_refinement(void) {
     refine = NULL;
 }
 
-static void trace_delivery(rfbClientPtr client, int result) {
+// The exporter serves one viewer synchronously. A Tight copy can expose
+// several small strips. Avoid asynchronous JPEG decodes for flat UI pixels,
+// keeping the negotiated quality for photographs and the following update.
+static int trace_enabled, saved_jpeg_quality = -1;
+static int flat_scroll_strips(rfbClientPtr client) {
+    if (client->tightQualityLevel != 6 || client->turboQualityLevel < 0 ||
+        !client->copyDY || region_pixels(client->copyRegion) <= MAX_GRID_PIXELS ||
+        sraRgnEmpty(client->modifiedRegion) || region_pixels(client->modifiedRegion) > 48 * 1024 ||
+        sraRgnCountRects(client->modifiedRegion) > (size_t)client->screen->maxRectsPerUpdate) return 0;
+    rfbScreenInfoPtr s = client->screen;
+    size_t edges = 0, pixels = 0;
+    sraRectangleIterator *it = sraRgnGetIterator(client->modifiedRegion);
+    sraRect r;
+    while (sraRgnIteratorNext(it, &r)) {
+        for (int y = r.y1; y < r.y2; ++y) {
+            const char *line = s->frameBuffer + y * s->paddedWidthInBytes;
+            pixels += r.x2 - r.x1;
+            for (int x = r.x1 + 1; x < r.x2; ++x)
+                edges += memcmp(line + 4*x, line + 4*x - 4, 4) != 0;
+        }
+    }
+    sraRgnReleaseIterator(it);
+    return edges <= 8192 && 3 * edges <= pixels;
+}
+
+static void finish_delivery(rfbClientPtr client, int result) {
+    if (saved_jpeg_quality >= 0) {
+        client->turboQualityLevel = saved_jpeg_quality;
+        saved_jpeg_quality = -1;
+        if (trace_enabled) fprintf(stderr, "flat strips %d\n", result);
+    }
+    if (!trace_enabled) return;
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     fprintf(stderr, "send %ld %d %d %d %d\n", t.tv_sec*1000+t.tv_nsec/1000000, client->tightQualityLevel,
@@ -157,7 +188,7 @@ static int strip_message(rfbClientPtr client, int restore) {
         rfbCloseClient(client);
         return 0;
     }
-    if (client->screen->displayFinishedHook) fprintf(stderr, "strip %d\n", restore);
+    if (trace_enabled) fprintf(stderr, "strip %d\n", restore);
     return 1;
 }
 
@@ -191,7 +222,7 @@ static void save_strip(rfbClientPtr client) {
     // The pointer can arrive before the next pull. Preserve the clean
     // pixels now, but only announce them before the next full-strip update.
     strip.staged = sraRgnEmpty(client->requestedRegion);
-    if (strip.staged && s->displayFinishedHook) fprintf(stderr, "strip staged\n");
+    if (strip.staged && trace_enabled) fprintf(stderr, "strip staged\n");
     if (!strip.staged && !strip_message(client, 0)) clear_strip();
 }
 
@@ -304,6 +335,10 @@ static void track_scroll_damage(rfbClientPtr client) {
         }
     }
     sraRgnDestroy(pending);
+    if (flat_scroll_strips(client)) {
+        saved_jpeg_quality = client->turboQualityLevel;
+        client->turboQualityLevel = -1;
+    }
 }
 
 // On narrow links a column of photographs can delay every text row.
@@ -423,7 +458,7 @@ static void start_dense(rfbScreenInfoPtr screen) {
         return;
     }
     dense.running = dense_pending = 1;
-    if (screen->displayFinishedHook) fprintf(stderr, "snapshot %d %d %d\n", w, h, dense_retried);
+    if (trace_enabled) fprintf(stderr, "snapshot %d %d %d\n", w, h, dense_retried);
 }
 
 // A new copy, resize or input can supersede the snapshot while encoding.
@@ -452,7 +487,7 @@ static int send_dense(rfbClientPtr client) {
         htons(LUMA_WEBP >> 16), htons(LUMA_WEBP & 65535), htons(len >> 16), htons(len & 65535)};
     int ok = rfbWriteExact(client, (char *)header, sizeof(header)) > 0 &&
         rfbWriteExact(client, (char *)dense.data, len) > 0;
-    if (screen->displayFinishedHook) fprintf(stderr, "dense %d %d %zu %d\n", w, h, len, ok);
+    if (trace_enabled) fprintf(stderr, "dense %d %d %zu %d\n", w, h, len, ok);
     if (!ok) rfbCloseClient(client);
     else sraRgnMakeEmpty(client->requestedRegion);
     return 1;
@@ -507,7 +542,7 @@ static void discard_text(void) {
 }
 
 static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int budget_ms) {
-    if (s->displayFinishedHook) fprintf(stderr, "early %zu %zu\n", region_pixels(region), sraRgnCountRects(region));
+    if (trace_enabled) fprintf(stderr, "early %zu %zu\n", region_pixels(region), sraRgnCountRects(region));
     if (!webp_enabled || s->serverFormat.redShift != 0 || s->serverFormat.greenShift != 8 ||
         s->serverFormat.blueShift != 16 || region_pixels(region) > 2 * 1024 * 1024 || sraRgnCountRects(region) > 32)
         return 0;
@@ -576,7 +611,7 @@ static int send_text(rfbClientPtr client) {
         ok = rfbWriteExact(client, (char *)rect, sizeof(rect)) > 0 &&
              rfbWriteExact(client, (char *)tile->data, tile->length) > 0;
     }
-    if (s->displayFinishedHook) fprintf(stderr, "text %d %zu %d\n", text_job.count, bytes, ok);
+    if (trace_enabled) fprintf(stderr, "text %d %zu %d\n", text_job.count, bytes, ok);
     if (!ok) rfbCloseClient(client);
     else sraRgnMakeEmpty(client->requestedRegion);
     return 1;
@@ -610,7 +645,7 @@ static void refine_after_scroll(rfbClientPtr client) {
                 return;
             }
             text_job.running = 0;
-            if (text_job.budget_ms && client->screen->displayFinishedHook)
+            if (text_job.budget_ms && trace_enabled)
                 fprintf(stderr, "tile wait %ld ms\n", (long)(monotonic_ms() - text_job.deadline + text_job.budget_ms));
             if (!send_text(client)) {
                 sraRgnAnd(text_pending, refine);
@@ -771,6 +806,7 @@ static void disconnected(rfbClientPtr client) {
     cursor_enabled = 0;
     cursor_dirty = memcmp(cursor_name, "default", 8) != 0;
     (void) client;
+    saved_jpeg_quality = -1;
     clear_refinement();
     clear_strip();
     webp_enabled = 0;
@@ -1406,7 +1442,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     rfbClientPtr current = screen->clientHead;
     strip.pending = 0;
     if (current) save_strip(current);
-    if (current && screen->displayFinishedHook) {
+    if (current && trace_enabled) {
         struct timespec stamp;
         clock_gettime(CLOCK_REALTIME, &stamp);
         fprintf(stderr, "capture %ld %d %d %d %d %d %zu %zu %d\n",
@@ -1415,7 +1451,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
             !sraRgnEmpty(current->requestedRegion));
     }
     refresh(screen, pixels, width, height, x, y, partial);
-    if (current && screen->displayFinishedHook)
+    if (current && trace_enabled)
         fprintf(stderr, "damage %zu %zu %d\n", region_pixels(current->copyRegion),
             region_pixels(current->modifiedRegion), current->copyDY);
     if (current && strip.pixels && !refine && current->tightQualityLevel < 0 &&
@@ -1485,7 +1521,8 @@ int main(int argc, char **argv) {
     screen->frameBuffer = calloc(3200 * 2400, 4);
     if (!screen->frameBuffer) return 1;
     screen->displayHook = track_scroll_damage;
-    if (getenv("LUMA_TRACE_DELIVERY")) screen->displayFinishedHook = trace_delivery;
+    trace_enabled = getenv("LUMA_TRACE_DELIVERY") != NULL;
+    screen->displayFinishedHook = finish_delivery;
     screen->desktopName = "Luma Desktop";
     screen->port = screen->ipv6port = screen->httpPort = screen->http6Port = 0;
     screen->deferUpdateTime = 0;
