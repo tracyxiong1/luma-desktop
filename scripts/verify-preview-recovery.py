@@ -477,24 +477,61 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         assert panel['instantiated'] and not panel['visible'], panel
         first['delivery_trace'] = []
         results['menu_queue_bytes'] = first['queued_down']
+        # Observe browser pixels independently of the compositor poll.
+        canvas.evaluate('''c => {
+            const ctx = c.getContext('2d');
+            const visible = () => ctx.getImageData(76, 110, 1, 1).data[0] > 135;
+            if (visible()) throw Error('menu probe already bright before click');
+            window.menuPainted = null;
+            c.addEventListener('mousedown', () => {
+                const sample = () => {
+                    if (visible()) window.menuPainted = Date.now();
+                    else requestAnimationFrame(sample);
+                };
+                requestAnimationFrame(sample);
+            }, {once:true, capture:true});
+        }''')
         with ControlClient(runtime) as control:
+            assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
             results['menu_epoch_us'] = time.time_ns() // 1000
             clicked = time.monotonic()
             page.mouse.click(box['x'] + 26, box['y'] + 14)
-            while not control.request('metrics')['shell_popup_geometry']:
-                assert time.monotonic() - clicked < 3, 'menu did not open on desktop'
+            # The Wayland popup can be registered before its first
+            # configured buffer. Keep that event distinct from usable bounds.
+            geometries = results['menu_geometries'] = []
+            while True:
+                popup = control.request('metrics')['shell_popup_geometry']
+                elapsed = round((time.monotonic() - clicked) * 1000)
+                if popup and (not geometries or geometries[-1]['box'] != popup):
+                    geometries.append(dict(ms=elapsed, box=popup))
+                if popup and popup['width'] > 0 and popup['height'] > 0:
+                    results['popup_ms'] = elapsed
+                    break
+                assert elapsed < 3000, 'menu never acquired nonempty bounds'
                 page.wait_for_timeout(10)
-            results['popup_ms'] = round((time.monotonic() - clicked) * 1000)
-        page.wait_for_function("""() => document.querySelector('#desktop canvas')
-            .getContext('2d').getImageData(76, 110, 1, 1).data[0] > 135""", timeout=5000)
-        results['click_to_menu_ms'] = round((time.monotonic() - clicked) * 1000)
+        painted = page.wait_for_function('() => window.menuPainted', timeout=5000).json_value()
+        results['click_to_menu_ms'] = round(painted - results['menu_epoch_us'] / 1000)
+        results['menu_visible_ms'] = round((time.monotonic() - started) * 1000)
         writes = first.pop('delivery_trace')
+        with ControlClient(runtime) as control:
+            metrics = control.request('metrics')
+            results['visible_menu_geometry'] = metrics['shell_popup_geometry']
+            frames = metrics['frame_trace']
+            control.request('trace_frames', enabled=False)
+        (run.parent/'menu-frames.json').write_text(json.dumps(frames, indent=2)+'\n')
+        assert not frames['overwritten'] and frames['samples']
+        assert results['visible_menu_geometry'] == dict(x=10, y=28, width=240, height=99)
+        origin = frames['session_epoch_us'] - results['menu_epoch_us']
+        results['menu_exports'] = [
+            dict(ms=round((origin + frame['start_us'] + frame['total_us']) / 1000),
+                 pixels=frame['headless_export']['pixels'])
+            for frame in frames['samples'] if 'headless_export' in frame]
+        assert results['menu_exports']
         results['menu_bytes'] = sum(n for _, n in writes)
         (run.parent/'menu-writes.json').write_text(json.dumps(
             [[round((t-results['menu_epoch_us'])/1000, 1), n] for t, n in writes]) + '\n')
         if results['chrome_tabs']:
             assert len(masks) == 1 and masks[0].count(1) == 1 and masks[0][-2:] == [1, 0], masks
-        results['menu_visible_ms'] = round((time.monotonic() - started) * 1000)
         assert page.evaluate('returnDiff()') > 0, 'menu waited for the full lossless repaint'
         page.keyboard.press('Escape')
         page.wait_for_function('() => returnDiff() === 0', polling=200, timeout=12000)
