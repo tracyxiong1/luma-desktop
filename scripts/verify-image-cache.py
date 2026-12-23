@@ -351,14 +351,28 @@ for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[fal
     bottomTravel:0, bottomAnchor:[200,950], bottomMoveAt:now,
     _sendEncodings(){ changes++; }
   });
-  for (const x of [207,220,231,232,250]) {
+  assert.equal(dock.awaitingDockPixels, true);
+  for (const [x,y,width,complete] of [[220,400,64,true],[240,945,1,true],[260,840,64,false]]) {
     now += 16;
+    dock._FBU = {encoding:7,y,width,height:16};
+    dock.rectComplete = complete;
+    dock._handleDataRect();
     dock._sendMouse(x,950,0);
-    assert.equal(!!dock.narrowSweep, expected && x >= 250);
+    assert.ok(dock.awaitingDockPixels && !dock.narrowSweep);
   }
-  dock._sendMouse(273,950,0);
+  dock.rectComplete = true;
+  dock._handleDataRect();
+  assert.equal(dock.awaitingDockPixels, false);
+  // With the image available, a new horizontal run still needs 32 pixels.
+  dock._sendMouse(260,925,0);
+  for (const x of [267,280,292,310]) {
+    now += 16;
+    dock._sendMouse(x,925,0);
+    assert.equal(!!dock.narrowSweep, expected && x >= 292);
+  }
+  dock._sendMouse(333,925,0);
   assert.equal(changes, Number(expected));
-  dock._sendMouse(273,400,0);
+  dock._sendMouse(333,400,0);
   assert.ok(!dock.narrowSweep);
   assert.equal(changes, 2 * Number(expected));
 }

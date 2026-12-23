@@ -552,6 +552,12 @@ class ClearRFB extends RFB {
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
+    // Keep the entry encoding until the first bottom-edge image arrives.
+    // Ignore fragments, tiny health responses and updates outside the strip.
+    if (complete && this.awaitingDockPixels && this._FBU.width * this._FBU.height > 256 &&
+        this._FBU.y + this._FBU.height > this._fbHeight - 160) {
+      this.awaitingDockPixels = false;
+    }
     // Hover highlights can split one scroll into several short copies.
     // Count completed rectangles within this framebuffer update only.
     if (complete && this._FBU.encoding === encodings.encodingCopyRect && !this.frameCopied) {
@@ -879,6 +885,7 @@ class ClearRFB extends RFB {
     // Measure the next correction from rest, without reusing old travel.
     this.bottomTravel = 0;
     this.narrowSweep = false;
+    this.awaitingDockPixels = false;
     this.bottomAnchor = this.lastPointer;
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
@@ -1046,7 +1053,8 @@ class ClearRFB extends RFB {
         if (advanced && this.bottomTravel >= 32) {
           // Keep the first icon sharp. Only compress sustained sweeps when
           // the exporter can restore the full strip at this quality level.
-          if (!this.narrowSweep && this.health?.limits?.dock_sweep_quality === 4 &&
+          if (!this.narrowSweep && !this.awaitingDockPixels &&
+              this.health?.limits?.dock_sweep_quality === 4 &&
               this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS &&
               (!this.scrollPreviewQuality || this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY)) {
             this.narrowSweep = true;
@@ -1057,6 +1065,7 @@ class ClearRFB extends RFB {
           // Cover the first icon update without shortening an active scroll.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
           this.dockEntryTimer = this.scrollEnd;
+          this.awaitingDockPixels = true;
         } else if (sweeping && advanced && this.bottomTravel > 0 &&
                    this.dockEntryTimer === this.scrollEnd) {
           // Two 20px steps at 60ms intervals cross the sweep threshold
@@ -1067,6 +1076,7 @@ class ClearRFB extends RFB {
         this.bottomMoveAt = now;
       } else {
         this.bottomMoveAt = -Infinity;
+        this.awaitingDockPixels = false;
         if (this.narrowSweep) {
           this.narrowSweep = false;
           if (this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY) this._sendEncodings();
