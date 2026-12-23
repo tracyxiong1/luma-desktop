@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from urllib.parse import quote, unquote, urlsplit
 import math
+import os
+import signal
 import json
 from pathlib import Path
 import runpy
@@ -15,6 +17,7 @@ import tempfile
 import threading
 import time
 
+from application_model import process_start
 from control_client import ControlClient
 from network_fault import FaultProxy
 from validation import wait
@@ -41,6 +44,38 @@ def download_case(numbered, reopen=False):
         existing[stem + ' (1)' + extension] = 'Previous download · 上次下载'
     content = '<meta charset="utf-8"><title>Downloaded | 新文件</title>' + TEXT if reopen else TEXT
     return name, existing, f'{stem} ({len(existing)}){extension}', content
+
+
+def expire_reveal_grant(desk, offset, events):
+    # Pause only the newly registered portal child, never the original
+    # Files instance. A pidfd keeps resume tied to the same process.
+    def registered():
+        with (desk.run/'application-authority.jsonl').open('rb') as stream:
+            stream.seek(offset)
+            for line in stream:
+                if not line.endswith(b'\n'):
+                    break
+                entry = json.loads(line)
+                if (entry['command'] == 'worker_register_portal_instance'
+                        and entry['request']['desktop_id'] == 'org.luma.Files.desktop'
+                        and entry['reply'].get('registered')):
+                    return entry['request']
+
+    registration = wait(registered, 'new Files portal instance')
+    pid = registration['pid']
+    fd = os.pidfd_open(pid)
+    try:
+        if process_start(pid) != registration['start_ticks']:
+            raise AssertionError('Portal process identity changed')
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        try:
+            wait(lambda: any('client activation expired' in line for line in events()),
+                 'original click expires before Files can request activation', 8)
+        finally:
+            signal.pidfd_send_signal(fd, signal.SIGCONT)
+    finally:
+        os.close(fd)
+    return pid
 
 
 def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
@@ -1203,7 +1238,38 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                 return shot
 
         wait(folder_button, 'Chrome paints Show in folder').save(desk.run/'downloads.png')
+        log = desk.run/'compositor.log'
+        offset = log.stat().st_size
+        authority_offset = (desk.run/'application-authority.jsonl').stat().st_size
+
+        def activation_events():
+            with log.open('rb') as stream:
+                stream.seek(offset)
+                lines = [line.decode().strip() for line in stream if b'client activation ' in line]
+            report['download']['activation'] = lines
+            return lines
+
         desk.send('mousemove', x, y, 'click', 1)
+        if report['expire_reveal']:
+            delayed_pid = expire_reveal_grant(desk, authority_offset, activation_events)
+
+            def background_selection():
+                window = next((w for w in desk.state()['windows'] if w['mapped']
+                               and w['pid'] == delayed_pid and not w['active']), None)
+                if window:
+                    current = fixture['recovery'].files_state(desk.run, delayed_pid)
+                    if (current.get('path') == str(target.parent) and not current.get('busy')
+                            and [current['rows'][i]['name'] for i in current['selected_rows']] == [target.name]):
+                        return window
+
+            delayed = wait(background_selection, 'expired reveal selects the file in the background', 20)
+            focused('Download history')
+            events = activation_events()
+            assert any('client activation issued' in line for line in events), events
+            assert not any('client activation ' + step in line for line in events
+                           for step in ('requested', 'consumed', 'entered')), events
+            report['steps'].append('Expired reveal left Chrome focused and selected the download in the background')
+            activate_window_menu(desk.control, desk.run, delayed['id'], desk.send)
 
         def located():
             nonlocal files_slot
@@ -1221,12 +1287,15 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         try:
             revealed = wait(located, 'Show in folder focuses Files and selects the renamed download', 20)
         except AssertionError:
+            activation_events()
             report['download']['windows_at_timeout'] = [
                 {k: w[k] for k in ('id', 'pid', 'active', 'visible', 'mapped', 'title')}
                 for w in desk.state()['windows'] if w['app_id'] == fixture['recovery'].FILES]
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'reveal-timeout.png',
                     desk.session['host_window'])
             raise
+        if not report['expire_reveal']:
+            activation_events()
         report['download'].update(revealed_window=revealed['id'], revealed_pid=revealed['pid'],
                                   original_pid=files['pid'])
         def selection_frame(row=None):
@@ -1568,6 +1637,8 @@ def main():
                         help='move the selected download to Home before opening it in Chrome')
     parser.add_argument('--rename-download', action='store_true',
                         help='rename a downloaded HTML file in Files before reopening it in Chrome')
+    parser.add_argument('--expire-reveal', action='store_true',
+                        help='hold the new Files process until the Show in folder grant expires')
     parser.add_argument('--open-download', action='store_true',
                         help='open the saved HTML with Ctrl+O in Chrome before revealing it in Files')
     parser.add_argument('--reopen-download', action='store_true',
@@ -1609,7 +1680,7 @@ def main():
         args.move_download = True
     if args.open_download or args.rename_download or args.move_download or args.restore_download:
         args.reopen_download = True
-    if args.reopen_download:
+    if args.reopen_download or args.expire_reveal:
         args.show_download = True
     if args.show_download and args.viewer:
         parser.error('--show-download uses the fixed native test viewport, with optional --remote-input')
@@ -1644,6 +1715,7 @@ def main():
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
+    report['expire_reveal'] = args.expire_reveal
     report['open_download'] = args.open_download
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
@@ -1932,7 +2004,9 @@ onfocus="document.title='Alpha | rich editor'"><b>{escape(str(home/DOWNLOADS))}/
         if args.viewer:
             options += ('--remote-fixed-size',)
         with helpers.launch(run, home, profile, remote=args.remote_input or args.viewer, demo=False,
-                            extra_env={'LUMA_FILES_STATE_PER_PROCESS': '1'} if report.get('show_download') else None,
+                            extra_env={'LUMA_FILES_STATE_PER_PROCESS': '1',
+                                       'LUMA_COMPOSITOR_LOG': 'info,luma_compositor::xdg_activation=debug'}
+                            if report.get('show_download') else None,
                             extra_args=options) as (_, session), ControlClient(session['runtime']) as control, ExitStack() as stack:
             viewer = proxy = link = None
             if args.viewer:
