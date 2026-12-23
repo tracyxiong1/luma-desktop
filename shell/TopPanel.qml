@@ -103,7 +103,11 @@ Window {
     }
     onDesktopMenuOpenChanged: {
         if (desktopMenuOpen) holdWorkspaceHeaders()
-        else pendingHeaderWindow = ""
+        else {
+            pendingHeaderWindow = ""
+            desktopButton.dismissParkedHint()
+            windowButton.dismissParkedHint()
+        }
     }
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, viewButton, goButton]
@@ -114,7 +118,7 @@ Window {
         : appMenuButton.namedHeader && appMenuButton.hovered && !appMenuButton.hintDismissed
             && appMenuButton.contentItem.truncated ? appMenuButton
         : startupHover.hovered && statusLabel.visible && statusLabel.truncated ? statusLabel
-        : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
+        : menuHeaders.find(button => button.showIcon && button.hovered && !button.hintDismissed) ?? null
     readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel
         : batteryButton.visualFocus ? batteryButton : networkButton.visualFocus ? networkButton
         : appMenuButton.namedHeader && appMenuButton.visualFocus && appMenuButton.contentItem.truncated ? appMenuButton
@@ -637,6 +641,14 @@ Window {
     }
     component MenuHeader: ToolButton {
         id: header
+        property bool hintDismissed: false
+        onHoveredChanged: if (!hovered) hintDismissed = false
+        onTextChanged: hintDismissed = false
+        function dismissParkedHint() {
+            // The native popup may still own pointer focus while closing.
+            const pos = panel.bridge.popupCursorPosition()
+            hintDismissed = contains(mapFromGlobal(pos.x, pos.y))
+        }
         property string compactIcon: ""
         signal openFromKeyboard()
         Keys.onPressed: event => {
@@ -866,10 +878,6 @@ Window {
         }
         MenuHeader {
             id: appMenuButton
-            // Escape returns focus to the client while the pointer can remain over its name.
-            property bool hintDismissed: false
-            onHoveredChanged: if (!hovered) hintDismissed = false
-            onTextChanged: hintDismissed = false
             visible: panel.bridge.gtkMenu.entries.length > 0
                 && (!panel.pendingHeaderWindow || panel.pendingHeaderWindow !== panel.bridge.menuInfo.window)
             onVisibleChanged: {
@@ -968,9 +976,7 @@ Window {
                         parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width, headerLeft)), panel.height)
                         onOpened: Qt.callLater(panel.record)
                         onClosed: {
-                            // The native popup may still own pointer focus at this point.
-                            const pos = panel.bridge.popupCursorPosition()
-                            appMenuButton.hintDismissed = appMenuButton.contains(appMenuButton.mapFromGlobal(pos.x, pos.y))
+                            appMenuButton.dismissParkedHint()
                             Qt.callLater(panel.record)
                         }
                         onDepthChanged: Qt.callLater(panel.record)

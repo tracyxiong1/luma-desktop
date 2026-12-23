@@ -1230,6 +1230,26 @@ def exercise_header_hints(desk, record, result):
          'the hover hint is transparent to the pointer and retires on leave')
     record('320 pixel header icons show real labels while the pointer and keyboard can still reach Notes')
 
+    if 'bundle' not in result and not desk.remote:
+        desk.send('mousemove', *point(panel()['desktop_button']))
+        shown('Desktops menu')
+        desk.send('click', 1)
+        wait(lambda: panel()['menu']['native_focused'] and panel()['menu']['page'] == 'desktops' and not hint(),
+             'the Desktops popup replaces the hover hint')
+        desk.send('mousemove', *point(panel()['window_button']))
+        wait(lambda: panel()['menu']['page'] == 'window' and not hint(),
+             'crossing the top bar switches to Window without a hint')
+        desk.send('key', 'Escape')
+        wait(lambda: not panel()['menu']['visible'] and notes()['active'], 'Escape returns focus to Notes')
+        time.sleep(.8)
+        screenshot('window-after-escape.png')
+        assert not hint(), hint()
+        desk.send('mousemove', 4, 105)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == note['id'], 'pointer returns to Notes')
+        desk.send('mousemove', *point(panel()['window_button']))
+        shown('Window menu')
+        record('Window stays clear after switching from Desktops and dismissing until a fresh hover')
+
     if 'shell/PanelClock.qml' in result['source_sha256']:
         assert panel().get('clock_date')
         desk.send('mousemove', *point(panel()['clock_geometry']))
