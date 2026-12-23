@@ -550,7 +550,14 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 
 在工作区运行 `scripts/run-session.sh --headless --desktop-preview --with-remote --profile release`。先用 `cargo build --locked --release -p luma-compositor` 构建，并执行 `scripts/bootstrap-remote.sh` 准备远程组件。
 
-此命令生成的 `remote-url` 已包含 `?lite=1&hd=1`，直接打开完整链接即可。使用端口转发时只替换主机和端口，保留查询参数与 `#token=…`。旧版链接如果没有查询参数，可在 `#token=…` 前加 `?lite=1&hd=1`。
+要在直连桌面使用 X11 应用和中文输入法，先按上文准备兼容组件，然后运行以下命令。它会启动独立的 XWayland 和 Fcitx，进入桌面时不会自动打开测试窗口。
+
+```bash
+scripts/run-session.sh --headless --desktop-preview --with-remote --profile release \
+  --with-xwayland --with-ime --with-x11-ime
+```
+
+两种命令生成的 `remote-url` 已包含 `?lite=1&hd=1`，直接打开完整链接即可。使用端口转发时只替换主机和端口，保留查询参数与 `#token=…`。旧版链接如果没有查询参数，可在 `#token=…` 前加 `?lite=1&hd=1`。
 
 高清模式按显示器像素密度请求画面。弱网下滚动和动画可能暂时压缩，静止后恢复无损。自动重连时，若断线前传输较慢且桌面尺寸未变，可能先显示一帧完整的压缩画面供操作，再恢复清晰度。取消勾选 **高清** 或把查询参数改为 `?lite=1` 可使用 1 倍渲染，允许图片有损压缩以减少网络负载。输出仍受会话尺寸上限限制，工具栏显示实际倍率。
 
