@@ -3,7 +3,7 @@
 import argparse
 from html import escape
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from urllib.parse import quote, unquote, urlsplit
 import math
 import os
@@ -46,7 +46,8 @@ def download_case(numbered, reopen=False):
     return name, existing, f'{stem} ({len(existing)}){extension}', content
 
 
-def expire_reveal_grant(desk, offset, events):
+@contextmanager
+def paused_reveal(desk, offset):
     # Pause only the newly registered portal child, never the original
     # Files instance. A pidfd keeps resume tied to the same process.
     def registered():
@@ -69,13 +70,11 @@ def expire_reveal_grant(desk, offset, events):
             raise AssertionError('Portal process identity changed')
         signal.pidfd_send_signal(fd, signal.SIGSTOP)
         try:
-            wait(lambda: any('client activation expired' in line for line in events()),
-                 'original click expires before Files can request activation', 8)
+            yield pid
         finally:
             signal.pidfd_send_signal(fd, signal.SIGCONT)
     finally:
         os.close(fd)
-    return pid
 
 
 def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
@@ -1250,8 +1249,26 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             return lines
 
         desk.send('mousemove', x, y, 'click', 1)
-        if report['expire_reveal']:
-            delayed_pid = expire_reveal_grant(desk, authority_offset, activation_events)
+        if report['expire_reveal'] or report['switch_reveal']:
+            def original_active():
+                return any(w['id'] == files['id'] and w['active'] for w in desk.state()['windows'])
+
+            with paused_reveal(desk, authority_offset) as delayed_pid:
+                if report['switch_reveal']:
+                    desk.send('keydown', 'Super_L')
+                    try:
+                        desk.send('key', 'Tab')
+                        wait(lambda: desk.state()['switcher']['active'], 'app switcher opens')
+                    finally:
+                        desk.send('keyup', 'Super_L')
+                    wait(original_active, 'Super+Tab switches to the original Files window')
+                    events = activation_events()
+                    assert any('client activation ' + reason in line for line in events
+                               for reason in ('revoked', 'choice-changed', 'focus-changed')), events
+                    assert not any('client activation expired' in line for line in events), events
+                else:
+                    wait(lambda: any('client activation expired' in line for line in activation_events()),
+                         'original click expires before Files can request activation', 8)
 
             def background_selection():
                 window = next((w for w in desk.state()['windows'] if w['mapped']
@@ -1262,13 +1279,24 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                             and [current['rows'][i]['name'] for i in current['selected_rows']] == [target.name]):
                         return window
 
-            delayed = wait(background_selection, 'expired reveal selects the file in the background', 20)
-            focused('Download history')
+            delayed = wait(background_selection, 'delayed reveal selects the file in the background', 20)
             events = activation_events()
             assert any('client activation issued' in line for line in events), events
             assert not any('client activation ' + step in line for line in events
                            for step in ('requested', 'consumed', 'entered')), events
-            report['steps'].append('Expired reveal left Chrome focused and selected the download in the background')
+            if report['switch_reveal']:
+                assert original_active()
+                desk.send('key', 'ctrl+l', 'key', 'ctrl+a', 'key', 'k')
+                wait(lambda: state()['ui'].get('addressText') == 'k' and original_active(),
+                     'original Files window still receives keyboard input')
+                desk.send('key', 'Escape')
+                report['download']['chosen_window'] = files['id']
+                report['steps'].append('Super+Tab overrides the pending Chrome reveal and preserves keyboard focus')
+                activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
+                focused('Download history')
+            else:
+                focused('Download history')
+                report['steps'].append('Expired reveal left Chrome focused and selected the download in the background')
             activate_window_menu(desk.control, desk.run, delayed['id'], desk.send)
 
         def located():
@@ -1294,7 +1322,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'reveal-timeout.png',
                     desk.session['host_window'])
             raise
-        if not report['expire_reveal']:
+        if not (report['expire_reveal'] or report['switch_reveal']):
             activation_events()
         report['download'].update(revealed_window=revealed['id'], revealed_pid=revealed['pid'],
                                   original_pid=files['pid'])
@@ -1637,7 +1665,10 @@ def main():
                         help='move the selected download to Home before opening it in Chrome')
     parser.add_argument('--rename-download', action='store_true',
                         help='rename a downloaded HTML file in Files before reopening it in Chrome')
-    parser.add_argument('--expire-reveal', action='store_true',
+    reveal = parser.add_mutually_exclusive_group()
+    reveal.add_argument('--switch-reveal', action='store_true',
+                        help='switch to the original Files window before the new reveal window maps')
+    reveal.add_argument('--expire-reveal', action='store_true',
                         help='hold the new Files process until the Show in folder grant expires')
     parser.add_argument('--open-download', action='store_true',
                         help='open the saved HTML with Ctrl+O in Chrome before revealing it in Files')
@@ -1680,7 +1711,7 @@ def main():
         args.move_download = True
     if args.open_download or args.rename_download or args.move_download or args.restore_download:
         args.reopen_download = True
-    if args.reopen_download or args.expire_reveal:
+    if args.reopen_download or args.expire_reveal or args.switch_reveal:
         args.show_download = True
     if args.show_download and args.viewer:
         parser.error('--show-download uses the fixed native test viewport, with optional --remote-input')
@@ -1715,6 +1746,7 @@ def main():
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
+    report['switch_reveal'] = args.switch_reveal
     report['expire_reveal'] = args.expire_reveal
     report['open_download'] = args.open_download
     report['reopen_download'] = args.reopen_download
