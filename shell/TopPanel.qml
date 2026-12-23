@@ -119,7 +119,12 @@ Window {
             && appMenuButton.contentItem.truncated ? appMenuButton
         : startupHover.hovered && statusLabel.visible && statusLabel.truncated ? statusLabel
         : menuHeaders.find(button => button.showIcon && button.hovered && !button.hintDismissed) ?? null
-    readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel
+    // Re-entering the same header can preserve the window activation
+    // focus reason. Explicit keyboard navigation still needs a highlight.
+    readonly property bool desktopKeyboardFocus: desktopButton.visualFocus
+        || (keyboardHint && active && desktopButton.activeFocus)
+    readonly property Item focusedHeader: desktopButton.showIcon && desktopKeyboardFocus ? desktopButton
+        : timeLabel.visualFocus ? timeLabel
         : batteryButton.visualFocus ? batteryButton : networkButton.visualFocus ? networkButton
         : appMenuButton.namedHeader && appMenuButton.visualFocus && appMenuButton.contentItem.truncated ? appMenuButton
         : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
@@ -128,6 +133,9 @@ Window {
     property bool hoverHintReady: false
     // A parked pointer must not override a subsequent keyboard selection.
     property bool keyboardHint: false
+    // Escape can return focus to the app after the pointer has taken
+    // over from keyboard navigation. Retire the visible hint as well.
+    onActiveChanged: if (!active && !headerMenuOpen && hoveredHeader) keyboardHint = true
     HoverHandler {
         // Focus changes can deliver a synthetic hover at the same coordinates.
         readonly property point position: point.position
@@ -1093,7 +1101,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(0)?.openKey()
             Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
-            background: HeaderHighlight { color: (desktopButton.down || (desktopButton.visualFocus && !panel.headerMenuOpen) || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
+            background: HeaderHighlight { color: (desktopButton.down || (panel.desktopKeyboardFocus && !panel.headerMenuOpen) || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
             Loader {
                 id: desktopMenuLoader
                 active: false
