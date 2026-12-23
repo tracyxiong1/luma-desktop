@@ -30,7 +30,9 @@ def check_motion_timing():
     timeline['input_break'] = [250, 500]
     assert delivery(timeline, frames) == dict(count=1, duration_ms=150, fragmented_ms=100, remaining_ms=50)
     timeline['ticks'] = [0, 50, 70, 200, 510, 590, 900]
+    timeline['exports'] = [50, 85, 200, 201, 360]
     report = summarize(timeline)
+    assert report['active_pauses']['intervals'][0]['activity'] == {'exports': 2}
     assert report['active_pauses']['longest']['max_tick_ms'] == 130
     assert report['active_pauses']['bytes'] == 128
     assert report['continuous_motion'] == dict(intervals=2, input_ms=550, p95_ms=150,

@@ -2,6 +2,7 @@
 """Compare a Qt or Chrome list on isolated TigerVNC and Luma displays through the same delayed link."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import groupby
@@ -16,7 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 from urllib.parse import parse_qs, urlsplit
 import zlib
@@ -216,7 +217,12 @@ def summarize_timeline(timeline):
         # itself is stalled. Report the gap without attributing its cause.
         ticks = [t for t in timeline.get('ticks', []) if start <= t <= end]
         longest_tick = max((b-a for a, b in zip(ticks, ticks[1:])), default=None)
+        # Count concurrent activity only. The delayed link means these
+        # exports need not be the frames presented at the interval end.
+        counts = {key: sum(start < t <= end for t in timeline[key])
+                  for key in ('scroll', 'exports') if key in timeline}
         return dict(start_ms=round(start, 2), duration_ms=round(end - start, 2),
+                    activity=counts,
                     max_tick_ms=round(longest_tick, 2) if longest_tick is not None else None,
                     bytes=sum(size for _, size in writes),
                     max_without_write_ms=round(max(b-a for a, b in zip(edges, edges[1:])), 2))
@@ -237,7 +243,7 @@ def summarize_timeline(timeline):
         unchanged_beyond_100ms=round(excess, 2))
     active = [(a, b) for a, b in continuous if int(b - a + .5) > 100]
     stalls = [pause(a, b) for a, b in active]
-    summary['active_pauses'] = dict(count=len(stalls),
+    summary['active_pauses'] = dict(count=len(stalls), intervals=stalls,
                                     longest=max(stalls, key=lambda row: row['duration_ms'], default=None),
                                     bytes=sum(row['bytes'] for row in stalls),
                                     duration_ms=round(sum(row['duration_ms'] for row in stalls), 2))
@@ -545,7 +551,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
-    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps]) => new Promise(resolve => {
+    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -648,7 +654,6 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             result['copy_pixels'] = sum(w * h for _, _, w, h in copies)
         assert len(timeline['viewer']) == len(timeline['ticks'])
         assert all(sample['bytes'] is not None for sample in timeline['viewer'])
-        trace = control.request('metrics')['frame_trace']
         control.request('trace_frames', enabled=False)
         origin = trace['session_epoch_us'] / 1000 - result['epoch']
         timeline['exports'] = [origin + (frame['start_us'] + frame['total_us']) / 1000
@@ -793,6 +798,39 @@ def trace_reversals(canvas, point, base):
         assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
         print('wheel return', interval, len(wheel), row['distance'], row['total'], row['offset'], flush=True)
     return [{k: v for k, v in row.items() if k not in ('inputs', 'wheel')} for row in rows]
+
+
+def record_scroll(canvas, control, expression, args):
+    if not control:
+        return canvas.evaluate(expression, args), None
+
+    # The compositor ring can wrap several times while Playwright waits
+    # for the animation. Only the sampler uses the control socket here.
+    stop = Event()
+
+    def collect():
+        samples = {}
+        generation = None
+        while True:
+            done = stop.is_set()
+            trace = control.request('metrics')['frame_trace']
+            if generation is None:
+                generation = trace['generation']
+            assert trace['enabled'] and trace['generation'] == generation
+            samples.update((frame['index'], frame) for frame in trace['samples'])
+            if done:
+                assert sorted(samples) == list(range(1, trace['total'] + 1)), 'lost scroll frames'
+                trace['samples'] = [samples[i] for i in sorted(samples)]
+                return trace
+            stop.wait(.5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        frames = pool.submit(collect)
+        try:
+            result = canvas.evaluate(expression, args)
+        finally:
+            stop.set()
+        return result, frames.result()
 
 
 def idle_scroll(canvas, point, log, start_y, connection, control):
