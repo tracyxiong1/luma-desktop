@@ -14,6 +14,10 @@ WheelHandler {
     property real lastEdge: 0
     property real lastPosition: 0
     property real lastStretch: 0
+    // A high-resolution wheel can divide one notch across many events.
+    // Carry only rounding error, never travel blocked by an edge.
+    property real wheelRemainder: 0
+    onActiveChanged: if (!active) wheelRemainder = 0
     property Timer settle: Timer {
         interval: 90
         onTriggered: scroll.view.returnToBounds()
@@ -33,10 +37,12 @@ WheelHandler {
         const delta = pixels ? event.pixelDelta : event.angleDelta
         if (Math.abs(delta.y) <= Math.abs(delta.x)
                 || event.modifiers !== Qt.NoModifier || event.buttons !== Qt.NoButton) {
+            wheelRemainder = 0
             event.accepted = false
             return
         }
-        const distance = pixels ? delta.y : delta.y * (48 / 120)
+        const carry = view.pixelAligned && view.contentY === lastPosition ? wheelRemainder : 0
+        const distance = pixels ? delta.y : delta.y * (48 / 120) + carry
         const continuing = settle.running && view.contentY === lastPosition && boundedY === lastEdge
         settle.stop()
         view.cancelFlick()
@@ -55,9 +61,10 @@ WheelHandler {
             settle.restart()
         }
         view.contentY = edge + stretch
+        wheelRemainder = !pixels && view.pixelAligned && !excess ? view.contentY - edge : 0
+        if (stretch || wheelRemainder) lastPosition = view.contentY
         if (stretch) {
             lastEdge = edge
-            lastPosition = view.contentY
             lastStretch = stretch
         }
         event.accepted = true

@@ -76,6 +76,30 @@ Flickable {
         wheel(direction * 9)
         QTest.qWait(700)
         assert position() == edge, position()
+    # Splitting a wheel notch must preserve its total travel.
+    for count in (8, 10, 12, 24, 120):
+        view.setProperty('contentY', 100)
+        for sign, expected in ((-1, 148), (1, 100)):
+            for _ in range(count):
+                wheel(0, sign * (120 // count))
+            assert position() == expected, (count, sign, position())
+    # Mixed magnitudes and quick reversals retain the signed distance.
+    total = 0
+    for angle in (-1, -2, 1, -3, 7, -11, 9, 2, -2):
+        total += angle
+        assert wheel(0, angle) == round(100 - total * 0.4), (total, position())
+    assert total == 0
+    assert wheel(0, -1) == 100
+    view.setProperty('contentY', 200)
+    assert wheel(0, -1) == 200
+    assert wheel(-1) == 201
+    assert wheel(0, -1) == 201
+    QTest.qWait(300)
+    assert wheel(0, -1) == 201
+    view.setProperty('contentY', 400)
+    assert wheel(0, -1) == 400
+    assert wheel(0, 1) == 400
+    assert wheel(0, 1) == 399
     # Tiny trackpad deltas should build up even on a pixel-aligned grid.
     for edge, direction in ((0, 1), (400, -1)):
         view.setProperty('contentY', edge)
@@ -100,5 +124,5 @@ Flickable {
     assert wheel(60) == -24
     assert wheel(-15) == 12, position()
     assert wheel(15) == -2, position()
-    print('edge resistance, return, reversal, notches and reduced motion passed')
+    print('edge resistance, return, reversal, split wheel notches and reduced motion passed')
     window.close()
