@@ -21,7 +21,7 @@ TEXT = 'Official Chrome · 下载内容'
 ORIGINAL = 'Existing file · 保留'
 
 
-def exercise(desk, home, report):
+def exercise(desk, home, report, video_session=None):
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
     def focused(title, *, count=1, expected=None):
@@ -82,6 +82,33 @@ def exercise(desk, home, report):
     desk.send('key', 'F11')
     restored = wait(lambda: geometry(False, before), 'Chrome restores its original bounds and both panels')
     report['fullscreen'] = dict(before=before, full=full, restored=restored)
+    if video_session:
+        from capture import capture
+
+        desk.send('key', 'Tab', 'key', 'Return')
+        focused('Beta | video')
+        wait(lambda: geometry(True, screen), 'the page video fills the output')
+        samples = report['video_samples'] = []
+
+        def presented(channel):
+            frame = capture(video_session['display'], video_session['xauthority'], None,
+                            video_session['host_window'])
+            # Probe both sides of the output, away from the media controls.
+            colors = [frame.getpixel((frame.width * i // 10, frame.height // 2)) for i in (1, 9)]
+            if all(rgb[channel] > 200 and rgb[2-channel] < 50 for rgb in colors):
+                samples.append(colors)
+                return True
+            return False
+
+        for channel in (2, 0, 2):
+            wait(lambda: presented(channel), 'Chrome presents successive fullscreen video colors', 6)
+        desk.send('key', 'Escape')
+        focused('Beta | exited b')
+        wait(lambda: geometry(False, before), 'Escape restores Chrome and both desktop panels')
+        desk.send('key', 'shift+Tab', 'key', 'End', 'key', 'x')
+        focused('Beta | bx')
+        desk.send('key', 'BackSpace')
+        focused('Beta | b')
     for key, title in [('ctrl+1', 'Alpha | a'), ('ctrl+2', 'Beta | b'), ('ctrl+w', 'Alpha | a')]:
         desk.send('key', key)
         focused(title)
@@ -252,6 +279,7 @@ def exercise(desk, home, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='chrome-file-tabs-', dir=fixture['ROOT']/'.local/verification'))
     print(base, flush=True)
@@ -262,6 +290,11 @@ def main():
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 100%.html', 'Beta', 'b')])
     (home/DOWNLOADS).mkdir()
     (home/DOWNLOADS/NAME).write_text(ORIGINAL, encoding='utf-8')
+    if args.video:
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        'color=blue:s=320x180:r=24:d=1[b];color=red:s=320x180:r=24:d=1[r];'
+                        '[b][r]concat=n=2:v=1:a=0', '-c:v', 'libx264', '-threads', '1',
+                        str(home/'video.mp4')], check=True)
     originals = {}
     for name, title, _ in report['pages']:
         fixture['local_page'](home/name, title)
@@ -278,6 +311,21 @@ addEventListener('pageshow', () => {
     }
     requestAnimationFrame(ready);
 });
+</script>""")
+        if args.video and title == 'Beta':
+            with (home/name).open('a', encoding='utf-8') as page:
+                page.write("""<button>Play fullscreen</button><video muted loop src="video.mp4"></video>
+<script>
+const video = document.querySelector('video');
+document.querySelector('button').onclick = () => {
+    video.requestFullscreen();
+    video.play();
+};
+document.onfullscreenchange = () => {
+    const full = document.fullscreenElement === video;
+    document.title = full ? 'Beta | video' : 'Beta | exited ' + document.querySelector('input').value;
+    if (!full) video.pause();
+};
 </script>""")
         if title == 'Alpha':
             with (home/name).open('a', encoding='utf-8') as page:
@@ -297,7 +345,8 @@ document.querySelector('a').addEventListener('click', e => {{
                 '[Default Applications]\ntext/html=org.luma.Chromium.desktop;\n')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(helpers.Desktop(run, session, control, remote), home, report)
+                exercise(helpers.Desktop(run, session, control, remote), home, report,
+                         session if args.video else None)
             finally:
                 if remote:
                     remote.close(control)
