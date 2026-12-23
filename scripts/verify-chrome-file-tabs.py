@@ -753,7 +753,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Beta | d', count=2, expected=second)
     if report['cycle_windows']:
         cycles = report['window_switches'] = []
-        def switch(source, target, title, cancel=False):
+        def switch(source, target, title, cancel=False, from_minimized=False):
             desk.send('keydown', 'Super_L')
             try:
                 desk.send('key', 'grave')
@@ -761,8 +761,11 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
                                'Chrome same-app window preview')
                 assert preview['mode'] == 'windows'
                 assert {entry['window'] for entry in preview['entries']} == {original, second[0]}
-                selected = next(entry['window'] for entry in preview['entries'] if entry['id'] == preview['selected'])
-                assert selected == target[0]
+                entry = next(item for item in preview['entries'] if item['id'] == preview['selected'])
+                selected = entry['window']
+                assert selected == target[0] and entry['minimized'] == from_minimized, entry
+                if from_minimized:
+                    assert minimized(selected), 'Preview must not restore a minimized window'
                 assert any(w['id'] == source[0] and w['active'] for w in desk.state()['windows'])
                 if cancel:
                     desk.send('key', 'Escape')
@@ -775,11 +778,23 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             focused(title + 'x', count=2, expected=expected)
             desk.send('key', 'BackSpace')
             focused(title, count=2, expected=expected)
-            cycles.append(dict(source=source[0], selected=selected, cancelled=cancel, focused=expected[0]))
+            if from_minimized and cancel:
+                assert minimized(selected), 'Escape must keep the selected window minimized'
+            elif from_minimized:
+                wait(lambda: selected in desk.control.request('metrics')['presented_windows'],
+                     'Confirming the switch presents the restored Chrome window')
+            cycles.append(dict(source=source[0], selected=selected, cancelled=cancel,
+                               minimized=from_minimized, focused=expected[0]))
 
         switch(second, report['window_pid'], 'Beta | d', cancel=True)
         switch(second, report['window_pid'], 'Alpha | a')
         switch(report['window_pid'], second, 'Beta | d')
+        activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
+        wait(lambda: minimized(second[0]), 'Beta is minimized before switching')
+        activate_window_menu(desk.control, desk.run, original, desk.send)
+        focused('Alpha | a', count=2)
+        switch(report['window_pid'], second, 'Alpha | a', cancel=True, from_minimized=True)
+        switch(report['window_pid'], second, 'Beta | d', from_minimized=True)
     if report['one_minimized']:
         activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
         wait(lambda: minimized(second[0]) and original in desk.control.request('metrics')['presented_windows'],
