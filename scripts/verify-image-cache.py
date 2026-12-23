@@ -494,6 +494,39 @@ for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[fal
   assert.ok(!dock.narrowSweep);
   assert.equal(changes, 2 * Number(expected));
 }
+// Adapt within one sweep without changing the next scroll's baseline.
+{
+  const levels = [];
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:{dock_sweep_quality:4}}, losslessBitsPerMs:4000,
+    awaitingDockPixels:false, bottomTravel:60, bottomAnchor:[205,950], bottomMoveAt:now,
+    _sendEncodings(){ levels.push(this.narrowSweep); }
+  });
+  const observe = ms => dock.observeDockTransfer(10000,ms,now);
+  observe(55);
+  dock._sendMouse(215,950,0);
+  assert.deepEqual(levels, []);
+  observe(22); // cancel isolated stall
+  observe(55);
+  dock.observeDockTransfer(2048,60,now);
+  dock.observeDockTransfer(120000,600,now);
+  dock.observeDockTransfer(10000,55,now+150);
+  dock._sendMouse(225,950,0);
+  assert.deepEqual(levels, []);
+  observe(55);
+  dock._sendMouse(235,950,0);
+  observe(22);
+  observe(22);
+  dock._sendMouse(245,950,0);
+  assert.deepEqual(levels, [true]);
+  observe(22);
+  dock._sendMouse(255,950,0);
+  assert.deepEqual(levels, [true,false]);
+  assert.equal(dock.losslessBitsPerMs,4000);
+  dock.endHDScroll();
+  assert.equal(dock.dockConstrained,undefined);
+  assert.equal(dock.dockSamples,0);
+}
 now = 1000;
 function connect() {
   const socket = new EventTarget();

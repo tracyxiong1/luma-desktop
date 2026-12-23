@@ -400,6 +400,20 @@ class ClearRFB extends RFB {
     this._sendEncodings();
   }
 
+  observeDockTransfer(bytes, elapsed, now) {
+    // Icon transfers are much smaller than a lossless bandwidth sample.
+    // Keep their estimate local to this sweep and reject isolated stalls.
+    if (!hd.checked || this.scrollPreviewQuality !== MEDIUM_SCROLL_QUALITY ||
+        this.awaitingDockPixels ||
+        !(this.bottomTravel >= 32 && now - this.bottomMoveAt < 120) ||
+        bytes < 5120 || bytes > 32768 || elapsed <= 0) return;
+    const rate = bytes * 8 / elapsed;
+    const direction = rate < DOCK_PULL_BITS_PER_MS ? -1 : rate >= 3200 ? 1 : 0;
+    this.dockSamples = direction * this.dockSamples > 0 ? this.dockSamples + direction : direction;
+    if (this.dockSamples <= -2) this.dockConstrained = true;
+    if (this.dockSamples >= 3) this.dockConstrained = false;
+  }
+
   _framebufferUpdate() {
     if (this.deferredPull && !this._FBU.rects) {
       clearTimeout(this.deferredPull);
@@ -416,6 +430,7 @@ class ClearRFB extends RFB {
         const bytes = this.health.receivedBytes - this.frameStart.bytes;
         // Only measure active transfer within a fragmented update, excluding
         // idle time between frames. Let fresh samples or expiry clear the cap.
+        this.observeDockTransfer(bytes, elapsed, now);
         const sample = hd.checked ? HD_SAMPLE : STANDARD_SAMPLE;
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
@@ -749,7 +764,7 @@ class ClearRFB extends RFB {
       // pointer sample immediate, spacing only speculative sweep pulls.
       const narrowDock = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
         this.bottomTravel >= 32 && now - this.bottomMoveAt < 120 &&
-        this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS;
+        (this.dockConstrained ?? this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS);
       this.motionTimer = setTimeout(pull, narrowDock ? 64 : fastScroll ? 16 : 32);
     };
     pull();
@@ -925,6 +940,8 @@ class ClearRFB extends RFB {
     // Measure the next correction from rest, without reusing old travel.
     this.bottomTravel = 0;
     this.narrowSweep = false;
+    this.dockConstrained = undefined;
+    this.dockSamples = 0;
     this.awaitingDockPixels = false;
     this.bottomAnchor = this.lastPointer;
     // A layout transition can disable input while the transport is live.
@@ -1096,11 +1113,11 @@ class ClearRFB extends RFB {
         if (advanced && this.bottomTravel >= 32) {
           // Keep the first icon sharp. Only compress sustained sweeps when
           // the exporter can restore the full strip at this quality level.
-          if (!this.narrowSweep && !this.awaitingDockPixels &&
+          const narrow = this.dockConstrained ?? this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS;
+          if (!!this.narrowSweep !== narrow && !this.awaitingDockPixels &&
               this.health?.limits?.dock_sweep_quality === 4 &&
-              this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS &&
               (!this.scrollPreviewQuality || this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY)) {
-            this.narrowSweep = true;
+            this.narrowSweep = narrow;
             if (this.scrollPreviewQuality) this._sendEncodings();
           }
           this.previewMotion(MEDIUM_SCROLL_QUALITY);
@@ -1119,6 +1136,8 @@ class ClearRFB extends RFB {
         this.bottomMoveAt = now;
       } else {
         this.bottomMoveAt = -Infinity;
+        this.dockSamples = 0;
+        this.dockConstrained = undefined;
         this.awaitingDockPixels = false;
         if (this.narrowSweep) {
           this.narrowSweep = false;

@@ -523,7 +523,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             with exporter.open('rb') as log:
                 log.seek(log_start)
                 negotiations = log.read()
-                for level in (3, 5, 6):
+                for level in (3, 4, 5, 6):
                     results[f'hd_quality{level}_requests'] = negotiations.count(
                         f'Using image quality level {level} '.encode())
         results['hd_peak_queue_bytes'] = first['peak_queued_down']
