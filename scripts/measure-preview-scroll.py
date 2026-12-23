@@ -392,13 +392,19 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     }
                 """)
             if feed:
+                trigger = "else if (overlap) frame.pulled = this.requestInputFrame();"
+                assert source.count(trigger) == 1
+                source = source.replace(trigger, """else if (overlap) {
+                    frame.pulled = this.requestInputFrame();
+                    if (frame.pulled) frame.pullBytes = bytes;
+                }""")
                 hook = 'const bytes = this.health.receivedBytes - this.frameStart.bytes;'
                 assert source.count(hook) == 1
                 source = source.replace(hook, hook + """
                     if (window.feedFrames) window.feedFrames.push({
                         start: this.frameStart.time - window.feedStart, end: now - window.feedStart,
                         rectangles: this.frameStart.rectangles,
-                        bytes, qualityAtDecode: this.scrollPreviewQuality, deferred: !!this.frameStart.deferPull
+                        bytes, pullBytes: this.frameStart.pullBytes, qualityAtDecode: this.scrollPreviewQuality, deferred: !!this.frameStart.deferPull
                     });
                 """)
                 source += """
