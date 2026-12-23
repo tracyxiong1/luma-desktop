@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Present a local two-slide document with the system LibreOffice Impress on XWayland."""
+"""Present a local two-slide document with the system LibreOffice Impress on XWayland or native Wayland."""
 import argparse
 import json
 import os
@@ -76,7 +76,15 @@ def exercise(desk, base, home, report):
     env = dict(HOME=str(home), LANG='C.UTF-8', PATH='/usr/bin:/bin',
                DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'],
                XDG_RUNTIME_DIR=session['runtime'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
-    command = ['/usr/bin/libreoffice', '-env:UserInstallation=' + (base/'office').as_uri()]
+    launcher = '/usr/bin/libreoffice'
+    if report['gtk_program']:
+        launcher = str(Path(report['gtk_program'])/'soffice')
+        env.pop('DISPLAY')
+        env.pop('XAUTHORITY')
+        env.update(WAYLAND_DISPLAY=session['wayland_display'], GDK_BACKEND='wayland', SAL_USE_VCLPLUGIN='gtk3')
+    command = [launcher, '-env:UserInstallation=' + (base/'office').as_uri()]
+    if report['gtk_program']:
+        command.append('-env:BRAND_BASE_DIR=' + Path(launcher).parents[1].as_uri())
     report['version'] = subprocess.check_output([*command, '--version'], env=env, text=True).strip()
     if report['edit_reopen']:
         subprocess.run([*command, '--headless', '--convert-to', 'odp', '--outdir', home, document],
@@ -116,19 +124,36 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
             def screenshot():
                 return capture(session['display'], session['xauthority'], None, session['host_window'])
 
-            editor = wait(lambda: next((w for w in windows() if w['backend'] == 'x11'
+            backend = 'wayland' if report['gtk_program'] else 'x11'
+            editor = wait(lambda: next((w for w in windows() if w['backend'] == backend
                                         and w['app_id'] == 'libreoffice-impress' and w['buffer']), None),
                           'Impress document window', 20)
             executable = Path(f"/proc/{editor['pid']}/exe").resolve(strict=True)
-            assert executable == Path('/usr/lib/libreoffice/program/soffice.bin')
+            assert executable == Path(report['gtk_program'] or '/usr/lib/libreoffice/program')/'soffice.bin'
             report['editor'] = dict(window=editor['id'], pid=editor['pid'], executable=str(executable),
                                     app_id=editor['app_id'], backend=editor['backend'])
             if not editor['active']:
                 activate_window_menu(desk.control, desk.run, editor['id'], desk.send)
+            if report['gtk_program'] and editor['height'] < 120:
+                report.setdefault('initial_height', []).append(editor['height'])
+                desk.send('mousemove', editor['x'] + editor['width']//2, editor['y'] + 16,
+                          'click', 1, 'sleep', '.06', 'click', 1)
+                wait(lambda: any(w['id'] == editor['id'] and w['height'] >= 400 and w['active']
+                                 for w in windows()), 'expand the short GTK title bar')
             if edit:
                 report['writer'] = report['editor']
-                desk.send('key', 'Escape', 'key', 'ctrl+a', 'key', 'F2')
+                if report['gtk_program']:
+                    # The GTK title bar initially owns focus. Click the red
+                    # shape on the main slide before starting text entry.
+                    color = tuple(bytes.fromhex(COLORS[0][1:]))
+                    wait(lambda: screenshot().getpixel((500, 400)) == color, 'red shape is painted')
+                    desk.send('mousemove', 500, 400, 'click', 1, 'sleep', '.08', 'click', 1, 'sleep', '.3')
+                else:
+                    desk.send('key', 'Escape', 'key', 'ctrl+a', 'key', 'F2')
                 desk.send('type', '--clearmodifiers', '--', EDIT)
+                if report['gtk_program']:
+                    desk.send('sleep', '.3')
+                    screenshot().save(base/'editing.png')
                 desk.send('key', 'Escape')
                 if report['save_as']:
                     target = home/COPY
@@ -152,9 +177,11 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
                         desk.send('key', 'ctrl+shift+S' if desk.remote else 'ctrl+shift+s')
                         dialog = wait(lambda: next((w for w in windows() if w['active'] and w['buffer']
                                                    and w['pid'] == editor['pid'] and w['id'] != editor['id']
-                                                   and w['title'].lower() == 'save as'), None),
+                                                   and w['title'].lower() == ('save' if report['gtk_program'] else 'save as')), None),
                                       'Save As dialog receives focus')
                         report.setdefault('dialogs', []).append(dialog['id'])
+                        if report['gtk_program']:
+                            desk.send('sleep', '.4')
                         desk.send('key', 'ctrl+a')
                         desk.send('type', '--clearmodifiers', '--', target.name)
 
@@ -183,10 +210,19 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
                     report['ink_pixels'] = [None, None]
                 desk.send('key', 'Escape', 'key', 'F5')
 
+                presenter = editor
+                if report['gtk_program']:
+                    presenter = wait(lambda: next((w for w in windows() if w['pid'] == editor['pid']
+                                     and w['fullscreen'] and w['buffer'] and w['title'].startswith('Presenting:')), None),
+                                     'native presentation window')
+                    report['presenter'] = dict(id=presenter['id'], active=presenter['active'])
+                    if not presenter['active'] and report['reactivate']:
+                        activate_window_menu(desk.control, desk.run, presenter['id'], desk.send)
+
                 # The X11 slideshow can cover the output while the editor
                 # remains the focused managed window. Check the visible frame.
                 def painted(index):
-                    if not any(w['id'] == editor['id'] and w['active'] for w in windows()):
+                    if not any(w['id'] == presenter['id'] and w['active'] for w in windows()):
                         return None
                     image = screenshot().convert('RGB')
                     if any(image.getpixel((image.width//2, y)) != (0, 0, 0)
@@ -242,7 +278,8 @@ def main():
     parser.add_argument('--reopen-copy', type=Path, metavar='RUN',
                         help='independently present a byte copy of review copy.odp from a prior verification run')
     parser.add_argument('--reactivate', action='store_true',
-                        help='explicitly reactivate Impress via the Dock after Save As closes')
+                        help='activate the editor after Save As and any unfocused GTK presenter via the Dock')
+    parser.add_argument('--gtk-program', type=Path, help='use a private distribution LibreOffice program directory with the matching GTK3 package')
     parser.add_argument('--cancel-save-as', action='store_true',
                         help='cancel the first Save As dialog and retry from the same editor')
     parser.add_argument('--save-as', action='store_true',
@@ -268,7 +305,8 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    report = dict(passed=False, remote=args.remote_input, edit_reopen=args.edit_reopen, save_as=args.save_as,
+    report = dict(passed=False, gtk_program=str(args.gtk_program.resolve()) if args.gtk_program else None,
+                  remote=args.remote_input, edit_reopen=args.edit_reopen, save_as=args.save_as,
                   cancel_save_as=args.cancel_save_as, reactivate=args.reactivate,
                   reopen_copy=str(copy) if copy else None, steps=[])
     try:
