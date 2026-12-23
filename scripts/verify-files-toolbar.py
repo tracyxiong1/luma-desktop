@@ -803,6 +803,18 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                      and not desk.window(FILES)['layout_pending'] and ui['resizeFrame'],
                      'the window fits the fractional output')
         window = desk.window(FILES)
+        if check_hints:
+            click(view()['listing'])
+            key('Home')
+            wait(lambda: state()['selected_rows'] == [0], 'the folder is selected on the fractional output')
+            key('ctrl+o')
+            def placed_notice():
+                ui = view()
+                message = ui['openFeedbackGeometry']
+                return (message and message['height'] > 0
+                        and message['x'] + message['width'] <= frame['width']
+                        and message['y'] + message['height'] <= frame['height'] - 4)
+            wait(placed_notice, 'Open With feedback fits inside the 1.5x client')
         if screenshot and check_hints:
             def fractional_actions():
                 ui = view()
@@ -816,11 +828,26 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     return None
                 icon = image.crop((x-15, y-15, x+15, y+15)).convert('L')
                 histogram = icon.histogram()
-                if sum(histogram[145:] if dark else histogram[:145]) >= 45:
+                if sum(histogram[145:] if dark else histogram[:145]) < 45:
+                    return None
+                # The layout snapshot can precede the frame with both footer lines.
+                message = ui['openFeedbackGeometry']
+                if not message or message['x'] < ui['listing']['x'] + 8:
+                    return None
+                mx = round((current['x'] - current['geometry_offset']['x'] + message['x']) * 1.5)
+                my = round((current['y'] - current['geometry_offset']['y'] + message['y']) * 1.5)
+                footer = image.crop((mx, my, mx+180, my+22)).convert('L').histogram()
+                if sum(footer[145:] if dark else footer[:145]) >= 90:
                     return image
 
             wait(fractional_actions, 'Actions glyph at 1.5x').save(desk.run/'toolbar-fractional.png')
             record('Actions remains visible at the button center after fractional resizing')
+        if check_hints:
+            ui = view()
+            message = ui['openFeedbackGeometry']
+            record(f"1.5x footer starts at {message['x']} beside a {ui['listing']['x']}px sidebar")
+            assert message['x'] >= ui['listing']['x'] + 8, message
+            assert message['y'] + message['height'] <= frame['height'] - 4, message
         handle = next(row for row in frame['handles'] if row['name'] == 'bottomRight')
         offset = window['geometry_offset']
         x = round((window['x'] - offset['x'] + frame['origin']['x'] + handle['x'] + handle['w']/2)*1.5)

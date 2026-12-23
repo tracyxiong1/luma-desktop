@@ -6770,8 +6770,8 @@ ApplicationWindow {
                 // Continue the material below the window controls, alongside navigation.
                 anchors.topMargin: chrome.unified && navigationBand.visible && parent === sidebarSlot ? -navigationBand.height : inset
                 // Keep the sidebar continuous beside the task footer, including its frame.
-                anchors.bottomMargin: chrome.unified && parent === sidebarSlot && statusFooter.visible
-                    ? -statusFooter.height - statusFooter.Layout.bottomMargin : inset
+                anchors.bottomMargin: statusFooter.besideSidebar && parent === sidebarSlot && statusFooter.visible
+                    ? inset - statusFooter.height - statusFooter.Layout.bottomMargin : inset
                 Accessible.name: qsTr("Favorite folders and locations")
                 color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
                 radius: inset ? chrome.radius - inset : 0
@@ -8688,8 +8688,11 @@ ApplicationWindow {
                 text: fileTasks.taskAnnouncement
             }
             Layout.fillWidth: true
-            Layout.leftMargin: (chrome.unified ? sidebarSlot.width : 0) + Layout.rightMargin
-            Layout.bottomMargin: inlineNotice ? 0 : fileTasks.showProgress ? (root.compactHeight ? 4 : 10) : (root.compactHeight ? 0 : 8)
+            // Preserve the full-width progress and Cancel controls on narrow windows.
+            readonly property bool besideSidebar: chrome.unified || (!root.compactWidth && !fileTasks.showProgress)
+            Layout.leftMargin: (besideSidebar ? sidebarSlot.width : 0) + Layout.rightMargin
+            Layout.bottomMargin: inlineNotice ? 0 : fileTasks.showProgress ? (root.compactHeight ? 4 : 10)
+                : root.compactHeight ? (besideSidebar ? 4 : 0) : 8
             Layout.rightMargin: fileTasks.showProgress ? 14 : root.compactHeight ? 8 : 12
             visible: hasTaskFeedback || !!fileOpener.message
                 || (root.showStatusBar && !root.shortBrowser && !listingStatus.visible)
