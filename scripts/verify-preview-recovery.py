@@ -874,6 +874,23 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         page.route('**/disconnect', delayed_ack, times=1)
     if results['disconnect_failure']:
         page.route('**/disconnect', lambda route: route.fulfill(status=503, body='Unavailable'), times=1)
+    if results['slow_retirement'] or results['retirement_takeover']:
+        # Model a gateway that still owns the previous socket after a full
+        # polling window. The replacement must use real admission afterwards.
+        checks = results['retirement_checks'] = []
+        def retiring(route):
+            checks.append(round(time.monotonic() - started, 3))
+            if len(checks) > 51:
+                route.continue_()
+                return
+            assert len([c for c in proxy.connections if c['websocket']]) == 1
+            if results['retirement_takeover'] and len(checks) == 51:
+                route.fulfill(json=dict(authenticated=True, busy=True, previous_connection=False,
+                                        input_ready=True, input_state='active'))
+                return
+            route.fulfill(json=dict(authenticated=True, busy=True, previous_connection=True,
+                                    input_ready=False, input_state='draining'))
+        page.route('**/session?*', retiring)
     if results['offline']:
         page.context.set_offline(True)
         page.wait_for_function('() => !navigator.onLine')
@@ -1029,7 +1046,19 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         assert page.locator('#reconnect').is_enabled()
         assert responses == [202, 202] and not errors, (responses, errors)
         return
-    connected.wait_for(timeout=20000 if results['outage'] else 12000)
+    if results['retirement_takeover']:
+        page.locator('body[data-state=busy]').wait_for(timeout=15000)
+        page.wait_for_timeout(500)
+        assert len(checks) == 51 and len([c for c in proxy.connections if c['websocket']]) == 1
+        assert page.locator('#desktop').evaluate('el=>el.inert')
+        assert page.locator('#reconnect').is_enabled()
+        assert responses == [202] and not errors, (responses, errors)
+        return
+    connected.wait_for(timeout=20000 if results['outage'] or results['slow_retirement'] else 12000)
+    if results['slow_retirement']:
+        page.unroute('**/session?*', retiring)
+        assert len(checks) >= 52 and checks[50] - checks[49] >= 2, checks
+        assert len([c for c in proxy.connections if c['websocket']]) == 2
     if manual or results['outage']:
         key = 'manual_to_connected_s' if manual else 'available_to_connected_s'
         results[key] = time.monotonic() - restored
@@ -1163,6 +1192,8 @@ def main():
     fault.add_argument('--chrome-tabs', action='store_true', help='exercise foreground recovery with two real Chrome tabs on a private display')
     fault.add_argument('--foreground', action='store_true', help='switch away twice during HD refresh')
     fault.add_argument('--output-glitch', action='store_true', help='interrupt the HD presentation check during recovery')
+    fault.add_argument('--retirement-takeover', action='store_true', help='simulate a different owner after 50 checks')
+    fault.add_argument('--slow-retirement', action='store_true', help='keep the previous connection draining past 50 checks')
     fault.add_argument('--delay-ack', action='store_true', help='hold the first successful disconnect response for 300 ms')
     fault.add_argument('--disconnect-failure', action='store_true', help='reject the first disconnect request')
     fault.add_argument('--offline', action='store_true', help='keep the browser offline past the retry budget')
@@ -1195,6 +1226,7 @@ def main():
                    brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,
+                   slow_retirement=args.slow_retirement, retirement_takeover=args.retirement_takeover,
                    delay_ack=args.delay_ack, disconnect_failure=args.disconnect_failure, offline=args.offline,
                    truncated_session=args.truncated_session,
                    outage=args.outage or args.truncated_session or args.exhaust or args.retry_now,

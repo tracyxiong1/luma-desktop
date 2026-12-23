@@ -2091,10 +2091,20 @@ async function connect(recovering = false) {
       return;
     }
     if (session.busy || !session.input_ready) {
+      // The old socket can outlive one polling window. Retry only a
+      // previously usable preview, within the existing attempt limit.
+      // A different owner or blocked input has already returned above.
+      if (recovering && (session.previous_connection === true || session.input_state === 'draining')) {
+        retryPreview();
+        return;
+      }
       state('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。');
       offerReconnect();
       return;
     }
+    // The longer draining message can wrap and temporarily reduce the
+    // desktop height. Restore the connecting layout before measuring it.
+    if (document.body.dataset.state === 'draining') state('connecting', '正在连接…', true);
     if (!initialDisplayOptionsApplied) {
       restoreDisplayOptions(session.follow_window);
       fit.disabled = resizeDesktop.disabled = false;
