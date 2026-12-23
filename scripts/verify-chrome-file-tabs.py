@@ -845,6 +845,27 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         wait(lambda: geometry(False, beta, window_id=second[0]), 'Beta retains its restored bounds')
         report['fullscreen_switch_confirm'] = dict(before=bounds, beta=beta, returned=returned,
                                                     restored=restored, focused=second[0])
+        # Fullscreen belongs to each window, even when both have the same PID.
+        desk.send('key', 'F11')
+        wait(lambda: geometry(True, screen, window_id=second[0]), 'Beta enters fullscreen')
+        switch(second, report['window_pid'], 'Alpha | a')
+        wait(lambda: geometry(False, bounds), 'Alpha is still windowed')
+        desk.send('key', 'F11')
+        wait(lambda: geometry(True, screen), 'Alpha enters fullscreen independently')
+        for source, target, title in ((report['window_pid'], second, 'Beta | d'),
+                                      (second, report['window_pid'], 'Alpha | a')):
+            switch(source, target, title)
+            wait(lambda: geometry(True, screen, window_id=target[0]), 'Switched Chrome fills the output')
+            inactive = next(w for w in desk.state()['windows'] if w['id'] == source[0])
+            assert inactive['fullscreen'] and not inactive['active'] and not inactive['minimized']
+        desk.send('key', 'F11')
+        alpha_restored = wait(lambda: geometry(False, bounds), 'Alpha alone leaves fullscreen')
+        switch(report['window_pid'], second, 'Beta | d')
+        wait(lambda: geometry(True, screen, window_id=second[0]), 'Beta retained its fullscreen state')
+        desk.send('key', 'F11')
+        beta_restored = wait(lambda: geometry(False, beta, window_id=second[0]), 'Beta resumes its own bounds')
+        report['dual_fullscreen'] = dict(screen=screen, alpha_restored=alpha_restored,
+                                         beta_restored=beta_restored, focused=second[0])
     if report['one_minimized']:
         activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
         wait(lambda: minimized(second[0]) and original in desk.control.request('metrics')['presented_windows'],
