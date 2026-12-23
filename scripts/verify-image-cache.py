@@ -218,13 +218,13 @@ function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
   _framebufferUpdate() { return !this.fragment; }
   _handleDataRect() { return this.rectComplete; }
+  _handleRect() { this.paint.push("tight"); return this.rectComplete; }
   _handleMouse() {}
   _handleWheel(e) { this.notch = e.deltaY; }
   _sendMouse(...args) { this.sent = args; }
 } {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
-        viewer.index('  observeStandardTransfer('):viewer.index('  _handleRect() {')] + viewer[
-        viewer.index('  trackStandardCopy() {'):viewer.index('  _resize(width, height) {')] + viewer[
+        viewer.index('  observeStandardTransfer('):viewer.index('  _resize(width, height) {')] + viewer[
         viewer.index('  requestInputFrame() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
@@ -242,6 +242,32 @@ class PointerProbe extends class {
 ''' + viewer[viewer.index('  _handleKeyEvent('):viewer.index('  get touchInputInProgress()')] + viewer[
         viewer.index('  _sendEncodings(', release):viewer.index('\n}', release)] + '}\n'
     test = """
+const assert = require('node:assert/strict');
+const LUMA_STRIP = 0x4c535452, LUMA_CURSOR = 0x4c435552, LUMA_WEBP = 0x4c574250;
+const SUPPORTED_MESSAGES = -131071;
+{
+  const paint = [];
+  let op = 2;
+  const probe = Object.assign(new PointerProbe(), {
+    paint, _fbWidth:2, _fbHeight:240, health:{limits:{dock_cache:true}},
+    dockStrip:{width:2,data:Uint8Array.of(0,0,0,0,5,6,7,255)},
+    _FBU:{encoding:LUMA_STRIP,x:1,y:0,width:1,height:1},
+    _sock:{rQwait:()=>false,rQshift8:()=>op},
+    _display:{blitImage(x,y,w,h,pixels){paint.push([...pixels]);}}
+  });
+  assert.equal(probe._handleRect(),true);
+  assert.deepEqual(paint,[]);
+  probe._FBU.encoding = 7;
+  probe.rectComplete = false;
+  assert.equal(probe._handleRect(),false);
+  probe.rectComplete = true;
+  assert.equal(probe._handleRect(),true);
+  assert.deepEqual(paint,[[5,6,7,255],"tight","tight"]);
+  op = 1;
+  probe._FBU.encoding = LUMA_STRIP;
+  assert.equal(probe._handleRect(),true);
+  assert.deepEqual(paint[3],[5,6,7,255]);
+}
 let now = 1000;
 let rfb;
 const timers = new Set();
@@ -256,7 +282,6 @@ let animationFrame = fn => fn();
 function requestAnimationFrame(fn) { animationFrame(fn); }
 const NARROW_PULL_BITS_PER_MS = 2500;
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
-const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 assert.equal(fastStandardLink(50_000_000, 80), true);
 assert.equal(fastStandardLink(49_999_999, 1), false);

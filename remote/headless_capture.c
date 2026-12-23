@@ -181,9 +181,9 @@ static void finish_delivery(rfbClientPtr client, int result) {
 
 // A cache entry is valid only for the client that received the save
 // marker. Store the first clean, lossless strip before any JPEG motion.
-enum { LUMA_STRIP = 0x4c535452, STRIP_ROWS = 240 };
+enum { LUMA_STRIP = 0x4c535452, LUMA_SWEEP = 0x4c535750, STRIP_ROWS = 240 };
 static struct {
-    int enabled, width, height, lossy, pending, staged;
+    int enabled, sweep, width, height, lossy, pending, staged;
     sraRect rect;
     char *pixels;
 } strip;
@@ -196,14 +196,18 @@ static void clear_strip(void) {
 static rfbBool enable_strip(rfbClientPtr client, void **data, int encoding) {
     (void)client;
     (void)data;
-    if (!encoding) strip.enabled = 0;
+    if (!encoding) strip.enabled = strip.sweep = 0;
+    if (encoding == LUMA_SWEEP) {
+        strip.sweep = 1;
+        return TRUE;
+    }
     if (encoding != LUMA_STRIP) return FALSE;
     strip.enabled = 1;
     return TRUE;
 }
 
 static void register_strip(void) {
-    static int encodings[] = { LUMA_STRIP, 0 };
+    static int encodings[] = { LUMA_STRIP, LUMA_SWEEP, 0 };
     static rfbProtocolExtension extension = {
         .pseudoEncodings = encodings, .enablePseudoEncoding = enable_strip
     };
@@ -352,7 +356,9 @@ static void restore_sweep_edge(rfbClientPtr client) {
     sraRgnAnd(edge, client->modifiedRegion);
     if (region_pixels(edge) >= 8192) {
         strip.rect = r;
-        if (strip_message(client, 1)) {
+        // A matching viewer can paint this edge with the following
+        // Tight update instead of displaying an intermediate frame.
+        if (strip_message(client, strip.sweep ? 2 : 1)) {
             sraRgnSubtract(client->modifiedRegion, edge);
             if (trace_enabled) fprintf(stderr, "sweep_edge %zu\n", region_pixels(edge));
         }

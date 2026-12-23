@@ -619,9 +619,9 @@ window.motionReady = () => {
       return;
     }""")
                 if args.check_dock_refinement:
-                    marker = 'this._display.blitImage(x, y, width, height, pixels, 0);'
+                    marker = 'else this._display.blitImage(x, y, width, height, pixels, 0);'
                     assert modified.count(marker) == 1
-                    modified = modified.replace(marker, marker + ' window.stripRestores = (window.stripRestores || 0) + 1;')
+                    modified = modified.replace(marker, marker + '\n        window.stripRestores = (window.stripRestores || 0) + 1;')
                     marker = 'if (!draining && !deferDockPull && !this._display.pending())'
                     assert original.count(marker) == 1
                     modified = modified.replace(marker, '''

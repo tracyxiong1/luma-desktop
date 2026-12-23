@@ -185,6 +185,7 @@ const cursorNames = new Set(`default context-menu help pointer progress wait cel
   se-resize sw-resize w-resize ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize
   all-scroll zoom-in zoom-out`.split(/\s+/));
 const LUMA_STRIP = 0x4c535452;
+const LUMA_SWEEP = 0x4c535750;
 const LUMA_WEBP = 0x4c574250;
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
 const FRAMEBUFFER_UPDATE = 0;
@@ -595,6 +596,13 @@ class ClearRFB extends RFB {
     return complete;
   }
   _handleRect() {
+    // The sweep marker is a separate RFB update. Queue its pixels only
+    // once the following rectangle starts, so both share a display flip.
+    if (this.sweepEdge) {
+      const {x, y, width, height, pixels} = this.sweepEdge;
+      this.sweepEdge = null;
+      this._display.blitImage(x, y, width, height, pixels, 0);
+    }
     if (this._FBU.encoding === LUMA_CURSOR) {
       if (!interactive || !this.health?.limits?.named_cursor) return this._fail('Unexpected cursor shape');
       if (this._sock.rQwait('Cursor shape', 16)) return false;
@@ -607,7 +615,7 @@ class ClearRFB extends RFB {
       const {x, y, width, height} = this._FBU;
       const op = this._sock.rQshift8();
       const top = this._fbHeight - 240;
-      if (!this.health?.limits?.dock_cache || op > 1 || y < top || x + width > this._fbWidth ||
+      if (!this.health?.limits?.dock_cache || op > 2 || y < top || x + width > this._fbWidth ||
           y + height > this._fbHeight || !width || !height) return this._fail('Invalid Dock cache region');
       if (!op) {
         if (x || width !== this._fbWidth || height !== 240 || this._canvas.width !== width ||
@@ -620,7 +628,8 @@ class ClearRFB extends RFB {
           const start = 4 * ((y - top + i) * this._fbWidth + x);
           pixels.set(this.dockStrip.data.subarray(start, start + 4 * width), 4 * i * width);
         }
-        this._display.blitImage(x, y, width, height, pixels, 0);
+        if (op === 2) this.sweepEdge = {x, y, width, height, pixels};
+        else this._display.blitImage(x, y, width, height, pixels, 0);
       }
       return true;
     }
@@ -1603,7 +1612,7 @@ class ClearRFB extends RFB {
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
       encodings.pseudoEncodingContinuousUpdates,
       ...(interactive && this.health?.limits?.named_cursor ? [LUMA_CURSOR] : []),
-      ...(this.health?.limits?.dock_cache && hd.checked ? [LUMA_STRIP] : []),
+      ...(this.health?.limits?.dock_cache && hd.checked ? [LUMA_STRIP, LUMA_SWEEP] : []),
       ...(this.health?.limits?.lossless_webp ? [LUMA_WEBP] : []),
       ...(outputBoundary ? [SUPPORTED_MESSAGES] : []),
     ]);

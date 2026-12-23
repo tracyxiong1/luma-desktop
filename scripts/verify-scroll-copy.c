@@ -1073,7 +1073,14 @@ static void check_strip(rfbClientPtr client, int level) {
     client->tightQualityLevel = level;
     save_strip(client);
     assert(!strip.pixels);
+    assert(enable_strip(client, NULL, LUMA_SWEEP));
+    assert(strip.sweep && !strip.enabled);
     assert(enable_strip(client, NULL, LUMA_STRIP));
+    assert(strip.sweep && strip.enabled);
+    assert(!enable_strip(client, NULL, 0));
+    assert(!strip.enabled && !strip.sweep);
+    assert(enable_strip(client, NULL, LUMA_STRIP));
+    assert(!strip.sweep);
     strip.lossy = 1;
     save_strip(client);
     assert(!strip.pixels);
