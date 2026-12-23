@@ -1519,7 +1519,11 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         client->preferredEncoding == rfbEncodingTight && scroll_quality(client);
     // During bottom-edge magnification, group the height of an HD icon
     // into one Tight rectangle but keep gaps between neighbours intact.
-    const int dock_preview = small && y0 >= screen->height - 224 && height <= 160 &&
+    // When the pointer leaves the panel for the Dock, the compositor
+    // may publish both strips together. The lower strip spans the output
+    // even when only one icon changed. Use the same icon tiles there.
+    const int dock_preview = (small || mode == FRAME_BAND) &&
+        y0 >= screen->height - 224 && height <= 160 &&
         !copied.right && client && client->preferredEncoding == rfbEncodingTight && dock_quality(client);
     // Group nearby text lines in compact standard-quality menus. Separate
     // 16-row Tight rectangles can cost more than the gaps between glyphs.
@@ -1528,7 +1532,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
         client->tightQualityLevel == 7;
     const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
         compact_text ? 64 : small || artwork ? 16 : compact_grid ? 96 : 32;
-    const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;
+    const int tile_width = jpeg_pane ? 64 : small || grid || dock_preview ? 8 : 32;
     // Never merge a full-width safety strip with the smaller hover
     // damage beside verified copies, even when both share a tile.
     for (int top = 0, next; top < height; top = next) {

@@ -573,6 +573,24 @@ static void check_dock_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
         sraRgnDestroy(next);
         sraRgnDestroy(far);
     }
+    // A simultaneous panel change makes the lower band full width.
+    // Keep two icons separate, but combine the rows of each icon.
+    static uint32_t band[160][PITCH];
+    band[3][1] = band[119][5] = band[30][25] = 1;
+    client->preferredEncoding = rfbEncodingTight;
+    for (int level = 4; level <= 6; level += 2) {
+        client->tightQualityLevel = level;
+        int y = ROWS - 160;
+        memset(backing, 0, sizeof(backing));
+        refresh(screen, (const char *)band, PITCH, 160, 0, y, FRAME_BAND);
+        assert(!memcmp(band, backing[y], sizeof(band)));
+        sraRegion *damage = sraRgnCreateRect(1, y+3, 6, y+120);
+        sraRegion *neighbor = sraRgnCreateRect(25, y+30, 26, y+31);
+        sraRgnOr(damage, neighbor);
+        check_damage_and_clear(client, damage);
+        sraRgnDestroy(neighbor);
+        sraRgnDestroy(damage);
+    }
     client->preferredEncoding = encoding;
     client->tightQualityLevel = quality;
 }
