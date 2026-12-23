@@ -774,7 +774,7 @@ class ClearRFB extends RFB {
   }
   // Reserve temporary JPEG for sustained motion on a bandwidth-limited HD
   // connection. The exporter repaints affected pixels once quality is unset.
-  trackHDScroll(now, magnitude) {
+  trackHDScroll(now, magnitude, discrete = false) {
     if (!hd.checked || !this.fullFrameReady || this.waitingForOutputBoundary) return;
     // Smaller HD views usually fit lossless copies. Only trade quality
     // for motion on slow links, retaining more detail for icon labels.
@@ -783,6 +783,15 @@ class ClearRFB extends RFB {
     const continuing = now - this.lastWheelAt < 120;
     if (!continuing) this.copyScrollUntil = 0;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
+    // Reserve the lowest temporary JPEG level for rapid, repeated wheel
+    // notches. Keep fine trackpad gestures and isolated steps at normal quality.
+    const notch = discrete && magnitude >= 50;
+    const rapid = notch && this.lastNotch && now - this.lastWheelAt < 100;
+    this.lastNotch = notch;
+    if (this.fastWheel && !rapid) {
+      this.fastWheel = false;
+      this._sendEncodings();
+    }
     this.lastWheelAt = now;
     const sustained = continuing && this.scrollTravel >= 180;
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !sustained)) return;
@@ -805,6 +814,8 @@ class ClearRFB extends RFB {
     // Let the last compressed frame drain to avoid repainting lossless pixels
     // twice during the tail of a browser's native smooth scroll.
     const constrained = sustained && scrollWireQuality(quality, this.health?.limits, this.losslessBitsPerMs) === 1;
+    if (sustained && this.scrollPreviewQuality !== SLOW_SCROLL_QUALITY)
+      this.fastWheel = constrained && rapid && this.health?.limits?.fast_scroll_quality === 0;
     const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
     // Let the last smooth-scroll commit drain before switching back to
@@ -857,6 +868,7 @@ class ClearRFB extends RFB {
     if (!this.scrollPreviewQuality) return;
     clearTimeout(this.scrollEnd);
     this.scrollPreviewQuality = 0;
+    this.fastWheel = false;
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
     if (rfb !== this || !this.transportConnected) return;
@@ -877,7 +889,8 @@ class ClearRFB extends RFB {
     const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) * unit;
     // Empty wheel samples must neither start nor prolong a pixel gesture.
     if (!magnitude) return;
-    if (!event.ctrlKey) this.trackHDScroll(now, magnitude);
+    if (!event.ctrlKey) this.trackHDScroll(now, magnitude,
+      mode === WheelEvent.DOM_DELTA_LINE || magnitude >= 100);
     const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
     // Match the compositor's finger timeout. A trackpad can accelerate past
     // 50px, but keep isolated large deltas and 100/120px mouse notches discrete.
@@ -1199,7 +1212,8 @@ class ClearRFB extends RFB {
       if (lowBandwidthPreview()) available.push(encodings.pseudoEncodingQualityLevel0 + 7);
       else if (this.scrollPreviewQuality) {
         const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
-        available.push(encodings.pseudoEncodingQualityLevel0 + level);
+        const fast = level === 1 && this.fastWheel;
+        available.push(encodings.pseudoEncodingQualityLevel0 + (fast ? 0 : level));
       }
     }
     RFB.messages.clientEncodings(this._sock, [

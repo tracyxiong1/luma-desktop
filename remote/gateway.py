@@ -287,7 +287,7 @@ class Handler(ProxyRequestHandler):
                     # Stock X11 capture also uses control input but lacks
                     # the headless exporter's automatic lossless repaint.
                     if self.server.interactive_preview:
-                        browser = dict(browser, constrained_scroll_quality=1, recovery_quality=6,
+                        browser = dict(browser, constrained_scroll_quality=1, fast_scroll_quality=0, recovery_quality=6,
                                        lossless_webp=True, dock_cache=True, named_cursor=True)
                     state['transport'] = {'limits': LIMITS, 'browser': browser,
                                           'last': self.server.last_transport}

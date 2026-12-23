@@ -946,6 +946,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(client);
     sraRgnMakeEmpty(client->modifiedRegion);
     check_partial_lossless_pull(client);
+    check_scroll_refinement(client, 0);
     check_scroll_refinement(client, 1);
     check_scroll_refinement(client, 3);
     check_scroll_refinement(client, 6);

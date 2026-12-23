@@ -48,11 +48,12 @@ static int pipeline_update(int requests, int64_t now) {
     return now < pipeline_until_ms;
 }
 
-// The HD viewer negotiates quality 1, 3 or 6 during scrolls or Dock sweeps. Keep a bounded
+// The HD viewer negotiates quality 0, 1, 3 or 6 during scrolls or Dock sweeps. Keep a bounded
 // region of possible JPEG pixels, including destinations of later copies.
 // Repaint it after SetEncodings returns to lossless, even on a static desktop.
 static int scroll_quality(rfbClientPtr client) {
-    return client->tightQualityLevel == 1 || client->tightQualityLevel == 3 || client->tightQualityLevel == 6;
+    return client->tightQualityLevel == 0 || client->tightQualityLevel == 1 ||
+           client->tightQualityLevel == 3 || client->tightQualityLevel == 6;
 }
 
 static sraRegion *refine, *scroll_focus, *text_pending;
@@ -255,7 +256,7 @@ static void track_scroll_damage(rfbClientPtr client) {
         if (region_pixels(client->copyRegion) >= 512 * 1024)
             scroll_focus = sraRgnBBox(client->copyRegion);
     }
-    constrained_scroll = client->tightQualityLevel == 1;
+    constrained_scroll = client->tightQualityLevel == 0 || client->tightQualityLevel == 1;
     sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
     sraRgnOr(pending, client->copyRegion);
     if (!sraRgnEmpty(pending)) {

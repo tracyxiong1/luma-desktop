@@ -917,7 +917,7 @@ def main():
     content.add_argument('--cards', action='store_true', help='scroll thumbnails and variable-height browser cards')
     content.add_argument('--row-height', type=int, choices=range(24, 49), metavar='24..48',
                         help='browser list line height in CSS pixels (default 36)')
-    parser.add_argument('--check-refinement', type=int, choices=(1, 3, 6), nargs='?', const=3,
+    parser.add_argument('--check-refinement', type=int, choices=(0, 1, 3, 6), nargs='?', const=3,
                         help='require temporary HD compression and exact RGB recovery on the Chrome cards')
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
@@ -940,10 +940,10 @@ def main():
         parser.error('--changing-title requires --tab --feed')
     if args.check_text_webp:
         args.check_webp = True
-    if args.check_webp and not (args.feed and args.check_refinement == 1):
-        parser.error('--check-webp requires --feed --check-refinement 1')
+    if args.check_webp and not (args.feed and args.check_refinement in (0, 1)):
+        parser.error('--check-webp requires --feed --check-refinement 0 or 1')
     if args.feed:
-        if not args.cards or args.trace_reversals or not args.check_refinement:
+        if not args.cards or args.trace_reversals or args.check_refinement is None:
             parser.error('--feed requires --cards --check-refinement and excludes --trace-reversals')
         args.trace_pointer = args.trace_frames = True
     if args.trace_reversals:
@@ -954,7 +954,7 @@ def main():
     if args.check_cursor and not use_browser:
         parser.error('--check-cursor requires a browser')
     scale = 2 if args.hd else 1
-    if args.check_refinement and not (args.hd and args.cards):
+    if args.check_refinement is not None and not (args.hd and args.cards):
         parser.error('--check-refinement requires --hd --cards')
     if args.hd and not use_browser:
         parser.error('--hd requires a browser')
@@ -1200,9 +1200,9 @@ def main():
         if args.trace_reversals:
             assert all(not row['total'] for row in results['luma']['reversals']), results['luma']['reversals']
             assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
-        if args.check_refinement:
+        if args.check_refinement is not None:
             assert f'Using image quality level {args.check_refinement} ' in (run/'remote-exporter-1.log').read_text()
-            if args.from_dock and args.check_refinement in (1, 3):
+            if args.from_dock and args.check_refinement in (0, 1, 3):
                 # Renegotiation can repeat the current quality during a gesture.
                 levels = results['luma']['quality_levels']
                 assert [level for level, _ in groupby(levels)] == ['6', str(args.check_refinement)], levels

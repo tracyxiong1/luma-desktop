@@ -451,6 +451,26 @@ shrink.trackHDScroll(1500, 12);
 assert.deepEqual(previews.pop(), [6,240]);
 const narrow = {...compact, health:{limits}, losslessBitsPerMs:1500, lastWheelAt:0,
   _fbWidth:2240, _fbHeight:1408};
+// Limit quality zero to exporters that restore it and rapid wheel streams.
+for (const [capable, rate, interval, discrete, expected] of [
+  [true, 1500, 99, true, true], [true, 1500, 100, true, false],
+  [false, 1500, 40, true, false], [true, 2200, 40, true, false],
+  [true, 1500, 40, false, false],
+]) {
+  let restores = 0;
+  const probe = {...narrow, losslessBitsPerMs:rate,
+    health:{limits:capable ? {...limits,fast_scroll_quality:0} : limits},
+    previewMotion(q) { this.scrollPreviewQuality = q; },
+    _sendEncodings() { restores++; }};
+  probe.trackHDScroll(1000, 120, discrete);
+  assert.ok(!probe.fastWheel);
+  probe.trackHDScroll(1000 + interval, 120, discrete);
+  assert.equal(probe.fastWheel, expected);
+  probe.trackHDScroll(1010 + interval, 8);
+  assert.ok(!probe.fastWheel);
+  assert.equal(restores, Number(expected));
+  clearTimeout(probe.scrollTailPull);
+}
 narrow.trackHDScroll(1000, 120);
 narrow.trackHDScroll(1040, 60);
 assert.deepEqual(previews.pop(), [3,430]);
