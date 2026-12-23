@@ -130,20 +130,36 @@ def exercise(page, run, control, result, proxy):
     assert result['motion']['observed'] - frames[-1][0] >= 350, 'menu did not settle'
     assert result['interval_ms']['highlight_settle'] < 500, 'queued motion after wheel release'
     wait(lambda: menu()['selection'] == 7, 'Command 05 after reversing scroll')
-    adapter.input('click', 1)
-    wait(lambda: (w := window()) and w['id'] == original['id'] and w['title'] == 'GTK 4 command 05',
-         'parked pointer activates Command 05')
+    # Reverse by one row and click before a display round trip.
+    if result['reverse_click']:
+        result['click_delay_ms'] = canvas.evaluate("""(c, [x,y]) => {
+            const rect = c.getBoundingClientRect();
+            const pos = {bubbles:true, clientX:rect.x+x*rect.width/c.width,
+                         clientY:rect.y+y*rect.height/c.height};
+            const start = performance.now();
+            c.dispatchEvent(new WheelEvent('wheel', {...pos, deltaY:-32}));
+            c.dispatchEvent(new MouseEvent('mousedown', {...pos, buttons:1}));
+            c.dispatchEvent(new MouseEvent('mouseup', pos));
+            return performance.now()-start;
+        }""", [x,y])
+        command = '04'
+    else:
+        adapter.input('click', 1)
+        command = '05'
+    wait(lambda: (w := window()) and w['id'] == original['id'] and w['title'] == f'GTK 4 command {command}',
+         f'parked pointer activates Command {command}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--standard', action='store_true')
+    parser.add_argument('--reverse-click', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='viewer-menu-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    result = dict(passed=False, standard=args.standard)
+    result = dict(passed=False, standard=args.standard, reverse_click=args.reverse_click)
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
                                extra_args=['--headless', '--desktop-preview', '--with-gtk4', '--profile', 'release']) as (_, live),
