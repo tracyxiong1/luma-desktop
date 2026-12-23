@@ -37,9 +37,9 @@ def main():
             raise RuntimeError('LibVNCServer headers differ from the lock')
         subprocess.run(['/usr/bin/dpkg-deb', '-x', package, work], check=True)
         output = work/'headless-capture'
-        subprocess.run(['/usr/bin/cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
+        subprocess.run(['/usr/bin/cc', '-std=c11', '-pthread', '-Wall', '-Wextra', '-Werror', '-O2',
                         '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2', '-Wl,-z,relro,-z,now',
-                        '-I', work/'usr/include', SOURCE, binary, '-o', output], check=True)
+                        '-I', work/'usr/include', SOURCE, binary, '-ldl', '-o', output], check=True)
         if any(sha(ROOT/name) != expected for name, expected in inputs.items()):
             raise RuntimeError('Luma capture sources changed during build')
         result = dict(inputs=inputs, binary_sha256=sha(output), headers_sha256=headers['sha256'])

@@ -152,6 +152,7 @@ function startupDownloadRate() {
   return rates.length >= 2 ? Math.round(Math.max(...rates)) : null;
 }
 
+const LUMA_WEBP = 0x4c574250;
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
 const FRAMEBUFFER_UPDATE = 0;
 const FRAMEBUFFER_UPDATE_REQUEST = 3;
@@ -469,6 +470,24 @@ class ClearRFB extends RFB {
     return complete;
   }
   _handleRect() {
+    if (this._FBU.encoding === LUMA_WEBP) {
+      const {x, y, width, height} = this._FBU;
+      if (this._sock.rQwait('WebP length', 4)) return false;
+      const size = this._sock.rQshift32();
+      if (size < 25 || size > 1024 * 1024 || !width || !height || width * height > 512 * 1024 ||
+          x + width > this._fbWidth || y + height > this._fbHeight) return this._fail('Invalid WebP rectangle');
+      if (this._sock.rQwait('WebP image', size, 4)) return false;
+      const data = this._sock.rQshiftBytes(size);
+      const view = new DataView(data.buffer, data.byteOffset, size);
+      const dimensions = view.getUint32(21, true);
+      // Accept only opaque, single-image RIFF/WEBP/VP8L from the exporter.
+      if (!this.health?.limits?.lossless_webp || view.getUint32(4, true) !== size - 8 ||
+          view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57454250 ||
+          view.getUint32(12) !== 0x5650384c || data[20] !== 0x2f ||
+          dimensions !== (width - 1) + (height - 1) * 16384) return this._fail('Invalid lossless WebP');
+      this._display.imageRect(x, y, width, height, 'image/webp', data);
+      return true;
+    }
     if (this._FBU.encoding !== SUPPORTED_MESSAGES) return super._handleRect();
     if (!this.waitingForOutputBoundary || this.outputRefresh.boundaryReceived ||
         this._FBU.width !== 64 || this._FBU.height !== 0) {
@@ -1061,6 +1080,7 @@ class ClearRFB extends RFB {
       encodings.pseudoEncodingLastRect, encodings.pseudoEncodingQEMUExtendedKeyEvent,
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
       encodings.pseudoEncodingContinuousUpdates,
+      ...(this.health?.limits?.lossless_webp ? [LUMA_WEBP] : []),
       ...(outputBoundary ? [SUPPORTED_MESSAGES] : []),
     ]);
   }

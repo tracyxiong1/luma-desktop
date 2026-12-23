@@ -864,12 +864,15 @@ def main():
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
+    parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in browser comparisons')
     args = parser.parse_args()
+    if args.check_webp and not (args.feed and args.check_refinement == 1):
+        parser.error('--check-webp requires --feed --check-refinement 1')
     if args.feed:
         if not args.cards or args.trace_reversals or not args.check_refinement:
             parser.error('--feed requires --cards --check-refinement and excludes --trace-reversals')
@@ -957,6 +960,11 @@ def main():
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed)
+                if args.check_webp and name == 'luma':
+                    log = (run/'remote-exporter-1.log').read_text()
+                    sizes = re.findall(r'^dense \d+ \d+ (\d+) 1$', log, re.M)
+                    assert sizes, 'no lossless WebP rectangle sent'
+                    results[name]['webp_bytes'] = list(map(int, sizes))
                 if args.from_dock:
                     results[name]['from_dock'] = True
                     if name == 'luma':

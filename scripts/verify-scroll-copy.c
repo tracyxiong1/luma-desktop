@@ -622,6 +622,74 @@ static void check_column_refinement(rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
+static void check_dense_snapshot(rfbClientPtr client) {
+    register_webp();
+    if (!encode_rgb || !free_webp) return; // Optional system library.
+    sraRgnMakeEmpty(client->modifiedRegion);
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->requestedRegion);
+    refine = sraRgnCreateRect(32, 8, 128, 72);
+    start_dense(client->screen);
+    assert(!dense_pending);
+    assert(enable_webp(client, NULL, LUMA_WEBP));
+    start_dense(client->screen);
+    assert(dense_pending && dense.running);
+    // The worker must only read its snapshot, and never restore stale pixels.
+    backing[8][32] ^= 1;
+    assert(!pthread_join(dense.thread, NULL));
+    dense.running = 0;
+    assert(dense.length > 25 && !memcmp(dense.data, "RIFF", 4));
+    sraRgnOr(client->requestedRegion, refine);
+    assert(send_dense(client) < 0);
+    backing[8][32] ^= 1;
+    sraRgnMakeEmpty(client->requestedRegion);
+    assert(!send_dense(client));
+    sraRgnOr(client->requestedRegion, refine);
+    assert(send_dense(client) > 0 && sraRgnEmpty(client->requestedRegion));
+    sraRgnOr(client->requestedRegion, refine);
+    int quality = client->tightQualityLevel;
+    client->tightQualityLevel = -1;
+    backing[8][32] ^= 1;
+    refine_after_scroll(client);
+    assert(dense_pending && dense.running && dense_retried);
+    assert(!pthread_join(dense.thread, NULL));
+    dense.running = 0;
+    backing[8][32] ^= 1;
+    background_due = 1;
+    refine_after_scroll(client);
+    assert(!dense_pending && !refine && !sraRgnEmpty(client->modifiedRegion));
+    // A copy during the first encode expands the damage to a whole pane.
+    sraRgnMakeEmpty(client->modifiedRegion);
+    memset(backing, 0, sizeof(backing));
+    for (int y = 8; y < 968; ++y)
+        for (int x = 128; x < 384; ++x) backing[y][x] = x;
+    refine = sraRgnCreateRect(128, 8, 384, 968);
+    start_dense(client->screen);
+    assert(dense.running && !pthread_join(dense.thread, NULL));
+    dense.running = 0;
+    sraRegion *pane = sraRgnCreateRect(64, 8, 2080, 968);
+    sraRgnOr(refine, pane);
+    sraRgnOr(client->requestedRegion, pane);
+    refine_after_scroll(client);
+    assert(dense.running && dense_retried && awaiting_refinement);
+    assert(!pthread_join(dense.thread, NULL));
+    dense.running = 0;
+    sraRgnMakeEmpty(client->modifiedRegion);
+    track_scroll_damage(client);
+    sraRgnOr(refine, pane);
+    background_due = 1;
+    refine_after_scroll(client);
+    assert(!dense_pending && !refine && !dense.running);
+    check_damage_and_clear(client, pane);
+    sraRgnDestroy(pane);
+    client->tightQualityLevel = quality;
+    clear_refinement();
+    discard_dense();
+    assert(!dense_pending && !dense.pixels);
+    disconnected(client);
+    assert(!webp_enabled);
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -817,6 +885,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     close(channel[0]);
     close(channel[1]);
+    check_dense_snapshot(client);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);

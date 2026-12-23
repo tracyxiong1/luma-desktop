@@ -4,6 +4,8 @@
 #include <rfb/rfb.h>
 #include <rfb/rfbregion.h>
 #include <endian.h>
+#include <dlfcn.h>
+#include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -52,6 +54,7 @@ static int scroll_quality(rfbClientPtr client) {
 }
 
 static sraRegion *refine, *scroll_focus;
+static int dense_pending, dense_retried;
 static int awaiting_refinement, next_band, constrained_scroll;
 static int64_t background_due;
 
@@ -64,6 +67,7 @@ static int64_t monotonic_ms(void) {
 static void forget_focus(void) {
     if (scroll_focus) sraRgnDestroy(scroll_focus);
     scroll_focus = NULL;
+    dense_pending = dense_retried = 0;
     next_band = 0;
     constrained_scroll = 0;
     background_due = 0;
@@ -174,13 +178,161 @@ static sraRegion *sparse_columns(rfbScreenInfoPtr screen, sraRegion *damage) {
     return early;
 }
 
+// Negotiated only on the private single-viewer socket. Keep Tight available
+// when the optional system encoder is absent or the damage is fragmented.
+enum { LUMA_WEBP = 0x4c574250 };
+static size_t (*encode_rgb)(const uint8_t *, int, int, int, uint8_t **);
+static void (*free_webp)(void *);
+static int webp_enabled;
+
+static rfbBool enable_webp(rfbClientPtr client, void **data, int encoding) {
+    (void)client;
+    (void)data;
+    if (!encoding) webp_enabled = 0;
+    if (encoding != LUMA_WEBP) return FALSE;
+    webp_enabled = 1;
+    return TRUE;
+}
+
+static void register_webp(void) {
+    static int encodings[] = { LUMA_WEBP, 0 };
+    static rfbProtocolExtension extension = {
+        .pseudoEncodings = encodings, .enablePseudoEncoding = enable_webp
+    };
+    void *lib = dlopen("libwebp.so.7", RTLD_LOCAL | RTLD_NOW);
+    if (!lib) return;
+    encode_rgb = dlsym(lib, "WebPEncodeLosslessRGB");
+    free_webp = dlsym(lib, "WebPFree");
+    if (encode_rgb && free_webp) rfbRegisterProtocolExtension(&extension);
+    else dlclose(lib);
+}
+
+// At most one worker owns a private snapshot. Only the capture thread
+// touches the socket, damage regions and live pixels.
+static struct {
+    pthread_t thread;
+    sraRect rect;
+    uint8_t *pixels, *data;
+    size_t length;
+    int running;
+} dense;
+
+static void *encode_dense(void *unused) {
+    (void)unused;
+    int w = dense.rect.x2 - dense.rect.x1, h = dense.rect.y2 - dense.rect.y1;
+    uint8_t *rgb = malloc(3*w*h);
+    if (rgb) {
+        for (int i = 0; i < w*h; i++) memcpy(rgb + 3*i, dense.pixels + 4*i, 3);
+        dense.length = encode_rgb(rgb, w, h, 3*w, &dense.data);
+        free(rgb);
+    }
+    return NULL;
+}
+
+static void discard_dense(void) {
+    if (dense.running) {
+        if (pthread_tryjoin_np(dense.thread, NULL)) return;
+        dense.running = 0;
+    }
+    free(dense.pixels);
+    if (dense.data) free_webp(dense.data);
+    memset(&dense, 0, sizeof(dense));
+}
+
+static void start_dense(rfbScreenInfoPtr screen) {
+    if (!webp_enabled || sraRgnEmpty(refine) || screen->serverFormat.redShift != 0 ||
+        screen->serverFormat.greenShift != 8 || screen->serverFormat.blueShift != 16) return;
+    discard_dense();
+    if (dense.running) return;
+    sraRegion *box = sraRgnBBox(refine);
+    sraRect r;
+    int found = sraRgnPopRect(box, &r, 0);
+    sraRgnDestroy(box);
+    if (!found) return;
+    int w = r.x2 - r.x1, h = r.y2 - r.y1;
+    if (r.x1 < 0 || r.y1 < 0 || r.x2 > screen->width || r.y2 > screen->height ||
+        w <= 0 || h <= 0 || w*h > 512*1024 || (size_t)(w*h) > region_pixels(refine)*2) return;
+    dense.pixels = malloc(4*w*h);
+    if (!dense.pixels) return;
+    dense.rect = r;
+    for (int y = 0; y < h; y++)
+        memcpy(dense.pixels + 4*w*y,
+               screen->frameBuffer + (r.y1+y)*screen->paddedWidthInBytes + 4*r.x1, 4*w);
+    if (pthread_create(&dense.thread, NULL, encode_dense, NULL)) {
+        discard_dense();
+        return;
+    }
+    dense.running = dense_pending = 1;
+    if (screen->displayFinishedHook) fprintf(stderr, "snapshot %d %d %d\n", w, h, dense_retried);
+}
+
+// A new copy, resize or input can supersede the snapshot while encoding.
+// Only consume a pull covering the whole rectangle and all outstanding damage.
+static int send_dense(rfbClientPtr client) {
+    rfbScreenInfoPtr screen = client->screen;
+    if (!webp_enabled || !sraRgnEmpty(client->copyRegion) || !sraRgnEmpty(client->modifiedRegion))
+        return 0;
+    sraRect r = dense.rect;
+    int w = r.x2 - r.x1, h = r.y2 - r.y1;
+    if (r.x2 > screen->width || r.y2 > screen->height) return 0;
+    sraRegion *box = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
+    sraRegion *rest = sraRgnCreateRgn(refine);
+    sraRgnSubtract(rest, box);
+    sraRgnSubtract(box, client->requestedRegion);
+    int covered = sraRgnEmpty(box) && sraRgnEmpty(rest);
+    sraRgnDestroy(rest);
+    sraRgnDestroy(box);
+    if (!covered) return 0;
+    for (int y = 0; y < h; y++)
+        if (memcmp(dense.pixels + 4*w*y,
+                   screen->frameBuffer + (r.y1+y)*screen->paddedWidthInBytes + 4*r.x1, 4*w)) return -1;
+    size_t len = dense.length;
+    if (!len || len > 1024*1024) return 0;
+    uint16_t header[] = {0, htons(1), htons(r.x1), htons(r.y1), htons(w), htons(h),
+        htons(LUMA_WEBP >> 16), htons(LUMA_WEBP & 65535), htons(len >> 16), htons(len & 65535)};
+    int ok = rfbWriteExact(client, (char *)header, sizeof(header)) > 0 &&
+        rfbWriteExact(client, (char *)dense.data, len) > 0;
+    if (screen->displayFinishedHook) fprintf(stderr, "dense %d %d %zu %d\n", w, h, len, ok);
+    if (!ok) rfbCloseClient(client);
+    else sraRgnMakeEmpty(client->requestedRegion);
+    return 1;
+}
+
 static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
         if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;
         background_due = 0;
-        if (constrained_scroll && region_pixels(refine) >= 1024 * 1024) {
+        int resplit = 0;
+        if (dense_pending && webp_enabled) {
+            if (sraRgnEmpty(client->requestedRegion)) return;
+            if (dense.running && pthread_tryjoin_np(dense.thread, NULL)) {
+                background_due = monotonic_ms() + 10;
+                return;
+            }
+            dense.running = 0;
+            int sent = send_dense(client);
+            if (sent < 0 && !dense_retried) {
+                // Smooth scrolling can commit one last change during the
+                // first encode. Retry once, still rechecking every pixel.
+                dense_pending = 0;
+                dense_retried = 1;
+                start_dense(client->screen);
+                if (dense_pending) {
+                    background_due = monotonic_ms() + 10;
+                    return;
+                }
+            }
+            // A final CopyRect can expand the damage beyond the snapshot.
+            // Reclassify the expanded pane once rather than sending stale pixels.
+            resplit = !dense_retried && !sent;
+            if (sent > 0) {
+                clear_refinement();
+                return;
+            }
+        }
+        if ((constrained_scroll || resplit) && region_pixels(refine) >= 1024 * 1024) {
             sraRegion *early = sparse_columns(client->screen, refine);
             size_t area = region_pixels(early);
             if (area >= 512 * 1024 && region_pixels(refine) - area >= 128 * 1024 &&
@@ -189,6 +341,8 @@ static void refine_after_scroll(rfbClientPtr client) {
                 sraRgnSubtract(refine, early);
                 sraRgnDestroy(early);
                 forget_focus();
+                dense_retried = resplit;
+                start_dense(client->screen);
                 next_band = 4; // The dense remainder needs only one pull.
                 awaiting_refinement = 1;
                 return;
@@ -236,6 +390,7 @@ static void refine_after_scroll(rfbClientPtr client) {
 static void disconnected(rfbClientPtr client) {
     (void) client;
     clear_refinement();
+    webp_enabled = 0;
     viewer = -1;
     awaiting_copy = 0;
     awaiting_pull = 0;
@@ -864,6 +1019,7 @@ int main(int argc, char **argv) {
     screen->maxClientWait = 3000;
     screen->alwaysShared = TRUE;
     rfbSetCursor(screen, NULL);
+    register_webp();
     rfbInitServer(screen);
     int waiting = -1;
     for (;;) {
@@ -873,7 +1029,8 @@ int main(int argc, char **argv) {
             {viewer, POLLIN, 0},
             {supervisor, POLLIN, 0},
         };
-        int timeout = -1;
+        if (!dense_pending && dense.pixels) discard_dense();
+        int timeout = !dense_pending && dense.running ? 50 : -1;
         if (background_due && screen->clientHead && !scroll_quality(screen->clientHead)) {
             int64_t remaining = background_due - monotonic_ms();
             timeout = remaining > 0 ? (int)remaining : 0;
