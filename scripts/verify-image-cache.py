@@ -53,6 +53,34 @@ def check_alignment():
         assert image_chunks(data, limit, cache) == (data[:limit], data[limit:])
 
 
+def check_replay():
+    replay = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['replay_image_cache']
+    image = block(12)
+    payload = b'p' + image * 3 + b't'
+    messages = [payload[:100], payload[100:400], payload[400:]]
+    result = replay(messages, ImageCache)
+    assert result['cold_v2_zlib'] < result['cold_v2']
+    assert result['cold_v2_aligned'] < result['cold_v2']
+
+    # Repartitioning cannot discard literal bytes or exceed the receiver cap.
+    streams = []
+    class Recorder:
+        def __init__(self, version):
+            self.messages = []
+            streams.append(self.messages)
+
+        def encode(self, data):
+            assert 0 < len(data) <= 16384
+            self.messages.append(data)
+            return data
+
+    payload += b'x' * 17000 + image[:3] + b'y' * 20000 + image[-2:] + b'tail'
+    messages = [payload[i:i+4096] for i in range(0, len(payload), 4096)]
+    replay(messages, Recorder)
+    assert streams[:2] == [messages, messages]
+    assert b''.join(streams[2]) == payload and streams[2][1:4] == [image] * 3
+
+
 def verify(version):
     cache = ImageCache(version)
     rng = random.Random(42)
@@ -447,5 +475,6 @@ for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base6
 
 if __name__ == '__main__':
     check_alignment()
+    check_replay()
     for version in (1, 2):
         verify(version)

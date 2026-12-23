@@ -18,6 +18,7 @@ import tempfile
 from threading import Thread
 import time
 from urllib.parse import parse_qs, urlsplit
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -247,6 +248,32 @@ def repeated_images(messages):
         seen.add(image)
     return dict(payload=len(stream), candidates=len(images), unique=len(seen),
                 image_bytes=sum(map(len, images)), repeated_bytes=repeated)
+
+
+def replay_image_cache(messages, cache_type):
+    """Compare lossless payload sizes offline, excluding WebSocket framing."""
+    v1, v2 = cache_type(1), cache_type(2)
+    original = cached = compressed = 0
+    for message in messages:
+        original += len(v1.encode(message))
+        packet = v2.encode(message)
+        cached += len(packet)
+        compressed += min(len(packet), len(zlib.compress(packet, 1)))
+
+    # Counterfactual: deliver each JPEG as a separate message, ignoring
+    # waiting time. Keep the 16 KiB limit even on very large images.
+    aligned = cache_type(2)
+    stream = b''.join(messages)
+    total = offset = 0
+    def cost(start, end):
+        return sum(len(aligned.encode(stream[i:min(end, i+16384)]))
+                   for i in range(start, end, 16384))
+    for match in re.finditer(rb'\xff\xd8\xff.*?\xff\xd9', stream, re.S):
+        total += cost(offset, match.start()) + cost(match.start(), match.end())
+        offset = match.end()
+    total += cost(offset, len(stream))
+    return dict(cold_v1=original, cold_v2=cached, cold_v2_zlib=compressed,
+                cold_v2_aligned=total)
 
 
 def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False):
@@ -492,9 +519,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             from transport import ImageCache
         finally:
             del sys.path[:2]
-        for version in (1, 2):
-            cache = ImageCache(version)
-            result['reuse'][f'cold_v{version}'] = sum(len(cache.encode(m)) for m in messages)
+        result['reuse'].update(replay_image_cache(messages, ImageCache))
         messages.clear()
     if pointer_log:
         counts = pointer_events(pointer_log, start_byte, check_wheel=True, feed=feed)
