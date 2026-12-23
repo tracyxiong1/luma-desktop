@@ -750,7 +750,10 @@ class ClearRFB extends RFB {
       const afterLaunch = !bottom && now < this.launchUntil;
       this.launchUntil = bottom ? now + 3000 : 0;
       const large = this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024;
-      if (bottom && !this.losslessStripBudget) {
+      // A small lossless scroll strip can fit while a window-sized update
+      // still takes over a second. Keep the launch preview through the
+      // first section change on those links.
+      if (bottom && (!this.losslessStripBudget || this.losslessBitsPerMs < 5000)) {
         this.launchPreviewUntil = now + 6000;
       } else if (!this.scrollPreviewQuality && (afterLaunch || large)) {
         this.transitionFrameAt = now;

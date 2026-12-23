@@ -105,12 +105,15 @@ def verify(version):
     start = viewer.index('  extendLaunchPreview(')
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     start = viewer.index('  _sendMouse(')
+    mouse = viewer.index('  _handleMouse(event)')
     release = viewer.index('  releaseInput(')
     decoder += '''
+function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
+  _handleMouse() {}
   _sendMouse(...args) { this.sent = args; }
 } {
-''' + viewer[start:viewer.index('  // On constrained links', start)] + viewer[
+''' + viewer[mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[start:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
 let now = 1000;
@@ -164,9 +167,10 @@ assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY]);
 const sweep = pointer.scrollEnd;
 now += 10;
 pointer._sendMouse(191,950,0);
+assert.equal(pointer.scrollEnd, sweep);
 now += 10;
 pointer._sendMouse(205,950,0);
-assert.equal(pointer.scrollEnd, sweep);
+assert.notEqual(pointer.scrollEnd, sweep);
 now = 1000;
 function connect() {
   const socket = new EventTarget();
@@ -215,6 +219,18 @@ strips.trackHDScroll(379, 8);
 assert.equal(strips.copyScrollUntil, 0);
 assert.equal(previews.length, 3);
 const menu = {...compact, ...launch, launchPreviewUntil:1001, inputConnected:() => true};
+for (const [rate, budget, y, enabled] of [
+  [4000, true, 900, true], [5000, true, 900, false],
+  [Infinity, false, 900, true], [4000, true, 700, false],
+]) {
+  const probe = Object.assign(new PointerProbe(), menu, {
+    launchPreviewUntil:0, losslessBitsPerMs:rate, losslessStripBudget:budget,
+    previewRegions:{}, _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
+  });
+  probe._handleMouse({type:'mousedown', button:0, clientY:y});
+  assert.equal(probe.launchPreviewUntil, enabled ? 7000 : 0);
+  if (enabled) assert.deepEqual(previews.pop(), [6,1800]);
+}
 for (const change of [{fullFrameReady:false}, {waitingForOutputBoundary:true},
                       {inputConnected:() => false}, {launchPreviewUntil:1000}]) {
   ({...menu, ...change}).extendLaunchPreview();
