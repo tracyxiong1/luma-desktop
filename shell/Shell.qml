@@ -524,8 +524,9 @@ ApplicationWindow {
         readonly property string source: dragAnchor ? "drag" : fileDropAnchor
             ? (fileDropAnchor.rejectsFileDrop ? "file-rejected" : "file-drop")
             : keyboardAnchor ? "keyboard" : gripAnchor ? "grip" : trashResult ? "trash-result" : "pointer"
-        readonly property bool requested: !resettingForOutput && !applicationMenu && !trashMenuLoader.item?.visible
-            && !launcherLoader.item?.visible && !workspaceButton.menu?.visible && !topMenusButton.menu?.visible
+        readonly property bool menuOpen: !!applicationMenu || !!trashMenuLoader.item?.visible
+            || !!launcherLoader.item?.visible || !!workspaceButton.menu?.visible || !!topMenusButton.menu?.visible
+        readonly property bool requested: !resettingForOutput && !menuOpen
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
                 || gripAnchor !== null || trashResult || (pointerAnchor !== null && pointerSettled))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
@@ -2422,8 +2423,8 @@ ApplicationWindow {
                 }
                 property bool motionReady: true
                 // A popup still forwards hover events to the strip. Avoid
-                // enlarging a different icon beneath the open app menu.
-                readonly property bool tracking: hovered && motionReady && !dockHint.applicationMenu
+                // enlarging a different icon beneath any open Dock menu.
+                readonly property bool tracking: hovered && motionReady && !dockHint.menuOpen
                 enabled: shellWindow.iconStrip && theme.dockMagnification
                 blocking: false
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad

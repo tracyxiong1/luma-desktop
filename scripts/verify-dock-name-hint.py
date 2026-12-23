@@ -889,6 +889,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         time.sleep(.6)
         frame(report/'trash-menu-crossing.png')
         assert ui()['trash_menu'].get('native_focused') and not hint(), hint()
+        if ui()['dock_magnification'] and position == 'bottom':
+            tools = {c['key']: [c['tool_scale'], c['tool_spread']] for c in ui()['dock_controls']}
+            record('the Trash menu releases the magnification wave over adjacent tools', tools=tools)
+            assert all(pair == [1, 0] for pair in tools.values()), tools
         if position != 'bottom':
             popup = desk.control.request('metrics')['shell_popup_geometry']
             center = popup['y'] + popup['height']/2
@@ -901,6 +905,18 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         neighbor = hint()
         record('Escape over a different icon restores only its name', geometry=neighbor)
         assert neighbor.get('text') == 'Spaces Menu' and neighbor['name_presented'], neighbor
+        if ui()['dock_magnification'] and position == 'bottom':
+            assert next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == 'top-menus') > 1
+            desk.send('click', 1)
+            wait(lambda: ui()['top_menu'].get('native_focused'), 'the adjacent Spaces menu opens')
+            move(*edge)
+            time.sleep(.45)
+            frame(report/'spaces-menu-crossing.png')
+            assert ui()['top_menu'].get('native_focused') and not hint()
+            assert all(c['tool_scale'] == 1 and c['tool_spread'] == 0 for c in ui()['dock_controls'])
+            desk.send('key', 'Escape')
+            wait(lambda: not ui()['top_menu'].get('visible') and hint().get('text', '').startswith('Trash'),
+                 'closing Spaces restores the current Trash hover')
         assert desk.window(STUDIO)['active'] and not desk.control.request('metrics')['pointer_grabbed']
         move(*edge)
         wait(lambda: hint().get('text', '').startswith('Trash'), 'Trash restores its label')
