@@ -33,6 +33,28 @@ static void check(rfbScreenInfoPtr screen, int shift, int left, int right) {
     assert(!memcmp(expected, backing, sizeof(backing)));
 }
 
+// A fixed overlay separates runs with different stationary sidebars.
+static void check_run_margins(rfbScreenInfoPtr screen, int divider) {
+    for (int y = 0; y < ROWS; ++y)
+        for (int x = 0; x < PITCH; ++x)
+            backing[y][x] = y * PITCH + x;
+    memcpy(expected, backing, sizeof(backing));
+    const int first = divider - 9 >= H - divider - 1;
+    const int top = first ? 9 : divider + 1, bottom = first ? divider : H;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            int moves = y >= 9 && y != divider && (y < divider ? x >= 17 : x < W - 23);
+            update[y][x] = backing[Y + y - (moves ? 9 : 0)][X + x];
+            if (moves && y >= top && y < bottom) expected[Y + y][X + x] = update[y][x];
+        }
+    }
+    struct copied_area copied;
+    assert(try_copy_scroll(screen, (const char *)update, X, Y, W, H, 32, 32, &copied));
+    assert(copied.top == top && copied.bottom == bottom);
+    assert(copied.left == (first ? 17 : 0) && copied.right == (first ? W : W - 23));
+    assert(!memcmp(expected, backing, sizeof(backing)));
+}
+
 // An 18-pixel probe stride can miss every 36-pixel list label.
 static void check_repeated_rows(rfbScreenInfoPtr screen, int dy, int phase, int height, int period) {
     enum { HEIGHT = 583 };
@@ -788,6 +810,9 @@ int main(int argc, char **argv) {
         for (size_t j = 0; j < sizeof(margins)/sizeof(*margins); ++j)
             for (int shift = -95; shift <= 95; shift += 19)
                 if (shift) check(screen, shift, margins[i], margins[j]);
+    check_run_margins(screen, 70);
+    check_run_margins(screen, 100);
+    check_run_margins(screen, 130);
     check_repeated_rows(screen, 155, 0, 583, 36);
     check_repeated_rows(screen, -2, 0, 583, 36);
     check_repeated_rows(screen, 2, 0, 583, 36);

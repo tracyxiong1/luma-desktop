@@ -347,12 +347,34 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // checking on sparse lists: the full run is still verified below.
     if (!best) return 0;
     int top = 0, length = 0, run = 0;
+    int left = 0, right = width, run_left = 0, run_right = width;
+    const int end = width - trailing;
     for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
         if (memcmp(pixels + row * stride, old + (row - best) * pitch, bytes)) {
             run = 0;
-        } else if (++run > length) {
+            run_left = 0;
+            run_right = width;
+            continue;
+        }
+        // Check margins while this scanline is hot. A sidebar can share a
+        // boundary tile with moving text. Intersect only within this run.
+        const char *line = pixels + row * stride - inset * 4;
+        const char *source = old + (row - best) * pitch - inset * 4;
+        if (run_left < inset && memcmp(line + run_left * 4, source + run_left * 4, (inset - run_left) * 4)) {
+            int col = inset - 1;
+            while (col > run_left && !memcmp(line + col * 4, source + col * 4, 4)) --col;
+            run_left = col + 1;
+        }
+        if (run_right > end && memcmp(line + end * 4, source + end * 4, (run_right - end) * 4)) {
+            int col = end;
+            while (col + 1 < run_right && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
+            run_right = col;
+        }
+        if (++run > length) {
             length = run;
             top = row + 1 - run;
+            left = run_left;
+            right = run_right;
         }
     }
     // A stationary overlay can split a grid scroll into two long runs.
@@ -363,25 +385,6 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         return 1;
     if (length < min_rows) return 0;
 
-    // A static sidebar and scrolling text can share a boundary tile.
-    // Intersect matching margins across rows, dropping only through the
-    // last mismatched pixel on each side. Each edge moves monotonically.
-    int left = 0, right = width;
-    const int end = width - trailing;
-    for (int row = top; row < top + length && (left < inset || right > end); ++row) {
-        const char *line = pixels + row * stride - inset * 4;
-        const char *source = old + (row - best) * pitch - inset * 4;
-        if (left < inset && memcmp(line + left * 4, source + left * 4, (inset - left) * 4)) {
-            int col = inset - 1;
-            while (col > left && !memcmp(line + col * 4, source + col * 4, 4)) --col;
-            left = col + 1;
-        }
-        if (right > end && memcmp(line + end * 4, source + end * 4, (right - end) * 4)) {
-            int col = end;
-            while (col + 1 < right && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
-            right = col;
-        }
-    }
     // A large update can include a static sidebar or header. Cap the
     // verified moving region to avoid expensive overlapping canvas copies.
     // On a large pane the network cost of repainting the
