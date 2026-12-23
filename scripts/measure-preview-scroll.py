@@ -534,9 +534,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         box = canvas.bounding_box()
         page.mouse.click(box['x'] + 450, box['y'] + 380)
         page.wait_for_timeout(800)
-    if feed and stock:
-        # At 1.5 Mbps the initial desktop can still be arriving during
-        # the focus click. Require an idle baseline before sampling the rail.
+    if (feed or grid) and stock:
+        # A constrained link can still be delivering the initial desktop
+        # when the first scroll starts. Require an idle baseline before sampling the rail.
         socket = proxy.latest()
         for _ in range(40):
             received = socket['sent_down']

@@ -867,8 +867,20 @@ class ClearRFB extends RFB {
       // Standard JPEG menu updates can occupy the link for several
       // timer ticks. Rely on completion pulls while they keep arriving.
       const carry = this.pixelCarry;
-      const draining = this.standardJPEG && carry?.scrolling && now - carry.time < 220 &&
-        (this.frameStart || now - carry.lastLargeUpdate < 64);
+      // During a downlink stall each speculative pull can queue another
+      // obsolete scroll frame. Leave the last request outstanding and
+      // resume on incoming bytes. Input and completion pulls continue.
+      let draining = false;
+      if (carry?.scrolling && now - carry.time < 220) {
+        if (hd.checked && carry.pullBytes !== this.health.receivedBytes) {
+          carry.pullBytes = this.health.receivedBytes;
+          carry.progressAt = now;
+        }
+        const quietLimit = Math.max(160, (this.initRoundTripMs || 90) + 64);
+        // Standard JPEG needs timely copies to schedule text restoration.
+        const stalled = hd.checked && now - carry.progressAt >= quietLimit;
+        draining = stalled || (this.standardJPEG && (this.frameStart || now - carry.lastLargeUpdate < 64));
+      }
       if (!draining && !deferDockPull && !this._display.pending()) this.requestInputFrame();
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.

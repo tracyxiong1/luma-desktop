@@ -58,7 +58,7 @@ def exercise(page, run, control, result, proxy):
     socket['packet_times'] = []
     socket['delivery_trace'] = []
     result['popup'] = box
-    canvas.evaluate("""(c, [box,x,y]) => { window.menuMotion = (async () => {
+    canvas.evaluate("""(c, [box,x,y,stall]) => { window.menuMotion = (async () => {
         const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
         window.openingText = ctx.getImageData(box.x+24,box.y+50,122,box.height-57).data;
         const frames = [], inputs = [];
@@ -92,10 +92,11 @@ def exercise(page, run, control, result, proxy):
             previousHash = hash;
             // Observe the backlog beyond the last input. A fixed 4600 ms
             // cutoff can truncate a queue that takes over a second to drain.
-            if (t >= 4600 && (t - frames.at(-1)[0] >= 350 || t >= 8000))
+            // Before a stall test, also observe a late launch repaint.
+            if (t >= (stall ? 6200 : 4600) && (t - frames.at(-1)[0] >= 350 || t >= 8000))
                 return {inputs,frames,epoch,observed:t};
         }
-    })(); }""", [box, x, y])
+    })(); }""", [box, x, y, result["stall"]])
     # Snapshot before the compositor's 128-frame ring drops the first input.
     page.wait_for_timeout(900)
     trace = control.request('metrics')['frame_trace']
@@ -199,6 +200,8 @@ def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
     for dy, selection, reference in [(-4, 4, 'menuStart'), (4, 7, 'menuEnd')]:
         if dy < 0:
             page.evaluate('window.beforeStall = menuText()')
+            socket['delivery_trace'] = []
+            socket['uplink_trace'] = []
             socket['blocked'].add('down')
         try:
             sent = socket['sent_down']
@@ -211,6 +214,7 @@ def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
                 assert page.evaluate('distance(menuText(),menuEnd) < separation / 3')
                 assert menu()['selection'] == selection
         finally:
+            origin = time.time_ns() // 1000
             started = time.monotonic()
             socket['blocked'].discard('down')
         try:
@@ -225,6 +229,10 @@ def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
         result[reference + '_catchup_ms'] = round((time.monotonic() - started) * 1000)
         assert menu()['selection'] == selection
         assert proxy.latest() is socket
+        if dy < 0:
+            result['resume'] = dict(origin_us=origin, **{
+                key: [[round((t-origin)/1000, 2), size] for t, size in socket.pop(key)]
+                for key in ('uplink_trace', 'delivery_trace')})
         page.wait_for_timeout(800)
         assert page.evaluate('ref => distance(menuText(),window[ref]) < separation / 3', reference)
 

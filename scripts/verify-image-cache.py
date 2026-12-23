@@ -412,6 +412,35 @@ hd.checked = true;
   rfb = undefined;
   hd.checked = true;
 }
+// Stop speculative pulls only after a full response budget with no
+// downlink progress. New bytes or a new gesture reopen the timer path.
+for (const [rtt, limit] of [[90,160],[200,264]]) {
+  const start = now;
+  let count = 0;
+  rfb = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, _display:{pending:()=>false}, initRoundTripMs:rtt,
+    health:{receivedBytes:0,check:()=>true}, pixelCarry:{scrolling:true},
+    requestInputFrame(){ count++; return true; },
+  });
+  function sampleQuietPull(elapsed, expected) {
+    now = start + elapsed;
+    rfb.pixelCarry.time = now;
+    rfb.motionTimer = null;
+    rfb.followPointerMotion();
+    clearTimeout(rfb.motionTimer);
+    assert.equal(count,expected);
+  }
+  sampleQuietPull(0,1);
+  sampleQuietPull(limit-1,2);
+  sampleQuietPull(limit,2);
+  rfb.health.receivedBytes++;
+  sampleQuietPull(limit+10,3);
+  sampleQuietPull(2*limit+10,3);
+  rfb.pixelCarry = {scrolling:true};
+  sampleQuietPull(2*limit+11,4);
+  rfb = undefined;
+  now = start;
+}
 // Standard pixel scrolling is pull-paced only while sufficiently
 // large updates are arriving. A new gesture must not inherit old debt.
 {
