@@ -141,8 +141,11 @@ def exercise(desk, home, result, record):
     wait(lambda: ui().get('destination', {}).get('focused'), 'the actual folder name field is focused')
     desk.send('type', '--clearmodifiers', '--', 'Short Folder')
     wait(lambda: ui().get('destinationText') == 'Short Folder', 'the real dialog holds the pending folder name')
-    resize(320, 240, compact=True)
+    # The compact Dock leaves 152 px at 320x240. Keep testing a 92 px client.
+    short_height = 240 if result['320x240']['height'] == 92 else 180
+    resize(320, short_height, compact=True)
     client = dict(x=0, y=0, width=320, height=92)
+    assert result[f'320x{short_height}']['height'] == client['height']
 
     def operation_fits():
         view = ui()
@@ -188,7 +191,7 @@ def exercise(desk, home, result, record):
          and contained(ui()['queueClose'], frame), 'Queue and its Close button fit the short output at original scale')
     desk.send('key', 'Escape')
     wait(lambda: not ui().get('queueVisible'), 'Escape returns from the file Queue')
-    resize(320, 240, compact=True)
+    resize(320, short_height, compact=True)
     assert len(state()['tabs']) == 2
     record('Queue stays accessible and closing it restores the unscaled short browser')
 
@@ -197,12 +200,14 @@ def exercise(desk, home, result, record):
     click('compactActionsButton')
     wait(lambda: ui().get('compactActionsOpen'), 'the short Actions menu opens for the selected folder')
     reach_action('shortQueue')
+    last_action = 'openFolderInTerminal' if any(
+        item['name'] == 'openFolderInTerminal' for item in ui()['compactActions']) else 'newWindowTask'
     desk.send('key', 'End')
-    wait(lambda: focused_action('newWindowTask'), 'End from the short Queue row reaches the final Actions item')
+    wait(lambda: focused_action(last_action), 'End from the short Queue row reaches the final Actions item')
     view = ui()
     result['short_actions_end'] = dict(viewport=view['compactActionsViewport'],
                                       item=next(item['geometry'] for item in view['compactActions']
-                                                if item['name'] == 'newWindowTask'))
+                                                if item['name'] == last_action))
     desk.send('key', 'Home')
     wait(lambda: focused_action('newFolderTask'), 'Home returns to the first available Actions item')
     reach_action('copyTask')
@@ -218,7 +223,7 @@ def exercise(desk, home, result, record):
     click('operationAccept')
     wait(lambda: ui().get('conflictOpened') and ui().get('conflictViewport', {}).get('focused'),
          'the short conflict opens with its details ready to scroll')
-    resize(320, 240, compact=True)
+    resize(320, short_height, compact=True)
     assert contained(ui()['conflictFrame'], client)
     desk.send('key', 'Page_Down')
     wait(lambda: ui().get('conflictScrollOffset', 0) > 0, 'the real keyboard scrolls the conflict details')
@@ -242,7 +247,7 @@ def exercise(desk, home, result, record):
     focus_conflict_action('closeConflict')
     resize(960, 720, compact=False)
     assert ui()['conflictOpened'] and ui()['closeConflict']['focused']
-    resize(320, 240, compact=True)
+    resize(320, short_height, compact=True)
     wait(lambda: ui()['conflictOpened'] and ui()['closeConflict']['focused']
          and contained(ui()['closeConflict'], ui()['conflictViewport']),
          'the focused conflict action is still visible after shrinking the original window again')
@@ -782,6 +787,9 @@ def main():
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
     result = dict(passed=False, remote=args.remote_input, bundle=bundle, checks=[], layout={},
                   files_qml_sha256=hashlib.sha256((product/'files/Files.qml').read_bytes()).hexdigest())
+    result['dialog_qml_sha256'] = {name: hashlib.sha256((product/'files'/name).read_bytes()).hexdigest()
+                                   for name in ('FilePreviewPanel.qml', 'FileTaskDialog.qml', 'TaskDialogScroll.qml')
+                                   if (product/'files'/name).is_file()}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
 
