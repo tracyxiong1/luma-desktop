@@ -320,15 +320,19 @@ stock.frameStart = null;
 assert.equal(stock.requestInputFrame(), true);
 hd.checked = true;
 assert.equal(pullCount, 6);
-for (const [fastWheel, receivedBytes, age, expected] of [
+for (const [fastWheel, receivedBytes, age, expected, losslessBitsPerMs, scrollTravel] of [
   [true,8191,0,0], [true,8192,119,1], [true,8192,120,0],
   [false,8192,0,0], [false,32768,0,1],
+  [false,12287,0,0,4000,180], [false,12288,119,1,4000,180],
+  [false,12288,120,0,4000,180], [false,12288,0,0,4000,179],
+  [false,12288,0,0,2499,180], [false,12288,0,1,2500,180],
+  [false,12288,0,1,6000,180], [false,12288,0,0,6001,180],
 ]) {
   let requests = 0;
   const probe = Object.assign(new PointerProbe(), {
     fragment:true, _FBU:{rects:1}, frameStart:{time:now,bytes:0},
     health:{receivedBytes,frameFragment(){}}, lastWheelAt:now-age,
-    fastWheel, scrollPreviewQuality:SLOW_SCROLL_QUALITY,
+    fastWheel, losslessBitsPerMs, scrollTravel, scrollPreviewQuality:SLOW_SCROLL_QUALITY,
     requestInputFrame(){ requests++; return true; },
   });
   probe._framebufferUpdate();

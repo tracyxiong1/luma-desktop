@@ -415,6 +415,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             source = (ROOT/'remote/viewer.js').read_text() + """
                 window.sampleFrame = () => ({
                     fragment: !!rfb?.frameStart,
+                    pulled: !!rfb?.frameStart?.pulled,
+                    frameBytes: rfb?.frameStart ? rfb.health.receivedBytes - rfb.frameStart.bytes : null,
+                    losslessBitsPerMs: Math.round(rfb?.losslessBitsPerMs),
+                    previewQuality: rfb?.scrollPreviewQuality,
                     pending: !!rfb?._display.pending(),
                     bytes: rfb?.health?.receivedBytes ?? null
                 });
