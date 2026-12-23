@@ -21,6 +21,28 @@ ROOT = Path(__file__).resolve().parents[1]
 session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
+def motion_gaps(motion, timeline):
+    # Browser samples start before the first wheel event. The relay and
+    # exporter clocks, by contrast, are relative to the first wheel event.
+    origin = motion['inputs'][0][0]
+    end = motion['inputs'][-1][0]
+    times = [t for t, *_ in motion['frames'][1:] if t <= end]
+    gaps = []
+    for a, b in zip(times, times[1:]):
+        start, stop = a - origin, b - origin
+        samples = [(t, cost) for t, cost in motion['samples'] if a <= t <= b]
+        exports = [t for t in timeline['exports'] if start < t <= stop]
+        deliveries = [(t, n) for t, n in timeline['deliveries'] if start < t <= stop]
+        gaps.append(dict(start_ms=start, duration_ms=b-a,
+                         callback_gap_ms=max(y-x for (x, _), (y, _) in zip(samples, samples[1:])),
+                         sample_cost_ms=max(cost for _, cost in samples),
+                         unchanged_samples=len(samples)-2,
+                         exports=len(exports),
+                         delivery_bytes=sum(n for _, n in deliveries),
+                         first_delivery_ms=round(deliveries[0][0]-start, 2) if deliveries else None))
+    return sorted(gaps, key=lambda gap: gap['duration_ms'], reverse=True)[:5]
+
+
 def exercise(page, run, control, result, proxy):
     def menu():
         return session['read'](run/'shell-state.json')['top_panel']['application_menu']
@@ -61,12 +83,12 @@ def exercise(page, run, control, result, proxy):
     canvas.evaluate("""(c, [box,x,y,stall]) => { window.menuMotion = (async () => {
         const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
         window.openingText = ctx.getImageData(box.x+24,box.y+50,122,box.height-57).data;
-        const frames = [], inputs = [];
+        const frames = [], inputs = [], samples = [];
         const start = performance.now(), epoch = Date.now();
         let prior = 0, previousHash;
         while (true) {
             await new Promise(requestAnimationFrame);
-            const t = Math.round(performance.now()-start);
+            const sampled = performance.now(), t = Math.round(sampled-start);
             // Two full round trips followed by a 96 px move to Command 05.
             const target = t < 3200 ? Math.round((800-Math.abs(t%1600-800))*.24)
                                     : Math.min(96,Math.round((t-3200)*.24));
@@ -90,16 +112,22 @@ def exercise(page, run, control, result, proxy):
             for (let i=0;i<pixels.length;i+=16) hash = (31*hash+pixels[i])|0;
             if (hash !== previousHash) frames.push([t,n ? Math.round(sum/n) : null,n]);
             previousHash = hash;
+            samples.push([t, Math.round((performance.now()-sampled)*10)/10]);
             // Observe the backlog beyond the last input. A fixed 4600 ms
             // cutoff can truncate a queue that takes over a second to drain.
             // Before a stall test, also observe a late launch repaint.
             if (t >= (stall ? 6200 : 4600) && (t - frames.at(-1)[0] >= 350 || t >= 8000))
-                return {inputs,frames,epoch,observed:t};
+                return {inputs,frames,samples,epoch,observed:t};
         }
     })(); }""", [box, x, y, result["stall"]])
-    # Snapshot before the compositor's 128-frame ring drops the first input.
-    page.wait_for_timeout(900)
-    trace = control.request('metrics')['frame_trace']
+    # Drain the 128-frame ring throughout the sweep, including reversals.
+    samples = {}
+    for _ in range(5):
+        page.wait_for_timeout(900)
+        trace = control.request('metrics')['frame_trace']
+        samples.update((f['index'], f) for f in trace['samples'])
+    assert sorted(samples) == list(range(1, trace['total'] + 1)), 'lost menu frames'
+    trace['samples'] = [samples[i] for i in sorted(samples)]
     control.request('trace_frames', enabled=False)
     result['motion'] = page.evaluate('window.menuMotion')
     frames = result['motion']['frames']
@@ -112,6 +140,7 @@ def exercise(page, run, control, result, proxy):
         deliveries=[[round(us/1000-origin, 2), size] for us, size in socket.pop('delivery_trace')],
         exports=[round((trace['session_epoch_us']+f['start_us']+f['total_us'])/1000-origin, 2)
                  for f in trace['samples'] if 'headless_export' in f])
+    result['largest_gaps'] = motion_gaps(result['motion'], result['timeline'])
     result['scroll_bytes'] = sum(size for _, size in result['timeline']['deliveries'])
     # Include the final repaint. Re-encoding the entire translucent menu
     # on each move previously cost more than a megabyte at this viewport.
