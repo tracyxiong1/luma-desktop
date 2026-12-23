@@ -462,7 +462,7 @@ static void check_focus_refinement(rfbClientPtr client) {
         client->tightQualityLevel = -1;
         refine_after_scroll(client);
         refine_after_scroll(client);
-        assert(awaiting_focus);
+        assert(awaiting_refinement);
         check_region(refine, rest);
         check_damage_and_clear(client, pane);
         if (repeat) {
@@ -472,9 +472,39 @@ static void check_focus_refinement(rfbClientPtr client) {
         track_scroll_damage(client);
         sraRgnMakeEmpty(client->modifiedRegion);
         client->tightQualityLevel = -1;
+        if (!repeat) {
+            assert(background_due);
+            background_due = INT64_MAX;
+            refine_after_scroll(client);
+            assert(sraRgnEmpty(client->modifiedRegion));
+            background_due = 1;
+        }
         refine_after_scroll(client);
-        check_damage_and_clear(client, repeat ? full : rest);
-        assert(!refine && !scroll_focus && !awaiting_focus);
+        if (repeat) {
+            check_damage_and_clear(client, full);
+        } else {
+            sraRegion *sent = sraRgnCreate();
+            size_t pixels = 0;
+            int pulls = 0;
+            for (;;) {
+                assert(!sraRgnEmpty(client->modifiedRegion));
+                pixels += region_pixels(client->modifiedRegion);
+                sraRgnOr(sent, client->modifiedRegion);
+                ++pulls;
+                if (!refine) break;
+                assert(awaiting_refinement && pulls < 4);
+                track_scroll_damage(client);
+                sraRgnMakeEmpty(client->modifiedRegion);
+                assert(background_due);
+                background_due = 1;
+                refine_after_scroll(client);
+            }
+            sraRgnMakeEmpty(client->modifiedRegion);
+            assert(pulls > 1 && pixels == region_pixels(rest));
+            check_region(sent, rest);
+            sraRgnDestroy(sent);
+        }
+        assert(!refine && !scroll_focus && !awaiting_refinement && !next_band && !background_due);
     }
     sraRgnDestroy(rest);
     sraRgnDestroy(pane);

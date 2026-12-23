@@ -52,12 +52,21 @@ static int scroll_quality(rfbClientPtr client) {
 }
 
 static sraRegion *refine, *scroll_focus;
-static int awaiting_focus;
+static int awaiting_refinement, next_band;
+static int64_t background_due;
+
+static int64_t monotonic_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 static void forget_focus(void) {
     if (scroll_focus) sraRgnDestroy(scroll_focus);
     scroll_focus = NULL;
-    awaiting_focus = 0;
+    next_band = 0;
+    background_due = 0;
+    awaiting_refinement = 0;
 }
 
 static size_t region_pixels(sraRegion *region) {
@@ -80,12 +89,13 @@ static void track_scroll_damage(rfbClientPtr client) {
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A copy can be sent in the same dispatch as the lossless switch.
         if (refine) sraRgnOr(refine, client->copyRegion);
-        awaiting_focus = 0;
+        if (awaiting_refinement) background_due = monotonic_ms() + 140;
+        awaiting_refinement = 0;
         return;
     }
-    // A new preview can start before the second lossless update.
+    // A new preview can start between lossless updates.
     // Keep the outstanding damage in refine and track the new scroll.
-    if (awaiting_focus) forget_focus();
+    if (awaiting_refinement || next_band) forget_focus();
     if (!sraRgnEmpty(client->copyRegion) && client->copyDY &&
         client->screen->width * client->screen->height <= 2 * 1024 * 1024) {
         forget_focus();
@@ -120,7 +130,8 @@ static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
-        if (awaiting_focus) return;
+        if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;
+        background_due = 0;
         // A launch and scroll may share one JPEG interval. Send the
         // scrolled pane first and queue the rest after its display hook.
         if (scroll_focus) {
@@ -132,10 +143,27 @@ static void refine_after_scroll(rfbClientPtr client) {
                 sraRgnDestroy(refine);
                 refine = rest;
                 forget_focus();
-                awaiting_focus = 1;
+                next_band = 1;
+                awaiting_refinement = 1;
                 return;
             }
             sraRgnDestroy(rest);
+        }
+        // Leave opportunities for new input between background updates.
+        // Bound the number of extra pulls even if new damage arrives.
+        while (next_band && next_band < 4 && region_pixels(refine) > 256 * 1024) {
+            int bottom = client->screen->height * next_band++ / 4;
+            sraRegion *part = sraRgnCreateRect(0, 0, client->screen->width, bottom);
+            sraRgnAnd(part, refine);
+            if (!sraRgnEmpty(part)) {
+                rfbMarkRegionAsModified(client->screen, part);
+                sraRgnSubtract(refine, part);
+                sraRgnDestroy(part);
+                if (sraRgnEmpty(refine)) clear_refinement();
+                else awaiting_refinement = 1;
+                return;
+            }
+            sraRgnDestroy(part);
         }
         rfbMarkRegionAsModified(client->screen, refine);
     }
@@ -729,7 +757,12 @@ int main(int argc, char **argv) {
             {viewer, POLLIN, 0},
             {supervisor, POLLIN, 0},
         };
-        if (poll(pollset, 4, -1) < 0) {
+        int timeout = -1;
+        if (background_due && screen->clientHead && !scroll_quality(screen->clientHead)) {
+            int64_t remaining = background_due - monotonic_ms();
+            timeout = remaining > 0 ? (int)remaining : 0;
+        }
+        if (poll(pollset, 4, timeout) < 0) {
             if (errno == EINTR) continue;
             return 1;
         }
@@ -763,8 +796,11 @@ int main(int argc, char **argv) {
             copy_request_ready(screen->clientHead, viewer, pollset[2].revents))
             rfbProcessEvents(screen, 0);
         if (pollset[1].revents && frame(channel, screen, &waiting)) return 1;
+        // Queue timed damage before dispatch so an already pending pull
+        // can drain it even when the desktop and socket are otherwise idle.
+        if (background_due) refine_after_scroll(screen->clientHead);
         if (viewer >= 0) rfbProcessEvents(screen, 0);
-        refine_after_scroll(screen->clientHead);
+        if (!background_due) refine_after_scroll(screen->clientHead);
         if (resume_capture(channel, screen->clientHead)) return 1;
     }
 }

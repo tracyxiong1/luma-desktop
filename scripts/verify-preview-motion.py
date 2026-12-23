@@ -478,6 +478,8 @@ def main():
                         help='wait after Displays opens before clicking Appearance')
     parser.add_argument('--settings-delay-ms', type=int, default=900,
                         help='wait after moving over Appearance before scrolling (default 900 ms)')
+    parser.add_argument('--resume-scroll', action='store_true',
+                        help='reverse by 48 logical pixels during the settings lossless repaint')
     parser.add_argument('--trace-settings', action='store_true',
                         help='trace launcher and settings scroll displacement and HD frame boundaries')
     parser.add_argument('--check-grid-refinement', action='store_true',
@@ -485,6 +487,8 @@ def main():
     parser.add_argument('--motion-jpeg', action='store_true',
                         help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
     args = parser.parse_args()
+    if args.resume_scroll and not args.trace_settings:
+        parser.error('--resume-scroll requires --trace-settings')
     if args.trace_settings and (args.standard or args.dock_only):
         parser.error('--trace-settings requires the HD settings sequence')
     if args.check_grid_refinement and (args.dock_only or args.standard or args.motion_jpeg):
@@ -576,24 +580,44 @@ window.markSettings = name => {
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 640 * scale
             box = canvas.bounding_box()
-            def arm_refinement(region):
-                canvas.evaluate("""(c, region) => {
+            def arm_refinement(region, resume=False):
+                canvas.evaluate("""(c, [region, resume]) => {
                   window.startRefinement = async () => {
                     const read = () => new Uint32Array(c.getContext('2d').getImageData(...region).data.buffer);
                     const elapsed = () => Math.round(performance.now() - window.lastMotionInput);
                     let prior = read();
                     const baseline_ms = elapsed();
                     const changes = [];
+                    let reference, restart_ms, response_ms;
+                    const stride = region[2], shift = 96 * stride;
                     while (elapsed() < 3000) {
                         await new Promise(resolve => setTimeout(resolve, 50));
                         const current = read();
                         if (current.some((p,i) => p !== prior[i])) changes.push(elapsed());
                         prior = current;
+                        if (resume && !reference && elapsed() >= 520) {
+                            reference = current;
+                            const box = c.getBoundingClientRect();
+                            restart_ms = elapsed();
+                            c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                                clientX:box.x+310, clientY:box.y+370, deltaY:-48}));
+                        } else if (reference && response_ms === undefined) {
+                            // Only compare pixels that differ from the original
+                            // position so a flat background cannot pass.
+                            let matches = 0, distinct = 0;
+                            for (let i = shift; i < current.length; i += 3) {
+                                if (reference[i] === reference[i-shift]) continue;
+                                distinct++;
+                                if (current[i] === reference[i-shift]) matches++;
+                            }
+                            if (distinct >= 500 && matches >= distinct * .8) response_ms = elapsed() - restart_ms;
+                        }
                     }
                     window.regionDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
-                    return {region, baseline_ms, changes, settled_ms:changes.at(-1) ?? null};
+                    return {region, baseline_ms, changes, settled_ms:changes.at(-1) ?? null,
+                            ...(resume ? {restart_ms, response_ms} : {})};
                   };
-                }""", region)
+                }""", [region, resume])
 
             def check_refinement(coverage=None):
                 settle = canvas.evaluate("""async (c, coverage) => {
@@ -943,7 +967,7 @@ window.markSettings = name => {
             page.wait_for_timeout(args.settings_delay_ms)
             initial_offset = settings_ready('appearance')['content_y']
             if args.trace_settings:
-                arm_refinement([v * scale for v in (250, 150, 320, 325)])
+                arm_refinement([v * scale for v in (250, 150, 320, 325)], args.resume_scroll)
             mark_settings('scroll')
             try:
                 results['appearance'] = measure(page, proxy, control, base, 'appearance', args)
@@ -975,6 +999,8 @@ window.markSettings = name => {
                 results['settings_refinement'] = settle
                 (base/'settings-refinement.json').write_text(json.dumps(settle)+'\n')
                 assert not settle['different_pixels'] and not settle['coverage_difference'], settle
+                if args.resume_scroll:
+                    assert settle.get('response_ms') is not None, settle
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
             # Observe the real wire after motion measurements so the event
             # listener cannot change their timing. Each press needs a release.
