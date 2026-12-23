@@ -89,6 +89,33 @@ def exercise(desk, home, report):
     focused('Alpha | a')
     report['steps'].append('Closed the second Chrome window and resumed editing the original')
 
+    # The most recently focused browser window may be private. Chrome
+    # chooses the regular target for external documents, even in one PID.
+    desk.send('key', 'ctrl+shift+N' if desk.remote else 'ctrl+shift+n')
+
+    def private_window():
+        window = second_window()
+        if window and 'Incognito' in window['title']:
+            return window
+
+    private = wait(private_window, 'focused Chrome Incognito window', 20)
+    assert private['backend'] == 'wayland' and private['pid'] == pid
+    report['private_window_pid'] = [private['id'], pid]
+    fixture['documents'].launch_from_files(desk, files, home/report['pages'][1][0])
+    focused('Beta | ready', count=2)
+    desk.send('key', 'f')
+    focused('Beta | f', count=2)
+    activate_window_menu(desk.control, desk.run, private['id'], desk.send)
+    restored = wait(private_window, 'return to the original Incognito window')
+    assert restored['id'] == private['id'] and restored['title'] == private['title']
+    desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
+    focused('Beta | f')
+    desk.send('key', 'g')
+    focused('Beta | fg')
+    desk.send('key', 'ctrl+w')
+    focused('Alpha | a')
+    report['steps'].append('External file opened in the regular window while Incognito stayed separate')
+
     # Keep the destination open before the transfer, so success depends on
     # Files observing Chrome's rename without navigating or reloading.
     activate_window_menu(desk.control, desk.run, files['id'], desk.send)
