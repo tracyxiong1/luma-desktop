@@ -742,6 +742,11 @@ class ClearRFB extends RFB {
     if (complete && this.awaitingDockPixels && this._FBU.width * this._FBU.height > 256 &&
         this._FBU.y + this._FBU.height > this._fbHeight - 160) {
       this.awaitingDockPixels = false;
+      // Finish after this decoder turn unless another gesture took over.
+      if (this.dockWaitTimer && this.scrollEnd === this.dockWaitTimer) {
+        clearTimeout(this.scrollEnd);
+        this.scrollEnd = setTimeout(() => this.finishPreview(), 0);
+      }
     }
     // Hover highlights can split one scroll into several short copies.
     // Count completed rectangles within this framebuffer update only.
@@ -1157,6 +1162,15 @@ class ClearRFB extends RFB {
   }
   finishPreview() {
     const now = performance.now();
+    // A late Shell commit can miss the 90 ms entry preview. Avoid sending
+    // the first icon losslessly over a narrow link. The replacement timer
+    // is not an entry timer, so a missing update cannot extend it again.
+    if (this.dockEntryTimer && this.scrollEnd === this.dockEntryTimer &&
+        this.awaitingDockPixels && this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
+        hd.checked && this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS) {
+      this.dockWaitTimer = this.scrollEnd = setTimeout(() => this.finishPreview(), 120);
+      return;
+    }
     const remaining = this.transitionUntil - now;
     // A pointer entering a newly opened pane often precedes a wheel
     // gesture. Avoid queueing a full lossless repaint ahead of that input.

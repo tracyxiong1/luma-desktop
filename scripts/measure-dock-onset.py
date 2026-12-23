@@ -4,6 +4,8 @@ import argparse
 from contextlib import closing
 import json
 import math
+import os
+import signal
 from pathlib import Path
 import runpy
 from statistics import median
@@ -19,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))['launch']
 
 
-def sample(page, canvas, connection, control, x, y, base):
+def sample(page, canvas, connection, control, x, y, base, delayed_shell):
     page.mouse.move(310, 300)
     # Allow the previous exit animation and hint removal to drain on slow links.
     page.wait_for_timeout(1500)
@@ -54,7 +56,17 @@ def sample(page, canvas, connection, control, x, y, base):
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     connection['packet_times'] = []
     connection['delivery_trace'] = []
-    page.mouse.move(box['x'] + x, box['y'] + y)
+    # Hold only the isolated test Shell. The viewer, compositor and
+    # network keep running while the first icon misses the normal deadline.
+    if delayed_shell:
+        os.kill(delayed_shell, signal.SIGSTOP)
+    try:
+        page.mouse.move(box['x'] + x, box['y'] + y)
+        if delayed_shell:
+            page.wait_for_timeout(145)
+    finally:
+        if delayed_shell:
+            os.kill(delayed_shell, signal.SIGCONT)
     row = page.evaluate('window.dockSample')
     assert row, 'missing browser mousemove or animation frame'
     epoch = row['epoch']
@@ -110,6 +122,8 @@ def main():
                         help='require one temporary quality 6 interval per entry on slow HD links')
     parser.add_argument('--near-center', action='store_true',
                         help='vary repeated landings by one or two logical pixels')
+    parser.add_argument('--late-entry', action='store_true',
+                        help='delay the isolated Shell until 145 ms after each entry')
     args = parser.parse_args()
     if not math.isfinite(args.mbps * 1000000) or args.mbps <= 0:
         parser.error("--mbps must be finite and positive")
@@ -141,7 +155,9 @@ def main():
                         for k, extent in [('x', 'width'), ('y', 'height')])
                 offset = (0, -1, 1, 2)[index // 4] if args.near_center else 0
                 x += offset
-                row = sample(page, canvas, connection, control, x, y, base)
+                row = sample(page, canvas, connection, control, x, y, base,
+                             session['shell_pid'] if args.late_entry else None)
+                row['late_entry'] = args.late_entry
                 assert proxy.latest() is connection
                 rows.append(dict(name=name, x=x, y=y, offset=offset, mbps=args.mbps, **row))
                 (base / 'samples.json').write_text(json.dumps(rows, indent=2) + '\n')

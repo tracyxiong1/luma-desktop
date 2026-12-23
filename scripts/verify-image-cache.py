@@ -1240,6 +1240,47 @@ for (const change of [{fullFrameReady:false}, {waitingForOutputBoundary:true},
   ({...menu, ...change}).extendLaunchPreview();
 }
 assert.equal(previews.length, 3);
+// A late Dock frame gets one extension, even if the pointer stays in a gap.
+for (const [rate, waiting, own, extend] of [[1000,true,true,true],[2500,true,true,false],
+    [1000,false,true,false],[1000,true,false,false]]) {
+  const entryTimer = {};
+  const probe = {...finish, dockEntryTimer:entryTimer, scrollEnd:own ? entryTimer : {},
+    losslessBitsPerMs:rate, awaitingDockPixels:waiting, scrollPreviewQuality:MEDIUM_SCROLL_QUALITY,
+    endHDScroll() { this.ended = true; }};
+  probe.finishPreview();
+  if (extend) {
+    assert.equal(probe.ended, undefined);
+    assert.equal(probe.scrollEnd.delay, 120);
+    clearTimeout(probe.scrollEnd);
+    probe.scrollEnd.fn();
+  }
+  assert.equal(probe.ended, true);
+}
+for (const replaced of [false,true]) {
+  const entryTimer = {};
+  const dock = Object.assign(new PointerProbe(), pointer, finish, {
+    dockEntryTimer:entryTimer, scrollEnd:entryTimer, losslessBitsPerMs:1000,
+    awaitingDockPixels:true, scrollPreviewQuality:MEDIUM_SCROLL_QUALITY,
+    _FBU:{encoding:7,y:850,width:128,height:80}, rectComplete:true,
+    endHDScroll() { this.ended = true; }
+  });
+  dock.finishPreview();
+  const grace = dock.scrollEnd;
+  if (replaced) {
+    clearTimeout(grace);
+    dock.previewMotion(MEDIUM_SCROLL_QUALITY);
+  }
+  const current = dock.scrollEnd;
+  dock._handleDataRect();
+  assert.ok(!timers.has(grace));
+  if (replaced) assert.equal(dock.scrollEnd,current);
+  else {
+    assert.equal(dock.scrollEnd.delay,0);
+    clearTimeout(dock.scrollEnd);
+    dock.scrollEnd.fn();
+    assert.ok(dock.ended);
+  }
+}
 // A late first window gets time to finish. An idle window still settles
 // immediately, and continuous traffic cannot defer restoration indefinitely.
 // Only the crossing from the Dock into a pane starts the grace period.
