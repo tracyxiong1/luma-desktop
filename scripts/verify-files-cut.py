@@ -321,6 +321,14 @@ def exercise(base, home, desk, fixture, record):
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: state(2)['ui'].get('scale') == 1.5
              and not files.by_id(desk.control, second['id'])['layout_pending'], 'narrow Files output')
+    def selection():
+        current = state(2)
+        return [current['rows'][i]['name'] for i in current['selected_rows']]
+
+    focus_listing(2)
+    desk.send('key', 'End' if state(2)['rows'][0]['name'] == existing.name else 'Home')
+    before_conflict = wait(lambda: names if len(names := selection()) == 1 and names != [existing.name] else None,
+                           'an unrelated destination file is selected before the conflict')
     files.activate(desk, first)
     navigate(conflict, 1)
     cut(1, click=lambda: click_action(1, first, 'cutFiles'))
@@ -353,6 +361,31 @@ def exercise(base, home, desk, fixture, record):
     desk.send('key', 'Escape')
     wait(lambda: not state(1)['ui']['queueVisible'], 'close the original Queue')
     record('a second Files window cancels the held move conflict through Queue and both original files remain')
+
+    wait(lambda: not state(2)['busy'] and not state(2)['task_busy'] and selection() == before_conflict,
+         'cancelling does not select the existing destination')
+    before_retry = set(target.iterdir())
+    cut(1)
+    files.activate(desk, second)
+    focus_listing(2)
+    previous = batches(2)
+    desk.send('key', 'ctrl+v')
+    button = wait(lambda: ui['keepBoth'] if (ui := state(2)['ui'])['conflictOpened']
+                  and ui['keepBoth']['enabled'] else None, 'the second cut opens Keep Both')
+    desk.click(files.by_id(desk.control, second['id']), button)
+    batch(2, previous, 'move', 'completed')
+    result, = set(target.iterdir()) - before_retry
+    assert not existing.exists() and result.stat().st_ino == original_inode
+    assert result.read_bytes() == b'original at source'
+    assert (target/existing.name).read_bytes() == b'unchanged at destination'
+    wait(lambda: not state(2)['busy'] and not state(2)['task_busy'] and selection() == [result.name]
+         and state(2)['ui']['listingFocused'], 'Keep Both focuses the moved file with its generated name')
+    desk.send('key', 'space')
+    wait(lambda: (s := state(2))['ui']['previewOpened'] and s['preview']['name'] == result.name
+         and s['ui']['previewTextPrefix'] == 'original at source', 'Quick Look reads the moved file')
+    desk.send('key', 'Escape')
+    wait(lambda: not state(2)['ui']['previewVisible'], 'close the moved file preview')
+    record('cancel preserves selection and retrying with Keep Both previews the moved inode, not the old file')
 
     files.activate(desk, first)
     navigate(pending, 1)
