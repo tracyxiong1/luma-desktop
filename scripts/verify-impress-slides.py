@@ -50,6 +50,7 @@ def slides():
 
 
 EDIT = 'Luma saved'
+COPY = 'review copy.odp'
 
 
 def saved_text(document):
@@ -65,8 +66,13 @@ def saved_text(document):
 def exercise(desk, base, home, report):
     session = desk.session
     original = desk.open_app('Files', APPLICATION['FILES'])
-    document = home/'季度报告 #1.fodp'
-    document.write_text(slides(), encoding='utf-8')
+    if report['reopen_copy']:
+        document = home/COPY
+        document.write_bytes(Path(report['reopen_copy']).read_bytes())
+        assert saved_text(document) == [EDIT, '']
+    else:
+        document = home/'季度报告 #1.fodp'
+        document.write_text(slides(), encoding='utf-8')
     env = dict(HOME=str(home), LANG='C.UTF-8', PATH='/usr/bin:/bin',
                DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'],
                XDG_RUNTIME_DIR=session['runtime'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
@@ -77,11 +83,22 @@ def exercise(desk, base, home, report):
                        env=env, cwd=home, check=True, timeout=30)
         document = document.with_suffix('.odp')
         assert saved_text(document) == ['', '']
-        run_editor(desk, base, home, report, env, command, document, original, edit=True)
+        source = document
+        before = source.read_bytes()
+        try:
+            run_editor(desk, base, home, report, env, command, document, original, edit=True)
+        finally:
+            if report['save_as']:
+                report['original_unchanged'] = source.read_bytes() == before
+        if report['save_as']:
+            assert report['original_unchanged']
+            document = home/COPY
         assert saved_text(document) == [EDIT, '']
     saved = document.read_bytes()
     run_editor(desk, base, home, report, env, command, document, original)
     assert document.read_bytes() == saved
+    if report['save_as']:
+        assert source.read_bytes() == before
 
 
 def run_editor(desk, base, home, report, env, command, document, original, *, edit=False):
@@ -93,7 +110,7 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
             def windows():
                 result = [w for w in desk.state()['windows'] if w['mapped']]
                 report['windows'] = [{k: w.get(k) for k in ('id', 'pid', 'active', 'backend', 'title',
-                                                              'app_id', 'fullscreen', 'width', 'height')} for w in result]
+                                                              'app_id', 'fullscreen', 'minimized', 'visible', 'width', 'height')} for w in result]
                 return result
 
             def screenshot():
@@ -112,12 +129,57 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
                 report['writer'] = report['editor']
                 desk.send('key', 'Escape', 'key', 'ctrl+a', 'key', 'F2')
                 desk.send('type', '--clearmodifiers', '--', EDIT)
-                desk.send('key', 'Escape', 'key', 'ctrl+s')
-                wait(lambda: saved_text(document) == [EDIT, ''], 'Ctrl+S saves text only on slide one')
-                report['steps'].append(dict(action='Ctrl+S', pages=saved_text(document)))
+                desk.send('key', 'Escape')
+                if report['save_as']:
+                    target = home/COPY
+                    assert not target.exists()
+
+                    def restore_editor(action):
+                        def settled():
+                            current = windows()
+                            if any(w['id'] == report['dialogs'][-1] for w in current):
+                                return None
+                            return next((w for w in current if w['id'] == editor['id']), None)
+
+                        owner = wait(settled, 'Save As closes and returns to Impress')
+                        report.setdefault('after_dialog', []).append(dict(action=action, window=owner))
+                        if report['reactivate']:
+                            activate_window_menu(desk.control, desk.run, editor['id'], desk.send)
+                        wait(lambda: any(w['id'] == editor['id'] and w['active'] and w['visible'] for w in windows()),
+                             'Impress is ready after ' + action)
+
+                    def name_copy():
+                        desk.send('key', 'ctrl+shift+S' if desk.remote else 'ctrl+shift+s')
+                        dialog = wait(lambda: next((w for w in windows() if w['active'] and w['buffer']
+                                                   and w['pid'] == editor['pid'] and w['id'] != editor['id']
+                                                   and w['title'].lower() == 'save as'), None),
+                                      'Save As dialog receives focus')
+                        report.setdefault('dialogs', []).append(dialog['id'])
+                        desk.send('key', 'ctrl+a')
+                        desk.send('type', '--clearmodifiers', '--', target.name)
+
+                    if report['cancel_save_as']:
+                        name_copy()
+                        desk.send('key', 'Escape')
+                        restore_editor('Cancel')
+                        assert not target.exists() and saved_text(document) == ['', '']
+                        report['steps'].append(dict(action='Cancel', focused=editor['id']))
+                    name_copy()
+                    desk.send('key', 'Return')
+                    action = 'Ctrl+Shift+S'
+                else:
+                    target = document
+                    desk.send('key', 'ctrl+s')
+                    action = 'Ctrl+S'
+                wait(lambda: saved_text(target) == [EDIT, ''], action + ' saves text only on slide one')
+                report['steps'].append(dict(action=action, name=target.name, pages=saved_text(target)))
+                if report['save_as']:
+                    assert target != document and saved_text(document) == ['', '']
+                    restore_editor('Save')
             else:
                 if report['edit_reopen']:
                     assert report['writer']['pid'] != editor['pid']
+                if report['edit_reopen'] or report['reopen_copy']:
                     report['ink_pixels'] = [None, None]
                 desk.send('key', 'Escape', 'key', 'F5')
 
@@ -134,7 +196,7 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
                     if any(image.getpixel((image.width*x//10, image.height*y//10)) != color
                            for x in (3, 5, 7) for y in (3, 5, 7)):
                         return None
-                    if report['edit_reopen']:
+                    if 'ink_pixels' in report:
                         # Text is left aligned at the top of the colored rectangle.
                         region = image.crop((image.width//14, image.height//6,
                                              image.width//3, image.height//4))
@@ -177,17 +239,38 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reopen-copy', type=Path, metavar='RUN',
+                        help='independently present a byte copy of review copy.odp from a prior verification run')
+    parser.add_argument('--reactivate', action='store_true',
+                        help='explicitly reactivate Impress via the Dock after Save As closes')
+    parser.add_argument('--cancel-save-as', action='store_true',
+                        help='cancel the first Save As dialog and retry from the same editor')
+    parser.add_argument('--save-as', action='store_true',
+                        help='save edits to a new ODP and reopen it while preserving the original bytes')
     parser.add_argument('--edit-reopen', action='store_true',
                         help='edit an ODP shape, save, close and present in a new Impress process')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
+    if args.cancel_save_as or args.reactivate:
+        args.save_as = True
+    if args.save_as:
+        args.edit_reopen = True
     root = ROOT/'.local/verification'
+    copy = None
+    if args.reopen_copy:
+        if args.edit_reopen:
+            parser.error('--reopen-copy is a separate read-only verification')
+        copy = (args.reopen_copy/'home'/COPY).resolve(strict=True)
+        if not copy.is_relative_to(root) or not copy.parent.parent.name.startswith('impress-slides-'):
+            parser.error('expected an Impress verification run')
     root.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='impress-slides-', dir=root))
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    report = dict(passed=False, remote=args.remote_input, edit_reopen=args.edit_reopen, steps=[])
+    report = dict(passed=False, remote=args.remote_input, edit_reopen=args.edit_reopen, save_as=args.save_as,
+                  cancel_save_as=args.cancel_save_as, reactivate=args.reactivate,
+                  reopen_copy=str(copy) if copy else None, steps=[])
     try:
         with SESSION.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=('--profile', 'release', '--with-xwayland')) as (_, session), \
