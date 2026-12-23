@@ -480,9 +480,11 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
         focused('Beta | b')
 
-    def geometry(fullscreen, expected=None):
+    def geometry(fullscreen, expected=None, *, window_id=None):
         state = desk.control.state()['state']
-        window = next((w for w in state['windows'] if w['id'] == report['window_pid'][0]), None)
+        if window_id is None:
+            window_id = report['window_pid'][0]
+        window = next((w for w in state['windows'] if w['id'] == window_id), None)
         if not window or not window['active'] or window['layout_pending'] or window['fullscreen'] != fullscreen:
             return None
         presented = desk.control.request('metrics')['presented_windows']
@@ -822,6 +824,27 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         report['fullscreen_switch_cancel'] = dict(before=bounds, full=screen, restored=normal,
                                                   focused=original, minimized=second[0])
         switch(report['window_pid'], second, 'Beta | d', from_minimized=True)
+        beta = wait(lambda: geometry(False, window_id=second[0]), 'Beta resumes with both panels')
+        activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
+        wait(lambda: minimized(second[0]), 'Beta is minimized before fullscreen switching')
+        activate_window_menu(desk.control, desk.run, original, desk.send)
+        focused('Alpha | a', count=2)
+        # Confirm the same selection. Beta must receive input and show the
+        # desktop panels without taking Alpha out of fullscreen.
+        desk.send('key', 'F11')
+        wait(lambda: geometry(True, screen), 'Alpha returns to fullscreen before switching')
+        switch(report['window_pid'], second, 'Beta | d', from_minimized=True)
+        wait(lambda: geometry(False, beta, window_id=second[0]), 'Restored Beta shows both panels')
+        inactive = next(w for w in desk.state()['windows'] if w['id'] == original)
+        assert inactive['fullscreen'] and not inactive['active'] and not inactive['minimized']
+        switch(second, report['window_pid'], 'Alpha | a')
+        returned = wait(lambda: geometry(True, screen), 'Returning to Alpha hides both panels')
+        desk.send('key', 'F11')
+        restored = wait(lambda: geometry(False, bounds), 'Alpha returns to its pre-switch bounds')
+        switch(report['window_pid'], second, 'Beta | d')
+        wait(lambda: geometry(False, beta, window_id=second[0]), 'Beta retains its restored bounds')
+        report['fullscreen_switch_confirm'] = dict(before=bounds, beta=beta, returned=returned,
+                                                    restored=restored, focused=second[0])
     if report['one_minimized']:
         activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
         wait(lambda: minimized(second[0]) and original in desk.control.request('metrics')['presented_windows'],
