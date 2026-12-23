@@ -115,6 +115,30 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         desk.send('key', 'Home')
         actor.node('Application Menu', 'push button', focused=True)
         wait(lambda: panel()['selected_menu'] == 'application', 'the live menu bar selects the first header')
+        if not desk.remote and 'installed_bundle' not in result:
+            resize(448, 480)
+            compact = panel()
+            clock = compact['clock_geometry']
+            assert clock['x'] + clock['width'] <= compact['width'], clock
+            assert compact['truncated']
+            wait(lambda: panel()['header_hint'].get('text') == compact['name'],
+                 'keyboard selection reveals the truncated application name')
+            desk.send('key', 'Right')
+            wait(lambda: panel()['header_hint'].get('text') == 'Desktops menu', 'the keyboard hint follows focus')
+            button = compact['application_menu']['button']
+            desk.send('mousemove', round(button['x'] + button['width']/2), 14)
+            wait(lambda: panel()['header_hint'].get('text') == compact['name'],
+                 'pointer motion returns the full application name')
+            def painted_name():
+                frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/'narrow-title.png',
+                                desk.session['host_window'])
+                return frame.crop((15, 42, 85, 59)).convert('L').getextrema()[0] < 100
+
+            wait(painted_name, 'the full title appears above the GTK toolbar')
+            desk.send('key', 'Home')
+            resize(640, 480)
+            wait(lambda: not panel()['header_hint'], 'the full title retires the hint')
+            record('the application title yields to the clock and exposes its full name by keyboard and hover')
         desk.send('key', 'End')
         wait(lambda: panel()['clock_geometry']['focused'], 'End reaches the last visible header')
         desk.send('key', 'Left')

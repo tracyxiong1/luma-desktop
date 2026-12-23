@@ -116,6 +116,7 @@ Window {
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: timeLabel.visualFocus ? timeLabel
         : batteryButton.visualFocus ? batteryButton : networkButton.visualFocus ? networkButton
+        : appMenuButton.namedHeader && appMenuButton.visualFocus && appMenuButton.contentItem.truncated ? appMenuButton
         : menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
@@ -876,7 +877,10 @@ Window {
                 && !panel.bridge.tileMessage && !!panel.bridge.menuInfo.name
             text: namedHeader ? panel.bridge.menuInfo.name : panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
             Layout.minimumWidth: namedHeader ? 24 : implicitWidth
-            Layout.maximumWidth: namedHeader ? (panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)) : Infinity
+            // Yield space to the clock and status controls without stretching short names.
+            Layout.fillWidth: namedHeader
+            Layout.maximumWidth: namedHeader ? Math.min(Math.ceil(implicitWidth), panel.compactHeaders ? panel.width
+                : Math.min(300, panel.width * 0.32)) : Infinity
             font.bold: namedHeader
             contentItem: PanelLabel {
                 text: appMenuButton.text
