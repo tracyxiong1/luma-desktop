@@ -2,7 +2,7 @@
 """Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
 from contextlib import ExitStack, closing
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import math
 import json
 from pathlib import Path
@@ -24,19 +24,21 @@ DOWNLOADS = 'Received files 中文 #1'
 TEXT = 'Official Chrome · 下载内容'
 
 
-def download_case(numbered):
+def download_case(numbered, reopen=False):
     # A literal plus and percent escape must survive the browser-to-portal
     # URI round trip. The numbered sibling is a different, older download.
     stem = 'Luma 下载 #1 + %2F' if numbered else 'Luma 下载 #1'
-    name = stem + '.txt'
+    extension = '.html' if reopen else '.txt'
+    name = stem + extension
     existing = {name: 'Existing file · 保留'}
     if numbered:
-        existing[stem + ' (1).txt'] = 'Previous download · 上次下载'
-    return name, existing, f'{stem} ({len(existing)}).txt'
+        existing[stem + ' (1)' + extension] = 'Previous download · 上次下载'
+    content = '<meta charset="utf-8"><title>Downloaded | 新文件</title>' + TEXT if reopen else TEXT
+    return name, existing, f'{stem} ({len(existing)}){extension}', content
 
 
 def exercise(desk, home, report, video_session=None, viewer=None, link=None, mouse_exit=False):
-    download_name, existing, saved_name = download_case(report['numbered_download'])
+    download_name, existing, saved_name, content = download_case(report['numbered_download'], report['reopen_download'])
     files = desk.open_app('Files', fixture['recovery'].FILES)
 
     def focused(title, *, count=1, expected=None):
@@ -373,7 +375,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Alpha | downloaded')
     target = downloads/saved_name
     expected_names = set(existing) | {target.name}
-    wait(lambda: target.is_file() and target.read_bytes() == TEXT.encode(), 'Chrome saves a distinct download', 15)
+    wait(lambda: target.is_file() and target.read_bytes() == content.encode(), 'Chrome saves a distinct download', 15)
     assert all((downloads/name).read_bytes() == data.encode() for name, data in existing.items())
     wait(lambda: {p.name for p in downloads.iterdir()} == expected_names, 'no partial download remains')
     wait(lambda: {r['name'] for r in state().get('rows', [])} == expected_names,
@@ -432,15 +434,24 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
         wait(selection_frame, 'the downloaded row is visibly selected').save(desk.run/'located.png')
         desk.send('key', 'space')
-        wait(lambda: (s := state())['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT,
+        wait(lambda: (s := state())['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == content,
              'the revealed selection previews the new download without a click')
         desk.send('key', 'Escape')
         wait(lambda: not state()['ui']['previewVisible'], 'close the downloaded text preview')
+        if report['reopen_download']:
+            wait(located, 'the revealed download still has keyboard focus after Quick Look')
+            desk.send('key', 'Return')
+            focused('Downloaded | 新文件')
+            desk.send('key', 'ctrl+w')
+            focused('Download history')
+            activate_window_menu(desk.control, desk.run, revealed['id'], desk.send)
+            wait(located, 'switching back keeps the downloaded HTML selected')
+            report['steps'].append('Enter opens the downloaded HTML in the original Chrome window')
         desk.send('key', 'ctrl+w')
         focused('Download history')
         wait(lambda: not any(w['id'] == revealed['id'] and w['mapped'] for w in desk.state()['windows']),
              'the reveal window closes')
-        assert target.read_bytes() == TEXT.encode()
+        assert target.read_bytes() == content.encode()
         desk.send('key', 'ctrl+w')
         focused('Alpha | downloaded')
         report['steps'].append('Chrome Show in folder selects the new file and closing Files returns to Chrome')
@@ -449,13 +460,13 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     desk.click(desk.window(fixture['recovery'].FILES), row)
     desk.send('key', 'space')
     wait(lambda: (s := state()).get('preview', {}).get('name') == target.name
-         and s['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT, 'Quick Look shows the new text')
+         and s['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == content, 'Quick Look shows the new text')
     report['steps'].append('Downloads collision preserved original and Files previewed ' + target.name)
 
     desk.send('key', 'space')
     wait(lambda: not state()['ui']['previewVisible'], 'Space closes Quick Look')
     desk.send('key', 'space')
-    wait(lambda: (s := state())['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == TEXT,
+    wait(lambda: (s := state())['ui']['previewOpened'] and s['ui']['previewTextPrefix'] == content,
          'Space reopens the same selection without another click')
     desk.send('key', 'Escape')
     wait(lambda: not state()['ui']['previewVisible'], 'Escape closes Quick Look')
@@ -528,6 +539,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--numbered-download', action='store_true',
                         help='download a name containing + and %%2F with the first numbered copy already present')
+    parser.add_argument('--reopen-download', action='store_true',
+                        help='download HTML and open it in Chrome from the revealed Files selection')
     parser.add_argument('--show-download', action='store_true',
                         help='exercise Show in folder in the Chrome 151 download history via the system portal')
     parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
@@ -537,6 +550,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.reopen_download:
+        args.show_download = True
     if args.show_download and args.viewer:
         parser.error('--show-download uses the fixed native test viewport, with optional --remote-input')
     if args.mouse_exit and not args.video:
@@ -555,7 +570,8 @@ def main():
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   pages=[('Alpha 中文 #1.html', 'Alpha', 'a'), ('Beta 中文 #2 ?100%2F.html', 'Beta', 'b')])
     report['numbered_download'] = args.numbered_download
-    download_name, existing, _ = download_case(args.numbered_download)
+    report['reopen_download'] = args.reopen_download
+    download_name, existing, _, content = download_case(args.numbered_download, args.reopen_download)
     (home/DOWNLOADS).mkdir()
     for name, data in existing.items():
         (home/DOWNLOADS/name).write_text(data, encoding='utf-8')
@@ -620,7 +636,8 @@ document.onfullscreenchange = () => {
 </script>""")
         if title == 'Alpha':
             with (home/name).open('a', encoding='utf-8') as page:
-                page.write(f"""<a download="{download_name}" href="data:text/plain;charset=utf-8,{TEXT}">Download</a>
+                mime = 'text/html' if args.reopen_download else 'text/plain'
+                page.write(f"""<a download="{download_name}" href="data:{mime};charset=utf-8,{quote(content)}">Download</a>
 <script>
 document.querySelector('a').addEventListener('click', e => {{
     if (e.isTrusted) document.title = 'Alpha | downloaded';
