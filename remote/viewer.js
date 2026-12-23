@@ -714,7 +714,10 @@ class ClearRFB extends RFB {
   }
   _handleMouse(event) {
     if (this.touchInputInProgress) return stopEvent(event);
-    if (event.type === 'mousedown' || event.type === 'mouseup') this.pixelCarry = null;
+    if (event.type === 'mousedown' || event.type === 'mouseup') {
+      this.pixelCarry = null;
+      this.wheelAxes = null;
+    }
     // DOM buttons 3 and 4 overlap RFB wheel bits. The Luma input seat
     // supports Back on bit 7. Forward uses the standard browser key.
     if ((event.type === 'mousedown' || event.type === 'mouseup') && event.button >= 3) {
@@ -901,7 +904,12 @@ class ClearRFB extends RFB {
     // RFB wheel buttons represent whole notches. Round a pixel gesture to
     // the nearest notch and carry the rounding error into the next event.
     // A large mouse detent still produces just one press and release.
-    this.wheelAxes ??= [{}, {}];
+    // Keep partial notches local to the same pointer position, modifiers
+    // and wheel unit. A new target must not inherit a pending zoom step.
+    const key = [...posKey, event.ctrlKey, event.deltaMode];
+    if (!this.wheelAxes || !key.every((v, i) => v === this.wheelAxes.key[i])) {
+      this.wheelAxes = {key, x: {}, y: {}};
+    }
     const unit = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 19;
     const step = (axis, delta) => {
       if (!delta) return 0;
@@ -915,8 +923,8 @@ class ClearRFB extends RFB {
       axis.remainder -= 50;
       return direction * 50;
     };
-    const deltaX = step(this.wheelAxes[0], event.deltaX);
-    const deltaY = step(this.wheelAxes[1], event.deltaY);
+    const deltaX = step(this.wheelAxes.x, event.deltaX);
+    const deltaY = step(this.wheelAxes.y, event.deltaY);
     if (deltaX || deltaY) {
       super._handleWheel(new WheelEvent('wheel', {
         clientX: event.clientX, clientY: event.clientY, deltaX, deltaY,

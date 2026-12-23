@@ -931,13 +931,13 @@ window.markSettings = name => {
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(1500)
 
-            def dispatch_wheel(deltas, ctrl=False, x=310, y=370):
-                canvas.evaluate("""(c, [deltas, ctrlKey, x, y]) => {
+            def dispatch_wheel(deltas, ctrl=False, x=310, y=370, *, mode=0, shift=False):
+                canvas.evaluate("""(c, [deltas, ctrlKey, x, y, deltaMode, shiftKey]) => {
                     const box = c.getBoundingClientRect();
                     for (const [deltaX, deltaY] of deltas)
                         c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
-                            clientX:box.x+x, clientY:box.y+y, deltaX, deltaY, ctrlKey}));
-                }""", [deltas, ctrl, x, y])
+                            clientX:box.x+x, clientY:box.y+y, deltaX, deltaY, ctrlKey, deltaMode, shiftKey}));
+                }""", [deltas, ctrl, x, y, mode, shift])
 
             def catalog(query=''):
                 state = json.loads((run/'shell-state.json').read_text())
@@ -1251,6 +1251,23 @@ window.markSettings = name => {
             wheel([[0, 0.75]], [], ctrl=False)
             wheel([[0, 0.75]], [], ctrl=False, x=311)
             assert not pixels, pixels
+            # A partial Ctrl+wheel notch must not zoom a different target.
+            masks.clear()
+            dispatch_wheel([[0, 18]], True, x=309)
+            dispatch_wheel([[0, 18]], True, x=311)
+            page.wait_for_timeout(60)
+            assert not masks, ('zoom leaked across pointer targets', masks)
+            dispatch_wheel([[0, 18]], True, x=311)
+            page.wait_for_timeout(60)
+            assert masks == [16, 0], masks
+            results['appearance']['wheel_target_masks'] = masks.copy()
+            masks.clear()
+            dispatch_wheel([[0, 18]], True)
+            dispatch_wheel([[0, 18]], True, shift=True)
+            dispatch_wheel([[0, 1]], True, shift=True, mode=1)
+            dispatch_wheel([[0, 1]], False, shift=True, mode=1)
+            page.wait_for_timeout(60)
+            assert not masks, ('wheel leaked across units or modifiers', masks)
             # Ctrl+wheel stays on the discrete path for zoom.
             wheel([[0, 18]], [])
             wheel([[0, 18]], [16, 0])
