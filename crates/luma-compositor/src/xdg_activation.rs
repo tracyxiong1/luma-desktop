@@ -137,11 +137,23 @@ impl Luma {
 
     pub(crate) fn revoke_client_activation(&mut self) {
         self.client_activation.input = None;
-        self.clear_client_activation_grant();
+        self.clear_client_activation_grant("revoked");
     }
 
-    fn clear_client_activation_grant(&mut self) {
+    // Trace input age and window IDs only. Never log the bearer token.
+    fn trace_client_activation(&self, grant: &ClientGrant, stage: &'static str) {
+        tracing::debug!(
+            source = ?self.window_ids.get(&grant.source),
+            target = ?grant.pending.as_ref().and_then(|window| self.window_ids.get(window)),
+            choice = grant.choice,
+            age_ms = grant.started.elapsed().as_millis() as u64,
+            "client activation {stage}"
+        );
+    }
+
+    fn clear_client_activation_grant(&mut self, reason: &'static str) {
         if let Some(grant) = self.client_activation.grant.take() {
+            self.trace_client_activation(&grant, reason);
             self.xdg_activation_state.remove_token(&grant.token);
         }
     }
@@ -150,20 +162,28 @@ impl Luma {
         let Some(grant) = self.client_activation.grant.as_ref() else {
             return;
         };
-        if self.capture_shell_input_origin() != Some(grant.origin)
-            || self.launch_intents.choice != grant.choice
-            || grant.started.elapsed() >= CLIENT_INPUT_TTL
-            || self.active_window.as_ref() != Some(&grant.source)
-            || !self.popup_return_target_valid(&grant.source)
-        {
-            self.clear_client_activation_grant();
+        let reason = if self.capture_shell_input_origin() != Some(grant.origin) {
+            Some("origin-changed")
+        } else if self.launch_intents.choice != grant.choice {
+            Some("choice-changed")
+        } else if grant.started.elapsed() >= CLIENT_INPUT_TTL {
+            Some("expired")
+        } else if self.active_window.as_ref() != Some(&grant.source) {
+            Some("focus-changed")
+        } else if !self.popup_return_target_valid(&grant.source) {
+            Some("source-invalid")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.clear_client_activation_grant(reason);
             return;
         }
         let Some(window) = grant.pending.as_ref() else {
             return;
         };
         if !window.alive() || !self.window_ids.contains_key(window) {
-            self.clear_client_activation_grant();
+            self.clear_client_activation_grant("target-invalid");
             return;
         }
         // Finish only after the exact Wayland role can take focus. Entering
@@ -177,11 +197,14 @@ impl Luma {
             return;
         }
         let window = window.clone();
-        self.clear_client_activation_grant();
+        self.clear_client_activation_grant("consumed");
         if self.enter_window_workspace(&window) {
             self.note_focus_choice_without_receipt();
             self.claim_window_workspace(&window);
             self.activate(&window);
+            tracing::debug!(target = ?self.window_ids.get(&window), "client activation entered");
+        } else {
+            tracing::debug!(target = ?self.window_ids.get(&window), "client activation workspace-denied");
         }
     }
 
@@ -210,7 +233,9 @@ impl Luma {
         if self.is_shell(&window) {
             return;
         }
-        self.client_activation.grant.as_mut().unwrap().pending = Some(window);
+        let grant = self.client_activation.grant.as_mut().unwrap();
+        grant.pending = Some(window);
+        self.trace_client_activation(self.client_activation.grant.as_ref().unwrap(), "requested");
         self.xdg_activation_state.remove_token(&token);
         self.refresh_client_activation();
     }
@@ -261,8 +286,10 @@ impl XdgActivationHandler for Luma {
             choice: input.choice,
             pending: None,
         };
+        self.trace_client_activation(&grant, "issued");
         self.client_activation.input.as_mut().unwrap().issued = true;
         if let Some(previous) = self.client_activation.grant.replace(grant) {
+            self.trace_client_activation(&previous, "superseded");
             self.xdg_activation_state.remove_token(&previous.token);
         }
         true
