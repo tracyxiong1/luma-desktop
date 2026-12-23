@@ -161,7 +161,29 @@ class Desktop:
 
     def open_app(self, name, app_id, *, desktop_id=None):
         self.request_app(desktop_id or app_id+'.desktop')
-        return wait(lambda: self.window(app_id), name+' mapped')
+        try:
+            return wait(lambda: self.window(app_id), name+' mapped')
+        except AssertionError:
+            # Shutdown disconnects the application service and overwrites
+            # shell-state.json. Preserve the live state before teardown.
+            self.record_launch_state('mapping_timeout', read(self.run/'shell-state.json'))
+            raise
+
+    def record_launch_state(self, phase, state):
+        ui = state.get('switcher_ui', {})
+        actions = ui.get('catalog_actions', {})
+        launch = state.get('launch_actions', {})
+        last = launch.get('last') or {}
+        sample = dict(phase=phase, monotonic_ns=time.monotonic_ns(),
+                      ready=state.get('application_service_ready'),
+                      popup_focus=ui.get('catalog_popup_native_focused'),
+                      search_focus=actions.get('search_focused'),
+                      enabled=(actions.get('result') or {}).get('enabled'),
+                      selected=actions.get('result_desktop_id'),
+                      pending={k: launch.get(k) for k in ('presses', 'preparing', 'inflight', 'committing')},
+                      last={k: last.get(k) for k in ('desktop_id', 'event', 'status')})
+        with (self.run/'launcher-input.jsonl').open('a') as log:
+            log.write(json.dumps(sample)+'\n')
 
     def request_app(self, desktop_id, *, query=None):
         def shell():
@@ -206,10 +228,21 @@ class Desktop:
 
         def selected():
             state = shell()
-            actions = state.get('switcher_ui', {}).get('catalog_actions', {})
-            return ((query is None or state.get('catalog_query') == text)
-                    and actions.get('result_desktop_id') == desktop_id)
-        wait(selected, 'the Launcher selects the requested catalog entry')
+            ui = state.get('switcher_ui', {})
+            actions = ui.get('catalog_actions', {})
+            # A prefix may already select the target while the rest of the
+            # keystrokes are still replacing the result delegate.
+            if (state.get('catalog_query') == text and actions.get('result_desktop_id') == desktop_id
+                    and ui.get('catalog_popup_native_focused') and actions.get('search_focused')
+                    and (actions.get('result') or {}).get('enabled', True)
+                    and state.get('application_service_ready', True)):
+                return state
+        try:
+            target = wait(selected, 'the Launcher selects the requested catalog entry')
+        except AssertionError:
+            self.record_launch_state('selection_timeout', shell())
+            raise
+        self.record_launch_state('before_enter', target)
         self.send('key', 'Return')
 
     def appearance_click(self, app_id, name):
