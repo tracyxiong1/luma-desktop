@@ -719,7 +719,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -747,11 +747,13 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
         clearTimeout(timer);
         timer=setTimeout(()=>{
             timer = null;
-            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, JSON.stringify(wheel), events.join(','), ...positions].join('\\n'));
+            navigator.sendBeacon(location.pathname, [first, devicePixelRatio, JSON.stringify(wheel), scrollX, events.join(','), ...positions].join('\\n'));
         },150);
     });
     </script>"""
 
+    if two_axis:
+        html = html.replace(b'body{margin:0;', b'body{width:200vw;margin:0;')
     html = html.replace(b"CHANGING_TITLE", b"true" if changing_title else b"false")
     html = html.replace(b"TRACE_WHEEL", b"true" if trace_pointer else b"false")
     html = html.replace(b"ROW_HEIGHT", str(row_height).encode())
@@ -816,7 +818,7 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             size = int(self.headers['Content-Length'])
             if not 0 < size < 65536:
                 return self.send_error(400)
-            first, ratio, wheel, events, positions = self.rfile.read(size).split(b'\n', 4)
+            first, ratio, wheel, left, events, positions = self.rfile.read(size).split(b'\n', 5)
             log = base/f'{self.path[1:]}-scroll.txt'
             with log.with_suffix('.starts').open('ab') as starts:
                 starts.write(first + b'\n')
@@ -825,6 +827,8 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             log.with_suffix('.ratio').write_bytes(ratio)
             log.with_suffix('.time').write_bytes(first)
             log.with_suffix('.events').write_bytes(events.replace(b',', b'\n'))
+            if two_axis:
+                log.with_suffix('.xy').write_bytes(left + b' ' + positions.splitlines()[-1])
             log.write_bytes(positions)
             self.send_response(204)
             self.end_headers()
@@ -928,6 +932,8 @@ def main():
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--two-axis', action='store_true',
+                        help='verify horizontal and diagonal touchpad travel in a wide browser document')
     parser.add_argument('--resume-wheel', action='store_true',
                         help='pause halfway through a rapid line-wheel feed and verify quality re-entry')
     parser.add_argument('--line-wheel', action='store_true',
@@ -966,6 +972,8 @@ def main():
     scale = 2 if args.hd else 1
     if args.check_refinement is not None and not (args.hd and args.cards):
         parser.error('--check-refinement requires --hd --cards')
+    if args.two_axis and not use_browser:
+        parser.error('--two-axis requires a browser')
     if args.hd and not use_browser:
         parser.error('--hd requires a browser')
     if (args.cards or args.row_height) and not use_browser:
@@ -1017,7 +1025,7 @@ def main():
         assert server.poll() is None and bridge.poll() is None
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
-                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title)
+                         args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title, args.two_axis)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -1183,6 +1191,23 @@ def main():
                     print('drifting pointer offsets', drift, flush=True)
                     assert abs(drift[0] - 12) <= 1 and abs(drift[1]) <= 1, drift
                     results[name]['drift_offsets'] = drift
+                    if args.two_axis:
+                        # Isolate the first diagonal sample after the finger timeout.
+                        steps = [(24, 0), (16, 12), (16, 72), (70, 12)]
+                        travel, expected = [], []
+                        left = top = 0
+                        for dx, dy in steps + [(-x, -y) for x, y in reversed(steps)]:
+                            left += dx
+                            top += dy
+                            expected.append([left, top])
+                            page.mouse.wheel(dx * scale, dy * scale)
+                            page.wait_for_timeout(900)
+                            x, y = map(float, (base/'luma-scroll.xy').read_text().split())
+                            travel.append([x, y - positions[-1]])
+                        print('two-axis offsets', travel, flush=True)
+                        results[name]['two_axis_offsets'] = travel
+                        assert all(abs(a-b) <= 1 for pair, target in zip(travel, expected)
+                                   for a, b in zip(pair, target)), travel
                     if args.trace_reversals:
                         results[name]['reversals'] = trace_reversals(canvas, point, base)
                 if args.tab and name == 'luma':

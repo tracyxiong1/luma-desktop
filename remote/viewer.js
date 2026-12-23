@@ -911,7 +911,7 @@ class ClearRFB extends RFB {
       mode === WheelEvent.DOM_DELTA_LINE || magnitude >= 100);
     const posKey = [event.clientX, event.clientY, event.shiftKey, event.altKey, event.metaKey];
     // Match the compositor's finger timeout. A trackpad can accelerate past
-    // 50px, but keep isolated large deltas and 100/120px mouse notches discrete.
+    // 50px, but keep large single-axis steps and 100/120px mouse notches discrete.
     let carry = this.pixelCarry;
     // Anchor jitter tolerance to the gesture start. A one-pixel tremor
     // must not turn accelerated finger motion into discrete mouse notches.
@@ -922,9 +922,12 @@ class ClearRFB extends RFB {
       Math.abs(event.clientX - carry.key[0]) <= 1 &&
       Math.abs(event.clientY - carry.key[1]) <= 1 &&
       posKey.slice(2).every((v, i) => v === carry.key[i + 2]);
+    // A diagonal pixel sample can start above the single-axis notch
+    // threshold. Rounding it to wheel buttons discards the smaller axis.
+    const diagonal = event.deltaX !== 0 && event.deltaY !== 0;
     if (this.pixelScroll && !this.previewRegions[this.previewView] &&
         mode === WheelEvent.DOM_DELTA_PIXEL && !event.ctrlKey &&
-        magnitude < (continuing ? 100 : 50)) {
+        magnitude < (continuing || diagonal ? 100 : 50)) {
       // Qt Wayland can turn each fractional sample into a whole pixel.
       // Carry signed fractions across the gesture, including reversals.
       if (!continuing) carry = this.pixelCarry = {key: posKey, x: 0, y: 0, travelX: 0, travelY: 0};

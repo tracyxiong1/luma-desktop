@@ -239,6 +239,27 @@ const pad = Object.assign(new PointerProbe(), {
   _display:{absX:x=>x,absY:y=>y}, _sock:{send:p=>packets.push([...p])},
   trackHDScroll(){}, followPointerMotion(){}
 });
+// Even the first sample of a diagonal gesture must retain the smaller axis.
+for (const [dx,dy] of [[16,72],[-71,13],[1,-99]]) {
+  now += 150;
+  pad._handleWheel({clientX:8,clientY:8,deltaMode:0,deltaX:dx,deltaY:dy});
+  assert.equal(pad.notch, undefined);
+  const steps = packets.splice(0).map(p => {
+    const v = new DataView(Uint8Array.from(p).buffer);
+    return [v.getInt16(5)/16, v.getInt16(7)/16];
+  });
+  assert.equal(steps.length, 2);
+  for (let i=0; i<2; ++i) {
+    assert.ok(steps.every(step => Number.isInteger(step[i]) && Math.abs(step[i]) <= 50));
+    assert.equal(steps[0][i]+steps[1][i], [dx,dy][i]);
+  }
+}
+for (const override of [{deltaY:100}, {ctrlKey:true}, {deltaMode:1,deltaY:3}]) {
+  pad._handleWheel({clientX:8,clientY:8,deltaMode:0,deltaX:1,deltaY:72,...override});
+  assert.equal(pad.notch, 50);
+  pad.notch = undefined;
+  assert.equal(packets.length, 0);
+}
 function sample(x, y, dy, shiftKey=false) {
   pad._handleWheel({clientX:x, clientY:y, deltaMode:0, deltaX:0, deltaY:dy, shiftKey});
 }
