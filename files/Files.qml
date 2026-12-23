@@ -8106,6 +8106,9 @@ ApplicationWindow {
                         readonly property string kind: qsTranslate("FilesKind", entryInfo.type_label || entryInfo.kind || "")
                         readonly property string accessLabel: !entryInfo.readable ? qsTr("Not accessible")
                             : entryInfo.read_only ? qsTr("Read-only") : ""
+                        FontMetrics { id: rowMetrics; font: row.font }
+                        readonly property bool twoLineCaption: listing.iconView && listing.iconSize > 0
+                            && !root.shortBrowser && !moveTarget
                         readonly property bool iconSelection: listing.iconView && highlighted && !theme.highContrast
                         readonly property bool accented: highlighted && listing.vividSelection
                         readonly property color metadataInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.muted
@@ -8114,8 +8117,8 @@ ApplicationWindow {
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
                         width: listing.cellWidth - listing.tileGutter
                         height: listing.rowHeight - listing.tileGutter
-                        Binding on topPadding { when: listing.detailedColumns; value: 1 }
-                        Binding on bottomPadding { when: listing.detailedColumns; value: 1 }
+                        Binding on topPadding { when: listing.detailedColumns || row.twoLineCaption; value: listing.iconView ? 4 : 1 }
+                        Binding on bottomPadding { when: listing.detailedColumns || row.twoLineCaption; value: listing.iconView ? 2 : 1 }
                         // Keep the icon and size aligned when metadata folds below the name.
                         Binding on leftPadding { when: !listing.iconView; value: listing.columnPadding }
                         Binding on rightPadding { when: !listing.iconView; value: listing.columnPadding }
@@ -8219,7 +8222,7 @@ ApplicationWindow {
                             id: rowColumns
                             // Text draws the metadata while the row publishes its accessible strings.
                             columnSpacing: listing.columnGap
-                            rowSpacing: 2
+                            rowSpacing: row.twoLineCaption ? 4 : 2
                             Item {
                                 Layout.row: 0
                                 Layout.column: 0
@@ -8231,7 +8234,7 @@ ApplicationWindow {
                                 Rectangle {
                                     visible: row.iconSelection
                                     anchors.fill: parent
-                                    anchors.margins: root.shortBrowser ? -1 : -3
+                                    anchors.margins: root.shortBrowser ? -1 : row.twoLineCaption ? -2 : -3
                                     radius: 6
                                     color: theme.scheme === "dark" ? "#36ffffff" : "#21000000"
                                     Accessible.ignored: true
@@ -8292,6 +8295,8 @@ ApplicationWindow {
                             }
                             GridLayout {
                                 id: fileNameStack
+                                // Reserve the second line on all tiles so the artwork never jumps.
+                                Layout.preferredHeight: row.twoLineCaption ? 2 * Math.ceil(rowMetrics.height) : -1
                                 columns: listing.detailedColumns ? 2 : 1
                                 Layout.row: listing.iconView ? 1 : 0
                                 Layout.column: listing.iconView ? 0 : 1
@@ -8300,11 +8305,27 @@ ApplicationWindow {
                                 columnSpacing: 6
                                 Text {
                                     id: fileName
+                                    Layout.alignment: row.twoLineCaption ? Qt.AlignTop : Qt.AlignVCenter
                                     DetailHover {}
                                     Layout.fillWidth: true
                                     text: row.entryInfo.name
                                     textFormat: Text.PlainText
                                     font: row.font
+                                    // Only wrap when a word boundary leaves both lines intact.
+                                    // Otherwise keep the extension visible with middle elision.
+                                    wrapMode: {
+                                        if (!row.twoLineCaption || !text.includes(" ")) return Text.NoWrap
+                                        const limit = row.availableWidth
+                                        const extent = rowMetrics.advanceWidth(text)
+                                        if (extent <= limit || extent > 2 * limit + rowMetrics.advanceWidth(" "))
+                                            return Text.NoWrap
+                                        for (let i = text.indexOf(" "); i > 0; i = text.indexOf(" ", i + 1)) {
+                                            if (rowMetrics.advanceWidth(text.slice(0, i)) > limit) break
+                                            if (rowMetrics.advanceWidth(text.slice(i + 1)) <= limit)
+                                                return Text.WordWrap
+                                        }
+                                        return Text.NoWrap
+                                    }
                                     elide: Text.ElideMiddle
                                     horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
                                     color: row.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
@@ -8360,10 +8381,9 @@ ApplicationWindow {
                                 visible: !listing.iconView && root.width >= 760
                                 // Fit against the assigned column, independent of the text's implicit width.
                                 // Double-click sizing and accessibility still use the complete timestamp.
-                                FontMetrics { id: dateMetrics; font: row.font }
                                 readonly property string fullLabel: visible
                                     ? fileDate.label(row.entryInfo.modifiedMs, row.entryInfo.modified_label) : ""
-                                text: listing.detailedColumns && dateMetrics.advanceWidth(fullLabel) > listing.modifiedColumnWidth
+                                text: listing.detailedColumns && rowMetrics.advanceWidth(fullLabel) > listing.modifiedColumnWidth
                                     ? fileDate.compactLabel(row.entryInfo.modifiedMs, row.entryInfo.modified_label)
                                     : fullLabel
                                 elide: Text.ElideRight
@@ -8947,7 +8967,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
-                        nameBox: item.nameLabel.truncated ? box(item.nameLabel) : null,
+                        nameLines: item.nameLabel.lineCount, nameBox: item.nameLabel.truncated ? box(item.nameLabel) : null,
                         typeTruncated: item.typeLabel.truncated, nameTruncated: item.nameLabel.truncated,
                         modifiedLabel: item.detailCells[2].text, modifiedTruncated: item.detailCells[2].truncated,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],

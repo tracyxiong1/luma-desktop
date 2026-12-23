@@ -28,7 +28,7 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     archive, inbox = workspace/'Archive', workspace/'Inbox'
     archive.mkdir()
     inbox.mkdir()
-    for name in ('Notes.txt', 'Outline.txt', 'Schedule.txt', 'Summary.txt'):
+    for name in ('Meeting Notes.txt', 'Notes.txt', 'Outline.txt', 'Schedule.txt', 'Summary.txt'):
         (workspace/name).write_text(f'Contents of {name}\n')
     raw = workspace/os.fsdecode(b'draft-\xff.txt')
     raw.write_bytes(b'the original draft\x00')
@@ -144,7 +144,7 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
                 # The toolbar releases focus one frame after changing the layout.
                 cx, cy = point(tile(archive.name)['geometry'])
                 scale = desk.state()['outputs'][0]['scale']
-                r, _, b = image.getpixel((round(cx - 25*scale), round(cy + 29*scale)))[:3]
+                r, _, b = image.getpixel((round(cx - 25*scale), round(cy + 23*scale)))[:3]
                 if b-r <= 120:
                     return None
             return image
@@ -159,8 +159,13 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
             # Compare the neutral icon surround, filename highlight and empty tile margin.
             halo, margin = sample(-23, -10), sample(-36, -10)
             assert max(halo)-min(halo) < 10 and sum(halo) < sum(margin)-40, (halo, margin)
-            label = sample(-25, 29)
-            assert label[2]-label[0] > 120 and sample(-36, 29) == margin, (label, margin)
+            label = sample(-25, 23)
+            assert label[2]-label[0] > 120 and sample(-36, 23) == margin, (label, margin)
+            # The document icons must share a baseline even if only one label wraps.
+            def document_patch(name):
+                x, y = point(tile(name)['geometry'])
+                return image.crop((x-18, y-38, x+18, y+5)).tobytes()
+            assert document_patch('Meeting Notes.txt') == document_patch('Notes.txt')
             # Last row of the 44px unified header meets the empty grid gutter.
             edge_x, edge_y = point(dict(x=450, y=43, width=0, height=0))
             edge = image.getpixel((edge_x, edge_y))[:3]
@@ -168,6 +173,12 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
             assert max(abs(a-b) for a, b in zip(edge, gutter)) <= 3, (edge, gutter)
             record('the unified toolbar fades into the grid without a horizontal rule')
             record('selection hugs the filename and leaves neutral space around the icon')
+
+    if worktree:
+        wrapped = tile('Meeting Notes.txt')
+        assert not wrapped['nameTruncated'] and wrapped['nameLines'] == 2, wrapped
+        assert tile(archive.name)['nameLines'] == 1
+        record('a two-word filename shows both words and its extension in the icon grid')
 
     names = [row['name'] for row in state()['rows']]
     columns = view['columns']
