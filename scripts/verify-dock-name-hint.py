@@ -383,6 +383,27 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert painted_names == 1, (initial, settled)
         assert LONG[1] not in samples and settled['settle_ms'] == 160, samples
 
+        # Start another scan from outside the Dock. When the 300 ms
+        # initial dwell expires midway, no intermediate name should paint.
+        move(window['x']+100, window['y']+106)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(),
+             'return to Notes before starting a fresh sweep')
+        started = time.monotonic()
+        for identity in (LONG, SHORT) * 8:
+            hover(identity[0])
+            time.sleep(.025)
+        duration = time.monotonic() - started
+        # The endpoint also occurred mid-sweep. Include any pending
+        # presentation after the 160 ms settle timer before counting.
+        time.sleep(.22)
+        final = wait(lambda: value if (value := hint()).get('text') == short_name
+                     and value.get('name_presented') and value['presented_names'] > settled['presented_names']
+                     else None, 'fresh sweep ends on the short name')
+        fresh_names = final['presented_names'] - settled['presented_names']
+        record('a sweep crossing the first dwell paints only its last name',
+               seconds=duration, painted_names=fresh_names, final=final['text'])
+        assert duration > .3 and fresh_names == 1, (duration, fresh_names)
+
     if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:
         # Cross several targets, then verify that a single correction after
         # resting no longer inherits the sustained sweep delay.

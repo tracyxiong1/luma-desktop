@@ -544,11 +544,10 @@ ApplicationWindow {
         onPointerAnchorChanged: {
             if (pointerAnchor) {
                 crossingDelay.stop()
-                // Moving down a side Dock can alternate long and short labels
-                // just as quickly as crossing the bottom strip. Share the first
-                // dwell, then wait for a stable target on either axis.
-                if ((shellWindow.iconStrip && (theme.dockMagnification || pointerReady))
-                        || (shellWindow.verticalDock && pointerReady)) waitForRest()
+                // Track each target even before the shared initial dwell
+                // elapses. Otherwise its timer can reveal an intermediate
+                // name while the pointer is still crossing the strip.
+                if (shellWindow.iconStrip || shellWindow.verticalDock) waitForRest()
                 else {
                     settleDelay.stop()
                     settling = false
