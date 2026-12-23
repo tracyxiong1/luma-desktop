@@ -48,7 +48,10 @@ Item {
         x: 2.5
         y: 3
         height: 8
-        width: 18 * Math.max(0, Math.min(100, battery.level.percentage ?? 0)) / 100
+        // On the software renderer an empty rounded clip can reveal
+        // the whole colored fill. Keep a visible sliver until zero.
+        readonly property real percent: Math.min(100, battery.level.percentage ?? 0)
+        width: percent > 0 ? Math.max(1, 18 * percent / 100) : 0
         clip: battery.warning || battery.charging
         visible: width > 0
         Rectangle {

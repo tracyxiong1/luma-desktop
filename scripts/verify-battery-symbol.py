@@ -38,6 +38,12 @@ def check(percent, charging=False, warning=False, contrast=False):
             assert min(r, g, b) >= 200
     if percent == 0:
         assert max(rgb(4, 6)) < 10
+    if percent == 1:
+        # A subpixel clip can disappear entirely on the software backend.
+        # Check colored pixels as well as white ones beyond the first bar.
+        r, g, _ = rgb(3, 6)
+        assert (g - r if charging else r - g) > 90, (level, scale, r, g)
+        assert max(rgb(5, 6)) < 10 and max(rgb(18, 7)) < 10, (level, scale, rgb(18, 7))
     if percent == 15 and warning:
         assert rgb(4, 6)[0] > rgb(4, 6)[1] + 90
     assert (min(rgb(18, 7)) > 150) == (percent == 100), (level, scale)
@@ -57,6 +63,8 @@ def check(percent, charging=False, warning=False, contrast=False):
 if __name__ == '__main__':
     app = QGuiApplication([])
     check(0, warning=True)
+    check(1, warning=True)
+    check(1, charging=True)
     check(15, warning=True)
     check(50)
     check(64, charging=True)
