@@ -111,7 +111,7 @@ static void clear_refinement(void) {
 // The exporter serves one viewer synchronously. A Tight copy can expose
 // several small strips. Avoid asynchronous JPEG decodes for flat UI pixels,
 // keeping the negotiated quality for photographs and the following update.
-static int trace_enabled, saved_jpeg_quality = -1;
+static int trace_enabled, saved_jpeg_quality = -1, saved_tight_compression;
 static int flat_scroll_strips(rfbClientPtr client) {
     if (client->tightQualityLevel != 6 || client->turboQualityLevel < 0 ||
         !client->copyDY || region_pixels(client->copyRegion) <= MAX_GRID_PIXELS ||
@@ -136,6 +136,7 @@ static int flat_scroll_strips(rfbClientPtr client) {
 static void finish_delivery(rfbClientPtr client, int result) {
     if (saved_jpeg_quality >= 0) {
         client->turboQualityLevel = saved_jpeg_quality;
+        client->tightCompressLevel = saved_tight_compression;
         saved_jpeg_quality = -1;
         if (trace_enabled) fprintf(stderr, "flat strips %d\n", result);
     }
@@ -337,6 +338,8 @@ static void track_scroll_damage(rfbClientPtr client) {
     sraRgnDestroy(pending);
     if (flat_scroll_strips(client)) {
         saved_jpeg_quality = client->turboQualityLevel;
+        // Lossless Tight can clamp the compression level on the client.
+        saved_tight_compression = client->tightCompressLevel;
         client->turboQualityLevel = -1;
     }
 }

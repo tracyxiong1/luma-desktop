@@ -1152,7 +1152,10 @@ static void check_compact_text(rfbScreenInfoPtr screen, rfbClientPtr client) {
 static void check_flat_strips(rfbClientPtr client) {
     int encoding = client->preferredEncoding, level = client->tightQualityLevel;
     int quality = client->turboQualityLevel;
+    int compression = client->tightCompressLevel;
     client->preferredEncoding = rfbEncodingTight;
+    client->format = client->screen->serverFormat;
+    assert(rfbSetTranslateFunction(client));
     client->turboQualityLevel = 79;
     client->tightQualityLevel = 6;
     client->copyDY = -12;
@@ -1165,11 +1168,20 @@ static void check_flat_strips(rfbClientPtr client) {
     assert(!flat_scroll_strips(client));
     sraRgnMakeEmpty(client->copyRegion);
     sraRgnOr(client->copyRegion, body);
-    for (int success = 0; success <= 1; ++success) {
-        track_scroll_damage(client);
-        assert(client->turboQualityLevel == -1 && refine);
-        finish_delivery(client, success);
-        assert(client->turboQualityLevel == 79 && saved_jpeg_quality == -1);
+    // Exercise the real Tight encoder, which can lower the compression
+    // level when JPEG is disabled. Preserve each incoming setting.
+    for (int setting = 1; setting <= 3; ++setting) {
+        for (int success = 0; success <= 1; ++success) {
+            client->tightCompressLevel = setting;
+            track_scroll_damage(client);
+            assert(client->turboQualityLevel == -1 && refine);
+            assert(rfbSendRectEncodingTight(client, 0, 500, 800, 12));
+            assert(client->ublen > 0);
+            client->ublen = 0;
+            finish_delivery(client, success);
+            assert(client->turboQualityLevel == 79 && saved_jpeg_quality == -1);
+            assert(client->tightCompressLevel == setting);
+        }
     }
     client->tightQualityLevel = 4;
     assert(!flat_scroll_strips(client));
@@ -1186,6 +1198,7 @@ static void check_flat_strips(rfbClientPtr client) {
     sraRgnDestroy(body);
     sraRgnDestroy(edge);
     client->copyDY = 0;
+    client->tightCompressLevel = compression;
     client->turboQualityLevel = quality;
     client->tightQualityLevel = level;
     client->preferredEncoding = encoding;
