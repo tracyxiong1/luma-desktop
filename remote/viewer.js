@@ -503,6 +503,9 @@ class ClearRFB extends RFB {
       }
       // Keep the baseline across quality changes so the first small update
       // is measured against its predecessor, not the entire connection.
+      if (this.standardJPEG && this.pixelCarry?.scrolling &&
+          this.health?.receivedBytes - this.lastUpdateBytes >= 8192)
+        this.pixelCarry.lastLargeUpdate = performance.now();
       this.lastUpdateBytes = this.health?.receivedBytes;
       // Stock capture has no fullscreen signal. Repeated scene changes
       // suggest playback. Count split rectangles once per completed update.
@@ -805,10 +808,14 @@ class ClearRFB extends RFB {
       const now = performance.now();
       const deferDockPull = (this.frameStart || now < this.dockPullPauseUntil) &&
         this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120;
-      if (!deferDockPull && !this._display.pending()) this.requestInputFrame();
+      // Standard JPEG menu updates can occupy the link for several
+      // timer ticks. Rely on completion pulls while they keep arriving.
+      const carry = this.pixelCarry;
+      const draining = this.standardJPEG && carry?.scrolling && now - carry.time < 220 &&
+        (this.frameStart || now - carry.lastLargeUpdate < 64);
+      if (!draining && !deferDockPull && !this._display.pending()) this.requestInputFrame();
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.
-      const carry = this.pixelCarry;
       const fastScroll = carry?.scrolling && now - carry.time < 120 && now >= this.slowFrameUntil;
       // At 1.5 Mbps a magnified HD icon can occupy the link longer
       // than the usual 32 ms timer. Keep completion pulls and the first

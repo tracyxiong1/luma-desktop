@@ -272,6 +272,7 @@ assert.equal(scrollWireQuality(3, {}, 1500), 3);
 assert.equal(scrollWireQuality(6, limits, 1500), 6);
 assert.equal(scrollWireQuality(0, limits, 1500), 0);
 const interactive = true;
+const document = {hidden:false};
 const lowBandwidthPreview = () => !hd.checked;
 const STANDARD_SAMPLE = {bytes:12288, ms:32}, SLOW_FRAME_BITS_PER_MS = 7000, SLOW_FRAME_HOLD_MS = 3000;
 let pullCount = 0;
@@ -384,6 +385,36 @@ assert.deepEqual(changes, [true, false]);
 standard.followPointerMotion();
 assert.equal(standard.motionUntil, now + 220);
 hd.checked = true;
+// Standard pixel scrolling is pull-paced only while sufficiently
+// large updates are arriving. A new gesture must not inherit old debt.
+{
+  hd.checked = false;
+  const start = now;
+  for (const [bytes, age, fragment, fresh, jpeg, requests] of [
+    [8191,0,false,false,true,1], [8192,63,false,false,true,0],
+    [8192,64,false,false,true,1], [8192,65,true,false,true,0],
+    [8192,0,false,true,true,1], [8192,0,false,false,false,1],
+  ]) {
+    let count = 0;
+    const probe = Object.assign(new PointerProbe(), {
+      inputConnected:()=>true, _display:{pending:()=>false}, initialUpdateReceived:true,
+      health:{receivedBytes:1000+bytes,frameDecoded(){},check:()=>true},
+      lastUpdateBytes:1000, standardJPEG:jpeg, pixelCarry:{scrolling:true,time:now},
+      requestInputFrame(){ count++; return true; },
+    });
+    rfb = probe;
+    probe._framebufferUpdate();
+    now += age;
+    if (fresh) probe.pixelCarry = {scrolling:true,time:now};
+    if (fragment) probe.frameStart = {time:now};
+    probe.followPointerMotion();
+    assert.equal(count,requests);
+    clearTimeout(probe.motionTimer);
+    now = start;
+  }
+  rfb = undefined;
+  hd.checked = true;
+}
 const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
 {
   const events = [];

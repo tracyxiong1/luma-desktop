@@ -88,7 +88,10 @@ def exercise(page, run, control, result, proxy):
             for (let i=0;i<pixels.length;i+=16) hash = (31*hash+pixels[i])|0;
             if (hash !== previousHash) frames.push([t,n ? Math.round(sum/n) : null,n]);
             previousHash = hash;
-            if (t>=4600) return {inputs,frames,epoch};
+            // Observe the backlog beyond the last input. A fixed 4600 ms
+            // cutoff can truncate a queue that takes over a second to drain.
+            if (t >= 4600 && (t - frames.at(-1)[0] >= 350 || t >= 8000))
+                return {inputs,frames,epoch,observed:t};
         }
     })(); }""", [box, x, y])
     # Snapshot before the compositor's 128-frame ring drops the first input.
@@ -117,6 +120,15 @@ def exercise(page, run, control, result, proxy):
     gaps = sorted(b-a for a, b in zip(times, times[1:]))
     result['interval_ms'] = dict(first=times[0]-inputs[0][0], p95=gaps[int(.95*len(gaps))],
                                  longest=max(gaps), tail=inputs[-1][0]-times[-1])
+    # HD refinement can change glyph pixels after the highlight stops.
+    # The final 96 px displacement is exactly three rows, so the selected
+    # command must end at the original screen offset under the pointer.
+    assert abs(frames[-1][1] - frames[0][1]) <= 1, frames[-1]
+    moved = [b[0] for a, b in zip(frames, frames[1:]) if a[1] != b[1]]
+    result['interval_ms']['highlight_settle'] = max(0, moved[-1] - inputs[-1][0])
+    result['interval_ms']['last_pixels'] = max(0, frames[-1][0] - inputs[-1][0])
+    assert result['motion']['observed'] - frames[-1][0] >= 350, 'menu did not settle'
+    assert result['interval_ms']['highlight_settle'] < 500, 'queued motion after wheel release'
     wait(lambda: menu()['selection'] == 7, 'Command 05 after reversing scroll')
     adapter.input('click', 1)
     wait(lambda: (w := window()) and w['id'] == original['id'] and w['title'] == 'GTK 4 command 05',
