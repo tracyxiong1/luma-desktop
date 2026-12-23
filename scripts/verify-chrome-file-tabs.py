@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Open HTML tabs in system Chrome on Wayland and preview a duplicate download in Files."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from urllib.parse import quote, unquote, urlsplit
 import math
@@ -10,6 +11,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from control_client import ControlClient
@@ -134,9 +136,34 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         if report['pick_by_path']:
             desk.send('key', 'ctrl+l')
             wait(lambda: ui()['ui']['addressFocused'], 'Chooser address focus')
-            desk.send('key', 'ctrl+a')
-            desk.send('type', '--clearmodifiers', '--', str(folder))
-            desk.send('key', 'Return')
+            report['expected_folder'] = str(folder)
+            stop = threading.Event()
+
+            def trace_focus():
+                with ControlClient(desk.session['runtime']) as sample, \
+                        (desk.run/'picker-focus.jsonl').open('w', buffering=1) as output:
+                    previous = None
+                    while not stop.is_set():
+                        state = ui().get('ui', {})
+                        row = {key: state.get(key) for key in ('active', 'addressFocused', 'addressText')}
+                        row['foreground'] = [w['app_id'] for w in sample.state()['state']['windows'] if w['active']]
+                        if report['remote']:
+                            row['phase'] = sample.request('remote_input_status')['remote_input']['phase']
+                        if row != previous:
+                            output.write(json.dumps(dict(time_ns=time.monotonic_ns(), **row)) + '\n')
+                            previous = row
+                        stop.wait(.05)
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                trace = pool.submit(trace_focus)
+                try:
+                    desk.send('key', 'ctrl+a')
+                    desk.send('type', '--clearmodifiers', '--', str(folder))
+                    desk.send('key', 'Return')
+                    wait(lambda: ui()['path'] == str(folder), 'Chooser opens the full typed path')
+                finally:
+                    stop.set()
+                    trace.result()
         else:
             wait(lambda: ui()['path'] == str(home) and not ui()['browser_busy'] and ui()['ui']['listingFocused'],
                  'Chooser opens with the home folder focused')
@@ -1082,7 +1109,7 @@ def main():
                         help='close Chrome immediately after opening from Files and check focus before restoring')
     parser.add_argument('--reopen-window', action='store_true',
                         help='restore a closed window with two local pages and type into each tab')
-    parser.add_argument('--pick-by-path', action='store_true',
+    parser.add_argument('--pick-by-path', '--pick-file-path', action='store_true',
                         help='type the full folder path in the Chrome file chooser before selecting')
     parser.add_argument('--pick-file', action='store_true',
                         help='read a local file through the native chooser in a Chrome page')
