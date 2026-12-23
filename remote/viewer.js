@@ -673,6 +673,10 @@ class ClearRFB extends RFB {
     this.lastWheelAt = now;
     const sustained = continuing && this.scrollTravel >= 180;
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !sustained)) return;
+    if (now < this.resizePreviewUntil && !sustained) {
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 1500);
+      return;
+    }
     this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     // With repeated large CopyRects, small exposed strips can stay lossless.
@@ -713,6 +717,7 @@ class ClearRFB extends RFB {
     this.endHDScroll();
   }
   endHDScroll() {
+    this.resizePreviewUntil = 0;
     this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     if (!this.scrollPreviewQuality) return;
@@ -803,7 +808,7 @@ class ClearRFB extends RFB {
       }));
     }
   }
-  _sendMouse(x, y, mask) {
+  _sendMouse(x, y, mask, cleanup = false) {
     const region = this.previewRegions[this.previewView];
     if (region) {
       const scale = this._display.scale;
@@ -822,6 +827,8 @@ class ClearRFB extends RFB {
       y = Math.max(0.5 * scale, Math.min(y, (region.height - 0.5) * scale));
     }
     super._sendMouse(x, y, mask);
+    // A synthetic release uses the old canvas position, not a Dock entry.
+    if (cleanup) return;
     if (this.inputConnected()) {
       const point = [this._display.absX(x), this._display.absY(y)];
       // On a slow link the first lossless icon can fill the downlink
@@ -981,7 +988,7 @@ class ClearRFB extends RFB {
       this.touchButtonMask = 0;
       this._mouseButtonMask = 0;
       if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
-        this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
+        this._sendMouse(this._mousePos.x, this._mousePos.y, 0, true);
       }
     };
     if (canSend) {
@@ -1729,6 +1736,15 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     client.releaseInput();
     if (!current()) return;
     client.endHDScroll();
+    // Keep the first frame responsive on slow HD shrinks. A short scroll
+    // may arrive while the full lossless repaint would still be in flight.
+    const shrinking = width * height * scale * scale < client._fbWidth * client._fbHeight;
+    if (connected && shrinking && !refreshOnForeground && !secondaryChange &&
+        hd.checked && client.hdScrollQuality === SLOW_SCROLL_QUALITY &&
+        !client.waitingForOutputBoundary && client.fullFrameReady) {
+      client.resizePreviewUntil = client.losslessStripBudget ? 0 : performance.now() + 4000;
+      client.previewMotion(MEDIUM_SCROLL_QUALITY, client.losslessStripBudget ? 480 : 1800);
+    }
     client.viewOnly = true;
     state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
     reconnect.disabled = true;

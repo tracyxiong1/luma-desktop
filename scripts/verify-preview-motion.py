@@ -580,6 +580,13 @@ window.motionReady = () => {
         window.deferredDockPulls = (window.deferredDockPulls || 0) + 1;
       ''' + marker)
                 if args.trace_settings:
+                    marker = '  _sendEncodings(outputBoundary = false) {'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + """
+    window.settingsTrace?.push([performance.now(), 'encoding', this.health?.receivedBytes,
+        this.scrollPreviewQuality, document.body.dataset.state,
+        new Error().stack.split('\\n').slice(2,5).map(line => line.trim().split(' (')[0])]);
+""")
                     marker = 'const complete = super._handleDataRect();'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + """
@@ -1284,6 +1291,18 @@ window.markSettings = name => {
                 'sidebar', window['x'] - window['geometry_offset']['x'] + row['x'] + 5,
                 window['y'] - window['geometry_offset']['y'] + row['y'] + row['height']/2, 4)
             assert abs(settings_ready('battery')['sidebar_y'] - moved['sidebar_y']) <= 1
+            if args.trace_settings:
+                # Check the settled desktop below the clock, including the
+                # sidebar, against a fresh lossless request after the resize.
+                arm_refinement(canvas.evaluate('c => [0, 110, c.width, c.height-110]'))
+                page.evaluate('''() => {
+                    window.lastMotionInput = performance.now();
+                    window.refinement = window.startRefinement();
+                }''')
+                settle = check_refinement()
+                (base/'sidebar-refinement.json').write_text(json.dumps(settle)+'\n')
+                assert not settle['different_pixels'], settle
+                results['sidebar_refinement'] = settle
             results['sidebar'] = [start, moved['sidebar_y']]
             assert not errors, errors
             results['wheel_steps_verified'] = True

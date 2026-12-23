@@ -74,12 +74,35 @@ def verify(version):
     decoder += '\nconst wheel = {\n' + viewer[start:viewer.index('  previewMotion(', start)] + '};\n'
     start = viewer.index('  extendLaunchPreview(')
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
+    start = viewer.index('  _sendMouse(')
+    release = viewer.index('  releaseInput(')
+    decoder += '''
+class PointerProbe extends class {
+  _sendMouse(...args) { this.sent = args; }
+} {
+''' + viewer[start:viewer.index('  // On constrained links', start)] + viewer[
+        release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
 let now = 1000;
 const performance = {now: () => now};
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+function releaseCapture() {}
+const pointer = Object.assign(new PointerProbe(), {
+  _mousePos:{x:150, y:950}, _mouseButtonMask:1, _fbHeight:960,
+  _display:{absX:x=>x, absY:y=>y}, previewRegions:{}, _gestures:{},
+  health:{check:()=>true}, inputConnected:()=>true, _keyboard:{_allKeysUp(){}},
+  clearPendingMouseMove(){}, resumeViewportResize(){}, followPointerMotion(){},
+  fullFrameReady:true, hdScrollQuality:SLOW_SCROLL_QUALITY,
+  sendInputCleanup(held, release) { assert.equal(held, true); release(); },
+  previewMotion(...args) { this.preview = args; }
+});
+pointer.releaseInput();
+assert.deepEqual(pointer.sent, [150,950,0]);
+assert.equal(pointer.preview, undefined);
+pointer._sendMouse(150,950,0);
+assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
 function connect() {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;
@@ -138,6 +161,13 @@ assert.equal(menu.transitionUntil, 3000);
 menu.trackHDScroll(1000, 4);
 assert.equal(menu.launchPreviewUntil, 0);
 assert.equal(menu.transitionUntil, 0);
+assert.deepEqual(previews.pop(), [6,240]);
+const shrink = {...compact, resizePreviewUntil:1500, lastWheelAt:0};
+shrink.trackHDScroll(1000, 12);
+assert.deepEqual(previews.pop(), [6,1500]);
+shrink.trackHDScroll(1030, 168);
+assert.deepEqual(previews.pop(), [6,160]);
+shrink.trackHDScroll(1500, 12);
 assert.deepEqual(previews.pop(), [6,240]);
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
