@@ -477,10 +477,14 @@ ApplicationWindow {
             interval: 160
             onTriggered: dockHint.settling = false
         }
+        property int sweepSteps: 0
+        onSettlingChanged: if (!settling) sweepSteps = 0
         function waitForRest() {
             // A single step from a settled name needs only a short pause.
             // Continued movement restarts the full sweep window.
-            settleDelay.interval = pointerSettled ? 72 : 160
+            // A short pause at a reversal can exceed 160 ms. Keep the
+            // compact HD wave through it without delaying single steps.
+            settleDelay.interval = pointerSettled ? 72 : sweeping && sweepSteps >= 3 ? 210 : 160
             settling = true
             settleDelay.restart()
         }
@@ -2366,8 +2370,10 @@ ApplicationWindow {
                     settleWave.stop()
                     waveX = pointerX
                     // Every step past the tremor filter extends the active sweep.
-                    if (tracking && dockHint.sweeping)
+                    if (tracking && dockHint.sweeping) {
+                        if (dockHint.sweepSteps < 3) ++dockHint.sweepSteps
                         dockHint.waitForRest()
+                    }
                 }
                 // Keep direct reset local to the leave event. Leaving it on
                 // while idle also snaps transient targets during re-entry.

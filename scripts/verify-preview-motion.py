@@ -578,9 +578,9 @@ def main():
             scale = 1 if args.standard else 2
             if args.motion_jpeg or args.check_dock_refinement or args.check_grid_refinement or args.trace_settings:
                 original = (ROOT/'remote/viewer.js').read_text()
-                marker = 'if (lowBandwidthPreview()) available.push'
+                marker = 'if (!this.scrollPreviewQuality && lowBandwidthPreview()'
                 assert original.count(marker) == 1
-                modified = original.replace(marker, 'if (lowBandwidthPreview() || window.motionJPEG) available.push')
+                modified = original.replace(marker, marker.replace('if (', 'if (window.motionJPEG || '))
                 modified += """
 window.motionQuality = () => rfb.scrollPreviewQuality;
 window.dockTravel = () => rfb.bottomTravel;
@@ -964,6 +964,7 @@ window.markSettings = name => {
                 label = rested['dock_name_hint']
                 assert not rested['dock_sweeping'] and label['name_presented'], label
                 assert label['text'] == 'System Settings', label
+                assert label['settle_ms'] == 210, label
                 results['dock']['single_cell_sweeps'] = rested['dock_sweeps'] - before
                 # Resume from a visible name and cross the next icon one
                 # logical pixel at a time, slower than the short hint delay.

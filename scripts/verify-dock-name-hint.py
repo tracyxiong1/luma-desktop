@@ -360,6 +360,21 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                 assert current['clipped_frames'] == 0, current
         record('side Dock switches between long and short names without a truncated frame')
 
+    if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:
+        # Cross several targets, then verify that a single correction after
+        # resting no longer inherits the sustained sweep delay.
+        for identity in (LONG, SHORT, LONG, SHORT, LONG, SHORT):
+            hover(identity[0])
+            time.sleep(.032)
+        settled = wait(lambda: value if (value := hint()).get('text') == short_name
+                       and not ui()['dock_sweeping'] else None, 'native 2x sweep settles on its last icon')
+        assert settled['settle_ms'] == 160, settled
+        hover(LONG[0])
+        corrected = wait(lambda: value if (value := hint()).get('text') == LONG[1]
+                         else None, 'native 2x correction selects the previous icon')
+        assert corrected['settle_ms'] == 72, corrected
+        record('native 2x sweep keeps the original delay and resets after rest')
+
     original_point = hover(LONG[0])
     wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')
     scroll_before_menu = ui()['dock_scroll']['position']
