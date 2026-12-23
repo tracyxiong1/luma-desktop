@@ -143,10 +143,17 @@ def summarize_capture(timeline, log):
     end = timeline['epoch_ms'] + timeline['inputs'][-1]
     samples = {}
     capture = damage = previous = None
+    refresh = encoding = finished = None
     for line in log.splitlines():
         if line.startswith('capture '):
             capture = int(line.split()[1])
-            damage = None
+            damage = refresh = encoding = finished = None
+        elif line.startswith('refresh_ms '):
+            refresh = tuple(map(int, line.split()[1:]))
+        elif line.startswith('encode_start '):
+            encoding = int(line.split()[1])
+        elif line.startswith('encode_end '):
+            finished = int(line.split()[1])
         elif line.startswith('damage '):
             damage = tuple(map(int, line.split()[1:3]))
         elif line.startswith('send '):
@@ -156,16 +163,27 @@ def summarize_capture(timeline, log):
                 copied, changed = damage
                 if copied or changed:
                     kind = 'copy' if copied else 'paint'
-                    samples.setdefault(f'q{quality}_{kind}', []).append((sent - capture, total - previous))
+                    # Use monotonic stamps within the exporter. The waiting
+                    # interval includes scheduling and waiting for a viewer pull.
+                    stages = ()
+                    if refresh and encoding is not None and finished is not None:
+                        begin, ready = refresh
+                        assert begin <= ready <= encoding <= finished
+                        stages = (ready - begin, encoding - ready, finished - encoding)
+                    samples.setdefault(f'q{quality}_{kind}', []).append((sent - capture, total - previous, stages))
             previous = total
             capture = damage = None
     result = {}
     for key, rows in samples.items():
-        delays, sizes = map(sorted, zip(*rows))
+        delays, sizes = map(sorted, zip(*(row[:2] for row in rows)))
         n = len(rows)
         result[key] = dict(count=n, mean_ms=round(sum(delays) / n, 1),
                            p95_ms=delays[math.ceil(.95 * n) - 1], max_ms=delays[-1],
                            encoded_bytes=sum(sizes))
+        if all(row[2] for row in rows):
+            for stage, values in zip(('refresh', 'wait', 'encode_send'), zip(*(row[2] for row in rows))):
+                result[key][stage] = dict(mean_ms=round(sum(values) / n, 1),
+                                          p95_ms=sorted(values)[math.ceil(.95 * n) - 1], max_ms=max(values))
     return result
 
 
@@ -419,6 +437,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     frameBytes: rfb?.frameStart ? rfb.health.receivedBytes - rfb.frameStart.bytes : null,
                     losslessBitsPerMs: Math.round(rfb?.losslessBitsPerMs),
                     previewQuality: rfb?.scrollPreviewQuality,
+                    reuseActive: performance.now() < rfb?.imageReuse?.until,
+                    lastFragmentMs: rfb?.lastFragmentMs,
+                    handshakeMs: rfb?.initRoundTripMs,
                     pending: !!rfb?._display.pending(),
                     bytes: rfb?.health?.receivedBytes ?? null
                 });

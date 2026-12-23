@@ -143,6 +143,7 @@ static void finish_delivery(rfbClientPtr client, int result) {
     if (!trace_enabled) return;
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
+    fprintf(stderr, "encode_end %lld\n", (long long)monotonic_ms());
     fprintf(stderr, "send %ld %d %d %d %d\n", t.tv_sec*1000+t.tv_nsec/1000000, client->tightQualityLevel,
         rfbStatGetMessageCountRcvd(client, rfbFramebufferUpdateRequest), rfbStatGetSentBytes(client), result);
 }
@@ -258,6 +259,7 @@ static void restore_strip(rfbClientPtr client) {
 }
 
 static void track_scroll_damage(rfbClientPtr client) {
+    if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
         // This hook runs before the first intervening framebuffer update.
         // Never pair a later viewer image with an earlier server snapshot.
@@ -1470,6 +1472,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
             awaiting_pull, region_pixels(current->copyRegion), region_pixels(current->modifiedRegion),
             !sraRgnEmpty(current->requestedRegion));
     }
+    int64_t refresh_start = trace_enabled ? monotonic_ms() : 0;
     if (first_height) {
         refresh(screen, pixels, width, first_height, 0, y, FRAME_BAND);
         refresh(screen, (const char *)pixels + (size_t)width * first_height * 4,
@@ -1477,9 +1480,11 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     } else {
         refresh(screen, pixels, width, height, x, y, partial ? PARTIAL_FRAME : FULL_FRAME);
     }
-    if (current && trace_enabled)
+    if (current && trace_enabled) {
+        fprintf(stderr, "refresh_ms %lld %lld\n", (long long)refresh_start, (long long)monotonic_ms());
         fprintf(stderr, "damage %zu %zu %d\n", region_pixels(current->copyRegion),
             region_pixels(current->modifiedRegion), current->copyDY);
+    }
     if (current && strip.pixels && !refine && current->tightQualityLevel < 0 &&
         !sraRgnEmpty(current->modifiedRegion)) {
         strip.pending = 1;
