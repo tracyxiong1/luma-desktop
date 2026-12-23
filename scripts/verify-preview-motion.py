@@ -634,11 +634,16 @@ window.motionReady = () => {
             if (narrow && this.awaitingDockPixels)
               window.earlySweepDistance ??= Math.abs(point[0] - this.bottomStartX);
             """)
-                    marker = 'this.motionTimer = setTimeout(pull, narrowDock ?'
+                    marker = 'this.motionTimer = setTimeout(pull, '
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, """
       if (narrowDock) window.narrowDockTicks = (window.narrowDockTicks || 0) + 1;
       """ + marker)
+                    marker = 'this.motionTimer = setTimeout(pull, delay);'
+                    if marker in modified:
+                        modified = modified.replace(marker, marker + """
+      if (slowDock) window.slowDockTicks = (window.slowDockTicks || 0) + 1;
+      """)
                 if args.trace_settings:
                     marker = '  _sendEncodings(outputBoundary = false) {'
                     assert modified.count(marker) == 1
@@ -843,6 +848,7 @@ window.markSettings = name => {
                 if distance is not None:
                     assert distance >= 96, distance
                 results['dock']['narrow_ticks'] = page.evaluate('window.narrowDockTicks || 0')
+                results['dock']['slow_ticks'] = page.evaluate('window.slowDockTicks || 0')
                 results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')
                 negotiation = (run/'remote-exporter-1.log').read_text()
                 assert 'Using image quality level 6 ' in negotiation

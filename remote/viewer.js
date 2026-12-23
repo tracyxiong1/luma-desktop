@@ -922,7 +922,13 @@ class ClearRFB extends RFB {
       const narrowDock = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
         this.bottomTravel >= 32 && now - this.bottomMoveAt < 120 &&
         (this.dockConstrained ?? this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS);
-      this.motionTimer = setTimeout(pull, narrowDock ? 64 : fastScroll ? 16 : 32);
+      // At 1 Mbps even the first two HD icons can fill a round trip.
+      // Limit speculative pulls from entry while keeping completion pulls.
+      const slowDock = hd.checked && this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
+        now - this.bottomMoveAt < 120 && this.losslessBitsPerMs < 1250 &&
+        this.dockConstrained !== false;
+      const delay = slowDock ? 96 : narrowDock ? 64 : fastScroll ? 16 : 32;
+      this.motionTimer = setTimeout(pull, delay);
     };
     pull();
   }

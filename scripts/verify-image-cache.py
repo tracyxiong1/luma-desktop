@@ -417,6 +417,24 @@ for (const [rate,age,fragment,expected] of [
   clearTimeout(rfb.motionTimer);
   rfb = undefined;
 }
+// Check timer spacing independently from the first, immediate request.
+for (const [rate,travel,age,constrained,delay] of [
+  [1000,0,0,undefined,96], [1249,32,119,true,96], [1250,32,0,true,64],
+  [1500,0,0,undefined,32], [1000,32,120,true,32], [1000,32,0,false,32],
+]) {
+  let requests = 0;
+  rfb = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, _display:{pending:()=>false}, health:{check:()=>true},
+    losslessBitsPerMs:rate, bottomMoveAt:now-age, bottomTravel:travel,
+    scrollPreviewQuality:MEDIUM_SCROLL_QUALITY, dockConstrained:constrained,
+    requestInputFrame(){ requests++; return true; },
+  });
+  rfb.followPointerMotion();
+  assert.equal(requests,1);
+  assert.equal(rfb.motionTimer.delay,delay);
+  clearTimeout(rfb.motionTimer);
+  rfb = undefined;
+}
 // Standard wheel notches can follow cheap CopyRects at display cadence.
 // Large updates, slow transfers and target changes restore normal pacing.
 {
