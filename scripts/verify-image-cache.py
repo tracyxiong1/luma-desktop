@@ -192,7 +192,7 @@ class PointerProbe extends class {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
         viewer.index('  observeStandardTransfer('):viewer.index('  _handleRect() {')] + viewer[
         viewer.index('  _handleDataRect() {'):viewer.index('  _resize(width, height) {')] + viewer[
-        viewer.index('  followPointerMotion() {'):viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[
+        viewer.index('  followPointerMotion() {'):viewer.index('  trackHDScroll(', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
@@ -510,6 +510,24 @@ assert.equal(probe.reuse.until, 1180);
 const previews = [];
 const compact = {...wheel, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:1280, _fbHeight:1600, previewMotion(q, hold) { previews.push([q, hold]); }};
+hd.checked = false;
+for (const change of [{}, {standardConstrained:false}, {health:{limits:{}}},
+                      {waitingForOutputBoundary:true}, {fullFrameReady:false}]) {
+  const probe = {...compact, standardConstrained:true, health:{limits}, ...change};
+  probe.trackHDScroll(0, 200);
+  probe.trackHDScroll(120, 120);
+  probe.trackHDScroll(140, 59);
+  assert.deepEqual(previews, []);
+  probe.trackHDScroll(160, 1);
+  if (!Object.keys(change).length) {
+    assert.deepEqual(previews.pop(), [3,240]);
+    probe.scrollPreviewQuality = 3;
+    probe.trackHDScroll(350, 4);
+    assert.deepEqual(previews.pop(), [3,240]);
+  }
+  assert.deepEqual(previews, []);
+}
+hd.checked = true;
 compact.trackHDScroll(0, 120);
 compact.trackHDScroll(30, 59);
 assert.deepEqual(previews, []);

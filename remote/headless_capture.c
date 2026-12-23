@@ -52,7 +52,7 @@ static int dock_quality(rfbClientPtr client) {
     return client->tightQualityLevel == 4 || client->tightQualityLevel == 6;
 }
 
-// The HD viewer negotiates quality 0, 1, 3, 4 or 6 during scrolls or Dock sweeps. Keep a bounded
+// The viewer negotiates quality 0, 1, 3, 4 or 6 during scrolls or Dock sweeps. Keep a bounded
 // region of possible JPEG pixels, including destinations of later copies.
 // Repaint it after SetEncodings returns to lossless, even on a static desktop.
 static int scroll_quality(rfbClientPtr client) {
@@ -548,6 +548,14 @@ static int send_text(rfbClientPtr client) {
 
 static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
+    // Standard mode returns to Tight level 7. Replace the temporary scroll
+    // pixels at normal quality even if the application has stopped drawing.
+    if (client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel == 7) {
+        sraRgnOr(refine, client->copyRegion);
+        rfbMarkRegionAsModified(client->screen, refine);
+        clear_refinement();
+        return;
+    }
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
         if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;

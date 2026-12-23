@@ -808,10 +808,18 @@ class ClearRFB extends RFB {
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
-  // Reserve temporary JPEG for sustained motion on a bandwidth-limited HD
-  // connection. The exporter repaints affected pixels once quality is unset.
+  // Temporary scroll quality requires an exporter that repaints on release.
   trackHDScroll(now, magnitude, discrete = false) {
-    if (!hd.checked || !this.fullFrameReady || this.waitingForOutputBoundary) return;
+    if (!this.fullFrameReady || this.waitingForOutputBoundary) return;
+    if (!hd.checked) {
+      if (!this.standardConstrained || this.health?.limits?.constrained_scroll_quality !== 1) return;
+      const continuing = now - this.lastWheelAt < 120;
+      this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
+      this.lastWheelAt = now;
+      if ((continuing && this.scrollTravel >= 180) || this.scrollPreviewQuality)
+        this.previewMotion(SLOW_SCROLL_QUALITY, 240);
+      return;
+    }
     // Smaller HD views usually fit lossless copies. Only trade quality
     // for motion on slow links, retaining more detail for icon labels.
     const compact = this._fbWidth * this._fbHeight <= 2 * 1024 * 1024;
@@ -1277,7 +1285,7 @@ class ClearRFB extends RFB {
     if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Tight can choose JPEG even for text in the same tile as an icon.
-      if (lowBandwidthPreview() && (this.standardConstrained ||
+      if (!this.scrollPreviewQuality && lowBandwidthPreview() && (this.standardConstrained ||
           !fastStandardLink(this.startupBitsPerSecond, this.initRoundTripMs))) {
         available.push(encodings.pseudoEncodingQualityLevel0 + 7);
       } else if (this.scrollPreviewQuality) {

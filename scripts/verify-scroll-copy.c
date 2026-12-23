@@ -594,6 +594,15 @@ static void check_scroll_refinement(rfbClientPtr client, int scroll_level) {
     sraRegion *expected = sraRgnCreateRgn(first);
     sraRgnOr(expected, second);
     check_damage_and_clear(client, expected);
+    // Standard mode also needs to replace temporary low-quality pixels.
+    client->tightQualityLevel = scroll_level;
+    sraRgnOr(client->modifiedRegion, expected);
+    track_scroll_damage(client);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    client->tightQualityLevel = 7;
+    refine_after_scroll(client);
+    assert(!refine);
+    check_damage_and_clear(client, expected);
     client->tightQualityLevel = scroll_level;
     int limit = client->screen->maxRectsPerUpdate;
     client->screen->maxRectsPerUpdate = 1;
