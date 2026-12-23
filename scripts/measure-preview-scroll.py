@@ -118,6 +118,20 @@ def check_grid(canvas, point):
     return minimum
 
 
+def summarize_delivery(timeline, frames):
+    """Intersect visible stalls with incomplete RFB updates on the viewer clock."""
+    changes = timeline['changes']
+    pauses = [(a, b) for a, b in zip(changes, changes[1:])
+              if b <= timeline['inputs'][-1] and b - a >= 150]
+    # Updates are decoded serially. A fragment interval can include both
+    # network waits and browser work. Its complement need not be idle time.
+    overlap = sum(max(0, min(b, f['end']) - max(a, f['start']))
+                  for a, b in pauses for f in frames)
+    duration = sum(b - a for a, b in pauses)
+    return dict(count=len(pauses), duration_ms=round(duration, 2),
+                fragmented_ms=round(overlap, 2), remaining_ms=round(duration - overlap, 2))
+
+
 def summarize_timeline(timeline):
     # Each source reports its own intervals. Socket writes may split one
     # encoded update or carry several, so they are not presentation times.
@@ -575,6 +589,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             page.wait_for_timeout(50)
         frames = page.evaluate('() => { const frames = window.feedFrames; delete window.feedFrames; return frames; }')
         screenshot.with_suffix('.delivery.json').write_text(json.dumps(frames, indent=2)+'\n')
+        result['timing']['delivery_pauses_150ms'] = summarize_delivery(timeline, frames)
         recovery = screenshot.with_suffix('.recovery.json')
         recovery.write_text(json.dumps(samples)+'\n')
         canvas.evaluate("""(c,rect) => {
