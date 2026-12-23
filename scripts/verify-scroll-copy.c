@@ -636,6 +636,44 @@ static void check_scroll_refinement(rfbClientPtr client, int scroll_level) {
     sraRgnDestroy(second);
 }
 
+static void check_distant_refinement(rfbClientPtr client, int limit) {
+    int previous_limit = client->screen->maxRectsPerUpdate;
+    client->screen->maxRectsPerUpdate = limit;
+    int quality = client->tightQualityLevel, encoding = client->preferredEncoding;
+    client->preferredEncoding = rfbEncodingTight;
+    client->tightQualityLevel = 4;
+    // A panel redraw followed by many independent Dock icon updates.
+    sraRegion *panel = sraRgnCreateRect(24, 4, 1240, 96);
+    sraRgnOr(client->modifiedRegion, panel);
+    // Separate changes can also arrive in a single update below the
+    // encoder's rectangle limit. Do not inflate these into a full frame.
+    for (int i = 0; i < 8; ++i) {
+        sraRegion *icon = sraRgnCreateRect(i*8, ROWS-160, i*8+6, ROWS-16);
+        sraRgnOr(client->modifiedRegion, icon);
+        sraRgnDestroy(icon);
+    }
+    track_scroll_damage(client);
+    check_region(refine, client->modifiedRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    for (int i = 8; i < limit; ++i) {
+        sraRegion *icon = sraRgnCreateRect(i*8, ROWS-160, i*8+6, ROWS-16);
+        sraRgnOr(client->modifiedRegion, icon);
+        track_scroll_damage(client);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnDestroy(icon);
+    }
+    client->tightQualityLevel = -1;
+    refine_after_scroll(client);
+    sraRegion *dock = sraRgnCreateRect(0, ROWS-160, (limit-1)*8+6, ROWS-16);
+    sraRgnOr(panel, dock);
+    check_damage_and_clear(client, panel);
+    sraRgnDestroy(panel);
+    sraRgnDestroy(dock);
+    client->screen->maxRectsPerUpdate = previous_limit;
+    client->tightQualityLevel = quality;
+    client->preferredEncoding = encoding;
+}
+
 static void check_partial_lossless_pull(rfbClientPtr client) {
     int encoding = client->preferredEncoding, quality = client->tightQualityLevel;
     client->preferredEncoding = rfbEncodingTight;
@@ -1212,6 +1250,8 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRgnMakeEmpty(client->modifiedRegion);
     check_flat_strips(client);
     check_partial_lossless_pull(client);
+    check_distant_refinement(client, 50);
+    check_distant_refinement(client, 128);
     check_scroll_refinement(client, 0);
     check_scroll_refinement(client, 1);
     check_scroll_refinement(client, 3);

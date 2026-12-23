@@ -776,6 +776,10 @@ window.markSettings = name => {
                 }'''
                 def check_strip(phase):
                     page.wait_for_timeout(2000)
+                    if phase == 'hover':
+                        tail = page.evaluate('window.finishDockTail()')
+                        (base/'dock-hover-tail.json').write_text(json.dumps(tail, indent=2)+'\n')
+                        results['dock']['hover_tail'] = tail[-1]
                     settled = canvas.evaluate(snapshot)
                     page.evaluate("""() => {
                         if (window.motionQuality()) throw Error('temporary quality still active');
@@ -792,6 +796,27 @@ window.markSettings = name => {
             results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
+            if args.check_dock_refinement:
+                canvas.evaluate('''c => {
+                    const ctx = c.getContext('2d');
+                    const samples = [];
+                    const start = performance.now(), bytes = window.motionBytes();
+                    let prior, lastChange = null;
+                    const sample = () => {
+                        const pixels = ctx.getImageData(0,c.height-240,c.width,240).data;
+                        let hash = 0;
+                        for (let i=0; i<pixels.length; i+=124)
+                            hash = Math.imul(31,hash) + (pixels[i]<<16 | pixels[i+1]<<8 | pixels[i+2]) | 0;
+                        const ms = Math.round(performance.now()-start);
+                        if (prior !== undefined && hash !== prior) lastChange = ms;
+                        prior = hash;
+                        samples.push({ms, lastChange, quality:window.motionQuality(),
+                                      bytes:window.motionBytes()-bytes, hash});
+                    };
+                    sample();
+                    const timer = setInterval(sample, 50);
+                    window.finishDockTail = () => { clearInterval(timer); sample(); return samples; };
+                }''')
             page.mouse.move(232, box['y'] + box['height'] - 42)
             for _ in range(40):
                 page.wait_for_timeout(50)

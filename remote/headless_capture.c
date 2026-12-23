@@ -258,6 +258,30 @@ static void restore_strip(rfbClientPtr client) {
     }
 }
 
+// Compact accumulated damage without joining the panel and Dock across
+// an unchanged wallpaper. Only split between complete framebuffer updates:
+// within one update Tight may already have encoded the intervening pixels.
+static sraRegion *refinement_bounds(rfbScreenInfoPtr screen, sraRegion *damage) {
+    int middle = screen->height / 2;
+    sraRegion *top = sraRgnCreateRect(0, 0, screen->width, middle);
+    sraRgnAnd(top, damage);
+    sraRegion *bottom = sraRgnCreateRgn(damage);
+    sraRgnSubtract(bottom, top);
+    sraRegion *bounds = sraRgnBBox(damage);
+    if (!sraRgnEmpty(top) && !sraRgnEmpty(bottom)) {
+        sraRegion *upper = sraRgnBBox(top), *lower = sraRgnBBox(bottom);
+        sraRgnOr(upper, lower);
+        if (region_pixels(upper) * 2 < region_pixels(bounds)) {
+            sraRgnDestroy(bounds);
+            bounds = upper;
+        } else sraRgnDestroy(upper);
+        sraRgnDestroy(lower);
+    }
+    sraRgnDestroy(top);
+    sraRgnDestroy(bottom);
+    return bounds;
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
@@ -324,15 +348,21 @@ static void track_scroll_damage(rfbClientPtr client) {
         // not force a lossless repaint of the whole area between them.
         // Use bounds for fragmented updates the encoder may coalesce.
         int count = sraRgnCountRects(pending);
-        if (sraRgnEmpty(client->copyRegion) && count <= 8 && count <= client->screen->maxRectsPerUpdate) {
+        if (sraRgnEmpty(client->copyRegion) && (count <= 8 || dock_quality(client)) &&
+            count <= client->screen->maxRectsPerUpdate) {
             sraRgnOr(refine, pending);
         } else {
             sraRegion *bounds = sraRgnBBox(pending);
             sraRgnOr(refine, bounds);
             sraRgnDestroy(bounds);
         }
-        if (sraRgnCountRects(refine) > 128) {
-            sraRegion *bounds = sraRgnBBox(refine);
+        if (trace_enabled && count > 8) fprintf(stderr, "fragments %d %zu\n", count, region_pixels(refine));
+        // Bound the final repaint before the server collapses it into
+        // one rectangle. Keep the existing cap on other scroll traffic.
+        int limit = client->screen->maxRectsPerUpdate;
+        size_t cap = dock_quality(client) && limit > 1 && limit < 128 ? (size_t)limit : 128;
+        if (sraRgnCountRects(refine) > cap) {
+            sraRegion *bounds = refinement_bounds(client->screen, refine);
             clear_refinement();
             refine = bounds;
         }
@@ -633,6 +663,8 @@ static void refine_after_scroll(rfbClientPtr client) {
         return;
     }
     if (client->tightQualityLevel < 0) {
+        if (trace_enabled) fprintf(stderr, "refine %zu %zu %d\n", region_pixels(refine),
+                                   sraRgnCountRects(refine), client->screen->maxRectsPerUpdate);
         sraRgnOr(refine, client->copyRegion);
         if (awaiting_refinement || (background_due && monotonic_ms() < background_due)) return;
         background_due = 0;
