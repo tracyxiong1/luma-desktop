@@ -435,10 +435,13 @@ class ClearRFB extends RFB {
         // the wire. Only overlap pulls while those small updates continue.
         this.smallCopyUntil = this.frameCopied && received > this.lastUpdateBytes &&
           received - this.lastUpdateBytes <= 12 * 1024 ? performance.now() + 120 : 0;
-        this.lastUpdateBytes = received;
       } else {
-        this.smallCopyUntil = this.lastUpdateBytes = 0;
+        this.smallCopyUntil = 0;
       }
+      // Keep the baseline across quality changes so the first small update
+      // is measured against its predecessor, not the entire connection.
+      this.lastUpdateBytes = this.health?.receivedBytes;
+      this.copiedPixels = 0;
       this.frameCopied = false;
       this.health?.frameDecoded(fullFrame);
       if (this.waitingForOutputBoundary && this.outputRefresh.boundaryReceived) {
@@ -547,8 +550,11 @@ class ClearRFB extends RFB {
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
-    if (complete && this._FBU.encoding === encodings.encodingCopyRect &&
-        this._FBU.width * this._FBU.height >= 384 * 1024) {
+    // Hover highlights can split one scroll into several short copies.
+    // Count completed rectangles within this framebuffer update only.
+    if (complete && this._FBU.encoding === encodings.encodingCopyRect && !this.frameCopied) {
+      this.copiedPixels = (this.copiedPixels || 0) + this._FBU.width * this._FBU.height;
+      if (this.copiedPixels < 384 * 1024) return true;
       this.frameCopied = true;
       const now = performance.now();
       if (!this.scrollPreviewQuality && now - this.lastWheelAt < 120) this.copyScrollUntil = now + 160;

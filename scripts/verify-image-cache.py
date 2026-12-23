@@ -162,11 +162,16 @@ def verify(version):
     decoder += '''
 function clientToElement(x, y) { return {x, y}; }
 class PointerProbe extends class {
+  _framebufferUpdate() { return true; }
+  _handleDataRect() { return this.rectComplete; }
   _handleMouse() {}
   _handleWheel(e) { this.notch = e.deltaY; }
   _sendMouse(...args) { this.sent = args; }
 } {
-''' + viewer[mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[wheel:viewer.index('  // On constrained links', start)] + viewer[
+''' + viewer[viewer.index('  _framebufferUpdate() {'):viewer.index('  _handleRect() {')] + viewer[
+        viewer.index('  _handleDataRect() {'):viewer.index('  _resize(width, height) {')] + viewer[
+        mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[
+        wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
 let now = 1000;
@@ -190,6 +195,36 @@ assert.equal(scrollWireQuality(3, {}, 1500), 3);
 assert.equal(scrollWireQuality(6, limits, 1500), 6);
 assert.equal(scrollWireQuality(0, limits, 1500), 0);
 const interactive = true;
+const encodings = {encodingCopyRect:1};
+const copy = Object.assign(new PointerProbe(), {
+  health:{receivedBytes:200000, frameDecoded(){}}, initialUpdateReceived:true,
+  _FBU:{encoding:1,width:800,height:260}, lastWheelAt:now
+});
+copy._framebufferUpdate();
+copy.scrollPreviewQuality = 3;
+copy.rectComplete = false;
+copy._handleDataRect();
+copy.rectComplete = true;
+copy._handleDataRect();
+assert.equal(copy.frameCopied, false);
+copy._handleDataRect();
+assert.equal(copy.frameCopied, true);
+copy.health.receivedBytes += 12288;
+copy._framebufferUpdate();
+assert.equal(copy.smallCopyUntil, now + 120);
+copy._handleDataRect();
+assert.equal(copy.frameCopied, false);
+copy._handleDataRect();
+copy.health.receivedBytes += 12289;
+copy._framebufferUpdate();
+assert.equal(copy.smallCopyUntil, 0);
+copy.scrollPreviewQuality = 0;
+copy._handleDataRect();
+copy._framebufferUpdate();
+copy._handleDataRect();
+assert.equal(copy.frameCopied, false); // do not combine across frames
+copy._handleDataRect();
+assert.equal(copy.copyScrollUntil, now + 160);
 class WheelEvent {
   static DOM_DELTA_PIXEL = 0;
   static DOM_DELTA_PAGE = 2;
