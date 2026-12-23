@@ -441,6 +441,50 @@ static void check_scroll_refinement(rfbClientPtr client, int scroll_level) {
     sraRgnDestroy(second);
 }
 
+static void check_focus_refinement(rfbClientPtr client) {
+    int width = client->screen->width, encoding = client->preferredEncoding;
+    int quality = client->tightQualityLevel, dy = client->copyDY;
+    client->screen->width = 1280;
+    client->preferredEncoding = rfbEncodingTight;
+    client->copyDY = -12;
+    sraRegion *full = sraRgnCreateRect(0, 0, 1280, 960);
+    sraRegion *pane = sraRgnCreateRect(352, 96, 1248, 944);
+    sraRegion *rest = sraRgnCreateRgn(full);
+    sraRgnSubtract(rest, pane);
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        client->tightQualityLevel = 6;
+        sraRgnOr(client->modifiedRegion, full);
+        track_scroll_damage(client);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnOr(client->copyRegion, pane);
+        track_scroll_damage(client);
+        sraRgnMakeEmpty(client->copyRegion);
+        client->tightQualityLevel = -1;
+        refine_after_scroll(client);
+        refine_after_scroll(client);
+        assert(awaiting_focus);
+        check_region(refine, rest);
+        check_damage_and_clear(client, pane);
+        if (repeat) {
+            client->tightQualityLevel = 6;
+            sraRgnOr(client->modifiedRegion, pane);
+        }
+        track_scroll_damage(client);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        client->tightQualityLevel = -1;
+        refine_after_scroll(client);
+        check_damage_and_clear(client, repeat ? full : rest);
+        assert(!refine && !scroll_focus && !awaiting_focus);
+    }
+    sraRgnDestroy(rest);
+    sraRgnDestroy(pane);
+    sraRgnDestroy(full);
+    client->screen->width = width;
+    client->copyDY = dy;
+    client->preferredEncoding = encoding;
+    client->tightQualityLevel = quality;
+}
+
 static void check_damage(rfbScreenInfoPtr screen) {
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -449,6 +493,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     sraRgnMakeEmpty(client->modifiedRegion);
     check_scroll_refinement(client, 3);
     check_scroll_refinement(client, 6);
+    check_focus_refinement(client);
     check_tight_bands(screen, client);
     memset(backing, 0, sizeof(backing));
     memset(update, 0, sizeof(update));

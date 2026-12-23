@@ -51,9 +51,27 @@ static int scroll_quality(rfbClientPtr client) {
     return client->tightQualityLevel == 3 || client->tightQualityLevel == 6;
 }
 
-static sraRegion *refine;
+static sraRegion *refine, *scroll_focus;
+static int awaiting_focus;
+
+static void forget_focus(void) {
+    if (scroll_focus) sraRgnDestroy(scroll_focus);
+    scroll_focus = NULL;
+    awaiting_focus = 0;
+}
+
+static size_t region_pixels(sraRegion *region) {
+    sraRectangleIterator *it = sraRgnGetIterator(region);
+    sraRect rect;
+    size_t pixels = 0;
+    while (sraRgnIteratorNext(it, &rect))
+        pixels += (size_t)(rect.x2 - rect.x1) * (rect.y2 - rect.y1);
+    sraRgnReleaseIterator(it);
+    return pixels;
+}
 
 static void clear_refinement(void) {
+    forget_focus();
     if (refine) sraRgnDestroy(refine);
     refine = NULL;
 }
@@ -62,7 +80,17 @@ static void track_scroll_damage(rfbClientPtr client) {
     if (client->preferredEncoding != rfbEncodingTight || !scroll_quality(client)) {
         // A copy can be sent in the same dispatch as the lossless switch.
         if (refine) sraRgnOr(refine, client->copyRegion);
+        awaiting_focus = 0;
         return;
+    }
+    // A new preview can start before the second lossless update.
+    // Keep the outstanding damage in refine and track the new scroll.
+    if (awaiting_focus) forget_focus();
+    if (!sraRgnEmpty(client->copyRegion) && client->copyDY &&
+        client->screen->width * client->screen->height <= 2 * 1024 * 1024) {
+        forget_focus();
+        if (region_pixels(client->copyRegion) >= 512 * 1024)
+            scroll_focus = sraRgnBBox(client->copyRegion);
     }
     sraRegion *pending = sraRgnCreateRgn(client->modifiedRegion);
     sraRgnOr(pending, client->copyRegion);
@@ -92,6 +120,23 @@ static void refine_after_scroll(rfbClientPtr client) {
     if (!refine || !client || scroll_quality(client)) return;
     if (client->tightQualityLevel < 0) {
         sraRgnOr(refine, client->copyRegion);
+        if (awaiting_focus) return;
+        // A launch and scroll may share one JPEG interval. Send the
+        // scrolled pane first and queue the rest after its display hook.
+        if (scroll_focus) {
+            sraRgnAnd(scroll_focus, refine);
+            sraRegion *rest = sraRgnCreateRgn(refine);
+            sraRgnSubtract(rest, scroll_focus);
+            if (!sraRgnEmpty(scroll_focus) && region_pixels(rest) >= 256 * 1024) {
+                rfbMarkRegionAsModified(client->screen, scroll_focus);
+                sraRgnDestroy(refine);
+                refine = rest;
+                forget_focus();
+                awaiting_focus = 1;
+                return;
+            }
+            sraRgnDestroy(rest);
+        }
         rfbMarkRegionAsModified(client->screen, refine);
     }
     clear_refinement();

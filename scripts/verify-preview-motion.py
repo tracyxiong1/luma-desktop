@@ -595,14 +595,20 @@ window.markSettings = name => {
                   };
                 }""", region)
 
-            def check_refinement():
-                settle = page.evaluate("""async () => {
+            def check_refinement(coverage=None):
+                settle = canvas.evaluate("""async (c, coverage) => {
                     const result = await window.refinement;
                     delete window.refinement;
                     if (window.motionQuality()) throw Error('temporary quality still active');
-                    window.setMotionJPEG(false, result.region);
+                    if (coverage) {
+                        const read = () => new Uint32Array(c.getContext('2d').getImageData(...coverage).data.buffer);
+                        const before = read();
+                        window.coverageDifference = () => read().reduce((n,p,i) => n + (p !== before[i]), 0);
+                        result.coverage = coverage;
+                    }
+                    window.setMotionJPEG(false, coverage || result.region);
                     return result;
-                }""")
+                }""", coverage)
                 for _ in range(200):
                     page.wait_for_timeout(50)
                     if page.evaluate('window.motionReady()'):
@@ -610,6 +616,8 @@ window.markSettings = name => {
                 else:
                     raise AssertionError('lossless refresh timed out')
                 settle['different_pixels'] = page.evaluate('window.regionDifference()')
+                if coverage:
+                    settle['coverage_difference'] = page.evaluate('window.coverageDifference()')
                 return settle
 
             if args.check_dock_refinement:
@@ -961,11 +969,12 @@ window.markSettings = name => {
             assert offset - initial_offset >= 12, (initial_offset, offset)
             results['appearance']['final_offset'] = offset
             if args.trace_settings:
-                # Compare the content pane, away from the clock and the Dock.
-                settle = check_refinement()
+                # Time the content pane, but also verify the surrounding
+                # sidebar and window after the deferred repaint.
+                settle = check_refinement([v * scale for v in (0, 55, 640, 600)])
                 results['settings_refinement'] = settle
                 (base/'settings-refinement.json').write_text(json.dumps(settle)+'\n')
-                assert not settle['different_pixels'], settle
+                assert not settle['different_pixels'] and not settle['coverage_difference'], settle
             assert any(results[name]['partial_exports'] for name in ('dock', 'launcher', 'appearance'))
             # Observe the real wire after motion measurements so the event
             # listener cannot change their timing. Each press needs a release.
