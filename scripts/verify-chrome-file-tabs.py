@@ -144,20 +144,26 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             return helpers.read(desk.run/'shell-state.json').get('content_open', {})
 
         open_png()
+        def choose_handler(selected, handler, previous=None):
+            desk.send('key', 'ctrl+o')
+            dialog = wait(lambda: next((w for w in desk.state()['windows']
+                                       if w.get('shell_panel') == 'content_dialog' and w['visible']), None), 'Open With')
+            options = wait(lambda: c if (c := chooser()).get('handlers') and not c['busy']
+                           and c['ui'].get('open', {}).get('enabled') else None, 'common handlers in Open With')
+            assert options['files'].splitlines() == [str(home/name) for name in selected]
+            defaults = [h['desktop_id'] for h in options['handlers'] if h['default']]
+            assert defaults == ([previous] if previous else []), defaults
+            index = next(i for i, h in enumerate(options['handlers']) if h['desktop_id'] == handler)
+            button = wait(lambda: next((b for b in chooser()['ui']['handlers'] if b['index'] == index), None),
+                          handler + ' is visible in Open With')
+            desk.click(dialog, button)
+            ready = wait(lambda: c if (c := chooser()).get('selected') == index and not c['busy']
+                         and c['handlers'][index].get('entry_fingerprint') else None, handler + ' is selected')
+            return dialog, ready
+
+        browser_id = 'org.luma.Chromium.desktop'
         select_pair(names)
-        desk.send('key', 'ctrl+o')
-        dialog = wait(lambda: next((w for w in desk.state()['windows']
-                                   if w.get('shell_panel') == 'content_dialog' and w['visible']), None), 'Open With')
-        options = wait(lambda: c if (c := chooser()).get('handlers') and not c['busy']
-                       and c['ui'].get('open', {}).get('enabled') else None, 'common handlers for the mixed files')
-        assert options['files'].splitlines() == [str(home/name) for name in names]
-        assert not any(h['default'] for h in options['handlers'])
-        index = next(i for i, h in enumerate(options['handlers']) if h['desktop_id'] == 'org.luma.Chromium.desktop')
-        button = wait(lambda: next((b for b in chooser()['ui']['handlers'] if b['index'] == index), None),
-                      'Chrome is visible in Open With')
-        desk.click(dialog, button)
-        ready = wait(lambda: c if (c := chooser()).get('selected') == index and not c['busy']
-                     and c['handlers'][index].get('entry_fingerprint') else None, 'Chrome is explicitly selected')
+        dialog, ready = choose_handler(names, browser_id)
         desk.click(dialog, ready['ui']['open'])
         wait(lambda: not chooser().get('request'), 'Open With confirmed')
         def received():
@@ -178,6 +184,51 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         open_png()
         assert prefs.read_bytes() == original_prefs
+        if report['live_default']:
+            from mime_preferences import parse
+            from contextlib import suppress
+            import os
+
+            picture_id = 'org.luma.PictureProbe.desktop'
+            changes = report['default_changes'] = []
+
+            def watches():
+                found = []
+                for fd in Path(f"/proc/{desk.session['session_pid']}/fd").iterdir():
+                    with suppress(FileNotFoundError):
+                        if os.readlink(fd) == 'anon_inode:inotify':
+                            found.append(fd.name)
+                return found
+
+            def change_default(previous, handler):
+                activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+                row = wait(lambda: next((r for r in fixture['recovery'].files_state(desk.run)['ui']['visibleRows']
+                                         if r['name'] == names[1]), None), 'PNG row is visible')
+                desk.click(desk.window(fixture['recovery'].FILES), row['geometry'])
+                dialog, ready = choose_handler([names[1]], handler, previous)
+                assert ready['defaults']['types'] == ['image/png']
+                button = wait(lambda: box if (box := chooser()['ui']['defaults']).get('enabled') else None,
+                              'Set as Default becomes enabled for the selected handler')
+                change = dict(handler=handler, before_inotify_fds=watches())
+                changes.append(change)
+                desk.click(dialog, button)
+                saved = wait(lambda: c if (c := chooser())['defaults']['message'] == 'Default application saved.'
+                             and not c['busy'] else None, 'the chooser confirms the PNG preference')
+                change['after_inotify_fds'] = watches()
+                defaults = parse(prefs.read_bytes())['Default Applications']
+                assert defaults['image/png'].split(';')[0] == handler
+                assert defaults['text/html'] == browser_id + ';'
+                desk.click(dialog, saved['ui']['cancel'])
+                wait(lambda: not chooser().get('request'), 'close Open With without launching its selection')
+
+            change_default(picture_id, browser_id)
+            fixture['documents'].launch_from_files(desk, files, home/names[1])
+            focused(names[1] + ' (23×17)')
+            desk.send('key', 'ctrl+w')
+            focused('Beta | b')
+            change_default(browser_id, picture_id)
+            open_png()
+            report['steps'].append('The same Files window follows both saved PNG defaults immediately')
         activate_window_menu(desk.control, desk.run, files['id'], desk.send)
         activate_window_menu(desk.control, desk.run, report['window_pid'][0], desk.send)
         focused('Beta | b')
@@ -826,6 +877,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--live-default', action='store_true',
+                        help='switch the PNG default to Chrome and back in one live Files window')
     parser.add_argument('--mixed', action='store_true', help='explicitly open HTML and PNG together in Chrome')
     parser.add_argument('--cold-open', action='store_true',
                         help='start a fresh browser profile by opening the first two HTML files together')
@@ -858,6 +911,8 @@ def main():
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
     args = parser.parse_args()
+    if args.live_default:
+        args.mixed = True
     if args.undo_restore:
         args.restore_keep_both = True
     if args.restore_keep_both:
@@ -888,6 +943,7 @@ def main():
     if args.decoded_sibling:
         report['pages'][1] = ('Beta 中文 #2 ?100%2FReport%20%23%3F%2B.html', 'Beta', 'b')
     report['cold_open'] = args.cold_open
+    report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
