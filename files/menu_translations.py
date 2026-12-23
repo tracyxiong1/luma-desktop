@@ -71,5 +71,10 @@ class FilesTranslator(QTranslator):
 
     def translate(self, context, sourceText, disambiguation=None, n=-1):
         if context == 'FilesKind':
+            # GIO localizes the MIME description before the scanner appends
+            # its link suffix. Keep specific labels such as Broken link first.
+            if sourceText.endswith(' link') and sourceText not in self.kinds:
+                kind = sourceText.removesuffix(' link')
+                return self.kinds.get(kind, kind) + '链接'
             return self.kinds.get(sourceText)
         return self.labels.get(sourceText) if context == 'Files' else None

@@ -440,6 +440,18 @@ def exercise(desk, home, startup=False, restart=False, chinese=False, appearance
              and w['tile'] is None and tuple(w[k] for k in ('x', 'y', 'width', 'height')) == expected,
              'Center restores the floating size and centers Files')
         snapshot().save(desk.run/'green-center.png')
+        (home/'记录.txt').write_text('Files')
+        (home/'快捷方式.txt').symlink_to('记录.txt')
+        (home/'失效.txt').symlink_to('不存在.txt')
+        def visible_kinds():
+            return {r['name']: r['typeLabel'] for r in ui()['visibleRows']}
+        wait(lambda: all(visible_kinds().get(name) for name in ('记录.txt', '快捷方式.txt', '失效.txt')),
+             'the Chinese list shows all three file kinds')
+        kinds = visible_kinds()
+        assert kinds['记录.txt'] == '纯文本文档', kinds
+        assert kinds['快捷方式.txt'] == '纯文本文档链接', kinds
+        assert kinds['失效.txt'] == '失效的链接', kinds
+        snapshot().save(desk.run/'localized-kinds.png')
         choose('文件', '新建标签页')
         expect(home, home, active=1)
         choose('显示', '为图标')
