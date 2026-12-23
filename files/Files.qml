@@ -80,7 +80,7 @@ ApplicationWindow {
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
         || batchRenameDialog.visible || trashBrowser.visible
-    readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible
+    readonly property bool chromeBlocked: goPanel.visible || taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
     readonly property bool canChangeView: active && !chromeBlocked && !root.previewVisible
         && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
@@ -331,10 +331,13 @@ ApplicationWindow {
         address.forceActiveFocus(Qt.ShortcutFocusReason)
         address.selectAll()
     }
-    function locate() {
+    property bool locateInPanel: false
+    function locate(panel) {
+        locateInPanel = !!panel
         const popup = placesDrawer.visible ? placesDrawer : actionsMenu.visible ? actionsMenu : null
         if (!popup) {
-            focusAddress()
+            if (panel) goPanel.open()
+            else focusAddress()
             return
         }
         popupForAddress = popup
@@ -345,7 +348,7 @@ ApplicationWindow {
         popupForAddress = null
         Qt.callLater(function() {
             if (root.active && !placesDrawer.visible && !actionsMenu.visible && !root.previewVisible && !root.chromeBlocked)
-                root.focusAddress()
+                root.locate(root.locateInPanel)
         })
         return true
     }
@@ -1378,10 +1381,146 @@ ApplicationWindow {
             resetDrag()
         }
     }
+    Popup {
+        id: goPanel
+        parent: Overlay.overlay
+        width: Math.min(540, parent.width - 16)
+        height: Math.min(parent.height - 16, 86 + choices.length * 34)
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round(Math.min(parent.height / 5, (parent.height - height) / 2))
+        padding: 12
+        modal: true
+        dim: false
+        focus: true
+        property var choices: []
+        property bool completeWhenReady: false
+        function reset() {
+            completeWhenReady = false
+            goLookup.stop()
+            browser.matchFolders("")
+            choices = []
+        }
+        function complete(index) {
+            if (index < 0 || index >= choices.length) return
+            goDestination.text = choices[index]
+            goDestination.cursorPosition = goDestination.length
+            goDestination.forceActiveFocus()
+            reset()
+            goLookup.restart()
+        }
+        function submit(path) {
+            close()
+            if (path.length) browser.openAddress(path)
+        }
+        onOpened: {
+            goDestination.text = browser.path
+            goDestination.forceActiveFocus()
+            goDestination.selectAll()
+        }
+        onClosed: {
+            reset()
+            Qt.callLater(root.focusFiles)
+        }
+        Timer {
+            id: goLookup
+            interval: 100
+            onTriggered: browser.matchFolders(goDestination.text)
+        }
+        Connections {
+            target: browser
+            function onFolderMatches(names) {
+                goPanel.choices = names
+                goResults.currentIndex = -1
+                if (goPanel.completeWhenReady) goPanel.complete(0)
+            }
+            function onPathChanged() { if (goPanel.visible) goPanel.close() }
+        }
+        background: Rectangle {
+            radius: 16
+            color: theme.tokens.colors.panel
+            border.color: theme.tokens.colors.border
+        }
+        contentItem: Column {
+            spacing: 4
+            Label {
+                text: qsTr("Go to Folder")
+                font.bold: true
+                leftPadding: 6
+                height: 18
+                color: theme.tokens.colors.text
+            }
+            TextField {
+                id: goDestination
+                width: parent.width
+                height: 36
+                leftPadding: 38
+                selectByMouse: true
+                Accessible.name: qsTr("Go to Folder")
+                color: theme.tokens.colors.text
+                background: Rectangle {
+                    radius: 9
+                    color: theme.tokens.colors.surface
+                    border.color: theme.tokens.colors.focus
+                    border.width: 2
+                    Luma.PlatformIcon {
+                        x: 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 22
+                        height: 22
+                        source: "../ui/icons/folder.png"
+                    }
+                }
+                onTextEdited: {
+                    goPanel.reset()
+                    goLookup.restart()
+                }
+                Keys.onDownPressed: goResults.currentIndex = Math.min(goResults.count - 1, goResults.currentIndex + 1)
+                Keys.onUpPressed: goResults.currentIndex = Math.max(-1, goResults.currentIndex - 1)
+                Keys.onTabPressed: {
+                    if (goResults.count) goPanel.complete(Math.max(0, goResults.currentIndex))
+                    else goPanel.completeWhenReady = true
+                }
+                onAccepted: goPanel.submit(goResults.currentIndex < 0 ? text : goPanel.choices[goResults.currentIndex])
+            }
+            ListView {
+                id: goResults
+                width: parent.width
+                height: Math.max(0, goPanel.availableHeight - 62)
+                clip: true
+                model: goPanel.choices
+                delegate: ItemDelegate {
+                    required property string modelData
+                    required property int index
+                    width: goResults.width
+                    height: 34
+                    focusPolicy: Qt.NoFocus
+                    highlighted: goResults.currentIndex === index
+                    background: Rectangle {
+                        radius: 7
+                        color: parent.highlighted ? theme.tokens.colors.accent
+                            : parent.hovered ? theme.tokens.colors.selection : "transparent"
+                    }
+                    contentItem: Label {
+                        text: parent.modelData
+                        textFormat: Text.PlainText
+                        elide: Text.ElideLeft
+                        verticalAlignment: Text.AlignVCenter
+                        color: parent.highlighted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                    }
+                    onClicked: goPanel.submit(modelData)
+                }
+            }
+        }
+    }
     Shortcut {
-        sequences: ["Ctrl+L", "Ctrl+Shift+G"]
+        sequence: "Ctrl+L"
         enabled: !placesDrawer.visible && !actionsMenu.visible
         onActivated: root.locate()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+G"
+        enabled: !placesDrawer.visible && !actionsMenu.visible
+        onActivated: root.locate(true)
     }
     Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
@@ -5141,7 +5280,7 @@ ApplicationWindow {
             PlaceCommand { placeName: "Documents"; label: qsTr("Documents"); hint: "Ctrl+Shift+O" }
             PlaceCommand { placeName: "Downloads"; label: qsTr("Downloads"); hint: "Ctrl+Alt+L" }
             Platform.MenuSeparator {}
-            FileCommand { label: qsTr("Go to Folder…"); hint: "Ctrl+L"; onTriggered: root.locate() }
+            FileCommand { label: qsTr("Go to Folder…"); hint: "Ctrl+Shift+G"; onTriggered: root.locate(true) }
             FileCommand { command: browseTrashAction }
         }
     }
@@ -5320,10 +5459,16 @@ ApplicationWindow {
             onActivated: placesDrawer.close()
         }
         Shortcut {
-            sequences: ["Ctrl+L", "Ctrl+Shift+G"]
+            sequence: "Ctrl+L"
             enabled: placesDrawer.opened && placesDrawer.activeFocus
             autoRepeat: false
             onActivated: root.locate()
+        }
+        Shortcut {
+            sequence: "Ctrl+Shift+G"
+            enabled: placesDrawer.opened && placesDrawer.activeFocus
+            autoRepeat: false
+            onActivated: root.locate(true)
         }
         onOpened: {
             if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
@@ -5396,7 +5541,7 @@ ApplicationWindow {
                     id: locationButton
                     visible: chrome.toggleAddress
                     glyph: !chrome.pathOpen ? "location" : "clear"
-                    text: !chrome.pathOpen ? qsTr("Go to Folder… (Ctrl+L)") : qsTr("Close folder address")
+                    text: !chrome.pathOpen ? qsTr("Edit folder address (Ctrl+L)") : qsTr("Close folder address")
                     onClicked: {
                         if (!chrome.pathOpen) root.focusAddress()
                         else address.dismiss()
@@ -6365,10 +6510,16 @@ ApplicationWindow {
                         })
                     }
                     Shortcut {
-                        sequences: ["Ctrl+L", "Ctrl+Shift+G"]
+                        sequence: "Ctrl+L"
                         enabled: actionsMenu.opened && actionsMenu.activeFocus
                         autoRepeat: false
                         onActivated: root.locate()
+                    }
+                    Shortcut {
+                        sequence: "Ctrl+Shift+G"
+                        enabled: actionsMenu.opened && actionsMenu.activeFocus
+                        autoRepeat: false
+                        onActivated: root.locate(true)
                     }
                     CompactActionItem { objectName: "newFolderTask"; included: root.compactWidth; command: newFolderAction }
                     CompactActionItem { objectName: "openWithFiles"; command: openWithAction }
@@ -8792,7 +8943,7 @@ ApplicationWindow {
                     }
                 }
             }
-            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goChoices: goPanel.choices, back: box(back), forward: box(forward), up: box(up),
             folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import traceback
 
+from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_remote import RemoteInput
@@ -114,11 +115,21 @@ def exercise(desk, home, record, *, worktree):
         record('side buttons navigate both ways and restore selection and focus')
     if worktree:
         desk.send('key', 'ctrl+shift+g')
+        wait(lambda: ui()['goVisible'], 'Go to Folder opens')
+        desk.send('type', '--clearmodifiers', '--', str(home/'Locat'))
+        wait(lambda: ui()['goChoices'] == [str(path)+'/' for path in extra[:6]], 'matching folders')
+        if not desk.remote:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'go-folder.png', desk.session['host_window'])
+        desk.send('key', 'Down', 'Down', 'Tab')
+        wait(lambda: ui()['addressText'] == str(extra[1])+'/', 'Tab completes the selected folder')
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['goVisible'] and ui()['listingFocused'], 'cancel restores focus')
+        expect(second)
+        desk.send('key', 'ctrl+shift+g')
         desk.send('type', '--clearmodifiers', '--', str(latest))
         wait(lambda: ui()['addressText'] == str(latest), 'Go to Folder selects the current path')
         desk.send('key', 'Return')
         expect(latest)
-        record('Ctrl+Shift+G opens the folder address and accepts a new path')
     else:
         go(latest)
     back_menu(3)
@@ -239,6 +250,18 @@ def exercise(desk, home, record, *, worktree):
     wait(lambda: not ui().get('forward', {}).get('enabled', True), 'the old forward branch is no longer available')
     assert desk.window(FILES)['id'] == window['id']
     record('new navigation branches from the selected location and drops the former forward path')
+
+    if worktree:
+        desk.send('key', 'ctrl+shift+g')
+        desk.send('type', '--clearmodifiers', '--', str(home/'sour'))
+        desk.send('key', 'Tab')
+        wait(lambda: ui()['addressText'] == str(first.parent)+'/', 'immediate Tab completes case-insensitively')
+        wait(lambda: ui()['goChoices'] == [str(first)+'/'], 'nested folder appears')
+        desk.send('key', 'Down', 'Return')
+        expect(first)
+        desk.send('key', 'alt+Left')
+        expect(branch)
+        record('Go to Folder supports cancellation, completion, direct paths and nested selection')
 
 
 def main():

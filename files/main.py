@@ -282,6 +282,7 @@ class BreadcrumbModel(QAbstractListModel):
 
 class Browser(QAbstractListModel):
     changed = Signal()
+    folderMatches = Signal('QStringList')
     nameFilterChanged = Signal()
     renderScaleChanged = Signal()
     pathChanged = Signal()
@@ -339,6 +340,7 @@ class Browser(QAbstractListModel):
         self._process = None
         self._tab_probe = None
         self._favorite_probe = self._favorite_reader = None
+        self._match_reader = None
         self._address_probe = self._address_reader = None
         self._address_error = ''
         self._readers, self._closing = set(), False
@@ -1431,6 +1433,27 @@ class Browser(QAbstractListModel):
     def cancelAddress(self):
         if self.clear_address_request():
             self.publish()
+
+    @Slot(str)
+    def matchFolders(self, text):
+        if self._match_reader is not None:
+            self._match_reader.kill()
+            self._match_reader = None
+        if self._closing or not text or text.lower().startswith('file:/') or '\0' in text:
+            return
+        base, _, prefix = text.rpartition('/')
+        base = base + '/' if '/' in text else ''
+        path = os.path.join(self.current.path, os.path.expanduser(base))
+        process = self._match_reader = QProcess(self)
+
+        def completed(reply):
+            if self._match_reader is process:
+                self._match_reader = None
+                if not self._closing and reply:
+                    self.folderMatches.emit([base + name + '/' for name in reply.get('names', [])])
+
+        self.start_metadata_reader(process, path, 'folder_matches',
+                                   lambda: self._match_reader is process, completed, prefix=prefix)
 
     @Slot(str)
     def openAddress(self, path):

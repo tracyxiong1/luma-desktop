@@ -433,6 +433,25 @@ def main():
 
     try:
         path = request['path']
+        if request.get('folder_matches'):
+            import heapq
+            prefix = request['prefix'].casefold()
+
+            def matches():
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        if name.startswith('.') and not prefix.startswith('.'):
+                            continue
+                        if name.casefold().startswith(prefix) and name == display(name):
+                            try:
+                                if entry.is_dir():
+                                    yield name
+                            except OSError:
+                                continue
+
+            emit(dict(names=heapq.nsmallest(6, matches(), key=lambda name: (name.casefold(), name))))
+            return 0
         if request.get('original_probe'):
             emit(resolve_original(path, request['link_identity'], request['target_identity']))
             return 0
