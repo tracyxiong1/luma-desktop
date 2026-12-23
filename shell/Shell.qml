@@ -5255,8 +5255,9 @@ ApplicationWindow {
                                 : shellWindow.shortTools || shellWindow.widthTrimmed ? shellWindow.dockUtilityHeight
                                 : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
+                            readonly property bool chooserHovered: shellWindow.iconStrip && windowChooser.hovered
                             readonly property bool waveHovered: dockIconHover.hovered
-                                || (shellWindow.iconStrip && theme.dockMagnification && pinGrip.containsMouse)
+                                || (shellWindow.iconStrip && theme.dockMagnification && (pinGrip.containsMouse || chooserHovered))
                             onWaveHoveredChanged: {
                                 if (waveHovered) dockApplications.magnificationAnchor = applicationEntry
                                 else if (dockApplications.magnificationAnchor === applicationEntry)
@@ -5361,14 +5362,16 @@ ApplicationWindow {
                                 readonly property bool showPointerFeedback: allowFeedback && !applicationEntry.keyboardSelection
                                     && (shellWindow.iconStrip ? !pinGrip.pressed : !pinGrip.containsMouse)
                                 readonly property bool nameHintNeeded: !dockLabel.visible || dockLabel.truncated
-                                // Keep the passive popup alive through the pointer gesture.
-                                readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded && !pinGrip.containsMouse
+                                // The menu edge and the activation button share one
+                                // icon. Keep the same name while crossing between them.
+                                readonly property bool overArtwork: hovered || applicationEntry.chooserHovered
+                                readonly property bool showNameHint: overArtwork && showPointerFeedback && nameHintNeeded && !pinGrip.containsMouse
                                 readonly property int magnificationHeadroom: shellWindow.iconStrip ? shellWindow.dockMetric(12) : theme.dockMagnification
                                     ? shellWindow.dockMetric(10) : 0
                                 readonly property int iconHeadroom: applicationEntry.compactRow ? 0 : magnificationHeadroom
-                                onHoveredChanged: {
-                                    Qt.callLater(shellWindow.recordSwitcherUi)
-                                    if (hovered) dockHint.anchorItem = applicationButton
+                                onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                onOverArtworkChanged: {
+                                    if (overArtwork) dockHint.anchorItem = applicationButton
                                     else if (dockHint.anchorItem === applicationButton) dockHint.anchorItem = null
                                 }
                                 cancelDockPress: function() { cancelActivation() }

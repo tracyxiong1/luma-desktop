@@ -486,6 +486,26 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             frame(report/('grip-crossing-'+start[1].split()[0]+'.png'))
             record('the incoming icon stays enlarged across its grip', scales=scales, start=start[0])
             assert scales[1] > 1.08, scales
+        # The launch button and its menu share the same artwork.
+        hover(LONG[0])
+        wait(lambda: hint().get('text') == long_name, 'the app name appears at the icon center')
+        box = entry(LONG[0])['geometry']
+        move(panel['x']+box['x']+box['width']-5, panel['y']+box['y']+box['height']/2)
+        time.sleep(.55)
+        edge = entry(LONG[0])
+        shown = hint()
+        frame(report/'chooser-edge.png')
+        record('the menu edge shares magnification and the application name',
+               scale=edge['icon_scale'], spread=edge['icon_spread'], geometry=shown)
+        assert edge['icon_scale'] > 1.08 and shown.get('text') == long_name, (edge['icon_scale'], shown)
+        assert abs(shown['tip_x']-box['x']-box['width']/2-edge['icon_spread']) <= .5, shown
+        desk.send('click', 1)
+        wait(lambda: current_menu().get('native_focused') and not hint(),
+             'the enlarged menu edge still opens the menu')
+        assert not desk.window(STUDIO)
+        desk.send('key', 'Escape')
+        wait(lambda: not current_menu().get('visible') and desk.window(NOTES)['active'],
+             'Escape returns to Notes after the edge click')
     if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:
         # Cross several targets, then verify that a single correction after
         # resting no longer inherits the sustained sweep delay.
