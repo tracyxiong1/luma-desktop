@@ -1250,6 +1250,18 @@ def exercise_header_hints(desk, record, result):
         shown('Window menu')
         record('Window stays clear after switching from Desktops and dismissing until a fresh hover')
 
+    def check_dismissed_header(key, box, label):
+        if 'bundle' in result or desk.remote:
+            return
+        # Wait past the 600 ms hover delay with the pointer still on the button.
+        time.sleep(.8)
+        screenshot(key+'-after-escape.png')
+        assert not hint(), (key, hint())
+        desk.send('mousemove', 4, 105)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == note['id'], 'the pointer leaves '+key)
+        desk.send('mousemove', *point(panel()[box]))
+        shown(label)
+
     if 'shell/PanelClock.qml' in result['source_sha256']:
         assert panel().get('clock_date')
         desk.send('mousemove', *point(panel()['clock_geometry']))
@@ -1280,6 +1292,7 @@ def exercise_header_hints(desk, record, result):
         desk.send('key', 'Escape')
         wait(lambda: not panel()['notification_center']['visible'] and notes()['active'],
              'Escape restores the editor after a clock click')
+        check_dismissed_header('clock', 'clock_geometry', panel()['clock_date'])
         record('the compact clock exposes its full date without borrowing editor focus')
 
     desk.send('mousemove', *point(panel()['notification_button']))
@@ -1290,9 +1303,17 @@ def exercise_header_hints(desk, record, result):
     desk.send('key', 'Escape')
     wait(lambda: not panel()['notification_center']['visible'] and notes()['active'],
          'closing the notification menu returns focus to the original note')
+    check_dismissed_header('notifications', 'notification_button', 'Notifications')
     control_x, control_y = point(panel()['control_button'])
     desk.send('mousemove', control_x, control_y)
     shown('Control Center')
+    if 'bundle' not in result and not desk.remote:
+        desk.send('click', 1)
+        wait(lambda: panel()['control_center']['native_focused'] and not hint(), 'controls replace the hover hint')
+        desk.send('key', 'Escape')
+        wait(lambda: not panel()['control_center']['visible'] and notes()['active'], 'controls return focus to Notes')
+        check_dismissed_header('controls', 'control_button', 'Control Center')
+        record('clock, notifications and controls stay clear after Escape until a fresh hover')
     desk.send('key', 'Super_L+F2')
     shown('Desktops menu')
     desk.send('key', 'Right')

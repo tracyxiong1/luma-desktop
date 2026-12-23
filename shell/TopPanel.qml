@@ -111,7 +111,7 @@ Window {
     }
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, viewButton, goButton]
-    readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
+    readonly property Item hoveredHeader: timeLabel.hovered && !timeLabel.hintDismissed ? timeLabel
         : batteryButton.visible && batteryButton.hovered ? batteryButton
         : networkButton.visible && networkButton.hovered ? networkButton
         : currentAppHover.hovered && currentApp.visible && currentApp.truncated ? currentApp
@@ -1317,7 +1317,11 @@ Window {
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
                         // Both entry points open the same right-aligned sheet.
                         parentPosition: panel.statusPopupPosition(widthLimit)
-                        onClosed: notificationButton.fromClock = false
+                        onClosed: {
+                            notificationButton.fromClock = false
+                            notificationButton.dismissParkedHint()
+                            timeLabel.dismissParkedHint()
+                        }
                         onDiagnosticsChanged: Qt.callLater(panel.record)
                     }
                 }
@@ -1381,7 +1385,10 @@ Window {
                         bottomLimit: panel.popupBottom(parentPosition.x, fittedWidth)
                         parentPosition: panel.statusPopupPosition(fittedWidth)
                         onOpened: Qt.callLater(panel.record)
-                        onClosed: Qt.callLater(panel.record)
+                        onClosed: {
+                            controlButton.dismissParkedHint()
+                            Qt.callLater(panel.record)
+                        }
                         onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
                     }
                 }
