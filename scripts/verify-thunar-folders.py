@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Create, rename and browse a folder in the system Thunar on native Wayland."""
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 
 from control_client import ControlClient
@@ -18,21 +20,42 @@ SESSION = PEER['HELPERS']
 def exercise(desk, home, base, report):
     folder = home/'Projects'
     folder.mkdir()
-    with PEER['launch_peer']('thunar', 'wayland', Path('/'), desk.session, home, folder, base) as (process, version):
+    with ExitStack() as stack:
         binary = Path('/usr/bin/thunar').resolve()
+        if report['launcher']:
+            entry = Path('/usr/share/applications/thunar.desktop')
+            report['entry_sha256'] = PEER['digest'](entry)
+            version = subprocess.check_output(['dpkg-query', '-W', 'thunar'], text=True)
+            desk.request_app(entry.name, query='thunar')
+            launch = wait(lambda: next((row for row in SESSION.read(desk.run/'application-launches.json')
+                                        if row['desktop_id'] == entry.name), None), 'Launcher starts Thunar')
+            report['launch'] = launch
+            pid = launch['pid']
+        else:
+            process, version = stack.enter_context(
+                PEER['launch_peer']('thunar', 'wayland', Path('/'), desk.session, home, folder, base))
+            pid = process.pid
         report.update(version=version.splitlines()[0], sha256=PEER['digest'](binary))
 
         def windows():
-            assert process.poll() is None
-            current = [w for w in desk.state()['windows'] if w['pid'] == process.pid
+            current = [w for w in desk.state()['windows'] if w['pid'] == pid
                        and w['mapped'] and w['visible'] and w['backend'] == 'wayland' and w['buffer']]
             report['windows'] = [{key: w[key] for key in ('id', 'active', 'title', 'app_id')} for w in current]
             return current
 
-        main = wait(lambda: next((w for w in windows() if w['title'] == 'Projects - Thunar'), None),
-                    'System Thunar maps the working folder', 20)
-        assert Path(f'/proc/{process.pid}/exe').resolve(strict=True) == binary
-        if not main['active']:
+        main = wait(lambda: next((w for w in windows() if w['role'] == 'application'), None),
+                    'System Thunar maps a Wayland window', 20)
+        assert Path(f'/proc/{pid}/exe').resolve(strict=True) == binary
+        if report['launcher']:
+            wait(lambda: any(row['desktop_id'] == entry.name and main['id'] in row['mapped_window_ids']
+                             for row in desk.state()['applications']), 'The system desktop entry owns the window')
+            wait(lambda: any(w['id'] == main['id'] and w['active'] for w in windows()), 'Thunar starts focused')
+            report['steps'].append('Launcher opened ' + main['title'])
+            desk.send('key', 'ctrl+l')
+            desk.send('key', 'ctrl+a')
+            desk.send('type', '--clearmodifiers', '--', str(folder))
+            desk.send('key', 'Return')
+        elif not main['active']:
             activate_window_menu(desk.control, desk.run, main['id'], desk.send)
 
         def focused(path):
@@ -75,6 +98,7 @@ def exercise(desk, home, base, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--launcher', action='store_true', help='search for the installed Thunar in Luma Launcher')
     args = parser.parse_args()
     root = PEER['ROOT']/'.local/verification'
     root.mkdir(parents=True, exist_ok=True)
@@ -82,7 +106,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
-    report = dict(passed=False, steps=[], remote_input=args.remote_input)
+    report = dict(passed=False, steps=[], remote_input=args.remote_input, launcher=args.launcher)
     try:
         with SESSION.launch(run, home, base/'profile', demo=False, remote=args.remote_input,
                             extra_args=('--profile', 'release')) as (_, session), \
