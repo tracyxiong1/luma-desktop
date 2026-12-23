@@ -739,8 +739,10 @@ class ClearRFB extends RFB {
     // Stock capture can block input while writing a large lossless update.
     // Let the normal completion pull take over instead of stacking requests
     // from every key and pointer timer behind an unfinished frame.
-    if (hd.checked && !this.health?.limits?.recovery_quality &&
-        this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS && this.frameStart) return false;
+    if (this.frameStart && !this.health?.limits?.recovery_quality) {
+      if (hd.checked && this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS) return false;
+      if (this.restoreTextTimer && performance.now() < this.slowFrameUntil) return false;
+    }
     // A one-pixel health response can consume the outstanding pull just as
     // input arrives. Re-arm it without waiting for another round trip.
     if (interactive && this.inputConnected() && !this.continuousUpdatesEnabled &&

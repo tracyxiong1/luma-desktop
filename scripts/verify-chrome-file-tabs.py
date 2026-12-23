@@ -89,6 +89,38 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     if video_session:
         from capture import capture
 
+        if viewer:
+            canvas = viewer.locator('#desktop canvas').first
+            if link:
+                report['play_queue'] = link['queued_down']
+                play_bytes = link['sent_down']
+            # Start at the actual Enter event. The five-second sample below
+            # starts only after two host color changes and may miss startup.
+            canvas.evaluate("""c => {
+                const ctx = c.getContext('2d');
+                window.videoStart = {};
+                function start(event) {
+                    if (event.key !== 'Enter') return;
+                    window.removeEventListener('keydown', start, true);
+                    const began = performance.now();
+                    function tick() {
+                        const ms = Math.round(performance.now() - began);
+                        const pixels = ctx.getImageData(0, c.height >> 1, c.width, 1).data;
+                        for (const channel of [0, 2]) {
+                            if ([.1, .9].every(x => {
+                                const i = 4 * Math.floor(c.width * x);
+                                return pixels[i+channel] > 200 && pixels[i+1] < 50 && pixels[i+2-channel] < 50;
+                            })) {
+                                window.videoStart = {ms, channel};
+                                return;
+                            }
+                        }
+                        if (ms < 10000) requestAnimationFrame(tick);
+                    }
+                    requestAnimationFrame(tick);
+                }
+                window.addEventListener('keydown', start, true);
+            }""")
         desk.send('key', 'Tab', 'key', 'Return')
         focused('Beta | video')
         wait(lambda: geometry(True, screen), 'the page video fills the output')
@@ -107,8 +139,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         for channel in (2, 0, 2):
             wait(lambda: presented(channel), 'Chrome presents successive fullscreen video colors', 6)
         if viewer:
-            canvas = viewer.locator('#desktop canvas').first
             if link:
+                report['preroll_bytes'] = link['sent_down'] - play_bytes
                 start_bytes = link['sent_down']
                 report['video_initial_queue'] = link['queued_down']
             motion = report['viewer_motion'] = canvas.evaluate("""c => new Promise(resolve => {
@@ -135,6 +167,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             if link:
                 report['video_bytes'] = link['sent_down'] - start_bytes
                 report['video_final_queue'] = link['queued_down']
+            report['viewer_start'] = viewer.evaluate('window.videoStart')
+            assert 'ms' in report['viewer_start'], report['viewer_start']
             samples = motion['positions']
             width = report['viewer_size'][0]
             loops = sum(a[1] > width*.75 and b[1] < width*.25 for a, b in zip(samples, samples[1:]))

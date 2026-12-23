@@ -260,8 +260,16 @@ assert.equal(stock.requestInputFrame(), true);
 stock.losslessBitsPerMs = 1500;
 hd.checked = false;
 assert.equal(stock.requestInputFrame(), true);
+stock.restoreTextTimer = {};
+stock.slowFrameUntil = now + 1;
+assert.equal(stock.requestInputFrame(), false);
+stock.slowFrameUntil = now;
+assert.equal(stock.requestInputFrame(), true);
+stock.slowFrameUntil = now + 1;
+stock.frameStart = null;
+assert.equal(stock.requestInputFrame(), true);
 hd.checked = true;
-assert.equal(pullCount, 4);
+assert.equal(pullCount, 6);
 const changes = [];
 const standard = Object.assign(new PointerProbe(), {
   health:{receivedBytes:0, frameDecoded(){}}, initialUpdateReceived:true,
