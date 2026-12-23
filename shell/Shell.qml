@@ -2531,7 +2531,8 @@ ApplicationWindow {
                     readonly property bool roundedLauncher: !barMenu && !theme.highContrast
                         && !compactLayout && height >= 420
                     readonly property int launcherRadius: visible && roundedLauncher ? theme.tokens.radius.dock : 0
-                    readonly property bool previewGrid: desktop.headlessPreview && gridMode && roundedLauncher
+                    readonly property bool previewGrid: desktop.headlessPreview && roundedLauncher
+                        && !fromPanel && wideSearch && searchMode === "app"
                     onLauncherRadiusChanged: desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     onPreviewGridChanged: if (launcherRadius) desktop.setPopupRadius("launcher", launcherRadius, previewGrid)
                     bridge: desktop

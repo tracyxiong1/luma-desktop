@@ -647,12 +647,15 @@ class ClearRFB extends RFB {
       const afterLaunch = !bottom && now < this.launchUntil;
       this.launchUntil = bottom ? now + 3000 : 0;
       const large = this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024;
-      if (!this.scrollPreviewQuality && (afterLaunch || large)) {
+      if (bottom && !this.losslessStripBudget) {
+        this.launchPreviewUntil = now + 6000;
+      } else if (!this.scrollPreviewQuality && (afterLaunch || large)) {
         this.transitionFrameAt = now;
         this.transitionUntil = now + 2000;
         this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
       }
     }
+    if (event.type === 'mousedown') this.extendLaunchPreview();
     super._handleMouse(event);
     if (event.type === 'mousedown') this.requestInputFrame();
   }
@@ -670,6 +673,7 @@ class ClearRFB extends RFB {
     this.lastWheelAt = now;
     const sustained = continuing && this.scrollTravel >= 180;
     if (!this.scrollPreviewQuality && (!this.hdScrollQuality || !sustained)) return;
+    this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     // With repeated large CopyRects, small exposed strips can stay lossless.
     // Avoid repainting the entire grid after the gesture. A stalled copy
@@ -709,6 +713,7 @@ class ClearRFB extends RFB {
     this.endHDScroll();
   }
   endHDScroll() {
+    this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     if (!this.scrollPreviewQuality) return;
     clearTimeout(this.scrollEnd);
@@ -853,6 +858,18 @@ class ClearRFB extends RFB {
       this.resumeViewportResize();
     }
   }
+  // On constrained links a menu opened from the Dock can change again
+  // before its first lossless update arrives. Keep navigation in the same
+  // preview, but stop extending it on scroll, idle, or after six seconds.
+  extendLaunchPreview() {
+    const now = performance.now();
+    if (now < this.launchPreviewUntil && hd.checked && this.inputConnected() &&
+        !this.waitingForOutputBoundary && this.fullFrameReady) {
+      this.transitionUntil = now + 2000;
+      this.transitionFrameAt = now;
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 1800);
+    }
+  }
   _handleKeyEvent(keysym, code, down) {
     if (this.pinchControlSent !== null && code === 'ControlLeft') {
       // noVNC uses Ctrl+wheel for pinch and can emit a release without a press.
@@ -864,6 +881,7 @@ class ClearRFB extends RFB {
       if (!this.pinchControlSent) return;
       this.pinchControlSent = down;
     }
+    if (down) this.extendLaunchPreview();
     super._handleKeyEvent(keysym, code, down);
     if (down) this.requestInputFrame();
     if (!down) this.resumeViewportResize();

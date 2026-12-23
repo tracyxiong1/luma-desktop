@@ -832,6 +832,8 @@ window.markSettings = name => {
                 (base/'result.json').write_text(json.dumps(results, indent=2) + '\n')
                 print(results['dock'])
                 return
+            if args.trace_settings:
+                page.evaluate("window.markSettings('launch')")
             page.mouse.click(294, box['y'] + box['height'] - 35)
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(1500)
@@ -894,6 +896,8 @@ window.markSettings = name => {
             page.keyboard.press('ArrowUp')
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(400)
+            if args.trace_settings:
+                page.evaluate("window.markSettings('list')")
             page.keyboard.press('Control+g')
             page.wait_for_timeout(800)
 
@@ -901,6 +905,8 @@ window.markSettings = name => {
                 # Stay in the clear inset of one unselected row. Opposite
                 # steps cancel, so the previous selection stays in view.
                 bounds = canvas.bounding_box()
+                if args.trace_settings:
+                    page.evaluate("window.markSettings('hover')")
                 page.mouse.move(bounds['x'] + x, bounds['y'] + y)
                 page.wait_for_timeout(450)
                 hover = canvas.evaluate("""async (c, [x, y, delta]) => {
@@ -916,6 +922,7 @@ window.markSettings = name => {
                         if (baseline.length >= 6 && baseline.slice(-6).every(g => g === baseline.at(-1))) break;
                     }
                     const before = green(), samples = [];
+                    window.markSettings?.('wheel-start');
                     for (let i = 0; i < 16; ++i) {
                         c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
                             clientX:box.x+x, clientY:box.y+y, deltaY:i%2 ? -delta : delta}));
@@ -923,8 +930,12 @@ window.markSettings = name => {
                         samples.push(green());
                     }
                     await new Promise(resolve => setTimeout(resolve, 800));
+                    window.markSettings?.('after');
                     return {baseline, before, samples, after:green()};
                 }""", [x, y, delta])
+                if args.trace_settings:
+                    trace = page.evaluate('window.settingsTrace.splice(0)')
+                    (base/(name+'-hover.json')).write_text(json.dumps(dict(hover=hover, trace=trace))+'\n')
                 assert len(set(hover['baseline'][-6:])) == 1, (name, hover)
                 assert sum(g >= hover['before'] + 8 for g in hover['samples']) >= 5, (name, hover)
                 assert abs(hover['after'] - hover['before']) <= 3, (name, hover)
@@ -932,7 +943,7 @@ window.markSettings = name => {
 
             def check_list_scroll(query):
                 listing = catalog(query)
-                assert not control.request('metrics')['popup_grid']
+                assert control.request('metrics')['popup_grid'] == (not args.opaque_popups)
                 assert listing['search_focused']
                 assert listing['grid_columns'] == 0 and listing['result_scroll_limit'] >= 12, listing
                 offsets = [listing['result_offset']]
@@ -1024,6 +1035,8 @@ window.markSettings = name => {
                 results['grid_changed'] = diff.crop((0, top, w, h)).getbbox()
                 (base/'refresh.json').write_text(json.dumps(results, indent=2))
                 assert results['grid_changed'] is None, results['grid_changed']
+            if args.trace_settings:
+                page.evaluate('window.settingsTrace = null')
             def mark_settings(name):
                 if args.trace_settings:
                     page.evaluate('name => window.markSettings(name)', name)

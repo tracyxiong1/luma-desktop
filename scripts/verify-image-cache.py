@@ -72,6 +72,8 @@ def verify(version):
     decoder = viewer[start:viewer.index('\n}', start)+2]
     start = viewer.index('  trackHDScroll(')
     decoder += '\nconst wheel = {\n' + viewer[start:viewer.index('  previewMotion(', start)] + '};\n'
+    start = viewer.index('  extendLaunchPreview(')
+    decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     test = """
 let now = 1000;
 const performance = {now: () => now};
@@ -124,6 +126,19 @@ strips.copyScrollUntil = 400;
 strips.trackHDScroll(379, 8);
 assert.equal(strips.copyScrollUntil, 0);
 assert.equal(previews.length, 3);
+const menu = {...compact, ...launch, launchPreviewUntil:1001, inputConnected:() => true};
+for (const change of [{fullFrameReady:false}, {waitingForOutputBoundary:true},
+                      {inputConnected:() => false}, {launchPreviewUntil:1000}]) {
+  ({...menu, ...change}).extendLaunchPreview();
+}
+assert.equal(previews.length, 3);
+menu.extendLaunchPreview();
+assert.deepEqual(previews.pop(), [6,1800]);
+assert.equal(menu.transitionUntil, 3000);
+menu.trackHDScroll(1000, 4);
+assert.equal(menu.launchPreviewUntil, 0);
+assert.equal(menu.transitionUntil, 0);
+assert.deepEqual(previews.pop(), [6,240]);
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:2240, _fbHeight:1408, previewMotion(q, hold) { assert.equal(hold, 240); }, requestInputFrame() {pulls++; return true;}});
