@@ -487,7 +487,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     return read().reduce((n,v,i) => n + (v !== before[i]), 0);
                 };
                 """
-            if feed:
+            if feed or trace_images:
                 trigger = "else if (overlap) frame.pulled = this.requestInputFrame();"
                 assert source.count(trigger) == 1
                 source = source.replace(trigger, """else if (overlap) {
@@ -812,6 +812,14 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             reads=[row for row in timeline['reads'] if 0 <= row[0] <= first],
             writes=[((t - epoch * 1000) / 1000, size) for t, size in deliveries
                     if 0 <= t - epoch * 1000 <= first * 1000])
+
+    def save_delivery():
+        frames = page.evaluate('() => { const frames = window.feedFrames; delete window.feedFrames; return frames; }')
+        screenshot.with_suffix('.delivery.json').write_text(json.dumps(frames, indent=2)+'\n')
+        result['timing']['delivery_pauses_150ms'] = summarize_delivery(timeline, frames)
+
+    if control and trace_images and not feed:
+        save_delivery()
     if feed and control:
         region = [(point[0]-sidebar-80)*scale, (point[1]-110)*scale, 520*scale, 260*scale]
         # Compare the card text and thumbnail at the original deadline with
@@ -850,9 +858,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             if not state['quality'] and not state['pending'] and state['frameAgeMs'] is None:
                 break
             page.wait_for_timeout(50)
-        frames = page.evaluate('() => { const frames = window.feedFrames; delete window.feedFrames; return frames; }')
-        screenshot.with_suffix('.delivery.json').write_text(json.dumps(frames, indent=2)+'\n')
-        result['timing']['delivery_pauses_150ms'] = summarize_delivery(timeline, frames)
+        save_delivery()
         recovery = screenshot.with_suffix('.recovery.json')
         recovery.write_text(json.dumps(samples)+'\n')
         canvas.evaluate("""(c,rect) => {
