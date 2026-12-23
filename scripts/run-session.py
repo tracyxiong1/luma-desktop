@@ -1700,6 +1700,17 @@ def launch_generation(parser, args, core_recovery=None):
                            children, timeout=5)
                 shell = launch_shell("shell")
 
+        # Compile only the pinned Files UI while the preview connects. Qt
+        # validates its own per-session cache when the user opens Files.
+        files_cache = None
+        if (args.desktop_preview and args.headless and args.with_remote
+                and not qt_env.get('QML_DISABLE_DISK_CACHE')):
+            try:
+                files_cache = launch([str(ROOT/'.local/venv/bin/python'), 'scripts/cache-files-qml.py'],
+                                     'files-cache', dict(qt_env, QT_QPA_PLATFORM='offscreen'), umask=0o077)
+            except OSError as error:
+                print(f'Could not prepare Files QML cache: {error}', file=sys.stderr)
+
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
         application_model_worker.start()
@@ -2080,6 +2091,9 @@ def launch_generation(parser, args, core_recovery=None):
         next_core_probe_ns = last_core_check_ns = time.monotonic_ns()
         while True:
             check_stop()
+            if files_cache is not None and files_cache.poll() is not None:
+                children.remove(files_cache)
+                files_cache = None
             response = watchdog_reply(core_health)
             if response == b'S':
                 manifest['session_stop_reason'] = 'emergency_shortcut'
