@@ -223,6 +223,9 @@ def measure(page, proxy, control, base, action, options):
         const dock = action === 'dock', ctx = canvas.getContext('2d');
         const box = canvas.getBoundingClientRect();
         const scale = canvas.width / box.width;
+        // Control requests and locator resolution can take several frames.
+        // Use the canvas clock for decoded updates as well as visible shifts.
+        if (traceScroll && action === 'appearance') window.markSettings('scroll');
         performance.mark('luma-motion-start');
         const start = performance.now();
         let previous, last = 0, next = 0, inputs = 0;
@@ -1231,7 +1234,7 @@ window.markSettings = name => {
             initial_offset = settings_ready('appearance')['content_y']
             if args.trace_settings:
                 arm_refinement([v * scale for v in (250, 150, 320, 325)], args.resume_scroll)
-            mark_settings('scroll')
+            mark_settings('prepare-scroll')
             try:
                 results['appearance'] = measure(page, proxy, control, base, 'appearance', args)
             except AssertionError:
@@ -1244,7 +1247,9 @@ window.markSettings = name => {
             finally:
                 if args.trace_settings:
                     events = page.evaluate('window.settingsTrace')
-                    start = next(t for t, name, *_ in events if name == 'scroll')
+                    # Preserve diagnostic data if the canvas disappeared before evaluation.
+                    prepare = next(t for t, name, *_ in events if name == 'prepare-scroll')
+                    start = next((t for t, name, *_ in events if name == 'scroll'), prepare)
                     (base/'settings-trace.json').write_text(json.dumps(
                         [[round(t-start, 2), *fields] for t, *fields in events], indent=2)+'\n')
                 state = json.loads((run/'display-settings.json').read_text()).get('ui', {})
