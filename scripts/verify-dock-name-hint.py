@@ -1135,7 +1135,26 @@ def minimized_apps(desk, scale, report, record, *, portrait=False, dark=False):
                         and not panel['layout_pending'] and len(state['minimized_dock_previews']) == 1)
             wait(settled, 'remaining card has moved into the smaller Dock')
             hover(window)
-        desk.send('click', 1)
+        if portrait and window == files:
+            x, y, width, height = previews()[files['id']]
+            idle = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            desk.send('mousedown', 1)
+            try:
+                def pressed_feedback():
+                    pressed = capture(desk.session['display'], desk.session['xauthority'], report/'pressed-preview.png',
+                                      desk.session['host_window'])
+                    region = tuple(round(edge*scale) for edge in (x-12, y-14, x+width+32, y+height+14))
+                    delta = ImageChops.difference(idle.crop(region).convert('RGB'), pressed.crop(region).convert('RGB'))
+                    return delta.convert('L').point(lambda value: 255 if value > 8 else 0).getbbox()
+
+                bounds = wait(pressed_feedback, 'the minimized window shows press feedback')
+                assert bounds[1] >= 5*scale and bounds[3] <= (height+23)*scale, bounds
+                assert bounds[2]-bounds[0] >= width*scale, bounds
+                record('press feedback surrounds the preview without filling the entire Dock height', bounds=bounds)
+            finally:
+                desk.send('mouseup', 1)
+        else:
+            desk.send('click', 1)
         wait(lambda: (w := desk.window(window['app_id'])) and w['active'] and w['id'] == window['id']
              and w['id'] not in previews(), 'restore original '+window['title'])
     record('clicks restore the two named windows', crossing_seconds=elapsed)

@@ -1374,6 +1374,7 @@ ApplicationWindow {
 
         DockButton {
             id: restoreButton
+            artworkPress: minimizedEntry.previewOnly && !theme.highContrast
             anchors.fill: parent
             padding: theme.tokens.space.xxs
             dockEntry: true
@@ -1479,6 +1480,15 @@ ApplicationWindow {
                         width: Math.min(parent.width, Math.min(height * 1.6, frameWidth) + iconLane)
                         height: Math.max(0, Math.min(shellWindow.dockMetric(minimizedEntry.previewOnly ? 38 : 26),
                             restoreButton.availableHeight - (windowLabel.visible ? windowLabel.height + parent.spacing : 0)))
+                        // Keep press feedback around the artwork, not the full restore target.
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: -theme.tokens.space.xs
+                            radius: theme.tokens.radius.control
+                            visible: restoreButton.artworkPress && restoreButton.down
+                            color: theme.tokens.colors.selection
+                            Accessible.ignored: true
+                        }
                         Rectangle {
                             id: thumbnailFrame
                             width: parent.width - parent.iconLane
