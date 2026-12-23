@@ -807,6 +807,20 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Alpha | a', count=2)
         switch(report['window_pid'], second, 'Alpha | a', cancel=True, from_minimized=True)
         switch(report['window_pid'], second, 'Alpha | a', wrap=True, from_minimized=True)
+        # Cancelling the preview must preserve fullscreen and leave
+        # the other window minimized.
+        desk.send('mousemove', output['width']//2, output['height']//2)
+        bounds = wait(lambda: geometry(False), 'Alpha and both panels are visible')
+        desk.send('key', 'F11')
+        wait(lambda: geometry(True, screen), 'Alpha enters fullscreen with Beta minimized')
+        assert minimized(second[0])
+        switch(report['window_pid'], second, 'Alpha | a', cancel=True, from_minimized=True)
+        assert geometry(True) == screen, 'Cancelling the switch must preserve fullscreen'
+        desk.send('key', 'F11')
+        normal = wait(lambda: geometry(False, bounds), 'Alpha and both panels return after cancellation')
+        assert minimized(second[0])
+        report['fullscreen_switch_cancel'] = dict(before=bounds, full=screen, restored=normal,
+                                                  focused=original, minimized=second[0])
         switch(report['window_pid'], second, 'Beta | d', from_minimized=True)
     if report['one_minimized']:
         activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
