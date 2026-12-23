@@ -1268,7 +1268,14 @@ ApplicationWindow {
             && notifications.applicationBadge(label).initials.length > 0
         readonly property bool artworkReady: glyph ? artworkLoader.item?.ready ?? false
             : monogram ? badgeLoader.item?.artworkReady ?? false : status !== Image.Loading
-        source: !glyph && !monogram ? info.icon_url : ""
+        property bool frameExternal: fixedSizeTile
+        readonly property string iconSource: {
+            const raw = info.icon_url || ""
+            const prefix = "image://application-icons/"
+            if (!frameExternal || glyph || !raw.startsWith(prefix)) return raw
+            return prefix + (theme.scheme === "dark" ? "tile-dark/" : "tile-light/") + raw.slice(prefix.length)
+        }
+        source: !glyph && !monogram ? iconSource : ""
         Loader {
             id: artworkLoader
             anchors.fill: parent
@@ -4297,7 +4304,7 @@ ApplicationWindow {
                                             // Show the bundled PNG until the themed Dock
                                             // artwork paints. External icons keep their source.
                                             useArtwork: true
-                                            source: monogram || (glyph && artworkReady) ? "" : info.icon_url
+                                            source: monogram || (glyph && artworkReady) ? "" : iconSource
                                         }
                                     }
                                     Loader {
@@ -5409,6 +5416,7 @@ ApplicationWindow {
                                     }
                                     ApplicationIcon {
                                         id: dockIcon
+                                        frameExternal: shellWindow.iconStrip || applicationButton.sideArtwork
                                         artworkSamples: Math.max(2, maximumScale * outputDpr)
                                         info: applicationInfo
                                         // Keep the context menu owner distinct after the pointer leaves.

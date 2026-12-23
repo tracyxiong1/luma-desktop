@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check(scale):
-    from PIL import Image
+    from PIL import Image, ImageDraw
     from PySide6.QtCore import QSize, QUrl
     from PySide6.QtQuick import QQuickView
     from PySide6.QtGui import QGuiApplication, QIcon
@@ -79,6 +79,36 @@ def check(scale):
         contrast = min(abs(a-b) for a, b in zip(values, values[1:]))
         print(f'{scale}x {url.scheme()} stripe contrast {contrast}')
         assert contrast > 240, values
+    # A circle receives a plate only in the two tile variants. Padded
+    # rounded squares and opaque custom icons keep their own backgrounds.
+    for shape in ('circle', 'rounded', 'opaque'):
+        file = path.with_name(shape + '.png')
+        icon = Image.new('RGBA', (edge, edge), 'red' if shape == 'opaque' else None)
+        draw = ImageDraw.Draw(icon)
+        if shape == 'circle':
+            draw.ellipse((0, 0, edge - 1, edge - 1), fill='red')
+        if shape == 'rounded':
+            pad = edge // 10
+            draw.rounded_rectangle((pad, pad, edge - 1 - pad, edge - 1 - pad),
+                                   radius=edge // 6, fill='red')
+            draw.rectangle((edge // 2, edge // 2 - 1, edge - 1, edge // 2 + 1), fill='red')
+        icon.save(file)
+        original = file.read_bytes()
+        key = icon_url(str(file)).rsplit('/', 1)[1]
+        variants = [provider.requestImage(prefix + key, QSize(), QSize(edge, edge))
+                    for prefix in ('', 'tile-light/', 'tile-dark/')]
+        plain, light, dark = variants
+        assert all(i.size() == QSize(edge, edge) for i in variants)
+        if shape == 'circle':
+            assert plain.pixelColor(edge//2, edge//12).red() == 255
+            assert light.pixelColor(edge//2, edge//12).green() > 220
+            assert dark.pixelColor(edge//2, edge//12).green() < 100
+            for i in (light, dark):
+                assert i.pixelColor(0, 0).alpha() == 0
+                assert i.pixelColor(edge//2, edge//2).name() == '#ff0000'
+        else:
+            assert plain == light == dark, (shape, scale)
+        assert file.read_bytes() == original
     view.close()
 
 

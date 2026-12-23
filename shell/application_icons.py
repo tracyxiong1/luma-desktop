@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 import stat
 
-from PySide6.QtCore import QBuffer, QIODevice, QSize, QStandardPaths, Qt
-from PySide6.QtGui import QIcon, QImage, QImageReader
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, QStandardPaths, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtQuick import QQuickImageProvider
 
 PROVIDER = 'application-icons'
@@ -52,6 +52,56 @@ def image_file(path, requested):
     return reader.read()
 
 
+def application_tile(image, edge, dark):
+    """Frame transparent artwork once at decode time, never during hover."""
+    if edge < 24 or not image.hasAlphaChannel():
+        return image
+    # A supplied rounded square already fills the inner diagonals. Ignore
+    # low-alpha shadows and leave opaque custom tiles at their native size.
+    w, h = image.width(), image.height()
+    if min(w, h) >= .9 * max(w, h):
+        # Measure the existing padding at the four edge midpoints before
+        # probing corners. A padded square should not get a second frame.
+        # Ignore one protruding detail such as a badge on the right edge.
+        for inset in range(min(w, h) // 5 + 1):
+            if sum(image.pixelColor(x, y).alpha() >= 192 for x, y in (
+                    (inset, h // 2), (w - 1 - inset, h // 2),
+                    (w // 2, inset), (w // 2, h - 1 - inset))) >= 2:
+                break
+        corner = inset + round((min(w, h) - 2 * inset) * .1)
+        if all(image.pixelColor(x, y).alpha() >= 192
+               for x in (corner, w - 1 - corner) for y in (corner, h - 1 - corner)):
+            return image
+
+    tile = QImage(edge, edge, QImage.Format_ARGB32_Premultiplied)
+    tile.fill(Qt.transparent)
+    path = QPainterPath()
+    path.moveTo(25, 2)
+    path.lineTo(39, 2)
+    path.cubicTo(56, 2, 62, 8, 62, 25)
+    path.lineTo(62, 39)
+    path.cubicTo(62, 56, 56, 62, 39, 62)
+    path.lineTo(25, 62)
+    path.cubicTo(8, 62, 2, 56, 2, 39)
+    path.lineTo(2, 25)
+    path.cubicTo(2, 8, 8, 2, 25, 2)
+    path.closeSubpath()
+    face = QLinearGradient(0, 2, 0, 62)
+    face.setColorAt(0, QColor('#484e5b' if dark else '#ffffff'))
+    face.setColorAt(1, QColor('#191e29' if dark else '#e1e7ef'))
+    with QPainter(tile) as painter:
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.scale(edge / 64, edge / 64)
+        painter.fillPath(path.translated(0, 2), QColor('#65061123'))
+        painter.fillPath(path, face)
+        painter.strokePath(path, QPen(QColor('#62ffffff' if dark else '#26061123'), 1))
+        ratio = 50 / max(w, h)
+        width, height = w * ratio, h * ratio
+        painter.drawImage(QRectF(32 - width / 2, 32 - height / 2, width, height), image)
+    return tile
+
+
 class ApplicationIcons(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.Image)
@@ -64,6 +114,10 @@ class ApplicationIcons(QQuickImageProvider):
             QIcon.setThemeName('hicolor')
 
     def requestImage(self, key, size, requested):
+        style, _, name = key.partition('/')
+        tiled = style in ('tile-light', 'tile-dark') and bool(name)
+        if tiled:
+            key = name
         dimensions = QSize(min(requested.width(), MAX_ICON_PIXELS), min(requested.height(), MAX_ICON_PIXELS))
         if dimensions.isEmpty():
             dimensions = QSize(24, 24)
@@ -81,6 +135,8 @@ class ApplicationIcons(QQuickImageProvider):
             image = None
         if image is None or image.isNull():
             image = image_file(FALLBACK, dimensions)
+        elif tiled:
+            image = application_tile(image, min(dimensions.width(), dimensions.height()), style == 'tile-dark')
         if image is None:
             return QImage()
         if size is not None:

@@ -201,8 +201,18 @@ def exercise(desk, result):
         check_scroll_label('contrast_scroll_action_ink')
         write_private_json(preference, dict(appearance, scheme='light'))
         wait(lambda: shell()['popup_material_radius'] == 24, 'launcher blur restored')
+        # The scroll and contrast changes above can relayout the list.
+        # Target the current Terminal row after restoring the theme.
+        result['before_scroll_box'] = row['result_popup_geometry']
+        row = selected(1, 0)
+        result['after_scroll_box'] = row['result_popup_geometry']
     click(row['result_popup_geometry'], 3)
-    wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'list context actions')
+    try:
+        wait(lambda: actions()['desktop_id'] == 'org.luma.Terminal.desktop', 'list context actions')
+    except AssertionError:
+        result['failed_list_actions'] = actions()
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'list-failed.png', desk.session['host_window'])
+        raise
     desk.send('key', 'Left')
     wait(lambda: not actions()['desktop_id'], 'return from list actions')
     row = selected(1, 0)
