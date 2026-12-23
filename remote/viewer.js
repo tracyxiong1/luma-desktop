@@ -953,7 +953,11 @@ class ClearRFB extends RFB {
       // A compressed icon arriving quickly does not end an active sweep.
       const bottom = this._fbHeight - 160;
       const now = performance.now();
-      const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 90;
+      // Keep the stricter entry threshold, but tolerate a late pointer
+      // sample during a sweep before the 240 ms lossless timer expires.
+      const activeSweep = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.bottomTravel >= 32;
+      const recent = now - this.bottomMoveAt < (activeSweep ? 160 : 90);
+      const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
           (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || sweeping)) {
@@ -962,7 +966,7 @@ class ClearRFB extends RFB {
         // the current sweep but let the lossless refresh timer run.
         const repeated = sweeping && this.lastPointer && !dx && point[1] === this.lastPointer[1];
         if (!repeated) {
-          this.bottomTravel = now - this.bottomMoveAt < 90 && dx >= 8 &&
+          this.bottomTravel = recent && dx >= 8 &&
             dx > Math.abs(point[1] - this.lastPointer[1]) ? this.bottomTravel + dx : 0;
         }
         if (!repeated && this.bottomTravel >= 32) {

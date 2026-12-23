@@ -860,13 +860,24 @@ window.markSettings = name => {
                     const before = await move(390);
                     const duplicate = await move(390);
                     const reverse = await move(380);
+                    // A delayed pointer sample must not reset a running sweep.
+                    await new Promise(resolve => setTimeout(resolve, 70));
+                    const delayed = await move(370);
+                    // Cross the original 240 ms timer with late samples.
+                    for (const x of [360,350]) {
+                        await new Promise(resolve => setTimeout(resolve, 70));
+                        await move(x);
+                    }
+                    const continued = [window.dockTravel(), window.motionQuality()];
                     let idle;
-                    for (let i=0; i<9; i++) idle = await move(380);
-                    return {before, duplicate, reverse, idle};
+                    for (let i=0; i<9; i++) idle = await move(350);
+                    return {before, duplicate, reverse, delayed, continued, idle};
                 }''')
                 assert reversal['before'][0] >= 32 and reversal['before'][1] == 6, reversal
                 assert reversal['duplicate'] == reversal['before'], reversal
                 assert reversal['reverse'][0] > reversal['before'][0], reversal
+                assert reversal['delayed'][0] > reversal['reverse'][0] and reversal['delayed'][1] == 6, reversal
+                assert reversal['continued'][0] > reversal['delayed'][0] and reversal['continued'][1] == 6, reversal
                 assert not reversal['idle'][1], reversal
                 check_strip('reversal')
             if args.check_dock_refinement and scale == 2:
