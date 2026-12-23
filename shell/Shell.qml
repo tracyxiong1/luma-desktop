@@ -431,7 +431,11 @@ ApplicationWindow {
             return entry.previewArea || button.rejectsFileDrop ? button : null
         }
         // Qt can replay an old local Enter when the Dock is resized.
-        readonly property Item pointerAnchor: desktop.pointerOverDock && anchorItem?.showNameHint ? anchorItem : null
+        readonly property bool overDock: desktop.pointerOverDock
+        readonly property Item pointerAnchor: overDock && anchorItem?.showNameHint ? anchorItem : null
+        // Preserve dwell across gaps inside the strip only. A real exit can
+        // arrive after Qt clears the hovered item, while crossingDelay runs.
+        onOverDockChanged: if (!overDock) resetPointerDwell()
         readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
             ? dockApplications.pinDragGrip : null
         readonly property Item keyboardAnchor: {
@@ -530,10 +534,12 @@ ApplicationWindow {
         // hint is shown. Gaps have no anchor, so never show a stale name.
         readonly property Timer crossingDelay: Timer {
             interval: 180
-            onTriggered: {
-                dockHint.pointerDelay.stop()
-                dockHint.pointerReady = false
-            }
+            onTriggered: dockHint.resetPointerDwell()
+        }
+        function resetPointerDwell() {
+            crossingDelay.stop()
+            pointerDelay.stop()
+            pointerReady = false
         }
         onPointerAnchorChanged: {
             if (pointerAnchor) {
@@ -544,7 +550,7 @@ ApplicationWindow {
                     settling = false
                 }
                 if (!pointerReady && !pointerDelay.running) pointerDelay.start()
-            } else {
+            } else if (overDock) {
                 crossingDelay.restart()
             }
         }

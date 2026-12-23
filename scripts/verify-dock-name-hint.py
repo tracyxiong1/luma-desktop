@@ -377,6 +377,18 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
 
     original_point = hover(LONG[0])
     wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')
+    if worktree and position == 'bottom' and width == 640:
+        # A quick excursion into Notes is not an inter-icon gap.
+        left = time.monotonic()
+        move(window['x']+100, window['y']+106)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(),
+             'the visible name closes on entering the application window')
+        entered = time.monotonic()
+        move(*original_point)
+        wait(lambda: hint().get('text') == LONG[1], 'a new dwell can show the original name')
+        dwell = time.monotonic() - entered
+        record('leaving the Dock resets the initial name delay', away=entered-left, dwell=dwell)
+        assert dwell >= .25, (entered-left, dwell)
     scroll_before_menu = ui()['dock_scroll']['position']
     desk.send('click', 3)
 
