@@ -613,6 +613,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         let railChanges = 0;
         const ticks = [], changes = [], inputs = [], gaps = [], epoch = Date.now(), start = performance.now();
         let next = 0, previous, last = 0;
+        function sampleHash() {
+            const pixels = pixelsAt(x-110,240,68);
+            let hash = 0;
+            for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
+            return hash;
+        }
         if (window.feedState) {
             window.feedStart = start;
             window.feedFrames = [];
@@ -631,9 +637,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 inputs.push(t);
                 next++;
             }
-            const pixels = pixelsAt(x-110,240,68);
-            let hash = 0;
-            for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
+            const hash = sampleHash();
             if (previous !== undefined && hash !== previous) {
                 if (fixed) {
                     const current = rail();
@@ -648,7 +652,20 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             previous=hash;
             if (t<steps*40 + 600 + pause) requestAnimationFrame(tick);
             else {
+                // Keep the historical sample window intact. Observe later
+                // changes during the existing wait for the final snapshot.
+                const late = [];
+                let observed = t, pending;
+                function observe() {
+                    observed = performance.now() - start;
+                    const current = sampleHash();
+                    if (current !== previous) late.push(observed);
+                    previous = current;
+                    pending = requestAnimationFrame(observe);
+                }
+                pending = requestAnimationFrame(observe);
                 setTimeout(() => {
+                    cancelAnimationFrame(pending);
                     const end = snapshot();
                     let changed = 0, rgbDiff = 0;
                     for (let i=0;i<end.length;i+=4) {
@@ -656,7 +673,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
-                    const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer},inputs:next,gaps,changed,railChanges,epoch};
+                    const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed},inputs:next,gaps,changed,railChanges,epoch};
                     if (feed || !fromDock || !rgbDiff) return resolve(report);
                     const check = () => {
                         const current = snapshot();
@@ -695,6 +712,19 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['wheel_pointer_events'] = counts
         assert counts == dict(motion=steps, axis=steps), counts
     timeline = result.pop('timeline')
+    release = timeline['inputs'][-1]
+    active = [t for t in timeline['changes'] if t <= release]
+    intervals = sorted(b - a for a, b in zip(active, active[1:]))
+    samples = timeline['changes'] + timeline['late']
+    result['while_scrolling'] = dict(
+        changes=len(active),
+        p95_ms=round(intervals[int(len(intervals)*.95)]) if intervals else None,
+        longest_ms=round(intervals[-1]) if intervals else None)
+    result['after_release'] = dict(
+        changes=len(samples) - len(active),
+        last_change_ms=round(max(0, samples[-1] - release)) if samples else None,
+        observed_ms=round(timeline['observed'] - release),
+        quiet_ms=round(timeline['observed'] - max(release, samples[-1])) if samples else None)
     if resume_wheel:
         timeline['input_break'] = timeline['inputs'][59:61]
     if control:
