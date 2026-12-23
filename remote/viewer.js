@@ -842,9 +842,9 @@ class ClearRFB extends RFB {
     const continuing = now - this.lastWheelAt < 120;
     if (!continuing) this.copyScrollUntil = 0;
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
-    // Reserve the lowest temporary JPEG level for rapid, repeated wheel
-    // notches. Keep fine trackpad gestures and isolated steps at normal quality.
-    const notch = discrete && magnitude >= 50;
+    // On very narrow links a sustained series of large pixel deltas can
+    // expose as much content as wheel notches. Never change input units.
+    const notch = discrete ? magnitude >= 50 : magnitude >= 60 && this.losslessBitsPerMs < 1800;
     const rapid = notch && this.lastNotch && now - this.lastWheelAt < 100;
     // A single late wheel event can still belong to the same gesture.
     // Only retain an existing fast preview, never start one on a slow step.

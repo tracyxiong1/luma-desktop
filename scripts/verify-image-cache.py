@@ -674,7 +674,7 @@ const narrow = {...compact, health:{limits}, losslessBitsPerMs:1500, lastWheelAt
 for (const [capable, rate, interval, discrete, expected] of [
   [true, 1500, 99, true, true], [true, 1500, 100, true, false],
   [false, 1500, 40, true, false], [true, 2200, 40, true, false],
-  [true, 1500, 40, false, false],
+  [true, 1500, 40, false, true],
 ]) {
   let restores = 0;
   const probe = {...narrow, fastWheel:false, losslessBitsPerMs:rate,
@@ -695,6 +695,20 @@ for (const [capable, rate, interval, discrete, expected] of [
   assert.equal(probe.fastWheel, expected);
   probe.trackHDScroll(1250 + 2*interval, 120, discrete);
   assert.equal(restores, 2 * Number(expected)); // one restore, one re-entry
+  clearTimeout(probe.scrollTailPull);
+}
+// A stream of 60px pixel deltas must cross the sustained travel
+// threshold before reducing quality. Fine motion immediately restores it.
+for (const [rate, step, expected] of [[1500,60,true],[1799,60,true],[1800,60,false],[1500,59,false]]) {
+  const probe = {...narrow, losslessBitsPerMs:rate, fastWheel:false,
+    health:{limits:{...limits,fast_scroll_quality:0}},
+    previewMotion(q) { this.scrollPreviewQuality = q; }, _sendEncodings() {}};
+  for (let i=0; i<4; ++i) {
+    probe.trackHDScroll(1000+i*40,step,false);
+    assert.equal(probe.fastWheel, expected && i >= 2);
+  }
+  probe.trackHDScroll(1160,12,false);
+  assert.ok(!probe.fastWheel);
   clearTimeout(probe.scrollTailPull);
 }
 // Rounded intervals from a delayed Chrome wheel stream. One late event

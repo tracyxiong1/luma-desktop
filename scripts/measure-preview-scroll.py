@@ -221,7 +221,7 @@ def summarize_timeline(timeline):
     return summary
 
 
-def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False):
+def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False, steps=120):
     with log.open('rb') as wire:
         wire.seek(start_byte)
         events = [line for line in wire if b'wl_pointer' in line]
@@ -229,7 +229,7 @@ def pointer_events(log, start_byte, *, check_wheel=False, suffix='', feed=False)
         values = [int(match[1]) for line in events
                   if (match := re.search(rb'\.axis_value120\(0, (-?\d+)\)', line))]
         (log.parent/f'wheel-wayland{suffix}.json').write_text(json.dumps(values) + '\n')
-        assert values == ([120]*120 if feed else ([120]*20 + [-120]*20)*3), values
+        assert values == ([120]*steps if feed else ([120]*20 + [-120]*20)*3), values
     return {key: sum(b'.' + key.encode() + b'(' in line for line in events)
             for key in ('motion', 'axis')}
 
@@ -306,7 +306,7 @@ def replay_image_cache(messages, cache_type):
                 cold_v2_aligned=total)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False):
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120):
     stock = password is not None
     messages = []
     recording = False
@@ -499,7 +499,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
-    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel]) => new Promise(resolve => {
+    result = canvas.evaluate("""(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -522,7 +522,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             ticks.push(t);
             // Pause longer than the gesture timeout but shorter than refinement.
             const pause = resumeWheel && next >= 60 ? 160 : 0;
-            if (next < 120 && t >= next*40 + pause) {
+            if (next < steps && t >= next*40 + pause) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                     clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,
                     deltaY:(feed || next%40<20 ? 1 : -1) * (lineWheel ? 3 : 60)}));
@@ -544,7 +544,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 last=t;
             }
             previous=hash;
-            if (t<5400 + pause) requestAnimationFrame(tick);
+            if (t<steps*40 + 600 + pause) requestAnimationFrame(tick);
             else {
                 setTimeout(() => {
                     const end = snapshot();
@@ -568,7 +568,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel])
+    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps])
     if resume_wheel:
         inputs = result['timeline']['inputs']
         result['resume_gap_ms'] = inputs[60] - inputs[59]
@@ -588,9 +588,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['reuse'].update(replay_image_cache(messages, ImageCache))
         messages.clear()
     if pointer_log:
-        counts = pointer_events(pointer_log, start_byte, check_wheel=True, feed=feed)
+        counts = pointer_events(pointer_log, start_byte, check_wheel=True, feed=feed, steps=steps)
         result['wheel_pointer_events'] = counts
-        assert counts == dict(motion=120, axis=120), counts
+        assert counts == dict(motion=steps, axis=steps), counts
     timeline = result.pop('timeline')
     if resume_wheel:
         timeline['input_break'] = timeline['inputs'][59:61]
@@ -614,7 +614,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['card_ink'] = [initial_cards, card_ink()]
     assert not result['railChanges'], result
     gaps = sorted(result['gaps'])
-    assert ws is proxy.latest() and result['inputs'] == 120 and len(gaps) >= 2, result
+    assert ws is proxy.latest() and result['inputs'] == steps and len(gaps) >= 2, result
     motion = sorted(result['gaps'][1:])
     result.update(motion_p95_ms=motion[int(len(motion)*.95)],
                   pauses_over_100_ms=sum(gap > 100 for gap in motion))
@@ -1007,6 +1007,7 @@ def main():
                         help='send three-line wheel steps to both viewers instead of 60 pixel steps')
     parser.add_argument('--changing-title', action='store_true',
                         help='update the browser tab title while scrolling the feed')
+    parser.add_argument('--extended-feed', action='store_true', help='double both feed runs to 240 steps for slow links')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--check-webp', action='store_true', help='require a lossless WebP update on a constrained feed')
     parser.add_argument('--check-text-webp', action='store_true', help='require both text tiles and a dense WebP update')
@@ -1017,6 +1018,9 @@ def main():
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in scroll comparisons')
     args = parser.parse_args()
+    if args.extended_feed and (not args.feed or args.resume_wheel):
+        parser.error('--extended-feed requires --feed and excludes --resume-wheel')
+    steps = 240 if args.extended_feed else 120
     if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement == 0):
         parser.error('--resume-wheel requires --feed --line-wheel --from-dock --check-refinement 0')
     if args.changing_title and not (args.tab and args.feed):
@@ -1116,7 +1120,7 @@ def main():
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
-                    resume_wheel=args.resume_wheel)
+                    resume_wheel=args.resume_wheel, steps=steps)
                 if args.check_cursor and name == 'luma':
                     box = canvas.bounding_box()
                     shapes = results[name]['cursors'] = []
@@ -1294,12 +1298,12 @@ def main():
             # Native smooth scrolling interpolates different numbers of steps.
             # Both lists must cover comparable distances and return to the start.
             if args.feed:
-                assert all(abs(row['offset'] - 14400) <= 1 for row in results.values()), results
+                assert all(abs(row['offset'] - steps * 120) <= 1 for row in results.values()), results
             else:
                 assert all(abs(row['offset']) <= 1 for row in results.values()), results
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
         if args.trace_pointer:
-            assert results['luma']['page_wheel']['total'] == (14400 if args.feed else 0), results['luma']['page_wheel']
+            assert results['luma']['page_wheel']['total'] == (steps * 120 if args.feed else 0), results['luma']['page_wheel']
         if args.trace_reversals:
             assert all(not row['total'] for row in results['luma']['reversals']), results['luma']['reversals']
             assert all(abs(row['offset']) <= 1 for row in results['luma']['reversals']), results['luma']['reversals']
