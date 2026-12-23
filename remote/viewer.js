@@ -82,7 +82,7 @@ const isNarrowDownload = bitsPerSecond =>
 // always gets a fresh dictionary, and credit counts reconstructed bytes.
 function installImageCache(socket, version = 1) {
   const slots = [];
-  const reuse = {until: 0};
+  const reuse = {until: 0, wireBytes: 0};
   let saved = 0, since = 0;
   let cursor = 0, decoding = false, failed = false;
   socket.binaryType = 'arraybuffer';
@@ -92,6 +92,7 @@ function installImageCache(socket, version = 1) {
     if (failed) return;
     try {
       let bytes = new Uint8Array(event.data);
+      reuse.wireBytes += bytes.length;
       if (version === 3 && bytes[0] === 0x80) {
         // One complete zlib stream containing a v2 packet. Allow one
         // extra byte to detect oversized output even at the exact cap.
@@ -503,9 +504,12 @@ class ClearRFB extends RFB {
       }
       // Keep the baseline across quality changes so the first small update
       // is measured against its predecessor, not the entire connection.
-      if (this.standardJPEG && this.pixelCarry?.scrolling &&
-          this.health?.receivedBytes - this.lastUpdateBytes >= 8192)
+      // Receipts count decoded bytes, but only the compressed payload
+      // occupies the link. Pace timer pulls against that smaller amount.
+      const wireBytes = this.imageReuse?.wireBytes ?? this.health?.receivedBytes;
+      if (this.standardJPEG && this.pixelCarry?.scrolling && wireBytes - this.lastWireBytes >= 8192)
         this.pixelCarry.lastLargeUpdate = performance.now();
+      this.lastWireBytes = wireBytes;
       this.lastUpdateBytes = this.health?.receivedBytes;
       // Stock capture has no fullscreen signal. Repeated scene changes
       // suggest playback. Count split rectangles once per completed update.
@@ -1969,7 +1973,7 @@ async function connect(recovering = false) {
     const parameters = new URLSearchParams({lease});
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     if (interactive) parameters.set('interactive', '1');
-    if (interactive && hd.checked && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
+    if (interactive && parameters.has('receipt') && [1, 2].includes(session.transport.browser.image_cache)) {
       const browser = session.transport.browser;
       parameters.set('images', browser.image_cache_zlib ? '3' : String(browser.image_cache));
     }

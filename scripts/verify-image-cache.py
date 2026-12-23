@@ -390,15 +390,17 @@ hd.checked = true;
 {
   hd.checked = false;
   const start = now;
-  for (const [bytes, age, fragment, fresh, jpeg, requests] of [
+  for (const [bytes, age, fragment, fresh, jpeg, requests, wire] of [
     [8191,0,false,false,true,1], [8192,63,false,false,true,0],
     [8192,64,false,false,true,1], [8192,65,true,false,true,0],
     [8192,0,false,true,true,1], [8192,0,false,false,false,1],
+    [16384,0,false,false,true,1,8191], [16384,0,false,false,true,0,8192],
   ]) {
     let count = 0;
     const probe = Object.assign(new PointerProbe(), {
       inputConnected:()=>true, _display:{pending:()=>false}, initialUpdateReceived:true,
       health:{receivedBytes:1000+bytes,frameDecoded(){},check:()=>true},
+      imageReuse:wire ? {wireBytes:1000+wire} : null, lastWireBytes:1000,
       lastUpdateBytes:1000, standardJPEG:jpeg, pixelCarry:{scrolling:true,time:now},
       requestInputFrame(){ count++; return true; },
     });
@@ -1088,8 +1090,11 @@ for (const [original, encoded] of rows) {
   assert.deepEqual(socket.received.splice(0), [original]);
 }
 assert.equal(socket.closed, undefined);
+const wireTotal = rows.reduce((sum, [, packet]) => sum + Buffer.from(packet, 'base64').length, 0);
+assert.equal(socket.reuse.wireBytes, wireTotal);
 socket.dispatchEvent(new MessageEvent('message', {data:'probe'}));
 assert.deepEqual(socket.received, ['probe']);
+assert.equal(socket.reuse.wireBytes, wireTotal);
 const short = Number(process.argv[1]) >= 2 ? 127 : 255;
 const undersize = Buffer.concat([Buffer.from([1,0,0,0,short]), Buffer.alloc(short)]);
 const bad = [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base64')];

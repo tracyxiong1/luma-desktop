@@ -161,6 +161,9 @@ def main():
                 exercise(page, run, control, result, proxy)
                 assert len(sockets) == 1 and not sockets[0].is_closed()
                 browser.close()
+        transport = json.loads((run/'remote-transport.json').read_text())
+        result['image_cache_saved'] = transport['image_cache_saved']
+        assert result['image_cache_saved'] > 0, 'repeated menu images did not reduce wire traffic'
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
