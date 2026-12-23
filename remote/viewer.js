@@ -646,7 +646,10 @@ class ClearRFB extends RFB {
     // A Dock sweep or click may already be using quality 6. Once the
     // wheel gesture is sustained, switch large slow views to quality 3.
     const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;
-    this.previewMotion(sustained ? quality : this.scrollPreviewQuality);
+    // Allow one more wheel sample beyond the 120 ms gesture window
+    // before requesting the compact view's lossless repaint.
+    const hold = compact && sustained ? 160 : 240;
+    this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
     // When repeated images fit in a few packets, waiting for completion
     // before each pull leaves the downlink idle for a full round trip.
     if (sustained && quality === SLOW_SCROLL_QUALITY && now < this.imageReuse?.until &&

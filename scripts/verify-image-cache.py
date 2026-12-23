@@ -97,9 +97,20 @@ for (let i = 0; i < 62; i++) receive(probe, rows[2][1]);
 assert.equal(probe.reuse.until, 0);
 receive(probe, rows[2][1]);
 assert.equal(probe.reuse.until, 1180);
+const previews = [];
+const compact = {...wheel, fullFrameReady:true, hdScrollQuality:3,
+  _fbWidth:1280, _fbHeight:1600, previewMotion(q, hold) { previews.push([q, hold]); }};
+compact.trackHDScroll(0, 120);
+compact.trackHDScroll(30, 59);
+assert.deepEqual(previews, []);
+compact.trackHDScroll(60, 1);
+compact.scrollPreviewQuality = 6;
+compact.trackHDScroll(179, 4);
+compact.trackHDScroll(299, 4);
+assert.deepEqual(previews, [[6,160], [6,160], [6,240]]);
 let pulls = 0;
 Object.assign(wheel, {imageReuse:probe.reuse, fullFrameReady:true, hdScrollQuality:3,
-  _fbWidth:2240, _fbHeight:1408, previewMotion() {}, requestInputFrame() {pulls++; return true;}});
+  _fbWidth:2240, _fbHeight:1408, previewMotion(q, hold) { assert.equal(hold, 240); }, requestInputFrame() {pulls++; return true;}});
 for (const t of [1000, 1020]) wheel.trackHDScroll(t, 60);
 assert.equal(pulls, 0);
 for (const t of [1040, 1050, 1071]) wheel.trackHDScroll(t, 60);

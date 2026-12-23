@@ -232,6 +232,11 @@ def measure(page, proxy, control, base, action, options):
         function tick() {
             const elapsed = performance.now() - start;
             if (elapsed >= 4000) {
+                // Start sampling before Python collects traces or waits for the UI.
+                if (window.startRefinement) {
+                    window.refinement = window.startRefinement();
+                    delete window.startRefinement;
+                }
                 // Separate the startup round trip from pauses during motion.
                 // Keep the original inclusive statistics for comparisons.
                 const first_ms = gaps[0] ?? null;
@@ -562,23 +567,33 @@ window.markSettings = name => {
             canvas = page.locator('#desktop canvas').first
             assert canvas.evaluate('c => c.width') == 640 * scale
             box = canvas.bounding_box()
-            def check_refinement(region):
-                settle = canvas.evaluate("""async (c, region) => {
+            def arm_refinement(region):
+                canvas.evaluate("""(c, region) => {
+                  window.startRefinement = async () => {
                     const read = () => new Uint32Array(c.getContext('2d').getImageData(...region).data.buffer);
                     const elapsed = () => Math.round(performance.now() - window.lastMotionInput);
                     let prior = read();
-                    const changes = [elapsed()];
+                    const baseline_ms = elapsed();
+                    const changes = [];
                     while (elapsed() < 3000) {
                         await new Promise(resolve => setTimeout(resolve, 50));
                         const current = read();
                         if (current.some((p,i) => p !== prior[i])) changes.push(elapsed());
                         prior = current;
                     }
-                    if (window.motionQuality()) throw Error('temporary quality still active');
                     window.regionDifference = () => read().reduce((n,p,i) => n + (p !== prior[i]), 0);
-                    window.setMotionJPEG(false, region);
-                    return {region, changes, settled_ms:changes.at(-1)};
+                    return {region, baseline_ms, changes, settled_ms:changes.at(-1) ?? null};
+                  };
                 }""", region)
+
+            def check_refinement():
+                settle = page.evaluate("""async () => {
+                    const result = await window.refinement;
+                    delete window.refinement;
+                    if (window.motionQuality()) throw Error('temporary quality still active');
+                    window.setMotionJPEG(false, result.region);
+                    return result;
+                }""")
                 for _ in range(200):
                     page.wait_for_timeout(50)
                     if page.evaluate('window.motionReady()'):
@@ -828,15 +843,16 @@ window.markSettings = name => {
                 log = run/'remote-exporter-1.log'
                 quality = 'Using image quality level 6 '
                 prior_count = log.read_text().count(quality)
-            results['launcher'] = measure(page, proxy, control, base, 'launcher', args)
-            if args.check_grid_refinement:
                 # Exclude the blinking search caret above the first tile.
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 top = grid['y'] * scale
                 assert 0 < top < region[3]
                 region[1] += top
                 region[3] -= top
-                settle = check_refinement(region)
+                arm_refinement(region)
+            results['launcher'] = measure(page, proxy, control, base, 'launcher', args)
+            if args.check_grid_refinement:
+                settle = check_refinement()
                 settle['quality6_intervals'] = log.read_text().count(quality) - prior_count
                 results['grid_refinement'] = settle
                 (base/'grid-refinement.json').write_text(json.dumps(settle)+'\n')
@@ -909,6 +925,8 @@ window.markSettings = name => {
             page.mouse.move(310, box['y'] + 370)
             page.wait_for_timeout(args.settings_delay_ms)
             initial_offset = settings_ready('appearance')['content_y']
+            if args.trace_settings:
+                arm_refinement([v * scale for v in (250, 150, 320, 325)])
             mark_settings('scroll')
             try:
                 results['appearance'] = measure(page, proxy, control, base, 'appearance', args)
@@ -935,7 +953,7 @@ window.markSettings = name => {
             results['appearance']['final_offset'] = offset
             if args.trace_settings:
                 # Compare the content pane, away from the clock and the Dock.
-                settle = check_refinement([v * scale for v in (250, 150, 320, 325)])
+                settle = check_refinement()
                 results['settings_refinement'] = settle
                 (base/'settings-refinement.json').write_text(json.dumps(settle)+'\n')
                 assert not settle['different_pixels'], settle
