@@ -1128,6 +1128,24 @@ def main():
                     print('fast scroll offsets', fast, flush=True)
                     assert abs(fast[0] - 148) <= 1 and abs(fast[1]) <= 1, fast
                     results[name]['fast_scroll_offsets'] = fast
+                    # A one-pixel pointer tremor must not erase subpixel travel.
+                    drift = []
+                    for sign in (1, -1):
+                        canvas.evaluate("""(c, [x, y, sign]) => {
+                            const rect = c.getBoundingClientRect();
+                            for (let i = 0; i < 48; i++) {
+                                c.dispatchEvent(new WheelEvent('wheel', {
+                                    bubbles: true, cancelable: true, clientX: rect.left+x+(i%2),
+                                    clientY: rect.top+y, deltaY: 0.25*sign
+                                }));
+                            }
+                        }""", [*point, sign])
+                        page.wait_for_timeout(900)
+                        current = (base/'luma-scroll.txt').read_text().splitlines()
+                        drift.append(float(current[-1]) - positions[-1])
+                    print('drifting pointer offsets', drift, flush=True)
+                    assert abs(drift[0] - 12) <= 1 and abs(drift[1]) <= 1, drift
+                    results[name]['drift_offsets'] = drift
                     if args.trace_reversals:
                         results[name]['reversals'] = trace_reversals(canvas, point, base)
                 if args.tab and name == 'luma':

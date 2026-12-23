@@ -126,6 +126,9 @@ def verify(version):
     start = viewer.index('  extendLaunchPreview(')
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     start = viewer.index('  _sendMouse(')
+    pixels = viewer.index('function wholePixels(')
+    decoder += viewer[pixels:viewer.index('\n}', pixels)+2] + '\n'
+    wheel = viewer.index('  _handleWheel(event)')
     mouse = viewer.index('  _handleMouse(event)')
     release = viewer.index('  releaseInput(')
     decoder += '''
@@ -134,7 +137,7 @@ class PointerProbe extends class {
   _handleMouse() {}
   _sendMouse(...args) { this.sent = args; }
 } {
-''' + viewer[mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[start:viewer.index('  // On constrained links', start)] + viewer[
+''' + viewer[mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
 let now = 1000;
@@ -157,6 +160,30 @@ assert.equal(scrollWireQuality(3, limits, Infinity), 3);
 assert.equal(scrollWireQuality(3, {}, 1500), 3);
 assert.equal(scrollWireQuality(6, limits, 1500), 6);
 assert.equal(scrollWireQuality(0, limits, 1500), 0);
+const interactive = true;
+const WheelEvent = {DOM_DELTA_PIXEL:0, DOM_DELTA_PAGE:2};
+function stopEvent() {}
+const packets = [];
+const pad = Object.assign(new PointerProbe(), {
+  pixelScroll:true, previewRegions:{}, inputConnected:()=>true,
+  _display:{absX:x=>x,absY:y=>y}, _sock:{send:p=>packets.push([...p])},
+  trackHDScroll(){}, followPointerMotion(){}
+});
+function sample(x, y, dy, shiftKey=false) {
+  pad._handleWheel({clientX:x, clientY:y, deltaMode:0, deltaX:0, deltaY:dy, shiftKey});
+}
+for (let i=0; i<4; ++i) sample(10+i%2, 20+i%2, .25);
+assert.deepEqual(packets.splice(0), [[254,0,11,0,21,0,0,0,16]]);
+sample(10,20,.5);
+sample(11,20,.25);
+sample(12,20,.25); // beyond original point, despite one-pixel increments
+sample(12,20,.75,true); // changed modifier
+now += 120;
+sample(12,20,.25,true); // expired
+assert.equal(packets.length, 0);
+sample(12,20,.75,true);
+assert.deepEqual(packets.splice(0), [[254,0,12,0,20,0,0,0,16]]);
+now = 1000;
 function releaseCapture() {}
 const pointer = Object.assign(new PointerProbe(), {
   _mousePos:{x:150, y:950}, _mouseButtonMask:1, _fbHeight:960,
