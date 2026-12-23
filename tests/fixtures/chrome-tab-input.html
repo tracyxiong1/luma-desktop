@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>Opening</title>
+<input autofocus><script>
+const field = document.querySelector('input');
+// Chrome can show the closed tab's title before its document is interactive.
+const reopened = history.state?.opened;
+history.replaceState({opened: true}, '');
+function update(event) {
+    const value = reopened && event?.type !== 'input' ? 'focused' : (field.value || 'ready');
+    document.title = decodeURIComponent(location.pathname.split('/').pop()) + ' | ' +
+        (reopened ? 'reopened ' : '') + value;
+}
+field.addEventListener('input', update);
+field.addEventListener('focus', update);
+if (document.activeElement === field) update();
+</script>

@@ -90,21 +90,8 @@ def exercise(desk, home, base, report):
         report['renamed_inode'] = inode
         if report['open_html']:
             page = renamed/'报告 #1 + %2F.html'
-            page.write_text('''<!doctype html><meta charset="utf-8"><title>Opening</title>
-<input autofocus><script>
-const field = document.querySelector('input');
-// Chrome can show the closed tab's title before its document is interactive.
-const reopened = history.state?.opened;
-history.replaceState({opened: true}, '');
-function update(event) {
-    const value = reopened && event?.type !== 'input' ? 'focused' : (field.value || 'ready');
-    document.title = decodeURIComponent(location.pathname.split('/').pop()) + ' | ' +
-        (reopened ? 'reopened ' : '') + value;
-}
-field.addEventListener('input', update);
-field.addEventListener('focus', update);
-if (document.activeElement === field) update();
-</script>''', encoding='utf-8')
+            fixture = Path(__file__).resolve().parents[1]/'tests/fixtures/chrome-tab-input.html'
+            page.write_bytes(fixture.read_bytes())
             digest = PEER['digest'](page)
         # Select All need not position Thunar's icon cursor. Keep the
         # original Ctrl+A regression separate from explicit selection.
