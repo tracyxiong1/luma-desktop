@@ -540,6 +540,43 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Beta | ready', count=2, expected=second)
     desk.send('key', 'd')
     focused('Beta | d', count=2, expected=second)
+    if report['one_minimized']:
+        activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
+        wait(lambda: minimized(second[0]) and original in desk.control.request('metrics')['presented_windows'],
+             'Only the most recently edited Chrome window is minimized')
+        report['focus_after_minimize'] = [
+            [w['id'], w['app_id']] for w in desk.control.state()['state']['windows'] if w['active']]
+        if report['refocus_visible']:
+            activate_window_menu(desk.control, desk.run, original, desk.send)
+            focused('Alpha | a', count=2)
+            assert minimized(second[0])
+        report['steps'].append('Beta is minimized and Alpha remains visible')
+        fixture['documents'].launch_from_files(desk, files, home/report['pages'][1][0])
+        def opened_window():
+            return next(([w['id'], w['pid']] for w in desk.control.state()['state']['windows']
+                         if w['active'] and w['mapped'] and w['app_id'] == 'google-chrome'
+                         and w['title'].removesuffix(' - Google Chrome') == 'Beta | ready'), None)
+
+        target = report['open_target'] = wait(opened_window, 'Chrome presents the selected page', 20)
+        assert target in (report['window_pid'], second)
+        focused('Beta | ready', count=2, expected=target)
+        wait(lambda: target[0] in desk.control.request('metrics')['presented_windows'],
+             'Chrome window presents the new document')
+        if target[0] == original:
+            assert minimized(second[0])
+        desk.send('key', 'h')
+        focused('Beta | h', count=2, expected=target)
+        desk.send('key', 'ctrl+w')
+        focused('Alpha | a' if target[0] == original else 'Beta | d', count=2, expected=target)
+        if target[0] == original:
+            assert minimized(second[0])
+        activate_window_menu(desk.control, desk.run, original, desk.send)
+        focused('Alpha | a', count=2)
+        activate_window_menu(desk.control, desk.run, second[0], desk.send)
+        focused('Beta | d', count=2, expected=second)
+        report['steps'].append('The new tab received input and both original edits survived')
+        if report['refocus_visible'] or report['require_visible']:
+            assert target[0] == original, 'Chrome restored the minimized window instead of using the visible one'
     activate_window_menu(desk.control, desk.run, original, desk.send)
     focused('Alpha | a', count=2)
     if report['minimized_windows']:
@@ -943,6 +980,12 @@ def main():
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--multi-open', action='store_true',
                         help='open two selected HTML files together alongside two edited Chrome tabs')
+    parser.add_argument('--require-visible', action='store_true',
+                        help='also require the visible window to receive the page after minimizing the other')
+    parser.add_argument('--refocus-visible', action='store_true',
+                        help='explicitly focus the remaining visible window before opening from Files')
+    parser.add_argument('--one-minimized', action='store_true',
+                        help='open a file while the last edited Chrome window alone is minimized')
     parser.add_argument('--minimized-windows', action='store_true',
                         help='open a file with both regular Chrome windows minimized')
     parser.add_argument('--minimized-open', action='store_true',
@@ -1028,6 +1071,9 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    report['refocus_visible'] = args.refocus_visible
+    report['require_visible'] = args.require_visible
+    report['one_minimized'] = args.one_minimized or args.refocus_visible or args.require_visible
     report['minimized_windows'] = args.minimized_windows
     report['minimized_open'] = args.minimized_open
     if args.relative_image or args.minimized_open:
