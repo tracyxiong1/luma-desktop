@@ -580,7 +580,11 @@ class ClearRFB extends RFB {
       if (rfb !== this || document.hidden || !this.inputConnected() ||
           this.scrollPreviewQuality === SLOW_SCROLL_QUALITY || this.continuousUpdatesSupported || this.initialPullDeferred ||
           performance.now() >= this.motionUntil || !this.health?.check()) return;
-      if (!this._display.pending()) this.requestInputFrame();
+      // A fragmented Dock frame is still arriving even if the display
+      // queue is empty. Its normal completion will request the next frame.
+      const dockTransfer = this.frameStart && this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
+        performance.now() - this.bottomMoveAt < 120;
+      if (!dockTransfer && !this._display.pending()) this.requestInputFrame();
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.
       const carry = this.pixelCarry;

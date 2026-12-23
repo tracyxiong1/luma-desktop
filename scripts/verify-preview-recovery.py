@@ -147,6 +147,7 @@ def exercise(run, runtime, page, proxy, results):
                (results['vary_link'] and len(changes) < 3)):
             if results['vary_link']:
                 vary_link(first, len(changes))
+                first['downlink_trace'] = []
             count = 0
             last_change = time.monotonic()
             max_gap = 0
@@ -164,9 +165,15 @@ def exercise(run, runtime, page, proxy, results):
                 previous = current
             changes.append(count)
             if results['vary_link']:
-                results.setdefault('hd_link', []).append(dict(bps=first['bits_per_second'],
-                                                               queued=first['queued_down'],
-                                                               max_gap_ms=round(max_gap * 1000)))
+                # Include serialization still pending from the previous rate.
+                # Queue length divided by the new rate cannot recover it.
+                trace = first.pop('downlink_trace').copy()
+                waits = sorted(round(ahead * 1000) for _, _, ahead, _ in trace)
+                results.setdefault('hd_link', []).append(dict(
+                    bps=first['bits_per_second'], queued=first['queued_down'],
+                    down_bytes=sum(size for _, size, _, _ in trace),
+                    backlog_p95_ms=waits[int(.95 * len(waits))] if waits else None,
+                    max_gap_ms=round(max_gap * 1000)))
             assert connected.is_visible() and proxy.latest() is first, 'HD connection replaced'
             assert canvas.evaluate('c=>c.width') == results['hd_width']
             assert count > 0, 'no visible Dock updates during an HD sweep'
