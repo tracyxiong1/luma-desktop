@@ -56,7 +56,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     def move(x, y):
         desk.send('mousemove', round(x*scale), round(y*scale))
 
-    def hover(identity):
+    def hover_target(identity):
         panel = dock()
         row = entry(identity)
         viewport = ui()['dock_area']
@@ -85,6 +85,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         bottom = min(box['y']+box['height'], viewport['y']+viewport['height'])
         assert right > left and bottom > top, (box, viewport)
         point = (panel['x']-offset['x']+(left+right)/2, panel['y']-offset['y']+(top+bottom)/2)
+        return panel, point
+
+    def hover(identity):
+        panel, point = hover_target(identity)
         move(*point)
         wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
              'the actual pointer reaches the Dock')
@@ -364,15 +368,25 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if worktree and width == 640 and (position != 'bottom' or not ui()['dock_magnification']):
         # A steady sequence of short crossings should never paint the
         # intermediate names, even with the magnification wave disabled.
-        initial = wait(lambda: value if (value := hint()).get('name_presented') else None,
+        # Geometry is fixed here. Repeated layout and compositor queries
+        # between two pointer events can turn a quick step into a dwell.
+        targets = [hover_target(identity[0])[1] for identity in (LONG, SHORT)]
+        initial = wait(lambda: value if (value := hint()).get('name_presented') and value['text'] == short_name else None,
                        'the starting name has reached its first painted frame')
-        samples = []
-        for identity in (LONG, SHORT, LONG, SHORT, LONG, SHORT):
-            hover(identity[0])
+        samples, inputs = [], []
+        for point in targets * 3:
+            inputs.append(time.monotonic())
+            move(*point)
             time.sleep(.026)
-            samples.append(hint().get('text', ''))
+            box = hint()
+            samples.append(dict(text=box.get('text', ''), painted=box.get('name_presented', False),
+                                count=box.get('presented_names')))
+        # The endpoint also occurred mid-sweep. Wait past the settle
+        # timer and never accept the starting frame as the final one.
+        time.sleep(.20)
         settled = wait(lambda: value if (value := hint()).get('text') == short_name
-                       and value.get('name_presented') else None, 'the last unzoomed name is painted')
+                       and value.get('name_presented') and value['presented_names'] > initial['presented_names']
+                       else None, 'the last unzoomed name is painted')
         # A transient name can fit between two polling samples. Count each
         # name's first frame as well as checking the sampled text.
         painted_names = settled['presented_names'] - initial['presented_names']
@@ -380,9 +394,11 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             lease = desk.control.request('remote_input_status')['remote_input']
             assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
         record('unzoomed sweep suppresses intermediate names', samples=samples,
+               gaps_ms=[round((b-a)*1000, 1) for a, b in zip(inputs, inputs[1:])],
                final=settled['text'], delay=settled['settle_ms'], painted_names=painted_names)
-        assert painted_names == 1, (initial, settled)
-        assert LONG[1] not in samples and settled['settle_ms'] == 160, samples
+        assert painted_names == 1 and settled['settle_ms'] == 160, (initial, settled)
+        # A requested name can be withdrawn before frameSwapped.
+        assert all(not s['painted'] or s['text'] == short_name for s in samples), samples
 
         # Start another scan from outside the Dock. When the 300 ms
         # initial dwell expires midway, no intermediate name should paint.
@@ -390,8 +406,8 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(),
              'return to Notes before starting a fresh sweep')
         started = time.monotonic()
-        for identity in (LONG, SHORT) * 8:
-            hover(identity[0])
+        for point in targets * 8:
+            move(*point)
             time.sleep(.025)
         duration = time.monotonic() - started
         # The endpoint also occurred mid-sweep. Include any pending
