@@ -80,6 +80,11 @@ def sample(page, canvas, connection, control, x, y, base):
     first = next(frame for frame in row['frames']
                  if frame['start_us'] >= trace['dock_enter_us'] + trace['dock_enter_to_commit_us'])
     row['render'] = round((trace['session_epoch_us'] + first['start_us']) / 1000 - epoch, 2)
+    # The fixed tool shadow used to trigger a second export within one
+    # or two frames. Exclude the later expansion of adjacent icons.
+    row['entry_exports'] = sum(1 for frame in row['frames']
+                               if 0 <= frame['start_us'] - first['start_us'] < 40000
+                               and frame.get('headless_export'))
     row['commit_wait'] = first['oldest_commit_wait_us'] / 1000
     # A commit may precede a viewer pull. Report the first exported Dock
     # area separately from both the commit and encoded network bytes.
@@ -141,6 +146,8 @@ def main():
                 levels = [line.split('Using image quality level ')[1].split()[0]
                           for line in log.splitlines() if 'Using image quality level ' in line]
                 assert levels == ['6'] * len(rows), levels
+                exports = [row['entry_exports'] for row in rows]
+                assert exports == [1] * len(rows), exports
             disabled = control.request('metrics')['frame_trace']
             assert not disabled['enabled'] and 'dock_enter_us' not in disabled
             assert 'dock_enter_to_commit_us' not in disabled

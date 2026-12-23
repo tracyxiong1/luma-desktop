@@ -289,6 +289,7 @@ static void restore_strip(rfbClientPtr client) {
         const char *old = strip.pixels + (y - s->height + STRIP_ROWS)*s->paddedWidthInBytes;
         const char *now = s->frameBuffer + y*s->paddedWidthInBytes;
         if (memcmp(old + 4*r.x1, now + 4*r.x1, 4*(r.x2-r.x1))) {
+            if (trace_enabled) fprintf(stderr, "strip mismatch y %d in %d %d %d %d\n", y, r.x1, r.y1, r.x2, r.y2);
             r.y1 = y + 1;
             break;
         }
@@ -1538,7 +1539,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     const int compact_text = partial && compact_menu(width, height) &&
         !copied.right && client && client->preferredEncoding == rfbEncodingTight &&
         client->tightQualityLevel == 7;
-    const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
+    const int tile = dock_preview ? height : jpeg_pane ? 192 : sparse_grid ? 8 :
         compact_text ? 64 : small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = jpeg_pane ? 64 : small || grid || dock_preview ? 8 : 32;
     // Never merge a full-width safety strip with the smaller hover

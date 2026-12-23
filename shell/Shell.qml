@@ -1571,7 +1571,11 @@ ApplicationWindow {
         readonly property real progress: Math.min(1, lift / Math.max(1, peak))
         readonly property real zoom: Math.max(0, Math.min(1, (artwork.scale - 1) * 4))
         readonly property real airborne: Math.min(1, lift / 2)
-        active: shellWindow.iconStrip && !theme.highContrast && !theme.reduceMotion && opacity > 0
+        // Keep the fixed tool shadows ready on HD previews so entering a
+        // tool does not create a second canvas update below its icon.
+        property bool prewarm: false
+        visible: opacity > 0
+        active: shellWindow.iconStrip && !theme.highContrast && !theme.reduceMotion && (opacity > 0 || prewarm)
         width: artwork.width
         height: Math.max(4, width / 5)
         scale: 1 - 0.25 * progress
@@ -1625,6 +1629,7 @@ ApplicationWindow {
         scale: hoverMotion.value
         DockContactShadow {
             artwork: toolArtwork
+            prewarm: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
             z: -1
             anchors.horizontalCenter: parent.horizontalCenter
             y: parent.height - height / 2 - 1

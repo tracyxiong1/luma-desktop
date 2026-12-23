@@ -560,12 +560,14 @@ static void check_dock_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
         refresh(screen, (const char *)pixels, 128, 144, X, y, 1);
         for (int row = 0; row < 144; ++row)
             assert(!memcmp(pixels[row], &backing[y + row][X], sizeof(pixels[row])));
-        sraRegion *damage = sraRgnCreateRect(X+1, y+3, X+(mode ? 2 : 6), y+(mode ? 4 : 120));
+        sraRegion *damage = sraRgnCreateRect(X+1, y+3, X+(mode ? 2 : 6), y+(mode ? 4 : 133));
         sraRegion *lower = sraRgnCreateRect(X+5, y+119, X+6, y+120);
         sraRegion *next = sraRgnCreateRect(X+2, y+132, X+3, y+133);
         sraRegion *far = sraRgnCreateRect(X+90, y+30, X+91, y+31);
-        if (mode) sraRgnOr(damage, lower);
-        sraRgnOr(damage, next);
+        if (mode) {
+            sraRgnOr(damage, lower);
+            sraRgnOr(damage, next);
+        }
         sraRgnOr(damage, far);
         check_damage_and_clear(client, damage);
         sraRgnDestroy(damage);
@@ -576,7 +578,7 @@ static void check_dock_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
     // A simultaneous panel change makes the lower band full width.
     // Keep two icons separate, but combine the rows of each icon.
     static uint32_t band[160][PITCH];
-    band[3][1] = band[119][5] = band[30][25] = 1;
+    band[3][1] = band[119][5] = band[159][2] = band[30][25] = 1;
     client->preferredEncoding = rfbEncodingTight;
     for (int level = 4; level <= 6; level += 2) {
         client->tightQualityLevel = level;
@@ -584,7 +586,7 @@ static void check_dock_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
         memset(backing, 0, sizeof(backing));
         refresh(screen, (const char *)band, PITCH, 160, 0, y, FRAME_BAND);
         assert(!memcmp(band, backing[y], sizeof(band)));
-        sraRegion *damage = sraRgnCreateRect(1, y+3, 6, y+120);
+        sraRegion *damage = sraRgnCreateRect(1, y+3, 6, y+160);
         sraRegion *neighbor = sraRgnCreateRect(25, y+30, 26, y+31);
         sraRgnOr(damage, neighbor);
         check_damage_and_clear(client, damage);
