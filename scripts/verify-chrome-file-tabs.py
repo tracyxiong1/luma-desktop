@@ -234,23 +234,23 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('Explicit Chrome selection opens both types and preserves the existing PNG viewer')
 
+    def minimized(window_id):
+        window = next(w for w in desk.control.state()['state']['windows'] if w['id'] == window_id)
+        return (window['minimized'] and not window['active'] and not window['visible']
+                and window_id not in desk.control.request('metrics')['presented_windows'])
+
     if report.get('relative_page'):
         if report['minimized_open']:
             window_id = report['window_pid'][0]
             activate_window_menu(desk.control, desk.run, window_id, desk.send, operation='minimize')
 
-            def minimized():
-                window = next(w for w in desk.control.state()['state']['windows'] if w['id'] == window_id)
-                return (window['minimized'] and not window['active'] and not window['visible']
-                        and window_id not in desk.control.request('metrics')['presented_windows'])
-
-            wait(minimized, 'Chrome is minimized and no longer presented')
+            wait(lambda: minimized(window_id), 'Chrome is minimized and no longer presented')
             report['steps'].append('Both edited tabs are in a minimized Chrome window')
         page = home/report['relative_page']
         fixture['documents'].launch_from_files(desk, files, page.parent)
         fixture['recovery'].expect_tabs(desk.run, [page.parent], 0)
         if report['minimized_open']:
-            assert minimized(), 'Opening a directory unexpectedly restored Chrome'
+            assert minimized(window_id), 'Opening a directory unexpectedly restored Chrome'
         fixture['documents'].launch_from_files(desk, files, page)
         focused('Relative image | 31x19')
         if report['minimized_open']:
@@ -542,8 +542,30 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
     focused('Beta | d', count=2, expected=second)
     activate_window_menu(desk.control, desk.run, original, desk.send)
     focused('Alpha | a', count=2)
+    if report['minimized_windows']:
+        activate_window_menu(desk.control, desk.run, original, desk.send, operation='minimize')
+        wait(lambda: minimized(original), 'Original Chrome window is minimized')
     activate_window_menu(desk.control, desk.run, other['id'], desk.send)
     focused('Beta | d', count=2, expected=second)
+    if report['minimized_windows']:
+        activate_window_menu(desk.control, desk.run, second[0], desk.send, operation='minimize')
+        wait(lambda: minimized(original) and minimized(second[0]), 'Both Chrome windows are minimized')
+        report['steps'].append('Both Chrome windows are minimized with independent edits')
+        fixture['documents'].launch_from_files(desk, files, home/report['pages'][0][0])
+        focused('Alpha', count=2, expected=second)
+        wait(lambda: second[0] in desk.control.request('metrics')['presented_windows'],
+             'Most recently used Chrome window is presented')
+        assert minimized(original), 'Opening a document also restored the inactive window'
+        desk.send('key', 'g')
+        focused('Alpha | g', count=2, expected=second)
+        desk.send('key', 'ctrl+w')
+        focused('Beta | d', count=2, expected=second)
+        assert minimized(original)
+        activate_window_menu(desk.control, desk.run, original, desk.send)
+        focused('Alpha | a', count=2)
+        activate_window_menu(desk.control, desk.run, second[0], desk.send)
+        focused('Beta | d', count=2, expected=second)
+        report['steps'].append('Files restored only the last window and both windows retained their edits')
     desk.send('key', 'ctrl+shift+W' if desk.remote else 'ctrl+shift+w')
     focused('Alpha | a')
     desk.send('key', 'e')
@@ -921,6 +943,8 @@ def main():
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--multi-open', action='store_true',
                         help='open two selected HTML files together alongside two edited Chrome tabs')
+    parser.add_argument('--minimized-windows', action='store_true',
+                        help='open a file with both regular Chrome windows minimized')
     parser.add_argument('--minimized-open', action='store_true',
                         help='open the relative image page with two edited Chrome tabs minimized')
     parser.add_argument('--relative-image', action='store_true',
@@ -1004,6 +1028,7 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    report['minimized_windows'] = args.minimized_windows
     report['minimized_open'] = args.minimized_open
     if args.relative_image or args.minimized_open:
         from PIL import Image
