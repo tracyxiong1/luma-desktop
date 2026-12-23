@@ -5794,6 +5794,10 @@ ApplicationWindow {
                                     activationHandle = ""
                                     launchHandle = ""
                                     desktop.releasePopupCapture(popupPress)
+                                    // Keep the hint through the press, then expose the
+                                    // activated window until the next hover entry.
+                                    if ((launch.length || handle.length) && dockHint.anchorItem === applicationButton)
+                                        dockHint.anchorItem = null
                                     if (launch.length)
                                         pendingLaunch = desktop.completeLaunchActivation(launch, desktop.captureInput())
                                     else if (handle.length)

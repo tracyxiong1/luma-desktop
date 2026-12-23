@@ -25,6 +25,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 SHORT = ('org.luma.ShortDockLabel.desktop', 'Canvas')
 LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings')
 NOTES = 'org.luma.Probe'
+STUDIO = 'org.luma.LauncherProbe'
 
 
 def short_label(position, worktree):
@@ -663,6 +664,26 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert not hint() and not desk.control.request('metrics')['pointer_grabbed']
         assert desk.window(NOTES)['active'] and entry(SHORT[0])['pin_grip']['visible']
         record('Escape and release leave neither a grip nor a removal preview after the dwell delay')
+
+        def activate(identity, app):
+            hover(identity)
+            wait(lambda: hint().get('source') == 'pointer' and hint().get('name_presented'),
+                 'the name is visible before clicking '+app)
+            desk.send('click', 1)
+            active = wait(lambda: w if (w := desk.window(app)) and w['active'] else None, 'activate '+app)
+            time.sleep(.6)
+            assert not hint(), (app, hint())
+            assert desk.window(app)['active'] and not desk.control.request('metrics')['pointer_grabbed']
+            return active['id']
+
+        studio = activate(LONG[0], STUDIO)
+        if position != 'bottom':
+            # The sidebar only fits two rows at this height.
+            desk.send('click', 5)
+            wait(lambda: ui()['dock_scroll']['position'] > 0, 'the wheel reveals Notes beside Studio')
+        assert activate('org.luma.Notes.desktop', NOTES) == notes['id']
+        assert activate(LONG[0], STUDIO) == studio
+        record('launch and switch dismiss the parked pointer hint without replacing either window')
     if width == 320 and position != 'bottom' and worktree:
         panel = dock()
         for key in ('apps', 'windows', 'desktops', 'top-menus'):
@@ -853,7 +874,12 @@ def main():
                                     **({'dock_magnification': True} if args.magnify else {})})
                 write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
                 for identity, name in ((SHORT[0], short_label(args.dock_position, not bundle)), LONG):
-                    install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
+                    if identity == LONG[0] and not bundle:
+                        install_fixture_entry(profile/'data', identity, name,
+                                              [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py'],
+                                              visible=True, app_ids=(STUDIO,))
+                    else:
+                        install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
             run = base/'session'
             flags = ('--profile', profile_name)
             if (args.scale == 2 or args.cycle_output) and not args.remote_input:
