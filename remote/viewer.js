@@ -688,14 +688,18 @@ class ClearRFB extends RFB {
       }
       const w = box.right - box.left, h = box.bottom - box.top;
       if (w * h > 384 * 1024 || box.right > this._fbWidth || box.bottom > this._fbHeight) return;
-      this.restoreTextTimer = setTimeout(() => {
-        this.restoreTextTimer = null;
-        if (rfb === this && this.transportConnected) this._sendEncodings();
-      }, 600);
+      this.holdLosslessPane();
       this._sendEncodings();
       RFB.messages.fbUpdateRequest(this._sock, false, box.left, box.top, w, h);
     };
     this.copyRepaint = setTimeout(() => repaint(budget - delay), delay);
+  }
+  holdLosslessPane() {
+    clearTimeout(this.restoreTextTimer);
+    this.restoreTextTimer = setTimeout(() => {
+      this.restoreTextTimer = null;
+      if (rfb === this && this.transportConnected) this._sendEncodings();
+    }, 600);
   }
   _handleDataRect() {
     const complete = super._handleDataRect();
@@ -1119,6 +1123,7 @@ class ClearRFB extends RFB {
     this.launchPreviewUntil = 0;
     this.transitionUntil = 0;
     if (!this.scrollPreviewQuality) return;
+    const standardScroll = !hd.checked && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY;
     clearTimeout(this.scrollEnd);
     this.scrollPreviewQuality = 0;
     this.fastWheel = false;
@@ -1134,6 +1139,17 @@ class ClearRFB extends RFB {
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
     if (rfb !== this || !this.transportConnected) return;
+    // The exporter already remembers preview damage. Restore it directly
+    // instead of sending the same pane first as JPEG, then losslessly.
+    const gesture = this.pixelCarry || this.wheelAxes?.y;
+    const box = gesture?.copies;
+    if (standardScroll && gesture?.previewCopies && box && this.fullFrameReady &&
+        !this.waitingForOutputBoundary && this.health?.limits?.recovery_quality &&
+        (box.right - box.left) * (box.bottom - box.top) <= 384 * 1024 &&
+        performance.now() - gesture.time >= 240) {
+      clearTimeout(this.copyRepaint);
+      this.holdLosslessPane();
+    }
     this._sendEncodings();
     this.requestInputFrame();
   }

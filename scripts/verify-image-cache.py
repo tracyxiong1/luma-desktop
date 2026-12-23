@@ -658,6 +658,28 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     }
     assert.deepEqual(events,[]);
   }
+  for (const scenario of ['direct','resumed','oversize','resize','stock','ordinary']) {
+    const gesture = {time:now - (scenario === 'resumed' ? 100 : 240),
+      previewCopies:scenario !== 'ordinary',
+      copies:{left:0,top:0,right:768,bottom:scenario === 'oversize' ? 513 : 512}};
+    rfb = Object.assign(new PointerProbe(), {
+      transportConnected:true, fullFrameReady:true, scrollPreviewQuality:3,
+      health:{limits:scenario === 'stock' ? {} : {recovery_quality:6}},
+      waitingForOutputBoundary:scenario === 'resize', pixelCarry:gesture,
+      copyRepaint:setTimeout(()=>{},450),
+      _sendEncodings(){ events.push(this.restoreTextTimer ? 'lossless' : 'standard'); },
+      requestInputFrame(){ events.push('pull'); }
+    });
+    rfb.endHDScroll();
+    assert.equal(timers.has(rfb.copyRepaint),scenario !== 'direct');
+    clearTimeout(rfb.copyRepaint);
+    if (scenario === 'direct') {
+      assert.equal(rfb.restoreTextTimer.delay,600);
+      clearTimeout(rfb.restoreTextTimer);
+      rfb.restoreTextTimer.fn();
+      assert.deepEqual(events.splice(0),['lossless','pull','standard']);
+    } else assert.deepEqual(events.splice(0),['standard','pull']);
+  }
   now = start;
   rfb = undefined;
   hd.checked = true;
