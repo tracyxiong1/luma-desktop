@@ -581,8 +581,28 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     chooser_key = 'chooser:' + key.split(':', 1)[1]
     wait(lambda: focus_control(chooser_key), 'Tab reaches the focused app menu button')
     keyboard_hint(LONG[1])
+    if worktree and width == 640:
+        # Keep the pointer on the other app's grip for both entry paths.
+        # Menus temporarily move focus out of the Dock window.
+        move(gx + grip['width']/2, gy + grip['height']/2)
+        desk.send('key', 'space')
+        wait(lambda: current_menu().get('native_focused') and not hint(),
+             'Space opens the chooser menu and dismisses the keyboard name')
+        time.sleep(.75)
+        assert current_menu().get('native_focused') and not hint(), hint()
+        desk.send('key', 'Escape')
+        wait(lambda: focus_control(chooser_key) and not current_menu().get('visible'),
+             'Escape restores the original chooser with the pointer over a different grip')
+        keyboard_hint(LONG[1])
+        time.sleep(.75)
+        assert focus_control(chooser_key) and hint().get('source') == 'keyboard', hint()
+        assert not desk.control.request('metrics')['pointer_grabbed']
+        record('a parked grip cannot take focus or replace the chooser name after Escape')
     desk.send('key', 'shift+Tab', 'key', 'shift+F10')
     wait(lambda: current_menu().get('native_focused') and not hint(), 'the application menu supersedes the keyboard hint')
+    if worktree and width == 640:
+        time.sleep(.75)
+        assert current_menu().get('native_focused') and not hint(), hint()
     desk.send('key', 'Escape')
     wait(lambda: focus_control(key), 'Escape returns to the original keyboard-focused app')
     keyboard_hint(LONG[1])
@@ -590,6 +610,12 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
 
     desk.send('key', 'Home')
     wait(lambda: focus_control('launcher') and not hint(), 'Home leaves keyboard focus on Applications')
+    if worktree and width == 640:
+        time.sleep(.75)
+        assert focus_control('launcher') and not hint(), hint()
+        assert not desk.control.request('metrics')['pointer_grabbed']
+        record('the grip stays silent after Escape from Shift+F10 and Home')
+        hover(SHORT[0])
     focus_entry(LONG[0])
     keyboard_hint(LONG[1])
     record('dismissing the hint with Home preserves Applications focus and Tab can return')
