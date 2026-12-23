@@ -8116,8 +8116,9 @@ ApplicationWindow {
                         height: listing.rowHeight - listing.tileGutter
                         Binding on topPadding { when: listing.detailedColumns; value: 1 }
                         Binding on bottomPadding { when: listing.detailedColumns; value: 1 }
-                        Binding on leftPadding { when: listing.detailedColumns; value: listing.columnPadding }
-                        Binding on rightPadding { when: listing.detailedColumns; value: listing.columnPadding }
+                        // Keep the icon and size aligned when metadata folds below the name.
+                        Binding on leftPadding { when: !listing.iconView; value: listing.columnPadding }
+                        Binding on rightPadding { when: !listing.iconView; value: listing.columnPadding }
                         highlighted: marquee.preview(index, entryInfo.selected)
                         Accessible.role: Accessible.ListItem
                         Accessible.selectable: true

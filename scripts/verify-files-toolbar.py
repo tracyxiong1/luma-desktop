@@ -843,13 +843,23 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             image = wait(fractional_actions, 'Actions glyph at 1.5x')
             image.save(desk.run/'toolbar-fractional.png')
             ui = view()
+            x, y = (window[k] - window['geometry_offset'][k] + ui['listing'][k] for k in ('x', 'y'))
+            # The second row has both a document icon and a right-aligned size.
+            # Ignore the rounded background's rim and allow one antialiasing pixel.
+            left, right = round(x * 1.5), round((x + ui['listing']['width']) * 1.5)
+            center = round((y + 1.5 * ui['rowHeight']) * 1.5)
+            paper = image.getpixel(((left + right)//2, center))
+            ink = [px for px in range(left + 6, right - 6)
+                   if any(image.getpixel((px, py)) != paper for py in range(center - 14, center + 15))]
+            margins = (ink[0] - left, right - 1 - ink[-1])
+            assert all(11 <= gap <= 24 for gap in margins), margins
+            record(f'compact file icon and size leave {margins} physical pixels at 1.5x')
             if contrast:
                 assert not ui['emptyBands']
             else:
                 # Avoid the hovered third row. Compare the second file and
                 # the first empty stripe against the wide list palette.
                 assert ui['emptyBands'] and ui['rowHeight'] == 48
-                x, y = (window[k] - window['geometry_offset'][k] + ui['listing'][k] for k in ('x', 'y'))
                 for row in (1, 3):
                     py = round((y + (row + .5) * ui['rowHeight']) * 1.5)
                     for dx, expected in ((1, base_color), (260, alternate)):
