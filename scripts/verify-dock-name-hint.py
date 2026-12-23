@@ -363,6 +363,8 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if worktree and position == 'bottom' and width == 640 and not ui()['dock_magnification']:
         # A steady sequence of short crossings should never paint the
         # intermediate names, even with the magnification wave disabled.
+        initial = wait(lambda: value if (value := hint()).get('name_presented') else None,
+                       'the starting name has reached its first painted frame')
         samples = []
         for identity in (LONG, SHORT, LONG, SHORT, LONG, SHORT):
             hover(identity[0])
@@ -370,8 +372,15 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             samples.append(hint().get('text', ''))
         settled = wait(lambda: value if (value := hint()).get('text') == short_name
                        and value.get('name_presented') else None, 'the last unzoomed name is painted')
+        # A transient name can fit between two polling samples. Count each
+        # name's first frame as well as checking the sampled text.
+        painted_names = settled['presented_names'] - initial['presented_names']
+        if desk.remote:
+            lease = desk.control.request('remote_input_status')['remote_input']
+            assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
         record('unzoomed sweep suppresses intermediate names', samples=samples,
-               final=settled['text'], delay=settled['settle_ms'])
+               final=settled['text'], delay=settled['settle_ms'], painted_names=painted_names)
+        assert painted_names == 1, (initial, settled)
         assert LONG[1] not in samples and settled['settle_ms'] == 160, samples
 
     if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:

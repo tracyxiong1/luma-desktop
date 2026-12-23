@@ -604,6 +604,7 @@ ApplicationWindow {
             height: hintText.implicitHeight + 2 * verticalPadding + tipHeight + 2 * shadowInset
             property int clippedFrames: 0
             property bool namePresented: false
+            property int presentedNames: 0
             onFrameSwapped: {
                 if (visible && (hintText.truncated || width < layoutWidth || height < hintText.height + hintText.y)) {
                     clippedFrames++
@@ -611,13 +612,14 @@ ApplicationWindow {
                 }
                 if (visible && !namePresented) {
                     namePresented = true
+                    ++presentedNames
                     Qt.callLater(shellWindow.recordSwitcherUi)
                 }
             }
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
                     settle_ms: dockHint.settleDelay.interval,
-                    clipped_frames: clippedFrames, name_presented: namePresented,
+                    clipped_frames: clippedFrames, name_presented: namePresented, presented_names: presentedNames,
                     x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
                     tip_x: tipHeight ? anchorPosition.x + shadowInset + tipCenter : null,
                     lines: hintText.lineCount, truncated: hintText.truncated} : {}
