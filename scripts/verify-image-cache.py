@@ -199,6 +199,15 @@ for (const key of ['frameStart','initialPullDeferred','continuousUpdatesSupporte
 }
 wheel.trackHDScroll(1180, 60);
 assert.equal(pulls, 2);
+wheel.smallCopyUntil = 1300;
+wheel.trackHDScroll(1190, 25);
+assert.equal(pulls, 2);
+wheel.trackHDScroll(1200, 24);
+wheel.trackHDScroll(1255, 12);
+assert.equal(pulls, 3);
+wheel.trackHDScroll(1256, 12);
+wheel.trackHDScroll(1320, 12);
+assert.equal(pulls, 4);
 const socket = connect();
 assert.equal(socket.reuse.until, 0);
 for (const [original, encoded] of rows) {

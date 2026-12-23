@@ -424,6 +424,17 @@ class ClearRFB extends RFB {
         this.unpaintedFrame = null;
         this.dispatchEvent(new Event('framecovered'));
       }
+      if (this.health && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) {
+        const received = this.health.receivedBytes;
+        // A large CopyRect can move a whole view with just a few KB on
+        // the wire. Only overlap pulls while those small updates continue.
+        this.smallCopyUntil = this.frameCopied && received > this.lastUpdateBytes &&
+          received - this.lastUpdateBytes <= 12 * 1024 ? performance.now() + 120 : 0;
+        this.lastUpdateBytes = received;
+      } else {
+        this.smallCopyUntil = this.lastUpdateBytes = 0;
+      }
+      this.frameCopied = false;
       this.health?.frameDecoded(fullFrame);
       if (this.waitingForOutputBoundary && this.outputRefresh.boundaryReceived) {
         this.outputRefresh.startedAt = performance.now();
@@ -525,9 +536,10 @@ class ClearRFB extends RFB {
   _handleDataRect() {
     const complete = super._handleDataRect();
     if (complete && this._FBU.encoding === encodings.encodingCopyRect &&
-        this._FBU.width * this._FBU.height >= 384 * 1024 && !this.scrollPreviewQuality) {
+        this._FBU.width * this._FBU.height >= 384 * 1024) {
+      this.frameCopied = true;
       const now = performance.now();
-      if (now - this.lastWheelAt < 120) this.copyScrollUntil = now + 160;
+      if (!this.scrollPreviewQuality && now - this.lastWheelAt < 120) this.copyScrollUntil = now + 160;
     }
     if (complete && !this.waitingForOutputBoundary && this.unpaintedFrame?.length &&
         this._FBU.encoding !== encodings.encodingCopyRect) {
@@ -772,10 +784,12 @@ class ClearRFB extends RFB {
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
     // When repeated images fit in a few packets, waiting for completion
     // before each pull leaves the downlink idle for a full round trip.
-    if (sustained && quality === SLOW_SCROLL_QUALITY && now < this.imageReuse?.until &&
+    const reused = now < this.imageReuse?.until;
+    const smallCopy = magnitude <= 24 && now < this.smallCopyUntil;
+    if (sustained && quality === SLOW_SCROLL_QUALITY && (reused || smallCopy) &&
         !this.continuousUpdatesSupported && !this.initialPullDeferred && !this.frameStart &&
         now >= (this.nextReusePull || 0) && this.requestInputFrame()) {
-      this.nextReusePull = now + 32;
+      this.nextReusePull = now + (reused ? 32 : 56);
     }
   }
   previewMotion(quality, hold = 240) {

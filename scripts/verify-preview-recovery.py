@@ -50,11 +50,13 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
            (results['vary_link'] and len(samples) < 3)):
         if results['vary_link']:
             vary_link(connection, len(samples))
+            connection['downlink_trace'] = []
         before = connection['sent_down']
-        changes, gap = canvas.evaluate("""async (c, [x, y]) => {
+        changes, gap, p95, gap_start, pauses = canvas.evaluate("""async (c, [x, y]) => {
             const box = c.getBoundingClientRect(), scale = c.width / box.width;
             const ctx = c.getContext('2d');
-            let last, changes = 0, maxGap = 0, lastChange = performance.now();
+            const started = performance.now(), gaps = [];
+            let last, changes = 0, maxGap = 0, lastChange = started, gapStart = 0;
             for (let i = 0; i < 100; i++) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
                     clientX:box.x+x, clientY:box.y+y, deltaY:i%50 < 25 ? 12 : -12}));
@@ -63,17 +65,27 @@ def scroll_grid(run, runtime, page, canvas, proxy, connection, results, errors, 
                 let hash = 0;
                 for (let j=0; j<data.length; j+=4) hash = (31*hash + data[j])|0;
                 const now = performance.now();
-                maxGap = Math.max(maxGap, now - lastChange);
+                if (now - lastChange > maxGap) {
+                    maxGap = now - lastChange;
+                    gapStart = lastChange - started;
+                }
                 if (i && last !== hash) {
+                    gaps.push(now - lastChange);
                     changes++;
                     lastChange = now;
                 }
                 last = hash;
             }
-            return [changes, Math.round(maxGap)];
+            gaps.sort((a,b) => a-b);
+            return [changes, Math.round(maxGap), Math.round(gaps[Math.ceil(.95*gaps.length)-1] || 0),
+                    Math.round(gapStart), gaps.filter(g => g > 150).length];
         }""", [x, y])
-        samples.append(dict(changes=changes, max_gap_ms=gap, bytes=connection['sent_down']-before,
+        samples.append(dict(changes=changes, max_gap_ms=gap, p95_ms=p95, gap_start_ms=gap_start,
+                            pauses_over_150_ms=pauses, bytes=connection['sent_down']-before,
                             bps=connection['bits_per_second'], queued=connection['queued_down']))
+        if results['vary_link']:
+            waits = sorted(round(ahead * 1000) for _, _, ahead, _ in connection.pop('downlink_trace').copy())
+            samples[-1]['backlog_p95_ms'] = waits[int(.95 * len(waits))] if waits else None
         assert proxy.latest() is connection and page.locator('body[data-state=connected]').is_visible(), samples
         assert changes > 1 and samples[-1]['bytes'] > 0 and not errors, (samples, errors)
         assert ui()['catalog_actions']['grid_columns'] == grid['grid_columns']
