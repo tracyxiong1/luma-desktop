@@ -5,6 +5,7 @@ from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import groupby
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -121,6 +122,13 @@ def summarize_timeline(timeline):
                                end_ms=round(times[-1], 2), p95_ms=round(gaps[int(len(gaps)*.95)], 2),
                                max_ms=round(gaps[-1], 2))
     changes = timeline['changes']
+    # Count time spent looking at unchanged pixels beyond 100 ms, including
+    # the first response and any unfinished interval at the last input.
+    start, end = timeline['inputs'][0], timeline['inputs'][-1]
+    edges = [start, *(t for t in changes if start < t < end), end]
+    stale = sum(max(0, b - a - 100) for a, b in zip(edges, edges[1:]))
+    summary['unchanged_beyond_100ms'] = dict(ms=round(stale, 2),
+        percent=round(100 * stale / (end - start), 2) if end > start else None)
     long_gaps = [(a, b) for a, b in zip(changes, changes[1:]) if b - a >= 50]
     summary['gaps_at_least_50ms'] = len(long_gaps)
     summary['gaps_with_writes'] = sum(any(a < t <= b for t, _ in timeline['writes'])
@@ -781,7 +789,7 @@ def main():
                         help='require temporary HD compression and exact RGB recovery on the Chrome cards')
     parser.add_argument('--hd', action='store_true', help='compare Chrome at 2x on both desktops')
     parser.add_argument('--large-window', action='store_true', help='use a 1080 by 640 browser window')
-    parser.add_argument('--mbps', type=int, default=4, help='simulated bandwidth in Mbps')
+    parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--feed', action='store_true', help='scroll 120 steps down through varied Chrome cards and check a lossless repaint')
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
@@ -795,8 +803,8 @@ def main():
         args.trace_pointer = args.trace_frames = True
     if args.trace_reversals:
         args.trace_pointer = True
-    if args.mbps <= 0:
-        parser.error('--mbps must be positive')
+    if not math.isfinite(args.mbps * 1_000_000) or args.mbps <= 0:
+        parser.error('--mbps must be finite and positive')
     use_browser = args.chrome or args.chromium or args.tab
     scale = 2 if args.hd else 1
     if args.check_refinement and not (args.hd and args.cards):
