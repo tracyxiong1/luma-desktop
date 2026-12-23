@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 
 from control_client import ControlClient
 from network_fault import FaultProxy
@@ -241,20 +242,34 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 
     def copy_selection(app):
         generation = desk.control.request('metrics')['clipboard_generation']
+        trace = dict(app=app, before=generation, copy_ns=time.monotonic_ns())
+        report.setdefault('clipboard_copies', []).append(trace)
         desk.send('key', 'ctrl+c')
-        wait(lambda: desk.control.request('metrics')['clipboard_generation'] > generation,
-             app + ' offers a new Wayland clipboard selection')
+
+        def changed():
+            trace['after'] = desk.control.request('metrics')['clipboard_generation']
+            trace['observed_ns'] = time.monotonic_ns()
+            return trace['after'] > generation
+
+        wait(changed, app + ' offers a new Wayland clipboard selection')
 
     def state():
         return fixture['recovery'].files_state(desk.run)
 
     for linked in (False, True):
         if linked:
+            navigation = report['linked_navigation'] = dict(start_ns=time.monotonic_ns())
             desk.send('key', 'Escape', 'key', 'Tab', 'key', 'Return')
-            focused('Beta | linked')
+            focused('Beta | linked focus')
+            navigation['focused_ns'] = time.monotonic_ns()
         # Round-trip the real omnibox selection. A literal %2F in the filename
         # must survive URI decoding without becoming a directory separator.
         desk.send('key', 'ctrl+l')
+        if linked:
+            # Chrome must take focus from the freshly navigated document.
+            # The real URL is still checked after pasting into Files.
+            focused('Beta | linked')
+            navigation['blurred_ns'] = time.monotonic_ns()
         copy_selection('Chrome address bar')
         activate_window_menu(desk.control, desk.run, files['id'], desk.send)
         desk.send('key', 'ctrl+alt+l')
@@ -566,14 +581,19 @@ document.querySelector('input').addEventListener('input', event => {
     event.target.after(link);
 });
 addEventListener('pageshow', () => {
-    if (location.search === '?view=full' && location.hash === '#chapter') {
-        document.title = 'Beta | linked';
-        return;
-    }
     function ready() {
-        if (document.activeElement === document.querySelector('input') && document.hasFocus())
+        if (document.activeElement !== document.querySelector('input') || !document.hasFocus()) {
+            requestAnimationFrame(ready);
+            return;
+        }
+        if (location.search === '?view=full' && location.hash === '#chapter') {
+            // pageshow can precede autofocus. Signal the handoff to Chrome
+            // separately so a late autofocus cannot race the copy shortcut.
+            addEventListener('blur', () => { document.title = 'Beta | linked'; }, {once:true});
+            document.title = 'Beta | linked focus';
+        } else {
             document.title = 'Beta | ready';
-        else requestAnimationFrame(ready);
+        }
     }
     requestAnimationFrame(ready);
 });
