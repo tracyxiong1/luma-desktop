@@ -387,8 +387,12 @@ static void track_scroll_damage(rfbClientPtr client) {
             // lossless update, without pulling in distant damage.
             sraRegion *box = sraRgnBBox(pending);
             sraRect r;
-            if (sraRgnPopRect(box, &r, 0) && compact_menu(r.x2 - r.x1, r.y2 - r.y1))
-                scroll_focus = sraRgnCreateRect(r.x1, r.y1, r.x2, r.y2);
+            if (sraRgnPopRect(box, &r, 0) && compact_menu(r.x2 - r.x1, r.y2 - r.y1)) {
+                // The final copy may omit unchanged rows at either edge.
+                // Clip this margin to outstanding damage before sending.
+                scroll_focus = sraRgnCreateRect(r.x1, r.y1 - 8, r.x2, r.y2 + 8);
+                if (trace_enabled) fprintf(stderr, "menu_focus %d %d %d %d\n", r.x1, r.y1, r.x2, r.y2);
+            }
             sraRgnDestroy(box);
         }
     }

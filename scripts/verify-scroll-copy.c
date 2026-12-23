@@ -724,9 +724,10 @@ static void check_focus_refinement(rfbClientPtr client, int menu) {
     sraRegion *full = sraRgnCreateRect(0, 0, 1280, 960);
     sraRegion *pane = menu ? sraRgnCreateRect(50, 70, 388, 352)
                            : sraRgnCreateRect(352, 96, 1248, 944);
+    sraRegion *focus = menu ? sraRgnCreateRect(50, 62, 388, 360) : sraRgnCreateRgn(pane);
     sraRegion *edge = sraRgnCreateRect(50, 340, 388, 352);
     sraRegion *rest = sraRgnCreateRgn(full);
-    sraRgnSubtract(rest, pane);
+    sraRgnSubtract(rest, focus);
     for (int repeat = 0; repeat < 2; ++repeat) {
         client->tightQualityLevel = menu ? 4 : 6;
         sraRgnOr(client->modifiedRegion, full);
@@ -745,7 +746,7 @@ static void check_focus_refinement(rfbClientPtr client, int menu) {
         refine_after_scroll(client);
         assert(awaiting_refinement);
         check_region(refine, rest);
-        check_damage_and_clear(client, pane);
+        check_damage_and_clear(client, focus);
         if (repeat) {
             client->tightQualityLevel = menu ? 4 : 6;
             sraRgnOr(client->modifiedRegion, pane);
@@ -762,7 +763,10 @@ static void check_focus_refinement(rfbClientPtr client, int menu) {
         }
         refine_after_scroll(client);
         if (repeat) {
-            check_damage_and_clear(client, full);
+            sraRegion *remaining = sraRgnCreateRgn(rest);
+            sraRgnOr(remaining, pane);
+            check_damage_and_clear(client, remaining);
+            sraRgnDestroy(remaining);
         } else {
             sraRegion *sent = sraRgnCreate();
             size_t pixels = 0;
@@ -789,7 +793,7 @@ static void check_focus_refinement(rfbClientPtr client, int menu) {
     }
     if (menu) {
         // The background alone falls between the menu and pane thresholds.
-        sraRegion *small = sraRgnCreateRect(0, 0, 512, 384);
+        sraRegion *small = sraRgnCreateRect(0, 70, 640, 352);
         refine = sraRgnCreateRgn(small);
         client->tightQualityLevel = 4;
         sraRgnOr(client->copyRegion, pane);
@@ -806,6 +810,7 @@ static void check_focus_refinement(rfbClientPtr client, int menu) {
     }
     sraRgnDestroy(rest);
     sraRgnDestroy(edge);
+    sraRgnDestroy(focus);
     sraRgnDestroy(pane);
     sraRgnDestroy(full);
     client->screen->width = width;
