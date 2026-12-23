@@ -142,8 +142,8 @@ if (document.activeElement === field) update();
             time.sleep(2)
             capture(desk.session['display'], desk.session['xauthority'], base/'selected.png', desk.session['host_window'])
 
-            def chrome(text):
-                expected = page.name + ' | ' + text
+            def chrome(text, document=page):
+                expected = document.name + ' | ' + text
                 def match():
                     mapped = [w for w in desk.state()['windows'] if w['mapped'] and w['app_id'] != 'org.luma.Shell']
                     report['mapped'] = [{k: w[k] for k in ('id', 'title', 'app_id', 'pid', 'active', 'visible',
@@ -164,8 +164,32 @@ if (document.activeElement === field) update();
             chrome('ready')
             desk.send('type', '--clearmodifiers', '--', 'work')
             chrome('work')
+            if report['second_tab']:
+                # Keep each directory single-item so Ctrl+A can only open one page.
+                other = folder/'Review'
+                other.mkdir()
+                second = other/'复核 #2 + %23.html'
+                second.write_bytes(page.read_bytes())
+                activate_window_menu(desk.control, desk.run, main['id'], desk.send)
+                focused(renamed)
+                desk.send('key', 'ctrl+l', 'key', 'ctrl+a')
+                desk.send('type', '--clearmodifiers', '--', str(other))
+                desk.send('key', 'Return')
+                focused(other)
+                time.sleep(.35)
+                desk.send('key', select, 'key', activate)
+                chrome('ready', second)
+                desk.send('type', '--clearmodifiers', '--', 'review')
+                chrome('review', second)
+                desk.send('key', 'ctrl+1')
+                chrome('work')
+                desk.send('key', 'ctrl+2')
+                chrome('review', second)
+                desk.send('key', 'ctrl+w')
+                chrome('work')
+                assert PEER['digest'](second) == digest
             desk.send('key', 'ctrl+w')
-            focused(renamed)
+            focused(other if report['second_tab'] else renamed)
             assert PEER['digest'](page) == digest
         desk.send('key', 'alt+Up')
         focused(folder)
@@ -183,7 +207,10 @@ def main():
     method.add_argument('--double-click', action='store_true')
     method.add_argument('--keyboard-cursor', action='store_true', help='position the icon cursor with Home before Return')
     method.add_argument('--open-selection', action='store_true', help='use Ctrl+A and Ctrl+O for folder and file')
+    parser.add_argument('--second-tab', action='store_true', help='open another HTML document in the same Chrome window')
     args = parser.parse_args()
+    if args.second_tab and not (args.open_selection or args.keyboard_cursor):
+        parser.error('--second-tab requires --open-selection or --keyboard-cursor')
     if args.double_click or args.keyboard_cursor or args.open_selection:
         args.open_html = True
     if args.open_html:
@@ -197,6 +224,7 @@ def main():
     report = dict(passed=False, steps=[], remote_input=args.remote_input, launcher=args.launcher)
     report['open_html'] = args.open_html
     report['double_click'] = args.double_click
+    report['second_tab'] = args.second_tab
     report['open_selection'] = args.open_selection
     report['keyboard_cursor'] = args.keyboard_cursor
     options = ('--profile', 'release')
