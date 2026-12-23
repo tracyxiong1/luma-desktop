@@ -190,9 +190,9 @@ class PointerProbe extends class {
   _sendMouse(...args) { this.sent = args; }
 } {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
-        viewer.index('  _framebufferUpdate() {'):viewer.index('  _handleRect() {')] + viewer[
+        viewer.index('  observeStandardTransfer('):viewer.index('  _handleRect() {')] + viewer[
         viewer.index('  _handleDataRect() {'):viewer.index('  _resize(width, height) {')] + viewer[
-        mouse:viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[
+        viewer.index('  followPointerMotion() {'):viewer.index('  // Reserve temporary JPEG', mouse)] + viewer[
         wheel:viewer.index('  // On constrained links', start)] + viewer[
         release:viewer.index('  _sendEncodings(', release)] + '}\n'
     test = """
@@ -224,6 +224,45 @@ assert.equal(scrollWireQuality(3, {}, 1500), 3);
 assert.equal(scrollWireQuality(6, limits, 1500), 6);
 assert.equal(scrollWireQuality(0, limits, 1500), 0);
 const interactive = true;
+const lowBandwidthPreview = () => !hd.checked;
+const STANDARD_SAMPLE = {bytes:12288, ms:32}, SLOW_FRAME_BITS_PER_MS = 7000, SLOW_FRAME_HOLD_MS = 3000;
+const changes = [];
+const standard = Object.assign(new PointerProbe(), {
+  health:{receivedBytes:0, frameDecoded(){}}, initialUpdateReceived:true,
+  startupBitsPerSecond:100000000, initRoundTripMs:10,
+  _sendEncodings() {changes.push(this.standardConstrained);}
+});
+function transfer(ms, bytes=65536) {
+  standard.frameStart = {time:now-ms, bytes:standard.health.receivedBytes};
+  standard.health.receivedBytes += bytes;
+  standard._framebufferUpdate();
+}
+standard.observeStandardTransfer(65536, 160, true); // HD uses separate motion controls
+hd.checked = false;
+transfer(100, 32767);
+assert.deepEqual(changes, []);
+transfer(130);
+transfer(140);
+transfer(6);
+transfer(8);
+transfer(40);
+transfer(7);
+transfer(9);
+assert.deepEqual(changes, [true]);
+standard.initRoundTripMs = 32;
+standard.followPointerMotion();
+assert.equal(standard.motionUntil, undefined);
+standard.initRoundTripMs = 33;
+standard.followPointerMotion();
+assert.equal(standard.motionUntil, now + 220);
+standard.initRoundTripMs = 10;
+delete standard.motionUntil;
+transfer(10);
+transfer(8);
+assert.deepEqual(changes, [true, false]);
+standard.followPointerMotion();
+assert.equal(standard.motionUntil, now + 220);
+hd.checked = true;
 const encodings = {encodingCopyRect:1};
 const copy = Object.assign(new PointerProbe(), {
   health:{receivedBytes:200000, frameDecoded(){}}, initialUpdateReceived:true,

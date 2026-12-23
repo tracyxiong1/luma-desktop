@@ -382,6 +382,24 @@ class ClearRFB extends RFB {
     return true;
   }
 
+  observeStandardTransfer(bytes, elapsed, slow) {
+    // HTTP assets and the desktop socket can have very different throughput.
+    // Ignore small fragments and require sustained recovery before switching back.
+    if (!lowBandwidthPreview() || !fastStandardLink(this.startupBitsPerSecond, this.initRoundTripMs) ||
+        bytes < 32 * 1024 || elapsed <= 0) return;
+    if (slow) {
+      this.standardRecovery = 0;
+      if (this.standardConstrained) return;
+      this.standardConstrained = true;
+    } else {
+      if (!this.standardConstrained) return;
+      this.standardRecovery = bytes * 8 >= elapsed * HD_SCROLL_BITS_PER_MS ? this.standardRecovery + 1 : 0;
+      if (this.standardRecovery < 3) return;
+      this.standardConstrained = false;
+    }
+    this._sendEncodings();
+  }
+
   _framebufferUpdate() {
     if (this.deferredPull && !this._FBU.rects) {
       clearTimeout(this.deferredPull);
@@ -401,6 +419,7 @@ class ClearRFB extends RFB {
         const sample = hd.checked ? HD_SAMPLE : STANDARD_SAMPLE;
         if (bytes >= sample.bytes) {
           const slow = elapsed >= sample.ms && bytes * 8 < elapsed * SLOW_FRAME_BITS_PER_MS;
+          this.observeStandardTransfer(bytes, elapsed, slow);
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
           if (hd.checked && now - this.bottomMoveAt < 120) {
             // Leave the normal completion pull in place. A faster sample
@@ -705,6 +724,9 @@ class ClearRFB extends RFB {
     // On slow links the decoder overlaps at most one pull per JPEG frame.
     // Timer pulls would queue stale frames ahead of the lossless repaint.
     if (!interactive || this.continuousUpdatesSupported || this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) return;
+    // On a short but saturated standard link, completion pulls already
+    // keep the socket busy. Timer pulls queue obsolete hover frames.
+    if (this.standardConstrained && !hd.checked && this.initRoundTripMs <= 32) return;
     this.motionUntil = performance.now() + 220;
     if (this.motionTimer) return;
     const pull = () => {
@@ -1255,7 +1277,8 @@ class ClearRFB extends RFB {
     if ((interactive || this.bandwidthSaving) && this._fbDepth === 24) {
       available.push(encodings.encodingTight, encodings.pseudoEncodingCompressLevel0 + (interactive && hd.checked ? 3 : 1));
       // Tight can choose JPEG even for text in the same tile as an icon.
-      if (lowBandwidthPreview() && !fastStandardLink(this.startupBitsPerSecond, this.initRoundTripMs)) {
+      if (lowBandwidthPreview() && (this.standardConstrained ||
+          !fastStandardLink(this.startupBitsPerSecond, this.initRoundTripMs))) {
         available.push(encodings.pseudoEncodingQualityLevel0 + 7);
       } else if (this.scrollPreviewQuality) {
         const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
