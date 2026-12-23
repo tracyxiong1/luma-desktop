@@ -48,7 +48,7 @@ def process_start(pid):
 
 
 def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False,
-                          file_arguments=False, uri_argument=False,
+                          file_arguments=False, uri_argument=False, uri_arguments=False,
                           mime_types=(), keywords=(), try_exec=None, icon=None, desktop_actions=()):
     """Install an explicit entry in this session's data tree; fixtures default hidden."""
     if Path(desktop_id).name != desktop_id or not desktop_id.endswith('.desktop'):
@@ -62,7 +62,7 @@ def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, a
         # Desktop string escaping is applied after Exec argument quoting.
         return ' '.join(argument(value) for value in args).replace('\\', '\\\\')
 
-    if sum((file_argument, file_arguments, uri_argument)) > 1:
+    if sum((file_argument, file_arguments, uri_argument, uri_arguments)) > 1:
         raise ValueError('Choose a single desktop entry argument type')
     command = exec_command(argv)
     if file_argument:
@@ -71,6 +71,8 @@ def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, a
         command += ' %F'
     elif uri_argument:
         command += ' %u'
+    elif uri_arguments:
+        command += ' %U'
     def desktop_string(value):
         for char, escaped in (('\\', '\\\\'), ('\n', '\\n'), ('\r', '\\r'), ('\t', '\\t')):
             value = value.replace(char, escaped)

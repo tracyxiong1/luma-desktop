@@ -1029,7 +1029,7 @@ def launch_generation(parser, args, core_recovery=None):
                                                   icon="google-chrome" if is_chrome else "chromium",
                                                   app_ids=browser_ids,
                                                   keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
-                                                  uri_argument=True, mime_types=web_types)
+                                                  uri_arguments=True, mime_types=web_types)
             # GIO uses MIME caches to discover fallback handlers for OpenURI.
             browser_entry.with_name('mimeinfo.cache').write_text(
                 '[MIME Cache]\n' + ''.join(f'{mime}={browser_entry.name};\n' for mime in web_types))

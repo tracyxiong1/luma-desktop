@@ -69,6 +69,33 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         desk.send('key', key)
         focused(title + ' | ' + key)
 
+    if report.get('multi_open'):
+        activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+        names = [name for name, title in report['multi_open']]
+
+        def selection():
+            current = fixture['recovery'].files_state(desk.run)
+            return [current['rows'][i]['name'] for i in current['selected_rows']]
+
+        ui = fixture['recovery'].files_state(desk.run)['ui']
+        first = next(row['geometry'] for row in ui['visibleRows'] if row['name'] == names[0])
+        desk.click(desk.window(fixture['recovery'].FILES), first)
+        wait(lambda: selection() == names[:1], 'select the first HTML document')
+        desk.send('key', 'shift+Down')
+        wait(lambda: selection() == names, 'both HTML files are selected together in list order')
+        desk.send('key', 'Return')
+        wait(lambda: any(w['mapped'] and w['active'] and w['app_id'] == 'google-chrome'
+                         and w['title'].removesuffix(' - Google Chrome') in ('Gamma', 'Sigma')
+                         for w in desk.control.state()['state']['windows']), 'Chrome receives the multi-file selection', 20)
+        # Cycling from the fourth tab must land on the first. This catches
+        # duplicate opens as well as a missing or replaced background tab.
+        for key, title in [('ctrl+3', 'Gamma'), ('ctrl+4', 'Sigma'), ('ctrl+Tab', 'Alpha | a'),
+                           ('ctrl+2', 'Beta | b'), ('ctrl+4', 'Sigma'), ('ctrl+w', 'Gamma'),
+                           ('ctrl+w', 'Beta | b')]:
+            desk.send('key', key)
+            focused(title)
+        report['steps'].append('Enter opens both selected HTML files once and preserves both edited tabs')
+
     def geometry(fullscreen, expected=None):
         state = desk.control.state()['state']
         window = next((w for w in state['windows'] if w['id'] == report['window_pid'][0]), None)
@@ -712,6 +739,8 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--multi-open', action='store_true',
+                        help='open two selected HTML files together alongside two edited Chrome tabs')
     parser.add_argument('--decoded-sibling', action='store_true',
                         help='place another real HTML page at the path produced by decoding the filename twice')
     parser.add_argument('--numbered-download', action='store_true',
@@ -787,6 +816,11 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
+    if args.multi_open:
+        report['multi_open'] = [('Gamma 报告 #3 + %2F.html', 'Gamma'), ('Sigma 结果 ?4 %20.html', 'Sigma')]
+        for name, title in report['multi_open']:
+            fixture['local_page'](home/name, title)
+            originals[name] = (home/name).read_bytes()
     if args.decoded_sibling:
         # One extra URL decode would turn the literal %2F into a path separator.
         sibling = unquote(report['pages'][1][0])
