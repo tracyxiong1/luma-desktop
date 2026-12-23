@@ -372,16 +372,17 @@ ApplicationWindow {
         const x = Math.max(margin, Math.min(left, desktop.outputWidth - popupWidth - margin))
         return Qt.point(x - dock.x, top - dock.y)
     }
-    function popupAlongDockButton(button, popupWidth, popupHeight, center = false) {
+    function popupAlongDockButton(button, popupWidth, popupHeight, centerSide = false) {
         const dock = desktop.dockGeometry
         // Observe layout moves even when the Dock surface keeps its size.
         const point = button.parent === dockLayout
             ? Qt.point(dockLayout.x + button.x, dockLayout.y + button.y)
             : button.parent.mapToItem(shellWindow.contentItem, button.x, button.y)
-        const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y,
+        const sideOffset = centerSide ? Math.round((button.height - popupHeight) / 2) : 0
+        const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y + sideOffset,
             desktop.outputHeight - popupHeight - theme.tokens.space.md))
             : dock.y - popupHeight - theme.tokens.space.md
-        const offset = center && !verticalDock ? Math.round((button.width - popupWidth) / 2) : 0
+        const offset = verticalDock ? 0 : Math.round((button.width - popupWidth) / 2)
         return dockPopupPosition(dock.x + point.x + offset, top, popupWidth)
     }
     function hintTargetCenter(button) {
@@ -2857,7 +2858,7 @@ ApplicationWindow {
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? searchPosition()
                         : shellWindow.popupAlongDockButton(
-                        launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
+                        launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     // A scale or contrast change can move the Dock layout
                     // while Qt reuses the last native popup window.
                     function fitLauncher() {
@@ -4907,7 +4908,7 @@ ApplicationWindow {
                     Accessible.name: qsTranslate("Dock", "Desktops")
                     Accessible.description: activeName ? qsTranslate("Dock", "%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
-                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight, true)
+                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight)
                     TextMetrics {
                         id: workspaceButtonMetrics
                         font: workspaceButton.font

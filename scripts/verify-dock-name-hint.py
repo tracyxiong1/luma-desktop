@@ -781,6 +781,12 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         time.sleep(.6)
         frame(report/'trash-menu-crossing.png')
         assert ui()['trash_menu'].get('native_focused') and not hint(), hint()
+        if position != 'bottom':
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            center = popup['y'] + popup['height']/2
+            record('the side Trash menu follows the icon center', popup=popup, icon=edge, offset=center-edge[1])
+            assert abs(center-edge[1]) <= 1, (popup, edge)
+            assert popup['y'] >= 28 and popup['y'] + popup['height'] <= height - 8, popup
         desk.send('key', 'Escape')
         wait(lambda: not ui()['trash_menu'].get('visible'), 'Escape closes Trash')
         move(*edge)
