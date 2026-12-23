@@ -7817,7 +7817,9 @@ ApplicationWindow {
                                 }
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
-                                    source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                                    source: row.entryInfo.directory ? "../ui/icons/folder.png"
+                                        : row.entryInfo.artwork ? "../ui/icons/document-" + row.entryInfo.artwork + ".svg"
+                                        : "../ui/icons/document.png"
                                     visible: !thumbnail.visible
                                     Accessible.ignored: true
                                 }

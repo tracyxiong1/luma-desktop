@@ -217,6 +217,14 @@ def file_type(row, database):
             mime, uncertain = database.content_type(row['_name'], None)
             if not uncertain and mime != 'application/octet-stream':
                 label = type_description(database, mime)
+                if mime.startswith('image/'):
+                    row['artwork'] = 'image'
+                elif mime == 'application/pdf':
+                    row['artwork'] = 'pdf'
+                elif mime in ('application/zip', 'application/x-tar', 'application/x-compressed-tar',
+                              'application/x-xz-compressed-tar', 'application/x-bzip-compressed-tar',
+                              'application/x-7z-compressed', 'application/vnd.rar'):
+                    row['artwork'] = 'archive'
         except ValueError:
             pass
     if not label:

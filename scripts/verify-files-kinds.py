@@ -39,7 +39,7 @@ KINDS = {
 }
 
 
-def exercise(desk, home, record, *, screenshot):
+def exercise(desk, home, record, *, screenshot, artwork, folder_sorts):
     for name in FOLDERS:
         (home/name).mkdir()
     for name in ('Note2.txt', 'Note10.txt', 'Archive.tar.gz'):
@@ -93,9 +93,36 @@ def exercise(desk, home, record, *, screenshot):
     assert labels['Opaque'] == 'File'
     record('an extensionless PNG is classified by its listed name without opening the file during the scan')
 
+    if artwork:
+        icons = {row['name']: row['artwork'] for row in rows if 'artwork' in row}
+        assert icons == {'Report.pdf': 'pdf', 'Archive.tar.gz': 'archive', 'Photo.jpeg': 'image',
+                         'Image2.png': 'image', 'Image10.PNG': 'image', 'Alias3.PNG': 'image'}, icons
+        record('only recognized regular documents and resolved aliases receive type artwork')
+
     if screenshot:
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-kind-list.png',
-                desk.session['host_window'])
+        def painted():
+            frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-kind-list.png',
+                            desk.session['host_window'])
+            if not artwork:
+                return True
+            current = desk.window(FILES)
+            scale = desk.state()['outputs'][0]['scale']
+            rows = {row['name']: row['geometry'] for row in ui()['visibleRows']}
+
+            def icon_pixels(name):
+                box = rows[name]
+                x = current['x'] - current['geometry_offset']['x'] + box['x']
+                y = current['y'] - current['geometry_offset']['y'] + box['y']
+                return (frame.getpixel((i, j)) for i in range(round(x*scale), round((x+27)*scale))
+                        for j in range(round(y*scale), round((y+box['height'])*scale)))
+
+            return (sum(r > g+70 and r > b+70 for r, g, b in icon_pixels('Report.pdf')) >= 8
+                    and sum(b > r+60 and g > r+30 for r, g, b in icon_pixels('Photo.jpeg')) >= 12
+                    and sum(r > b+60 and g > b+20 for r, g, b in icon_pixels('Archive.tar.gz')) >= 8)
+
+        wait(painted, 'the first Files frame contains the expected document icons')
+        if artwork:
+            record('the screenshot shows the red PDF badge, blue picture and amber archive')
 
     desk.send('key', 'Home', 'type', '--clearmodifiers', '--', 'Image2')
     wait(lambda: selected(state()) == ['Image2.png'], 'the real list picks the image by name')
@@ -144,10 +171,18 @@ def exercise(desk, home, record, *, screenshot):
 
     desk.send('key', 'ctrl+t')
     APP['expect_tabs'](desk.run, [home, home], 1)
+    if folder_sorts:
+        assert order(ready(3, True)) == order(refreshed)
+        desk.control_click('files-state.json', FILES, 'sort')
+        wait(lambda: ui().get('sortPopupVisible'), 'the second tab opens the sort menu')
+        desk.send('key', 'Home', 'key', 'Return')
+        ready(0, True)
+        desk.control_click('files-state.json', FILES, 'descending')
     ready(0, False)
     desk.send('key', 'ctrl+shift+Tab')
     APP['expect_tabs'](desk.run, [home, home], 0)
     assert order(ready(3, True)) == order(refreshed)
+    assert selected(state()) == ['Image2.png']
     assert desk.window(FILES)['id'] == window['id']
     record('each tab keeps its own sort and revisiting the first tab restores descending Kind')
 
@@ -168,6 +203,10 @@ def main():
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     paths = [(product, name) for name in ('files/scan.py', 'files/main.py', 'files/Files.qml', 'scripts/content_handlers.py')]
+    artwork = not bundle or (product/'ui/icons/document-pdf.svg').is_file()
+    folder_sorts = not bundle or 'class FolderSorts' in (product/'files/main.py').read_text()
+    if artwork:
+        paths.extend((product, f'ui/icons/document-{kind}.svg') for kind in ('pdf', 'image', 'archive'))
     paths.append((ROOT, 'scripts/verify-files-kinds.py'))
     result['sources'] = {name: hashlib.sha256((folder/name).read_bytes()).hexdigest() for folder, name in paths}
 
@@ -185,7 +224,8 @@ def main():
                     product/'target'/bundle['profile']/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot,
+                         artwork=artwork, folder_sorts=folder_sorts)
             finally:
                 if remote:
                     remote.close(control)
