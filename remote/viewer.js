@@ -1188,7 +1188,10 @@ class ClearRFB extends RFB {
       // Allow it to drain without extending the idle or section-click timer.
       this.transitionUntil = now + (now < this.launchUntil ? 2400 : 2000);
       this.transitionFrameAt = now;
-      this.previewMotion(MEDIUM_SCROLL_QUALITY, 1800);
+      // Several large redraws can arrive before the first scroll. Reuse
+      // the exporter's refinable Dock quality only on very narrow links.
+      const narrow = this.losslessBitsPerMs < 2200 && this.health?.limits?.dock_sweep_quality === 4;
+      this.previewMotion(narrow ? 4 : MEDIUM_SCROLL_QUALITY, 1800);
     }
   }
   _handleKeyEvent(keysym, code, down) {
@@ -1201,6 +1204,14 @@ class ClearRFB extends RFB {
       }
       if (!this.pinchControlSent) return;
       this.pinchControlSent = down;
+    }
+    // Dismissing a large popup can expose a full wallpaper before the
+    // next Dock click. Only use temporary compression with guaranteed
+    // refinement on narrow HD links.
+    if (down && code === 'Escape' && hd.checked && this.fullFrameReady &&
+        this.health?.limits?.recovery_quality === 6 && this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS &&
+        !this.waitingForOutputBoundary && this.inputConnected()) {
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 1200);
     }
     if (down && (code === 'Escape' || code === 'F11')) this.restoreStandardText();
     if (down) {

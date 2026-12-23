@@ -1275,6 +1275,22 @@ window.markSettings = name => {
             assert offset - initial_offset >= 12, (initial_offset, offset)
             results['appearance']['final_offset'] = offset
             if args.trace_settings:
+                # A late launch repaint can change the sampled row before
+                # any scroll pixels arrive. Record large content copies
+                # separately, allowing exporters that send fresh pixels.
+                exit_at = next(t for t, name, *_ in events if name == 'exit')
+                results['appearance']['first_large_update_after_exit_ms'] = next((
+                    round(event[0]-exit_at) for event in events
+                    if event[0] >= exit_at and event[1] == 'decoded' and
+                    sum(w*h for _, _, _, w, h in event[5]) >= 384*1024
+                ), None)
+                results['appearance']['first_content_copy_ms'] = next((
+                    round(event[0]-start) for event in events
+                    if event[0] >= start and event[1] == 'decoded' and any(
+                        encoding == 1 and width*height >= 384*1024 and
+                        x <= 310*scale < x+width and y <= 370*scale < y+height
+                        for encoding, x, y, width, height in event[5])
+                ), None)
                 # Time the content pane, but also verify the surrounding
                 # sidebar and window after the deferred repaint.
                 settle = check_refinement([v * scale for v in (0, 55, 640, 600)])

@@ -361,6 +361,21 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
   rfb._handleKeyEvent(0,'Escape',true);
   assert.deepEqual(events,['jpeg',['KeyA',true],['Escape',true]]);
   hd.checked = true;
+  rfb.fullFrameReady = true;
+  rfb.standardJPEG = false;
+  rfb.previewMotion = (...args) => events.push(args);
+  for (const [rate,recovery,waiting,preview] of [
+    [1500,6,false,true], [2500,6,false,false], [1500,0,false,false], [1500,6,true,false]
+  ]) {
+    events.length = 0;
+    rfb.losslessBitsPerMs = rate;
+    rfb.health.limits.recovery_quality = recovery;
+    rfb.waitingForOutputBoundary = waiting;
+    rfb._handleKeyEvent(0,'Escape',true);
+    rfb._handleKeyEvent(0,'Escape',false);
+    if (preview) assert.deepEqual(events.shift(),[6,1200]);
+    assert.deepEqual(events,[['Escape',true],['Escape',false]]);
+  }
   rfb = null;
 }
 {
@@ -711,6 +726,11 @@ strips.trackHDScroll(379, 8);
 assert.equal(strips.copyScrollUntil, 0);
 assert.equal(previews.length, 3);
 const menu = {...compact, ...launch, launchPreviewUntil:1001, inputConnected:() => true};
+for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefined,6]]) {
+  const probe = {...menu, losslessBitsPerMs:rate, health:{limits:{dock_sweep_quality:capability}}};
+  probe.extendLaunchPreview();
+  assert.deepEqual(previews.pop(), [expected,1800]);
+}
 for (const [rate, budget, y, enabled] of [
   [4000, true, 900, true], [5000, true, 900, false],
   [Infinity, false, 900, true], [4000, true, 700, false],
