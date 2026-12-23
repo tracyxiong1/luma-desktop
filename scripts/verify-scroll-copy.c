@@ -990,21 +990,25 @@ static void *hold_grid_worker(void *lock) {
 static void check_grid_snapshot(rfbClientPtr client) {
     int quality = client->tightQualityLevel;
     client->tightQualityLevel = -1;
-    for (int stale = 0; stale <= 1; ++stale) {
-        refine = sraRgnCreateRect(32, 8, 888, 640);
-        scroll_focus = sraRgnCreateRgn(refine);
+    // Exercise both the smaller focused grid and an HD grid copy.
+    for (int variant = 0; variant < 4; ++variant) {
+        int hd = variant >= 2, stale = variant % 2;
+        int right = hd ? 1400 : 888;
+        hd_grid_copy = hd;
+        refine = sraRgnCreateRect(32, 8, right, 640);
+        if (!hd) scroll_focus = sraRgnCreateRgn(refine);
         sraRgnOr(client->requestedRegion, refine);
         refine_after_scroll(client);
         assert(text_pending && text_job.running && text_job.count == 16 && !dense_pending);
-        backing[639][887] ^= stale;
+        backing[639][right-1] ^= stale;
         assert(!pthread_join(text_job.thread, NULL));
         text_job.running = 0;
         background_due = 0;
         refine_after_scroll(client);
-        assert(!refine && !text_pending && !scroll_focus);
+        assert(!refine && !text_pending && !scroll_focus && !hd_grid_copy);
         if (stale) {
-            assert(region_pixels(client->modifiedRegion) == 856*632);
-            backing[639][887] ^= 1;
+            assert(region_pixels(client->modifiedRegion) == (size_t)(right-32)*632);
+            backing[639][right-1] ^= 1;
             sraRgnMakeEmpty(client->modifiedRegion);
             sraRgnMakeEmpty(client->requestedRegion);
         } else {

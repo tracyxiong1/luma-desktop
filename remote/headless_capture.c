@@ -70,7 +70,7 @@ static int oversized_scroll(rfbClientPtr client, int area) {
 
 static sraRegion *refine, *scroll_focus, *text_pending;
 static int dense_pending, dense_retried, shrink_pending;
-static int awaiting_refinement, next_band, constrained_scroll;
+static int awaiting_refinement, next_band, constrained_scroll, hd_grid_copy;
 static int64_t background_due;
 
 static int64_t monotonic_ms(void) {
@@ -86,7 +86,7 @@ static void forget_focus(void) {
     text_pending = NULL;
     dense_pending = dense_retried = 0;
     next_band = 0;
-    constrained_scroll = 0;
+    constrained_scroll = hd_grid_copy = 0;
     background_due = 0;
     awaiting_refinement = 0;
 }
@@ -468,6 +468,12 @@ static void track_scroll_damage(rfbClientPtr client) {
         }
     }
     constrained_scroll = client->tightQualityLevel == 0 || client->tightQualityLevel == 1;
+    // A single HD wheel step starts at quality 6 before sustained
+    // scrolling switches to 0 or 1. Both can leave the same grid to restore.
+    if (client->copyDY && !sraRgnEmpty(client->copyRegion))
+        hd_grid_copy = (constrained_scroll || client->tightQualityLevel == 6) &&
+            client->screen->width * client->screen->height > 2 * 1024 * 1024 &&
+            region_pixels(client->copyRegion) >= 512 * 1024;
     if (!sraRgnEmpty(pending)) {
         if (!refine) refine = sraRgnCreate();
         // Keep sparse updates separate so a distant hover and scroll do
@@ -959,13 +965,15 @@ static void refine_after_scroll(rfbClientPtr client) {
         }
         // A compressed shrink leaves the entire smaller desktop to
         // restore. Allow more encoding time than for a moving icon grid.
-        if (!next_band && !dense_pending && (shrink_pending || scroll_focus) &&
+        if (!next_band && !dense_pending && (shrink_pending || scroll_focus || hd_grid_copy) &&
             sraRgnCountRects(refine) == 1) {
             size_t area = region_pixels(refine);
             int budget = 0;
             if (shrink_pending && area >= 1024 * 1024 &&
                 area == (size_t)client->screen->width * client->screen->height)
                 budget = 400;
+            else if (hd_grid_copy && area >= MAX_GRID_PIXELS && area < 1024 * 1024)
+                budget = 300;
             else if (scroll_focus && area >= 512 * 1024 && area <= MAX_GRID_PIXELS)
                 budget = 120;
             if (budget && start_tiles(client->screen, refine, budget)) {
