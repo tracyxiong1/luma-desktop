@@ -40,7 +40,7 @@ PAYLOAD = bytes(range(256)) * 400
 
 
 class Viewer(DESKTOP):
-    def __init__(self, run, session, control, page):
+    def __init__(self, run, session, control, page, *, viewer_url=None):
         super().__init__(run, session, control, page)
         self.base = session['remote']['url'].rstrip('/')
         self.leases = []
@@ -50,7 +50,7 @@ class Viewer(DESKTOP):
         self.status = page.locator('#files-status')
         page.on('websocket', self.socket_opened)
         page.on('pageerror', lambda error: self.errors.append(str(error)))
-        page.goto((run/'remote-url').read_text().strip())
+        page.goto(viewer_url or (run/'remote-url').read_text().strip())
         self.ready()
 
     def socket_opened(self, socket):

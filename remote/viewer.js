@@ -1409,7 +1409,14 @@ class ClearRFB extends RFB {
       this.extendLaunchPreview();
     }
     super._handleKeyEvent(keysym, code, down);
-    if (down) this.requestInputFrame();
+    if (down) {
+      // Keep key events immediate. During a typing burst, a pull between
+      // every press and release breaks up the gateway's buffered key batches.
+      const now = performance.now();
+      if (!this.health?.limits?.recovery_quality || !(now < this.nextKeyPull)) {
+        if (this.requestInputFrame()) this.nextKeyPull = now + 32;
+      }
+    }
     if (!down) this.resumeViewportResize();
   }
   restoreStandardText() {

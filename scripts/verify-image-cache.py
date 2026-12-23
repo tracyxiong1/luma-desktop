@@ -559,6 +559,21 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     if (preview) assert.deepEqual(events.shift(),[6,1200]);
     assert.deepEqual(events,[['Escape',true],['Escape',false]]);
   }
+  const start = now;
+  for (const recovery of [6,0]) {
+    const pulls = [];
+    events.length = 0;
+    rfb.health.limits.recovery_quality = recovery;
+    rfb.requestInputFrame = () => { pulls.push(now-start); return now !== start; };
+    for (const elapsed of [0,1,2,32,33,66]) {
+      now = start + elapsed;
+      rfb._handleKeyEvent(97,'KeyA',true);
+      rfb._handleKeyEvent(97,'KeyA',false);
+    }
+    assert.deepEqual(events,Array(6).fill([['KeyA',true],['KeyA',false]]).flat());
+    assert.deepEqual(pulls,recovery ? [0,1,33,66] : [0,1,2,32,33,66]);
+  }
+  now = start;
   rfb = null;
 }
 {
