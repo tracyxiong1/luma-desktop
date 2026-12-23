@@ -17,6 +17,22 @@ def block(i):
     return b'\xff\xd8\xff' + i.to_bytes(2, 'big') + b'x' * 260 + b'\xff\xd9'
 
 
+def check_motion_timing():
+    summarize = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['summarize_timeline']
+    timeline = dict(inputs=[0, 250, 500, 800], changes=[50, 200, 510, 590, 900],
+                    writes=[(100, 128), (420, 256), (850, 512)])
+    # Without an explicit pause a slow input dispatch must still count.
+    assert summarize(timeline)['active_pauses']['count'] == 2
+    timeline['input_break'] = [250, 500]
+    report = summarize(timeline)
+    assert report['active_pauses']['bytes'] == 128
+    assert report['continuous_motion'] == dict(intervals=2, input_ms=550, p95_ms=150,
+                                               unchanged_beyond_100ms=160)
+    timeline['changes'] = [300, 910]
+    assert summarize(timeline)['continuous_motion'] == dict(
+        intervals=0, input_ms=550, p95_ms=None, unchanged_beyond_100ms=350)
+
+
 def check_alignment():
     image = block(12)
     limit = 1024
@@ -629,6 +645,7 @@ for (const invalid of [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base6
 
 
 if __name__ == '__main__':
+    check_motion_timing()
     check_alignment()
     check_replay()
     for version in (1, 2):

@@ -170,10 +170,28 @@ def summarize_timeline(timeline):
 
     if onset:
         summary['early_pause'] = pause(*max(onset, key=lambda pair: pair[1] - pair[0]))
-    # Exclude the final lossless repaint. Keep the same rounded threshold
-    # as pauses_over_100_ms, but count only intervals inside the input run.
-    active = [(a, b) for a, b in long_gaps
-              if b <= timeline['inputs'][-1] and int(b - a + .5) > 100]
+    # Preserve the raw gaps, but separate complete intervals within each
+    # input burst from the deliberate pause and post-input refinement.
+    # Do not infer breaks from slow dispatch: those stalls count.
+    spans = [(start, end)]
+    if 'input_break' in timeline:
+        before, after = timeline['input_break']
+        assert start <= before < after <= end
+        spans = [(start, before), (after, end)]
+    continuous = [(a, b) for a, b in zip(changes, changes[1:])
+                  if any(lo <= a and b <= hi for lo, hi in spans)]
+    durations = sorted(b - a for a, b in continuous)
+    # Include clipped gaps here so a burst with no visible updates cannot
+    # look smooth merely because it contains no complete intervals.
+    excess = 0
+    for lo, hi in spans:
+        edges = [lo, *(t for t in changes if lo < t < hi), hi]
+        excess += sum(max(0, b - a - 100) for a, b in zip(edges, edges[1:]))
+    summary['continuous_motion'] = dict(
+        intervals=len(durations), input_ms=round(sum(hi-lo for lo, hi in spans), 2),
+        p95_ms=round(durations[int(len(durations)*.95)], 2) if durations else None,
+        unchanged_beyond_100ms=round(excess, 2))
+    active = [(a, b) for a, b in continuous if int(b - a + .5) > 100]
     stalls = [pause(a, b) for a, b in active]
     summary['active_pauses'] = dict(count=len(stalls),
                                     longest=max(stalls, key=lambda row: row['duration_ms'], default=None),
@@ -540,6 +558,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['wheel_pointer_events'] = counts
         assert counts == dict(motion=120, axis=120), counts
     timeline = result.pop('timeline')
+    if resume_wheel:
+        timeline['input_break'] = timeline['inputs'][59:61]
     if control:
         if trace_images:
             copies = page.evaluate('() => { const rects = window.copyTrace; delete window.copyTrace; return rects; }')
