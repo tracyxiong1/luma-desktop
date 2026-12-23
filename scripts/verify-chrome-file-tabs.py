@@ -235,11 +235,32 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         report['steps'].append('Explicit Chrome selection opens both types and preserves the existing PNG viewer')
 
     if report.get('relative_page'):
+        if report['minimized_open']:
+            window_id = report['window_pid'][0]
+            activate_window_menu(desk.control, desk.run, window_id, desk.send, operation='minimize')
+
+            def minimized():
+                window = next(w for w in desk.control.state()['state']['windows'] if w['id'] == window_id)
+                return (window['minimized'] and not window['active'] and not window['visible']
+                        and window_id not in desk.control.request('metrics')['presented_windows'])
+
+            wait(minimized, 'Chrome is minimized and no longer presented')
+            report['steps'].append('Both edited tabs are in a minimized Chrome window')
         page = home/report['relative_page']
         fixture['documents'].launch_from_files(desk, files, page.parent)
         fixture['recovery'].expect_tabs(desk.run, [page.parent], 0)
+        if report['minimized_open']:
+            assert minimized(), 'Opening a directory unexpectedly restored Chrome'
         fixture['documents'].launch_from_files(desk, files, page)
         focused('Relative image | 31x19')
+        if report['minimized_open']:
+            wait(lambda: window_id in desk.control.request('metrics')['presented_windows'],
+                 'Restored Chrome window is presented')
+            for key, title in [('ctrl+Tab', 'Alpha | a'), ('ctrl+Tab', 'Beta | b'),
+                               ('ctrl+Tab', 'Relative image | 31x19')]:
+                desk.send('key', key)
+                focused(title)
+            report['steps'].append('Files restored the same foreground Chrome window with all three tabs')
         desk.send('key', 'ctrl+w')
         focused('Beta | b')
         activate_window_menu(desk.control, desk.run, files['id'], desk.send)
@@ -900,6 +921,8 @@ def main():
                         help='start a fresh browser profile by opening the first two HTML files together')
     parser.add_argument('--multi-open', action='store_true',
                         help='open two selected HTML files together alongside two edited Chrome tabs')
+    parser.add_argument('--minimized-open', action='store_true',
+                        help='open the relative image page with two edited Chrome tabs minimized')
     parser.add_argument('--relative-image', action='store_true',
                         help='open a nested HTML document and verify its relative PNG loads in Chrome')
     parser.add_argument('--decoded-sibling', action='store_true',
@@ -981,7 +1004,8 @@ def main():
                         '[base][bar]overlay=x=150*t:y=48', '-c:v', 'libx264', '-threads', '1',
                         str(home/'video.mp4')], check=True)
     originals = {}
-    if args.relative_image:
+    report['minimized_open'] = args.minimized_open
+    if args.relative_image or args.minimized_open:
         from PIL import Image
         page = home/'本地 网页 #1 + %2F'/'文档 首页 #1.html'
         image = page.parent/'资源 图片'/'插图 #2 %20.png'
