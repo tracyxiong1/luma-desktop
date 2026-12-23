@@ -94,7 +94,7 @@ def exercise(run, runtime, page, proxy, results):
     # Preserve the generated preview mode through the fault proxy. Other
     # cases still start in standard resolution to exercise the HD toggle.
     link = urlsplit(url)._replace(netloc=urlsplit(proxy.url(url)).netloc)
-    if not results['repeated']:
+    if not results['repeated'] and not results['cold_hd']:
         link = link._replace(query='lite=1')
     page.goto(link.geturl())
     connected = page.locator('body[data-state=connected]')
@@ -102,13 +102,36 @@ def exercise(run, runtime, page, proxy, results):
     connected_at = time.monotonic()
     results['startup_s'] = connected_at - started
     canvas = page.locator('#desktop canvas').first
-    if results['repeated']:
+    if results['cold_hd'] or results['repeated']:
         assert page.locator('#preview-hd').is_checked()
         assert canvas.evaluate("c => getComputedStyle(c).cursor === 'default' && c.width === 2*innerWidth")
         results['direct_hd'] = True
+        if results['cold_hd']:
+            first = proxy.latest()
+            results['first_bytes'] = first['sent_down']
+            results['rate'] = page.locator('#bandwidth-saving').get_attribute('data-startup-bits-per-second')
+            canvas.evaluate('''c => {
+                window.sampleHD = () => new Uint32Array(c.getContext('2d')
+                    .getImageData(860, 180, 1024, 800).data.buffer);
+                window.firstHD = sampleHD();
+            }''')
+            page.wait_for_timeout(6500)
+            page.evaluate('() => { window.restoredHD = sampleHD(); }')
         page.locator('#preview-hd').uncheck()
         page.wait_for_function('''() => document.body.dataset.state === 'connected'
             && document.querySelector('#desktop canvas')?.width === innerWidth''', timeout=20000)
+    if results['cold_hd']:
+        page.locator('#preview-hd').check()
+        page.wait_for_function('''() => document.body.dataset.state === 'connected'
+            && document.querySelector('#desktop canvas')?.width === 2*innerWidth''', timeout=20000)
+        results['diff'] = page.evaluate('''() => {
+            const ref = sampleHD();
+            return [firstHD, restoredHD].map(frame =>
+                frame.reduce((n, pixel, i) => n + (pixel !== ref[i]), 0));
+        }''')
+        assert results['diff'][0] > 0 and results['diff'][1] == 0, results
+        assert results['first_bytes'] < 500000 and proxy.latest() is first and not errors
+        return
     assert canvas.evaluate("c=>getComputedStyle(c).cursor === 'default' && c.width <= innerWidth")
     first = proxy.latest()
     results['initial_bytes'] = first['sent_down']
@@ -506,6 +529,7 @@ def main():
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument('--vary-link', action='store_true', help='cycle bandwidth on one socket without a forced outage')
     fault.add_argument('--interrupt-grid', action='store_true', help='cut the HD downlink during a grid gesture')
+    fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
     fault.add_argument('--outage', action='store_true', help='fail the first three session checks while online')
     fault.add_argument('--retry-now', action='store_true', help='retry early during HTTP failure and after restoration')
@@ -525,7 +549,7 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    results = dict(passed=False, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+    results = dict(passed=False, cold_hd=args.cold_hd, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    disconnect_failure=args.disconnect_failure, offline=args.offline,
                    outage=args.outage or args.exhaust or args.retry_now,
                    exhaust=args.exhaust, retry_now=args.retry_now,
@@ -537,7 +561,7 @@ def main():
             results['core'] = session['compositor_build']['sha256']
             port = urlsplit((run/'remote-url').read_text().strip()).port
             with closing(FaultProxy(port, delay=.045, bits_per_second=4000000,
-                                    path='/websocket')) as proxy, sync_playwright() as driver:
+                                    path=None if args.cold_hd else '/websocket', shared_rate=args.cold_hd)) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 try:
                     page = browser.new_page(viewport={'width': 1120, 'height': 800}, device_scale_factor=2)

@@ -1586,7 +1586,11 @@ async function connect(recovering = false) {
     client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
     client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;
     client.health = health;
-    client.previewRecovery = recovering && slowRecovery &&
+    // Only use measured module transfers on cold opens. A cached page
+    // without a usable rate keeps the lossless first frame.
+    const slowOpen = startupBitsPerSecond > 0 && startupBitsPerSecond < SLOW_FRAME_BITS_PER_MS * 1000;
+    client.recoveringLease = recovering;
+    client.previewFirstFrame = interactive && hd.checked && (recovering ? slowRecovery : slowOpen) &&
       session.transport.browser.recovery_quality === MEDIUM_SCROLL_QUALITY;
     client.imageReuse = reuse;
     rfb = client;
@@ -1819,9 +1823,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
           frameDeadline = receivingResizedFrame ? client.health.startLayoutFrame(resizedAt) : now + frameBudget;
         }
         if (refreshNeeded && !refresh) {
-          // A slow HD reconnect still requires every fresh pixel and the
+          // A slow HD connection still requires every fresh pixel and the
           // layout barrier. Restore lossless quality after input resumes.
-          if (initialLayoutReady && client.previewRecovery && hd.checked && !document.hidden)
+          if (client.initialPullDeferred && client.previewFirstFrame && hd.checked && !document.hidden &&
+              (!client.recoveringLease || initialLayoutReady))
             client.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
           refresh = client.requestOutputFrame();
           if (refresh && !document.hidden) client.foregroundRefreshPending = false;
@@ -1856,9 +1861,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         if (!client.health.check()) return;
         client.losslessRefreshPending = false;
         client.outputConfigurationId = output.configuration_id;
-        if (client.previewRecovery && client.scrollPreviewQuality)
+        if (client.previewFirstFrame && client.scrollPreviewQuality)
           client.previewMotion(client.scrollPreviewQuality, 800);
-        client.previewRecovery = false;
+        client.previewFirstFrame = false;
         client.viewOnly = false;
         client.secondaryConnected = secondary;
         secondaryDisplay.hidden = typeof secondary !== 'boolean';
