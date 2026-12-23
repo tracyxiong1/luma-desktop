@@ -405,6 +405,20 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                seconds=duration, painted_names=fresh_names, final=final['text'])
         assert duration > .3 and fresh_names == 1, (duration, fresh_names)
 
+    if worktree and position == 'bottom' and width == 640 and ui()['dock_magnification']:
+        # A horizontal pass through the second icon crosses its drag handle.
+        # The wave must not collapse between the gap and the icon center.
+        panel = dock()
+        grip = entry(LONG[0])['pin_grip']
+        for start in (SHORT, LONG):
+            hover(start[0])
+            time.sleep(.08)
+            move(panel['x']+grip['x']+grip['width']/2, panel['y']+grip['y']+grip['height']/2)
+            time.sleep(.12)
+            scales = [row['icon_scale'] for row in ui()['dock_buttons'][:2]]
+            frame(report/('grip-crossing-'+start[1].split()[0]+'.png'))
+            record('the incoming icon stays enlarged across its grip', scales=scales, start=start[0])
+            assert scales[1] > 1.08, scales
     if worktree and position == 'bottom' and width == 640 and scale == 2 and ui()['dock_magnification']:
         # Cross several targets, then verify that a single correction after
         # resting no longer inherits the sustained sweep delay.

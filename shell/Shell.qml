@@ -5251,7 +5251,14 @@ ApplicationWindow {
                                 : shellWindow.shortTools || shellWindow.widthTrimmed ? shellWindow.dockUtilityHeight
                                 : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
-                            readonly property bool canMagnify: dockIconHover.hovered
+                            readonly property bool waveHovered: dockIconHover.hovered
+                                || (shellWindow.iconStrip && theme.dockMagnification && pinGrip.containsMouse)
+                            onWaveHoveredChanged: {
+                                if (waveHovered) dockApplications.magnificationAnchor = applicationEntry
+                                else if (dockApplications.magnificationAnchor === applicationEntry)
+                                    dockApplications.magnificationAnchor = null
+                            }
+                            readonly property bool canMagnify: waveHovered
                                 && applicationButton.showPointerFeedback && !applicationButton.down
                             readonly property real hoverFraction: Math.min(1, Math.max(0,
                                 shellWindow.dockAxis(dockIconHover.point.position)
@@ -5345,11 +5352,13 @@ ApplicationWindow {
                                     && !applicationDrop.containsDrag
                                 // An empty desktop can return Qt focus to the Dock after
                                 // closing a menu without entering Dock keyboard navigation.
-                                readonly property bool showPointerFeedback: allowFeedback && !pinGrip.containsMouse
-                                    && !applicationEntry.keyboardSelection
+                                // A horizontal pass crosses each pin grip. Keep the
+                                // wave continuous, but reserve the hint for the grip.
+                                readonly property bool showPointerFeedback: allowFeedback && !applicationEntry.keyboardSelection
+                                    && (shellWindow.iconStrip ? !pinGrip.pressed : !pinGrip.containsMouse)
                                 readonly property bool nameHintNeeded: !dockLabel.visible || dockLabel.truncated
                                 // Keep the passive popup alive through the pointer gesture.
-                                readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded
+                                readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded && !pinGrip.containsMouse
                                 readonly property int magnificationHeadroom: shellWindow.iconStrip ? shellWindow.dockMetric(12) : theme.dockMagnification
                                     ? shellWindow.dockMetric(10) : 0
                                 readonly property int iconHeadroom: applicationEntry.compactRow ? 0 : magnificationHeadroom
@@ -5371,11 +5380,6 @@ ApplicationWindow {
                                         enabled: theme.dockMagnification
                                         blocking: false
                                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                                        onHoveredChanged: {
-                                            if (hovered) dockApplications.magnificationAnchor = applicationEntry
-                                            else if (dockApplications.magnificationAnchor === applicationEntry)
-                                                dockApplications.magnificationAnchor = null
-                                        }
                                     }
                                 }
                                 keyboardMenu: function() {
