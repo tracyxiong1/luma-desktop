@@ -878,6 +878,7 @@ class ClearRFB extends RFB {
     // Sub-threshold tremors can keep bottomMoveAt fresh after a sweep.
     // Measure the next correction from rest, without reusing old travel.
     this.bottomTravel = 0;
+    this.narrowSweep = false;
     this.bottomAnchor = this.lastPointer;
     // A layout transition can disable input while the transport is live.
     // Restore lossless encoding before requesting any new desktop pixels.
@@ -1043,6 +1044,14 @@ class ClearRFB extends RFB {
           this.bottomAnchor = point;
         }
         if (advanced && this.bottomTravel >= 32) {
+          // Keep the first icon sharp. Only compress sustained sweeps when
+          // the exporter can restore the full strip at this quality level.
+          if (!this.narrowSweep && this.health?.limits?.dock_sweep_quality === 4 &&
+              this.losslessBitsPerMs < DOCK_PULL_BITS_PER_MS &&
+              (!this.scrollPreviewQuality || this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY)) {
+            this.narrowSweep = true;
+            if (this.scrollPreviewQuality) this._sendEncodings();
+          }
           this.previewMotion(MEDIUM_SCROLL_QUALITY);
         } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom)) {
           // Cover the first icon update without shortening an active scroll.
@@ -1058,6 +1067,10 @@ class ClearRFB extends RFB {
         this.bottomMoveAt = now;
       } else {
         this.bottomMoveAt = -Infinity;
+        if (this.narrowSweep) {
+          this.narrowSweep = false;
+          if (this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY) this._sendEncodings();
+        }
       }
       this.followPointerMotion();
       this.lastPointer = point;
@@ -1223,7 +1236,8 @@ class ClearRFB extends RFB {
       else if (this.scrollPreviewQuality) {
         const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
         const fast = level === 1 && this.fastWheel;
-        available.push(encodings.pseudoEncodingQualityLevel0 + (fast ? 0 : level));
+        const sweep = level === MEDIUM_SCROLL_QUALITY && this.narrowSweep;
+        available.push(encodings.pseudoEncodingQualityLevel0 + (fast ? 0 : sweep ? 4 : level));
       }
     }
     RFB.messages.clientEncodings(this._sock, [

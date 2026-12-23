@@ -48,12 +48,16 @@ static int pipeline_update(int requests, int64_t now) {
     return now < pipeline_until_ms;
 }
 
-// The HD viewer negotiates quality 0, 1, 3 or 6 during scrolls or Dock sweeps. Keep a bounded
+static int dock_quality(rfbClientPtr client) {
+    return client->tightQualityLevel == 4 || client->tightQualityLevel == 6;
+}
+
+// The HD viewer negotiates quality 0, 1, 3, 4 or 6 during scrolls or Dock sweeps. Keep a bounded
 // region of possible JPEG pixels, including destinations of later copies.
 // Repaint it after SetEncodings returns to lossless, even on a static desktop.
 static int scroll_quality(rfbClientPtr client) {
     return client->tightQualityLevel == 0 || client->tightQualityLevel == 1 ||
-           client->tightQualityLevel == 3 || client->tightQualityLevel == 6;
+           client->tightQualityLevel == 3 || dock_quality(client);
 }
 
 static sraRegion *refine, *scroll_focus, *text_pending;
@@ -160,7 +164,7 @@ static int full_strip_requested(rfbClientPtr client) {
 static void save_strip(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
     if (!strip.enabled || strip.pixels || strip.lossy || refine || s->height < STRIP_ROWS ||
-        client->tightQualityLevel != 6 || !sraRgnEmpty(client->modifiedRegion) ||
+        !dock_quality(client) || !sraRgnEmpty(client->modifiedRegion) ||
         !sraRgnEmpty(client->copyRegion)) return;
     if (!sraRgnEmpty(client->requestedRegion) && !full_strip_requested(client)) return;
     size_t len = STRIP_ROWS * s->paddedWidthInBytes;
@@ -1155,7 +1159,7 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // During bottom-edge magnification, group the height of an HD icon
     // into one Tight rectangle but keep gaps between neighbours intact.
     const int dock_preview = small && y0 >= screen->height - 224 && height <= 160 &&
-        !copied.right && client && client->preferredEncoding == rfbEncodingTight && client->tightQualityLevel == 6;
+        !copied.right && client && client->preferredEncoding == rfbEncodingTight && dock_quality(client);
     const int tile = dock_preview ? 128 : jpeg_pane ? 192 : sparse_grid ? 8 :
         small || artwork ? 16 : compact_grid ? 96 : 32;
     const int tile_width = jpeg_pane ? 64 : small || grid ? 8 : 32;

@@ -790,7 +790,11 @@ window.markSettings = name => {
                 results['dock']['exact_hover'] = True
                 results['dock']['narrow_ticks'] = page.evaluate('window.narrowDockTicks || 0')
                 results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')
-                assert 'Using image quality level 6 ' in (run/'remote-exporter-1.log').read_text()
+                negotiation = (run/'remote-exporter-1.log').read_text()
+                assert 'Using image quality level 6 ' in negotiation
+                results['dock']['compressed_sweep'] = 'Using image quality level 4 ' in negotiation
+                if results['dock']['narrow_ticks']:
+                    assert results['dock']['compressed_sweep'], 'no narrow Dock sweep negotiated'
                 # Measure the last visible change after exit separately from
                 # the forced lossless refresh used to check the final pixels.
                 canvas.evaluate('''c => {

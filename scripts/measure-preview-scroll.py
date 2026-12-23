@@ -1216,7 +1216,10 @@ def main():
             if args.from_dock and args.check_refinement in (0, 1, 3):
                 # Renegotiation can repeat the current quality during a gesture.
                 levels = results['luma']['quality_levels']
-                expected = ['6', str(args.check_refinement)]
+                # A narrow Dock sweep must restore level 6 on exit before
+                # the page negotiates its own scroll quality.
+                expected = ['6', '4', '6'] if '4' in levels else ['6']
+                expected.append(str(args.check_refinement))
                 if args.resume_wheel:
                     expected.extend(['1', '0'])
                 assert [level for level, _ in groupby(levels)] == expected, levels

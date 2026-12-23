@@ -825,14 +825,14 @@ static void check_dense_snapshot(rfbClientPtr client) {
     assert(!webp_enabled);
 }
 
-static void check_strip(rfbClientPtr client) {
+static void check_strip(rfbClientPtr client, int level) {
     int quality = client->tightQualityLevel;
     sraRegion *full = sraRgnCreateRect(0, 0, PITCH, ROWS);
     sraRegion *icon = sraRgnCreateRect(10, ROWS-100, 110, ROWS);
     clear_strip();
     sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnOr(client->requestedRegion, full);
-    client->tightQualityLevel = 6;
+    client->tightQualityLevel = level;
     save_strip(client);
     assert(!strip.pixels);
     assert(enable_strip(client, NULL, LUMA_STRIP));
@@ -855,7 +855,7 @@ static void check_strip(rfbClientPtr client) {
     assert(!strip.lossy);
     sraRgnMakeEmpty(client->modifiedRegion);
     client->preferredEncoding = encoding;
-    client->tightQualityLevel = 6;
+    client->tightQualityLevel = level;
     save_strip(client);
     assert(strip.pixels);
     client->tightQualityLevel = -1;
@@ -882,7 +882,7 @@ static void check_strip(rfbClientPtr client) {
 
     // A late pull must save the pre-hover image before any JPEG damage.
     assert(enable_strip(client, NULL, LUMA_STRIP));
-    client->tightQualityLevel = 6;
+    client->tightQualityLevel = level;
     save_strip(client);
     assert(strip.staged && strip.pixels);
     backing[ROWS-1][109] ^= 1;
@@ -949,6 +949,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_scroll_refinement(client, 0);
     check_scroll_refinement(client, 1);
     check_scroll_refinement(client, 3);
+    check_scroll_refinement(client, 4);
     check_scroll_refinement(client, 6);
     check_focus_refinement(client);
     check_column_refinement(client);
@@ -1145,7 +1146,8 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     close(channel[0]);
     close(channel[1]);
-    check_strip(client);
+    check_strip(client, 4);
+    check_strip(client, 6);
     check_dense_snapshot(client);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);

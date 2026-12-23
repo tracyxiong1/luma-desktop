@@ -185,6 +185,7 @@ function setTimeout(fn, delay) {
 }
 function clearTimeout(timer) { timers.delete(timer); }
 const performance = {now: () => now};
+const DOCK_PULL_BITS_PER_MS = 2500;
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const assert = require('node:assert/strict');
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
@@ -342,6 +343,25 @@ assert.equal(rest.scrollEnd, settled);
 now += 16;
 rest._sendMouse(237,950,0);
 assert.notEqual(rest.scrollEnd, settled);
+// A sweep changes the wire quality only on a capable narrow link.
+for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[false,1500,false]]) {
+  let changes = 0;
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:capable ? {dock_sweep_quality:4} : {}}, losslessBitsPerMs:rate,
+    bottomTravel:0, bottomAnchor:[200,950], bottomMoveAt:now,
+    _sendEncodings(){ changes++; }
+  });
+  for (const x of [207,220,231,232,250]) {
+    now += 16;
+    dock._sendMouse(x,950,0);
+    assert.equal(!!dock.narrowSweep, expected && x >= 250);
+  }
+  dock._sendMouse(273,950,0);
+  assert.equal(changes, Number(expected));
+  dock._sendMouse(273,400,0);
+  assert.ok(!dock.narrowSweep);
+  assert.equal(changes, 2 * Number(expected));
+}
 now = 1000;
 function connect() {
   const socket = new EventTarget();
