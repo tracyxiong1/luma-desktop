@@ -1262,6 +1262,10 @@ Window {
                 active: false
                 sourceComponent: panel.searchComponent
             }
+            Connections {
+                target: searchLoader.item
+                function onClosed() { searchButton.dismissParkedHint() }
+            }
         }
         MenuHeader {
             id: notificationButton

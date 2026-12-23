@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import time
 
 from PIL import Image
 
@@ -31,7 +32,14 @@ def exercise(desk):
                 return button
 
         search = wait(header, 'Search header')
-        desk.send('mousemove', round(search['x'] + search['width']/2), 0, 'click', 1)
+        center = round(search['x'] + search['width']/2)
+        desk.send('mousemove', center, 0)
+        if index == 0:
+            def hint():
+                return shell()['top_panel'].get('header_hint', {})
+
+            initial = wait(hint, 'hover shows the Search label')
+        desk.send('click', 1)
         wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'Search opens')
 
         desk.send('key', 'ctrl+a', 'key', 'BackSpace')
@@ -95,6 +103,26 @@ def exercise(desk):
         else:
             desk.send('key', 'Escape')
         wait(lambda: not shell()['catalog_popup_visible'], 'Search dismisses')
+        if index == 0:
+            time.sleep(.8)  # Longer than the 600 ms hover delay.
+            DOCK['snapshot'](desk, desk.run/'search-dismissed.png')
+            assert not hint(), hint()
+            desk.send('mousemove', center, 105)
+            wait(lambda: not hint(), 'pointer leaves Search')
+            desk.send('mousemove', center, 0)
+            wait(lambda: hint().get('text') == initial['text'], 'fresh hover restores the Search label')
+            area = (round(initial['x']), round(initial['y']),
+                    round(initial['x'] + initial['width']), round(initial['y'] + initial['height']))
+            with Image.open(desk.run/'search-dismissed.png') as before:
+                pixels = before.crop(area).tobytes()
+
+            def painted():
+                path = desk.run/'search-reentered.png'
+                DOCK['snapshot'](desk, path)
+                with Image.open(path) as frame:
+                    return frame.crop(area).tobytes() != pixels
+
+            wait(painted, 'the restored Search label reaches the screen')
 
 
 def main():
