@@ -854,6 +854,19 @@ class Browser(QAbstractListModel):
             return row['_name'], tuple(identity[key] for key in FIELDS)
         return None
 
+    @Slot(int, result=str)
+    def singleDragKey(self, index):
+        # Only resume a single, still selected source at the same position.
+        # Preserve raw names and full stat identities outside QML number conversion.
+        tab = self.current
+        if not tab.directory_identity or not 0 <= index < len(tab.rows):
+            return ''
+        entry = self.selection_entry(tab.rows[index])
+        if not entry or tab.selection != {entry[0]}:
+            return ''
+        return repr((tab.identity, self._navigation_revision, self._selection_revision,
+                     tuple(sorted(tab.directory_identity.items())), index, entry))
+
     def checkpoint_selection(self, tab):
         if not self._tab_session or self._closing:
             return

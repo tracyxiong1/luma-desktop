@@ -8145,6 +8145,17 @@ ApplicationWindow {
                             property bool doubleActivation: false
                             property bool preserveSelection: false
                             property bool dragAttempted: false
+                            property string sourceKey: ""
+                            property bool awaitingRefresh: false
+                            property bool pressedDuringRefresh: false
+                            readonly property bool resumeReady: awaitingRefresh && !browser.busy
+                            onResumeReadyChanged: if (resumeReady) Qt.callLater(resumeDrag)
+                            function resumeDrag() {
+                                if (!resumeReady) return
+                                awaitingRefresh = false
+                                if (pressed && root.active && sourceKey && sourceKey === browser.singleDragKey(index))
+                                    listing.startFileDrag(false)
+                            }
                             property point pressPoint
                             property int pressGeneration
                             property int pressModifiers
@@ -8153,19 +8164,22 @@ ApplicationWindow {
                                 nameJump.clear()
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                                 pressGeneration = browser.generation
+                                pressedDuringRefresh = browser.busy
                                 pressModifiers = mouse.modifiers
                                 dragAttempted = false
+                                awaitingRefresh = false
                                 preserveSelection = mouse.modifiers === Qt.NoModifier && row.entryInfo.selected
                                 // A Shift click selects a range on release. A Shift drag
                                 // starts with just the pressed row or the existing selection.
                                 if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
                                     browser.pick(index,mouse.modifiers)
                                 listing.forceActiveFocus()
+                                sourceKey = mouse.modifiers === Qt.NoModifier ? browser.singleDragKey(index) : ""
                                 activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
                             }
                             onPositionChanged: mouse => {
                                 const moving = mouse.modifiers === Qt.ShiftModifier
-                                if (!pressed || dragAttempted || pressGeneration !== browser.generation
+                                if (!pressed || dragAttempted
                                         || (pressModifiers !== Qt.NoModifier && pressModifiers !== Qt.ShiftModifier)
                                         || (!moving && mouse.modifiers !== Qt.NoModifier)) return
                                 if (Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y)
@@ -8174,12 +8188,18 @@ ApplicationWindow {
                                 activationHandle = ""
                                 doubleActivation = false
                                 fileOpener.cancelDefault()
+                                if (pressedDuringRefresh || browser.busy || pressGeneration !== browser.generation) {
+                                    // Never transfer a move or a changed selection across a rescan.
+                                    if (sourceKey && !moving) awaitingRefresh = true
+                                    return
+                                }
                                 if (!row.entryInfo.selected) browser.pick(index, Qt.NoModifier)
                                 listing.startFileDrag(moving)
                             }
                             onClicked: mouse => { listing.forceActiveFocus(); }
                             onDoubleClicked: mouse => { doubleActivation = true; mouse.accepted = false; }
                             onReleased: mouse => {
+                                awaitingRefresh = false
                                 const original = activationHandle; activationHandle = ""
                                 if (!dragAttempted && (preserveSelection || pressModifiers === Qt.ShiftModifier) && containsMouse
                                         && pressGeneration === browser.generation)
@@ -8190,7 +8210,7 @@ ApplicationWindow {
                                 } else fileOpener.cancelDefault()
                                 doubleActivation = false
                             }
-                            onCanceled: { activationHandle = ""; doubleActivation = false; fileOpener.cancelDefault(); }
+                            onCanceled: { awaitingRefresh = false; activationHandle = ""; doubleActivation = false; fileOpener.cancelDefault(); }
                         }
                         background: Rectangle {
                             anchors.fill: parent

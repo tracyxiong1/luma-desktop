@@ -205,15 +205,19 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     wait(lambda: focus() == archive.name and ui()['contentY'] == 0, 'Home brings the first row into view')
     record('grid arrows, selection modifiers and page navigation use the shared Files selection model')
 
-    before_copy = state()['generation']
-
-    def start_drag():
+    def start_drag(*, refresh=False):
         x, y = point(tile(raw_label)['geometry'])
-        desk.send('mousemove', x, y, 'mousedown', 1, 'sleep', .06, 'mousemove', x + 28, y)
+        generation = state()['generation']
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        if refresh:
+            desk.send('key', 'F5')
+            wait(lambda: (current := state())['generation'] > generation and not current['busy'],
+                 'the unchanged drag source survives a refresh during the press')
+        desk.send('sleep', .06, 'mousemove', x + 28, y)
         wait(lambda: ui()['fileDragActive'], 'the native file drag starts from a tile')
 
     try:
-        start_drag()
+        start_drag(refresh=worktree)
         desk.send('mousemove', *point(tile(archive.name)['geometry']))
         wait(lambda: tile(archive.name)['dropTarget'], 'the first folder tile is highlighted')
         desk.send('mousemove', *point(tile(inbox.name)['geometry']))
@@ -224,9 +228,6 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     copied = inbox/raw.name
     wait(copied.is_file, 'the neighboring folder receives the raw-byte filename')
     wait(lambda: not state()['task_busy'] and not ui()['fileDragActive'], 'the Files queue has settled')
-    # A copy refreshes the grid. A press on the outgoing delegate is cancelled.
-    wait(lambda: (current := state())['generation'] > before_copy and not current['busy'],
-         'the refreshed grid is ready for the second drag')
     assert copied.read_bytes() == raw.read_bytes() and not (archive/raw.name).exists()
     record('dragging horizontally between adjacent folder icons copies into the second folder only')
 
@@ -250,6 +251,24 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     assert {batch['id'] for batch in state()['batches']} == batches
     assert not (archive/raw.name).exists() and not (moved/raw.name).exists()
     record('a folder replaced under a held grid drop does not receive the source file')
+
+    if worktree:
+        replacement = home/'replacement.txt'
+        replacement.write_bytes(b'a different file')
+        x, y = point(tile(raw_label)['geometry'])
+        generation = state()['generation']
+        try:
+            desk.send('mousemove', x, y, 'mousedown', 1)
+            wait(lambda: selection() == {raw_label}, 'the original drag source is selected')
+            replacement.replace(raw)
+            desk.send('key', 'F5')
+            wait(lambda: (current := state())['generation'] > generation and not current['busy']
+                 and raw_label not in selection(), 'the replacement invalidates the selection')
+            desk.send('mousemove', x + 28, y, 'sleep', .15)
+            assert not ui()['fileDragActive'] and raw_label not in selection()
+        finally:
+            desk.send('mouseup', 1)
+        record('a held press cannot start a drag of a replacement with the same raw name')
 
     desk.send('key', 'ctrl+n')
     second = wait(lambda: next((row for row in desk.state()['windows']
