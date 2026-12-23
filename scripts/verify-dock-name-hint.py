@@ -510,6 +510,26 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         frame(report/'missing-keyboard-name-hint.png')
         raise
     image.save(report/'dock-keyboard-name-hint.png')
+    if worktree and position != 'bottom' and width == 640:
+        # The pointer is stationary over Canvas while the keyboard is on
+        # Studio. Its menu badge must match the idle row, even at 2x.
+        row = entry(SHORT[0])
+        assert row['hovered']
+        chooser = 'chooser:' + row['key'].split(':', 1)[1]
+        area = next(item['geometry'] for item in ui()['dock_controls'] if item['key'] == chooser)
+        panel = dock()
+        x, y = panel['x'] + area['x'], panel['y'] + area['y']
+        badge = tuple(round(v * scale) for v in (x, y, x + area['width'], y + area['width']))
+        move(window['x']+100, window['y']+106)
+        wait(lambda: not entry(SHORT[0])['hovered'], 'pointer leaves the unselected app')
+        time.sleep(.2)
+        idle = frame(report/'dock-keyboard-idle.png')
+        delta = ImageChops.difference(image.crop(badge), idle.crop(badge)).getbbox()
+        record('the pointer does not reveal a second menu badge during keyboard focus',
+               badge=badge, changed=delta)
+        assert delta is None, (badge, delta)
+        hover(SHORT[0])
+        keyboard_hint(LONG[1])
     assert focus_control(key)
     assert not desk.control.request('metrics')['pointer_grabbed']
     record('the passive, fully visible name follows keyboard focus with the pointer over another entry', geometry=shown)

@@ -5222,9 +5222,12 @@ ApplicationWindow {
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
-                            readonly property bool showTools: theme.highContrast || applicationButton.hovered
-                                || windowChooser.hovered || pinGrip.containsMouse || dockApplications.pinDragActive
-                                || (desktop.dockKeyboard.active && (applicationButton.activeFocus || windowChooser.activeFocus))
+                            // Keep a parked pointer from marking a second entry
+                            // while the keyboard owns the Dock selection.
+                            readonly property bool keyboardSelection: desktop.rootFocused && desktop.dockKeyboard.active
+                            readonly property bool showTools: theme.highContrast || dockApplications.pinDragActive
+                                || (keyboardSelection ? applicationButton.activeFocus || windowChooser.activeFocus
+                                    : applicationButton.hovered || windowChooser.hovered || pinGrip.containsMouse)
                             property alias inlineLabel: dockLabel
                             property alias statusMark: dockStatus
                             property alias recentSeparator: recentSectionSeparator
@@ -5334,7 +5337,7 @@ ApplicationWindow {
                                 // An empty desktop can return Qt focus to the Dock after
                                 // closing a menu without entering Dock keyboard navigation.
                                 readonly property bool showPointerFeedback: allowFeedback && !pinGrip.containsMouse
-                                    && !(desktop.rootFocused && desktop.dockKeyboard.active)
+                                    && !applicationEntry.keyboardSelection
                                 readonly property bool nameHintNeeded: !dockLabel.visible || dockLabel.truncated
                                 // Keep the passive popup alive through the pointer gesture.
                                 readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded
