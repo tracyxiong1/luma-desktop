@@ -2611,7 +2611,12 @@ ApplicationWindow {
                     pointerHeaders: workspacePage ? [topPanel.spacesAnchor, topPanel.windowAnchor] : []
                     onNavigate: direction => topPanel.selectMenu(direction)
                     onDiagnosticsChanged: if (workspacePage) Qt.callLater(topPanel.record)
-                    alternateContent: barMenu ? windowPage : null
+                    // The shared header popup also serves the system and file menus.
+                    // Build the window grid only on its first visit, then keep
+                    // its action callbacks alive across subsequent page changes.
+                    property bool windowPageLoaded: false
+                    alternateContent: windowPageLoaded ? windowPage : null
+                    onAlternatePageChanged: if (alternatePage) windowPageLoaded = true
                     Component {
                         id: windowPage
                         WindowMenuContent { bridge: desktop; menu: applicationDirectory; windowTarget: applicationDirectory.originalWindow }
@@ -2620,12 +2625,12 @@ ApplicationWindow {
                         // Avoid converting the previous app rows to menu delegates
                         // before startDirectory publishes the actual header actions.
                         switchingCatalogPage = header !== topPanel.spacesAnchor && header !== topPanel.windowAnchor
+                        switchedHeader = switchingCatalogPage ? header : null
                         openingHeader = header
                         const target = desktop.menuInfo
                         originalWindow = target.window
                         originalFullscreen = target.fullscreen
                         alternatePage = header === topPanel.windowAnchor
-                        switchedHeader = alternatePage || header === topPanel.spacesAnchor ? null : header
                         // Set the grid's implicit height before creating the native popup.
                         if (alternatePage) layoutWindowPage()
                     }

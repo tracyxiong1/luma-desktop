@@ -394,6 +394,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             desk.send('key', 'Left')
             wait(lambda: shell()['top_panel']['selected_menu'] == 'window'
                  and shell()['top_panel']['menu']['visible'], 'Left wraps from Luma to Window')
+            wait(lambda: shell()['top_panel']['menu']['window_grid'], 'Window constructs its layout grid')
             desk.send('key', 'Right')
             wait(lambda: system_ready('system:desktop.restore'), 'Right wraps from Window to Luma')
             wait(lambda: shortcut_ready('Super+J'), 'Restore Windows displays the customized binding')

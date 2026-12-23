@@ -542,6 +542,9 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
                  pixels=frame['headless_export']['pixels'])
             for frame in frames['samples'] if 'headless_export' in frame]
         assert results['menu_exports']
+        panel = json.loads((run/'shell-state.json').read_text())['top_panel']
+        assert panel['selected_menu'] == 'system', panel['selected_menu']
+        assert not panel['menu']['window_grid'], 'opening Luma constructed the Window grid'
         results['menu_damage'] = check_menu_damage(frames)
         results['menu_bytes'] = sum(n for _, n in writes)
         (run.parent/'menu-writes.json').write_text(json.dumps(
