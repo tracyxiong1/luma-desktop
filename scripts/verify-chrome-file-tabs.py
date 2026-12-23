@@ -186,6 +186,18 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Beta | b')
         report['steps'].append('Chrome page zoom changes viewport size and preserves input focus through reset')
 
+    def portal_chooser():
+        return next((w for w in desk.state()['windows'] if w['app_id'] == 'org.luma.FileChooser'
+                     and w['visible'] and w['active'] and w['buffer']), None)
+
+    def chooser_log(window):
+        requests = helpers.read(desk.run/'portal-state.json').get('requests', [])
+        handle = next((r['handle'] for r in requests if r.get('pid') == window['pid']), None)
+        if handle:
+            path = desk.run/(handle.rsplit('/', 1)[-1] + '-chooser.json')
+            if path.is_file():
+                return path
+
     if report.get('pick_file'):
         if report['click_open']:
             from capture import capture
@@ -204,21 +216,9 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         else:
             desk.send('key', 'o')
 
-        def chooser():
-            return next((w for w in desk.state()['windows'] if w['app_id'] == 'org.luma.FileChooser'
-                         and w['visible'] and w['active'] and w['buffer']), None)
-
-        dialog = wait(chooser, 'Chrome opens the active portal chooser', 15)
+        dialog = wait(portal_chooser, 'Chrome opens the active portal chooser', 15)
         assert dialog['backend'] == 'wayland'
         report['picker_windows'] = [dialog['id']]
-
-        def chooser_log(window):
-            requests = helpers.read(desk.run/'portal-state.json').get('requests', [])
-            handle = next((r['handle'] for r in requests if r.get('pid') == window['pid']), None)
-            if handle:
-                path = desk.run/(handle.rsplit('/', 1)[-1] + '-chooser.json')
-                if path.is_file():
-                    return path
 
         log = wait(lambda: chooser_log(dialog), 'chooser diagnostics')
 
@@ -228,7 +228,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         def click_picker(action, name=None, double=False):
             def target():
                 current = ui()['ui']
-                window = chooser()
+                window = portal_chooser()
                 if (not window or window['layout_pending'] or not current.get('active')
                         or (current['width'], current['height']) != (window['width'], window['height'])):
                     return None
@@ -302,7 +302,7 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
         focused('Browser read | ' + receipt)
         if report.get('replacement_file'):
             desk.send('mousemove', *report['picker_clicks']['page'], 'click', 1)
-            replacement = wait(chooser, 'Chrome requests a replacement selection', 15)
+            replacement = wait(portal_chooser, 'Chrome requests a replacement selection', 15)
             assert replacement['backend'] == 'wayland' and replacement['id'] not in report['picker_windows']
             report['picker_windows'].append(replacement['id'])
             log = wait(lambda: chooser_log(replacement), 'replacement chooser diagnostics')
@@ -324,12 +324,12 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
             desk.send('key', 'shift+Tab', 'key', 'End')
         if report['cancel_picker']:
             desk.send('key', 'o')
-            reopened = wait(chooser, 'Chrome reopens the portal chooser', 15)
+            reopened = wait(portal_chooser, 'Chrome reopens the portal chooser', 15)
             assert reopened['backend'] == 'wayland' and reopened['id'] not in report['picker_windows']
             report['picker_windows'].append(reopened['id'])
             if report['click_cancel']:
                 def cancel_target():
-                    window = chooser()
+                    window = portal_chooser()
                     if not window or window['id'] != reopened['id'] or window['layout_pending']:
                         return None
                     path = chooser_log(window)
@@ -1150,6 +1150,38 @@ def exercise(desk, home, report, video_session=None, viewer=None, link=None, mou
          'background Files lists all final names without temporary rows')
     report['download'] = dict(directory=downloads.name, original=download_name, preserved=list(existing),
                               saved=target.name, bytes=target.stat().st_size)
+    if report['open_download']:
+        desk.send('key', 'Escape', 'key', 'ctrl+t')
+        focused('New Tab')
+        desk.send('key', 'ctrl+o')
+        dialog = wait(portal_chooser, 'Chrome Open File activates the portal chooser', 15)
+        assert dialog['backend'] == 'wayland'
+        log = wait(lambda: chooser_log(dialog), 'Open File chooser diagnostics')
+        report['download']['chooser'] = dialog['id']
+
+        def open_row(folder, name):
+            def listing():
+                data = helpers.read(log)
+                if (data.get('path') == str(folder) and not data['browser_busy']
+                        and data['ui']['listingFocused']):
+                    return [row['name'] for row in data['rows']]
+
+            names = wait(listing, 'Open File lists ' + str(folder))
+            index = names.index(name)
+            desk.send('key', 'Home', *(['key', 'Down'] * index), 'key', 'Return')
+
+        desk.send('key', 'ctrl+l')
+        wait(lambda: helpers.read(log)['ui']['addressFocused'], 'Open File address field is focused')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', str(home))
+        desk.send('key', 'Return')
+        open_row(home, DOWNLOADS)
+        open_row(downloads, target.name)
+        focused('Downloaded | 新文件')
+        desk.send('key', 'ctrl+w')
+        focused('Alpha | downloaded')
+        report['steps'].append('Chrome Open File loads the new numbered download and returns to Alpha')
+
     if report.get('show_download'):
         from capture import capture
 
@@ -1536,6 +1568,8 @@ def main():
                         help='move the selected download to Home before opening it in Chrome')
     parser.add_argument('--rename-download', action='store_true',
                         help='rename a downloaded HTML file in Files before reopening it in Chrome')
+    parser.add_argument('--open-download', action='store_true',
+                        help='open the saved HTML with Ctrl+O in Chrome before revealing it in Files')
     parser.add_argument('--reopen-download', action='store_true',
                         help='download HTML and open it in Chrome from the revealed Files selection')
     parser.add_argument('--show-download', action='store_true',
@@ -1573,7 +1607,7 @@ def main():
         args.restore_download = True
     if args.keep_both:
         args.move_download = True
-    if args.rename_download or args.move_download or args.restore_download:
+    if args.open_download or args.rename_download or args.move_download or args.restore_download:
         args.reopen_download = True
     if args.reopen_download:
         args.show_download = True
@@ -1610,6 +1644,7 @@ def main():
     report['reorder_tabs'] = args.reorder_tabs
     report['live_default'] = args.live_default
     report['numbered_download'] = args.numbered_download
+    report['open_download'] = args.open_download
     report['reopen_download'] = args.reopen_download
     report['rename_download'] = args.rename_download
     report['move_download'] = args.move_download
