@@ -237,12 +237,28 @@ class Preview(QObject):
         index = self.selected_index()
         return self.browser.current.rows[index] if index >= 0 else None
 
+    def preview_selection(self):
+        tab = self.browser.current
+        if len(tab.selection) < 2:
+            return []
+        return [i for i, row in enumerate(tab.rows)
+                if row['_name'] in tab.selection and self.can_preview_row(row)]
+
+    @Property(bool, notify=fileNavigationChanged)
+    def multipleFiles(self):
+        return len(self.preview_selection()) > 1
+
     def adjacent_file(self, direction):
         if self.browser.busy:
             return -1
         current = self.selected_index()
         if current < 0:
             return -1
+        # A folder mixed with one file still uses ordinary folder navigation.
+        selected = self.preview_selection()
+        if len(selected) > 1:
+            target = selected.index(current) + direction
+            return selected[target] if 0 <= target < len(selected) else -1
         rows = self.browser.current.rows
         stop = len(rows) if direction > 0 else -1
         return next((i for i in range(current + direction, stop, direction) if self.can_preview_row(rows[i])), -1)
@@ -373,7 +389,11 @@ class Preview(QObject):
         if self._opened and distance in (-1, 1):
             target = self.adjacent_file(distance)
             if target >= 0:
-                self.browser.select(target)
+                tab = self.browser.current
+                if tab.rows[target]['_name'] in tab.selection:
+                    self.browser.stepModified(target - tab.selected_row, Qt.ControlModifier.value)
+                else:
+                    self.browser.select(target)
 
     @Slot(int)
     def stepPage(self,distance):

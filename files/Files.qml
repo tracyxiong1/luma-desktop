@@ -1631,6 +1631,16 @@ ApplicationWindow {
                 focusContent()
             }
         }
+        function navigateFile(event) {
+            if (!opened || toolsOpen || outlineOpen || findOpen || pdfPageTextOpen
+                    || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier
+                    || (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right))
+                return false
+            if (!event.isAutoRepeat)
+                filePreview.stepFile(event.key === Qt.Key_Right ? 1 : -1)
+            event.accepted = true
+            return true
+        }
         function focusContent() {
             const focused = root.activeFocusItem
             // A disabled navigation button can leave focus on the popup itself.
@@ -2675,8 +2685,13 @@ ApplicationWindow {
                             if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)
                                 return
                             switch (event.key) {
-                            case Qt.Key_Left: previewImageScroll.pan(-40, 0); break
-                            case Qt.Key_Right: previewImageScroll.pan(40, 0); break
+                            case Qt.Key_Left:
+                            case Qt.Key_Right:
+                                if (filePreview.status === "ready" && !previewImageScroll.pointerPannable
+                                        && previewDialog.navigateFile(event))
+                                    return
+                                previewImageScroll.pan(event.key === Qt.Key_Left ? -40 : 40, 0)
+                                break
                             case Qt.Key_Up: previewImageScroll.pan(0, -40); break
                             case Qt.Key_Down: previewImageScroll.pan(0, 40); break
                             default: return
@@ -2731,6 +2746,10 @@ ApplicationWindow {
 
                     TextArea {
                         id: previewText
+                        Keys.onPressed: event => {
+                            if (!selectedText.length && filePreview.multipleFiles)
+                                previewDialog.navigateFile(event)
+                        }
                         text: previewDialog.pdfPageTextOpen ? previewDialog.pdfPageTextView.text : filePreview.text
                         placeholderText: previewDialog.showPdfPageText
                             ? (previewDialog.pdfPageTextView.recognizing ? "Recognizing page text…"

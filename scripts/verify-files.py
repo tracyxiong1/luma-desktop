@@ -2370,6 +2370,26 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 close_preview()
                 record('Quick Preview navigates from the displayed file and stops at the file bounds without selecting folders')
 
+                choose('a.txt', False)
+                ev('key', 'ctrl+Down', 'ctrl+Down', 'ctrl+space')
+                def pair_selected():
+                    value = files()
+                    return [value['rows'][i]['name'] for i in value['selected_rows']] == ['a.txt', 'c.txt']
+                wait(pair_selected, 'select two nonadjacent documents')
+                ev('key', 'space')
+                assert not preview_file('c.txt')['ui']['previewNext']['enabled']
+                ev('key', 'Left')
+                assert not preview_file('a.txt')['ui']['previewPrevious']['enabled']
+                ev('key', 'Right')
+                preview_file('c.txt')
+                click('previewPrevious')
+                preview_file('a.txt')
+                click('previewNext')
+                preview_file('c.txt')
+                close_preview()
+                assert pair_selected()
+                record('arrow keys and buttons visit only selected documents and preserve both selections')
+
                 choose('Folder link', False)
                 ev('key', 'shift+Down', 'ctrl+Up')
                 wait(lambda: (value := files())['rows'][value['selected']]['name'] == 'Folder link'
@@ -2386,6 +2406,21 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 assert not preview_file(inserted.name)['ui']['previewPrevious']['enabled']
                 close_preview()
                 record('mixed selection previews only its file and a live insert updates its navigation')
+
+                from PIL import Image
+                for name, color in [('e.png', 'blue'), ('f.png', 'green')]:
+                    Image.new('RGB', (200, 100), color).save(neighbors/name)
+                wait(lambda: not files()['busy'] and files()['rows'][-1]['name'] == 'f.png',
+                     'the watcher adds the two images')
+                choose('e.png', False)
+                ev('key', 'space')
+                preview_file('e.png')
+                ev('key', 'Right')
+                preview_file('f.png')
+                ev('key', 'Left')
+                preview_file('e.png')
+                close_preview()
+                record('Left and Right navigate adjacent images while the picture fits')
                 ev('key', 'alt+Left')
                 loaded(fixture)
             if (args.context_menu or args.context_menu_resize or args.copy_location or args.folder_new_tab or args.duplicate
