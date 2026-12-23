@@ -714,6 +714,27 @@ Popup {
             // Scrolling moves rows under a stationary pointer. Recheck once
             // after the list settles, without tracking every animated frame.
             onMovementEnded: if (listPointer.hovered) listPointer.followPointer(true)
+            // Pixel deltas already carry the intended displacement. A MouseArea
+            // can pass ordinary notches back to the list's animated wheel path.
+            MouseArea {
+                anchors.fill: parent
+                enabled: list.contentHeight > list.height
+                acceptedButtons: Qt.NoButton
+                z: 2
+                onWheel: event => {
+                    const delta = event.pixelDelta
+                    if (Math.abs(delta.y) <= Math.abs(delta.x) || event.modifiers !== Qt.NoModifier
+                            || event.buttons !== Qt.NoButton) {
+                        event.accepted = false
+                        return
+                    }
+                    list.cancelFlick()
+                    const bottom = list.originY + list.contentHeight - list.height
+                    list.contentY = Math.max(list.originY, Math.min(bottom, list.contentY - delta.y))
+                    if (listPointer.hovered) listPointer.followPointer(true)
+                    event.accepted = true
+                }
+            }
             // Each page has distinct accessible rows. Action state updates
             // preserve the page's delegates and keyboard focus.
             model: {

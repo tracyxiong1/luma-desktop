@@ -341,6 +341,33 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
                        before=before, selected=selected, command=command)
                 open_commands()
                 bounds(height)
+                if desk.remote:
+                    desk.send('mousemove', x, y)
+                    wait(lambda: menu()['selection'] == 4, 'Command 02 is under the parked pointer')
+                    def command_y():
+                        return a11y.node('Command 02', 'menu item')['rect'][1]
+                    origin = command_y()
+                    offsets = []
+                    for delta, expected, index in [(8, 8, 4), (16, 24, 5), (-16, 8, 4), (24, 32, 5)]:
+                        desk.remote.scroll_pixels(delta)
+                        time.sleep(.35)
+                        offsets.append(origin - command_y())
+                        assert abs(offsets[-1] - expected) <= 1, (offsets, menu()['selection'])
+                        assert menu()['selection'] == index, (offsets, menu()['selection'])
+                    # Reverse within a single gesture before the finger timeout.
+                    for delta in [8] * 12 + [-8] * 4:
+                        desk.remote.scroll_pixels(delta)
+                        time.sleep(.016)
+                    time.sleep(.35)
+                    offsets.append(origin - command_y())
+                    assert abs(offsets[-1] - 96) <= 1 and menu()['selection'] == 7, offsets
+                    desk.send('click', 1)
+                    wait(lambda: not menu().get('opened') and title() == 'GTK 4 command 05',
+                         'the parked pointer activates Command 05 after reversing pixel scroll')
+                    record('pixel scrolling moves the menu and reverses without losing the hover target',
+                           offsets=offsets)
+                    open_commands()
+                    bounds(height)
             if height == 480:
                 desk.send('mousemove', box['x'] + box['width']//2, box['y'] + 189)
                 wait(lambda: menu()['selection'] == 4, 'the pointer highlights Command 02 before End')
