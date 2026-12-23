@@ -151,6 +151,26 @@ def exercise(desk, a11y, power, record, radio=None, wifi=None):
         wait(lambda: panel()['battery']['focused'] and panel()['header_hint'].get('text') == 'Battery 50%',
              'Window leads to the battery and its keyboard hint')
 
+    def check_parked_hint(key, label):
+        activate_status(desk, panel, key, label)
+        wait(lambda: panel().get('control_center', {}).get('native_focused'), key+' opens Controls')
+        send('key', 'Escape')
+        wait(lambda: not panel().get('control_center', {}).get('visible')
+             and helpers.read(run/'qt-ime.json').get('focused'), key+' popup restores Notes')
+        time.sleep(.8)  # Exceed the normal 600 ms tooltip delay.
+        capture(desk.session['display'], desk.session['xauthority'], run/(key+'-after-dismissal.png'),
+                desk.session['host_window'])
+        assert not panel()['header_hint'], panel()['header_hint']
+        icon = panel()[key]
+        scale = desk.state()['outputs'][0]['scale']
+        send('mousemove', 240, 160)
+        wait(lambda: not panel()['header_hint'], 'no hint in the editor')
+        send('mousemove', round((icon['x'] + icon['width']/2)*scale), round(14*scale))
+        wait(lambda: panel()['header_hint'].get('text') == label, key+' hint after pointer re-entry')
+        send('mousemove', 240, 160)
+        wait(lambda: not panel()['header_hint'], key+' hint clears after exit')
+        record(key+' hint stays dismissed until pointer re-entry')
+
     notes = wait(lambda: desk.window('org.luma.Probe'), 'real Notes window')
     activate_window_menu(desk.control, run, notes['id'], send)
     wait(lambda: helpers.read(run/'qt-ime.json').get('focused'), 'original Notes editing focus')
@@ -180,6 +200,7 @@ def exercise(desk, a11y, power, record, radio=None, wifi=None):
     gap = neighbor["x"] - icon["x"] - icon["width"]
     assert gap == 0, (gap, icon, neighbor)
     record("battery and adjacent status targets meet without a dead strip")
+    check_parked_hint('battery', 'Battery 50%')
     if radio:
         search = strip['search_button']
         radio.serve('ethernet', flags=0)
@@ -191,6 +212,7 @@ def exercise(desk, a11y, power, record, radio=None, wifi=None):
                     return state
         wired = wait(lambda: connected('ethernet'), 'battery, Ethernet and Search form a continuous strip')
         record('adding Ethernet moves the battery left without shifting Search')
+        check_parked_hint('network', 'Ethernet connected')
         focus_battery()
         send('key', 'Tab')
         wait(lambda: panel()['network']['focused'] and panel()['header_hint'].get('text') == 'Ethernet connected',

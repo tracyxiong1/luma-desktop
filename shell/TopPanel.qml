@@ -112,8 +112,8 @@ Window {
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, viewButton, goButton]
     readonly property Item hoveredHeader: timeLabel.hovered && !timeLabel.hintDismissed ? timeLabel
-        : batteryButton.visible && batteryButton.hovered ? batteryButton
-        : networkButton.visible && networkButton.hovered ? networkButton
+        : batteryButton.visible && batteryButton.hovered && !batteryButton.hintDismissed ? batteryButton
+        : networkButton.visible && networkButton.hovered && !networkButton.hintDismissed ? networkButton
         : currentAppHover.hovered && currentApp.visible && currentApp.truncated ? currentApp
         : appMenuButton.namedHeader && appMenuButton.hovered && !appMenuButton.hintDismissed
             && appMenuButton.contentItem.truncated ? appMenuButton
@@ -1393,6 +1393,8 @@ Window {
                         onOpened: Qt.callLater(panel.record)
                         onClosed: {
                             controlButton.dismissParkedHint()
+                            if (batteryButton.visible) batteryButton.dismissParkedHint()
+                            if (networkButton.visible) networkButton.dismissParkedHint()
                             Qt.callLater(panel.record)
                         }
                         onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
