@@ -556,6 +556,25 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         action('refresh')
         wait(lambda: state()['generation'] > previous and not state()['busy'], 'Refresh reloads the directory')
         record('Refresh in Actions reloads the single-tab folder')
+    if check_hints and not desk.remote:
+        click(wide['newFolderTask'])
+        wait(lambda: view()['operationVisible'], 'New Folder opens from the toolbar')
+        key('Escape')
+        wait(lambda: not (ui := view())['operationVisible'] and ui['newFolderTask']['focused'],
+             'New Folder returns to its button')
+        key('Tab')
+        wait(lambda: view()['fileActionsButton']['focused'], 'Tab reaches Actions')
+        for trigger in ('Down', 'Return', 'KP_Enter', 'space'):
+            key(trigger)
+            wait(lambda: (ui := view())['compactActionsOpen'] and ui['compactActionsIndex'] >= 0,
+                 f'{trigger} opens Actions with a selected command')
+            key('Escape')
+            wait(lambda: not (ui := view())['compactActionsOpen'] and ui['fileActionsButton']['focused'],
+                 f'Escape restores Actions after {trigger}')
+        key('shift+Tab')
+        wait(lambda: view()['newFolderTask']['focused'], 'Shift+Tab returns to New Folder')
+        record('Down, Return, keypad Enter and Space open Actions and Escape restores keyboard focus')
+
     click(wide['listing'])
     wait(lambda: view()['listingFocused'], 'the listing receives keyboard input')
     key('Escape')

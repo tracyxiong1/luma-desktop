@@ -6508,6 +6508,13 @@ ApplicationWindow {
                 text: qsTr("Actions ▾")
                 Accessible.name: qsTr("File actions")
                 HoverHandler { id: actionsPointer }
+                Keys.onPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier
+                            || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter
+                                && event.key !== Qt.Key_Down)) return
+                    event.accepted = true
+                    if (!event.isAutoRepeat) clicked()
+                }
                 onClicked: {
                     // A tall menu can cover its own button. Its first hover
                     // at the click position must leave keyboard focus intact.
