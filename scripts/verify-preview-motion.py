@@ -628,11 +628,17 @@ window.motionReady = () => {
       if (!draining && deferDockPull && !this.frameStart && !this._display.pending())
         window.deferredDockPulls = (window.deferredDockPulls || 0) + 1;
       ''' + marker)
+                    marker = '          this.bottomStartX = point[0];'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + ' window.dockSweepStart = now;')
                     marker = 'this.narrowSweep = narrow;'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + """
-            if (narrow && this.awaitingDockPixels)
+            if (narrow && this.awaitingDockPixels) {
               window.earlySweepDistance ??= Math.abs(point[0] - this.bottomStartX);
+              (window.earlySweeps ??= []).push([Math.abs(point[0] - this.bottomStartX),
+                this.losslessBitsPerMs, now - window.dockSweepStart]);
+            }
             """)
                     marker = 'this.motionTimer = setTimeout(pull, '
                     assert modified.count(marker) == 1
@@ -845,8 +851,9 @@ window.markSettings = name => {
                 results['dock']['hover_restores'] = page.evaluate('window.stripRestores || 0')
                 distance = page.evaluate('window.earlySweepDistance ?? null')
                 results['dock']['early_sweep_distance'] = distance
-                if distance is not None:
-                    assert distance >= 96, distance
+                sweeps = results['dock']['early_sweeps'] = page.evaluate('window.earlySweeps || []')
+                for travel, rate, elapsed in sweeps:
+                    assert travel >= 96 and elapsed >= 0, sweeps
                 results['dock']['narrow_ticks'] = page.evaluate('window.narrowDockTicks || 0')
                 results['dock']['slow_ticks'] = page.evaluate('window.slowDockTicks || 0')
                 results['dock']['deferred_pulls'] = page.evaluate('window.deferredDockPulls || 0')

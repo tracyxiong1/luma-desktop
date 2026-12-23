@@ -1083,6 +1083,20 @@ for (const [capable, rate, expected] of [[true,2499,true],[true,2500,false],[fal
   assert.ok(!dock.narrowSweep);
   assert.equal(changes, 2 * Number(expected));
 }
+// Reversals within the slow-link threshold retain the entry quality.
+for (const [rate, step] of [[1000,16],[1249,24],[1000,25],[1250,16]]) {
+  let changes = 0;
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:{dock_sweep_quality:4}}, losslessBitsPerMs:rate,
+    bottomMoveAt:-Infinity, _sendEncodings(){ changes++; }
+  });
+  for (const x of [200,256,200,144,136]) {
+    now += step;
+    dock._sendMouse(x,950,0);
+    assert.ok(dock.awaitingDockPixels);
+    assert.equal(changes, 0);
+  }
+}
 // Net travel can cross a full icon before the entry frame returns.
 for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[false,1500,false]]) {
   let changes = 0;
