@@ -157,7 +157,9 @@ Window {
             visible: panel.hintHeader !== null
             readonly property bool textHint: panel.hintHeader === statusLabel || panel.hintHeader === currentApp
                 || panel.hintHeader === appMenuButton
-            readonly property int edgeInset: textHint ? 6 : 0
+            // Match the opaque hint's five-pixel margin even when the
+            // compositor draws the shadow outside the glass window.
+            readonly property int edgeInset: textHint ? 6 : Math.max(0, 5 - face.shadowInset)
             width: Math.min(panel.width - 2 * edgeInset, textHint ? 340 : Infinity, Math.ceil(label.implicitWidth) + 2 * (gap + face.shadowInset))
             height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight + face.shadowInset
             readonly property int gap: theme.tokens.space.lg

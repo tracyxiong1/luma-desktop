@@ -1267,9 +1267,17 @@ def exercise_header_hints(desk, record, result):
         desk.send('mousemove', *point(panel()['clock_geometry']))
         clock_hint = shown(panel()['clock_date'])
         assert not clock_hint['focused'] and notes()['active']
-        assert clock_hint['x'] + clock_hint['width'] == 320
+        # The opaque hint includes its own five-pixel shadow. Glass
+        # receives an external compositor shadow instead.
+        shadow = 5 if result['solid_hints'] else 0
+        right = clock_hint['x'] + clock_hint['width']
+        if 'bundle' in result:
+            assert right in (315 + shadow, 320), clock_hint
+        else:
+            assert right - shadow == 315, clock_hint
         boxes['clock'] = clock_hint
-        region = (round(clock_hint['x']+3), round(clock_hint['y']+3), 317,
+        region = (round(clock_hint['x']+3), round(clock_hint['y']+3),
+                  round(clock_hint['x']+clock_hint['width']-3),
                   round(clock_hint['y']+clock_hint['height']-3))
         wait(lambda: screenshot('clock-date.png').crop(region).tobytes() != before.crop(region).tobytes(),
              'the full calendar date appears at the right edge')
@@ -1367,6 +1375,8 @@ def exercise_header_hints(desk, record, result):
         assert 0 <= value['x'] < value['x'] + value['width'] <= 960
         assert notes()['active'] and not value['focused']
         assert panel()['clock_geometry'] == wide['clock_geometry']
+        if 'bundle' not in result:
+            assert value['x'] + value['width'] - shadow == 955, value
         screenshot('clock-date-wide.png')
         desk.send('mousemove', 4, 105)
         wait(lambda: not hint(), 'leaving the wide clock retires its date')
