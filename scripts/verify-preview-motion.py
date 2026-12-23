@@ -945,6 +945,23 @@ window.markSettings = name => {
                 assert not rested['dock_sweeping'] and label['name_presented'], label
                 assert label['text'] == 'System Settings', label
                 results['dock']['single_cell_sweeps'] = rested['dock_sweeps'] - before
+                # Resume from a visible name and cross the next icon one
+                # logical pixel at a time, slower than the short hint delay.
+                for x in range(294, 305):
+                    page.mouse.move(x, box['y'] + box['height'] - 42)
+                    page.wait_for_timeout(32 if x == 294 else 84)
+                resumed = dock_state()
+                assert resumed['dock_sweeping'], resumed['dock_name_hint']
+                assert resumed['dock_sweeps'] == before + 2, resumed['dock_sweeps']
+                # One-pixel tremor must still allow the name to appear.
+                for i in range(20):
+                    page.mouse.move(304 + (i % 2), box['y'] + box['height'] - 42)
+                    page.wait_for_timeout(40)
+                stopped = dock_state()
+                label = stopped['dock_name_hint']
+                assert not stopped['dock_sweeping'] and label['name_presented'], label
+                assert label['text'] == 'Applications', label
+                results['dock']['resumed_hint'] = label['text']
             if args.dock_only:
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()

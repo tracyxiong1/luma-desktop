@@ -2356,6 +2356,10 @@ ApplicationWindow {
                 onPointerXChanged: {
                     const dx = Math.abs(pointerX - waveX)
                     if (tracking && remoteWave && dx <= 1) {
+                        // A fine step can be the start of a slow sweep. Allow
+                        // one extension per burst so jitter cannot hide the name.
+                        if (dockHint.sweeping && !settleWave.running && dx > 0)
+                            dockHint.waitForRest()
                         settleWave.restart()
                         return
                     }
