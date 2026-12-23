@@ -5261,7 +5261,7 @@ ApplicationWindow {
                             readonly property bool ownsWindowMenu: !!windowMenu && windowMenu === dockHint.applicationMenu
                                 && !windowMenu.minimizedAnchor?.previewOnly
                             readonly property bool showTools: theme.highContrast || dockApplications.pinDragActive
-                                || (dockHint.applicationMenu ? ownsWindowMenu
+                                || (dockHint.menuOpen ? ownsWindowMenu
                                     : keyboardSelection ? applicationButton.activeFocus || windowChooser.activeFocus
                                     : applicationButton.hovered || windowChooser.hovered || pinGrip.containsMouse)
                             property alias inlineLabel: dockLabel
@@ -6026,12 +6026,13 @@ ApplicationWindow {
                                 acceptedButtons: Qt.LeftButton
                                 hoverEnabled: true
                                 preventStealing: true
-                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                cursorShape: pressed ? Qt.ClosedHandCursor : dockHint.menuOpen ? Qt.ArrowCursor : Qt.OpenHandCursor
                                 property string errorText: ""
                                 Accessible.ignored: true
                                 // Keep the drag target live, but a parked pointer
                                 // must not cover the keyboard selection with a tip.
-                                readonly property bool showHover: containsMouse && !applicationEntry.keyboardSelection
+                                readonly property bool showHover: containsMouse && !dockHint.menuOpen
+                                    && !applicationEntry.keyboardSelection
                                 // The attached Qt tooltip would cover the icons.
                                 // Use the same passive surface as application names.
                                 readonly property bool showGripHint: showHover && !pressed && dockHint.overDock

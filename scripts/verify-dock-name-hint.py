@@ -893,6 +893,26 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             tools = {c['key']: [c['tool_scale'], c['tool_spread']] for c in ui()['dock_controls']}
             record('the Trash menu releases the magnification wave over adjacent tools', tools=tools)
             assert all(pair == [1, 0] for pair in tools.values()), tools
+            # The popup owns pointer input even when Qt forwards motion to the Dock.
+            row = entry(LONG[0])
+            tile = row['geometry']
+            x, y = panel['x']+tile['x'], panel['y']+tile['y']
+            region = tuple(round(edge*scale) for edge in (x, y, x+tile['width'], y+tile['height']))
+            idle = frame().crop(region)
+            grip = row['pin_grip']
+            changed = {}
+            for target, point in [('chooser', chooser_center(LONG[0])),
+                                  ('grip', (panel['x']+grip['x']+grip['width']/2, panel['y']+grip['y']+grip['height']/2))]:
+                move(*point)
+                time.sleep(.45)
+                assert ui()['trash_menu'].get('native_focused') and not hint()
+                crossed = frame(report/f'trash-menu-{target}.png').crop(region)
+                # A 2x redraw can round the translucent icon edge by one channel level.
+                delta = ImageChops.difference(idle, crossed)
+                changed[target] = delta.point(lambda value: 0 if value <= 1 else value).getbbox()
+            record('the open Trash menu keeps application chooser badges and drag handles hidden', changed=changed)
+            assert not any(changed.values()), changed
+            move(*adjacent)
         if position != 'bottom':
             popup = desk.control.request('metrics')['shell_popup_geometry']
             center = popup['y'] + popup['height']/2
