@@ -80,6 +80,15 @@ def main():
                 desk = helpers.Desktop(run, session, control)
                 first = desk.open_app('Files', windows.FILES)
                 windows.activate(desk, first)
+                def hidden_rows(visible):
+                    state = application.files_state(run)
+                    return (not state.get('busy', True) and state.get('hidden') == visible
+                            and any(row['name'] == '.hidden.txt' for row in state['rows']) == visible)
+
+                desk.send('key', 'ctrl+shift+period')
+                wait(lambda: hidden_rows(True), 'show dotfiles with Ctrl+Shift+.')
+                desk.send('key', 'ctrl+shift+period')
+                wait(lambda: hidden_rows(False), 'hide dotfiles with Ctrl+Shift+.')
                 desk.send('key', 'ctrl+h')
                 wait(lambda: application.files_state(run).get('hidden'), 'actual hidden setting')
                 desk.control_click('files-state.json', windows.FILES, 'sort')

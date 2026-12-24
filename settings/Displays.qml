@@ -30,8 +30,30 @@ ApplicationWindow {
         focusNavigation(compactNavigation ? finder.sectionsButton : selectedNavigation())
         Qt.callLater(record)
     }
-    Shortcut { sequence: "Ctrl+["; enabled: window.canVisit(-1); onActivated: window.visitSection(-1) }
-    Shortcut { sequence: "Ctrl+]"; enabled: window.canVisit(1); onActivated: window.visitSection(1) }
+    Shortcut {
+        sequences: ["Ctrl+[", "Alt+Left", "Back"]
+        enabled: window.canVisit(-1)
+        autoRepeat: false
+        onActivated: window.visitSection(-1)
+    }
+    Shortcut {
+        sequences: ["Ctrl+]", "Alt+Right", "Forward"]
+        enabled: window.canVisit(1)
+        autoRepeat: false
+        onActivated: window.visitSection(1)
+    }
+    TapHandler {
+        parent: window.contentItem
+        acceptedButtons: Qt.BackButton | Qt.ExtraButton4
+        enabled: window.canVisit(-1)
+        onTapped: window.visitSection(-1)
+    }
+    TapHandler {
+        parent: window.contentItem
+        acceptedButtons: Qt.ForwardButton | Qt.ExtraButton3
+        enabled: window.canVisit(1)
+        onTapped: window.visitSection(1)
+    }
     readonly property bool compactWidth: width < 580
     property bool compactNavigation: false
     property Item resumeNavigation: null

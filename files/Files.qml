@@ -1610,7 +1610,12 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Up"; onActivated: browser.up() }
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
-    Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut {
+        sequences: ["Ctrl+H", "Ctrl+Shift+."]
+        enabled: root.canChangeView
+        autoRepeat: false
+        onActivated: browser.setHidden(!browser.showHidden)
+    }
     Shortcut {
         sequence: "Ctrl+D"
         enabled: browser.canToggleFavorite && listing.activeFocus && !root.chromeBlocked

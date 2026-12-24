@@ -285,6 +285,18 @@ def exercise_menu(desk, args, record):
                         'Settings history at ' + key)
 
         state = history_page('wallpaper', True, False)
+        desk.send('mousemove', *desk.hit_point(desk.window(APP_ID), state['displays_navigation']))
+        # Standard RFB has only eight pointer bits, so Forward travels as a key.
+        gestures = [(('click', 8), ('key', 'XF86Forward') if desk.remote else ('click', 9)),
+                    (('key', 'alt+Left'), ('key', 'alt+Right'))]
+        if not desk.remote:
+            gestures.append((('key', 'XF86Back'), ('key', 'XF86Forward')))
+        for back, forward in gestures:
+            desk.send(*back)
+            history_page('appearance', True, True)
+            desk.send(*forward)
+            state = history_page('wallpaper', True, False)
+        record('side buttons, Alt arrows and browser keys traverse the same Settings history')
         desk.click(desk.window(APP_ID), state['history_back'])
         state = history_page('appearance', True, True)
         desk.click(desk.window(APP_ID), state['history_forward'])
