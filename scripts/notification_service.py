@@ -208,6 +208,13 @@ class NotificationService:
             actions = (('undo', label),)
         identity = self.allocate(None)
         if identity is not None:
+            # A second drop can otherwise replace the first Undo button just
+            # as the pointer reaches it. Allow one extra interval per banner.
+            current = self.current()
+            if (batch and not self.quiet and current and current.trash_batch
+                    and current.identity in self.expiry and len(self.pending) == 1):
+                self.cancel_timeout(current.identity)
+                self.start_timeout(current)
             self.post(Notice(None, identity, secrets.token_hex(16), 'Files', title, body, time_ns() // 1_000_000,
                              actions, 8000 if actions else 5000, False, False, False, trash_batch=batch, dock_files=True))
 

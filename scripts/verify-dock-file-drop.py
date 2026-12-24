@@ -323,9 +323,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 assert not application.files_state(run)['ui']['fileDragActive']
             else:
                 desk.send('sleep', .08, 'mousemove', sx+24, sy)
-                if scroll or card or rejected:
-                    wait(lambda: application.files_state(run)['ui']['fileDragActive'],
-                         'the original Files drag is active before reaching the Dock')
+                wait(lambda: application.files_state(run)['ui']['fileDragActive'],
+                     'the original Files drag is active before reaching the Dock')
         else:
             wait(lambda: control.request('metrics')['pointer_internal_pressed_count'] == 1,
                  'the compositor has routed the physical press')
@@ -654,9 +653,16 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         undo_target, undo_paths = result['batch'], paths
         if a11y is not None:
             def notification_action(title, label):
-                a11y.node(title, 'label')
-                frame = a11y.node('Luma Notification', 'frame')
-                action = a11y.node(label, 'push button')
+                def banner_controls():
+                    # Read all three controls from one accessibility snapshot.
+                    visible = {(node.get('name'), node.get('role')): node for node in a11y.snapshot()
+                               if not node.get('error') and {'showing', 'visible'} <= set(node['states'])}
+                    frame = visible.get(('Luma Notification', 'frame'))
+                    action = visible.get((label, 'push button'))
+                    if frame and action and (title, 'label') in visible:
+                        return frame, action
+
+                frame, action = wait(banner_controls, 'the requested banner and action are visible together')
                 banner = wait(lambda: next((w for w in desk.state()['windows']
                                            if w.get('shell_panel') == 'notification' and w['visible']), None),
                               'the actual Trash banner is visible')
@@ -676,7 +682,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                         return image if min(blue, white) >= 100*scale*scale else None
                     wait(files_badge, 'the Dock Files icon appears on its Undo banner').save(base/'files-notice.png')
                 desk.send('mousemove', round((banner['x']+x-fx+width/2)*scale),
-                          round((banner['y']+y-fy+height/2)*scale), 'click', 1)
+                          round((banner['y']+y-fy+height/2)*scale))
+                assert a11y.find(title, 'label'), 'the original notification expired before the click'
+                desk.send('click', 1)
 
             def dismiss_notification(title):
                 notification_action(title, 'Dismiss notification')
@@ -686,7 +694,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 later = folder/'Later.txt'
                 later.write_text('A distinct second drop')
                 inodes[later] = later.lstat().st_ino
+                generation = application.files_state(run)['generation']
                 desk.send('key', 'ctrl+r')
+                wait(lambda: (snapshot := application.files_state(run))['generation'] > generation
+                     and not snapshot['busy'] and [row['name'] for row in snapshot['rows']] == [later.name],
+                     'the second drop starts from the refreshed one-file listing')
                 drag([later], TRASH)
                 desk.send('mouseup', 1)
                 second_drop = wait(lambda: (value := shell()['dock_trash']).get('state') == 'completed'
