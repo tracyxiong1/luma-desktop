@@ -1176,7 +1176,11 @@ class ClearRFB extends RFB {
       };
       requestAnimationFrame(observe);
     }
-    const hold = compact && sustained ? 160 : constrained ? 430 : 240;
+    // A late smooth-scroll commit can invalidate both lossless workers
+    // just after the usual 240 ms deadline on large quality-3 feeds.
+    const settling = sustained && discrete && magnitude >= 50 && quality === SLOW_SCROLL_QUALITY &&
+      this.health?.limits?.lossless_webp;
+    const hold = compact && sustained ? 160 : constrained ? 430 : settling ? 360 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
     this.wheelTailTimer = constrained && this.fastWheel && magnitude >= 50 ? this.scrollEnd : null;
     // Let the last smooth-scroll commit drain before switching back to

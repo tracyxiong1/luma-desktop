@@ -1654,6 +1654,19 @@ for (const [capable, rate, interval, discrete, expected] of [
   assert.equal(restores, 2 * Number(expected)); // one restore, one re-entry
   clearTimeout(probe.scrollTailPull);
 }
+// Only large sustained notches on a WebP-capable quality-3 feed
+// need extra time for the final browser commit before snapshotting.
+for (const [rate, webp, discrete, step, hold] of [
+  [4000,true,true,57,360], [4000,false,true,57,240], [4000,true,false,57,240],
+  [4000,true,true,49,240], [1500,true,true,57,430],
+]) {
+  const probe = {...narrow, losslessBitsPerMs:rate, lastWheelAt:960, scrollTravel:180,
+    health:{limits:{constrained_scroll_quality:1,lossless_webp:webp}},
+    previewMotion(q,ms) { this.hold = ms; }, _sendEncodings() {}};
+  probe.trackHDScroll(1000,step,discrete);
+  assert.equal(probe.hold,hold);
+  clearTimeout(probe.scrollTailPull);
+}
 // Only shorten the lead-in for a rapid pair on a refinable, large HD
 // preview. One isolated step and fine adjustments retain their quality.
 for (const [interval,step,rate,fast,expected,busy=false,constrained=1] of [

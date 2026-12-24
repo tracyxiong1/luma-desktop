@@ -1009,14 +1009,26 @@ static void check_column_refinement(rfbClientPtr client) {
     memset(backing, 0, sizeof(backing));
     for (int y = 8; y < 968; ++y)
         for (int x = 128; x < 384; ++x) backing[y][x] = x;
-    for (int level = 1; level <= 3; level += 2) {
+    for (int level = webp_enabled ? 3 : 1; level <= 3; level += 2) {
         client->tightQualityLevel = level;
         sraRgnOr(client->modifiedRegion, pane);
         track_scroll_damage(client);
         sraRgnMakeEmpty(client->modifiedRegion);
         client->tightQualityLevel = -1;
         refine_after_scroll(client);
-        if (level == 1) {
+        if (webp_enabled) {
+            assert(text_pending && text_job.running && dense_pending && dense.running);
+            check_region(text_pending, text);
+            check_region(refine, pane);
+            assert(sraRgnEmpty(client->modifiedRegion));
+            assert(!pthread_join(text_job.thread, NULL));
+            assert(!pthread_join(dense.thread, NULL));
+            text_job.running = dense.running = 0;
+            clear_refinement();
+            discard_text();
+            discard_dense();
+            assert(!medium_scroll);
+        } else if (level == 1) {
             check_damage_and_clear(client, text);
             assert(awaiting_refinement);
             check_region(refine, photo);
@@ -1185,6 +1197,7 @@ static void check_dense_snapshot(rfbClientPtr client, int peer) {
     assert(!dense_pending);
     assert(enable_webp(client, NULL, LUMA_WEBP));
     clear_refinement();
+    check_column_refinement(client);
     check_text_snapshot(client);
     check_grid_snapshot(client);
     refine = sraRgnCreateRect(32, 8, 128, 72);

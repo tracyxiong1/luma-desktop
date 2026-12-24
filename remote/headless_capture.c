@@ -70,7 +70,7 @@ static int oversized_scroll(rfbClientPtr client, int area) {
 
 static sraRegion *refine, *scroll_focus, *text_pending;
 static int dense_pending, dense_retried, shrink_pending;
-static int awaiting_refinement, next_band, constrained_scroll, hd_grid_copy;
+static int awaiting_refinement, next_band, constrained_scroll, medium_scroll, hd_grid_copy;
 static int64_t background_due;
 
 static int64_t monotonic_ms(void) {
@@ -86,7 +86,7 @@ static void forget_focus(void) {
     text_pending = NULL;
     dense_pending = dense_retried = 0;
     next_band = 0;
-    constrained_scroll = hd_grid_copy = 0;
+    constrained_scroll = medium_scroll = hd_grid_copy = 0;
     background_due = 0;
     awaiting_refinement = 0;
 }
@@ -478,6 +478,7 @@ static void track_scroll_damage(rfbClientPtr client) {
             sraRgnDestroy(box);
         }
     }
+    medium_scroll = client->tightQualityLevel == 3;
     constrained_scroll = client->tightQualityLevel == 0 || client->tightQualityLevel == 1;
     // A single HD wheel step starts at quality 6 before sustained
     // scrolling switches to 0 or 1. Both can leave the same grid to restore.
@@ -1010,7 +1011,10 @@ static void refine_after_scroll(rfbClientPtr client) {
                 return;
             }
         }
-        if ((constrained_scroll || resplit) && region_pixels(refine) >= 1024 * 1024) {
+        // A quality-3 HD feed can stall the capture thread on a single
+        // large Tight repaint. Split only when the viewer accepts WebP.
+        if ((constrained_scroll || resplit || (medium_scroll && webp_enabled)) &&
+            region_pixels(refine) >= 1024 * 1024) {
             sraRegion *early = sparse_columns(client->screen, refine);
             size_t area = region_pixels(early);
             if (area >= 512 * 1024 && region_pixels(refine) - area >= 128 * 1024 &&

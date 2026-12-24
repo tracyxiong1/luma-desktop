@@ -1471,14 +1471,14 @@ def main():
         parser.error('--delay-tail requires --resume-wheel')
     if args.stall_wheel and not args.resume_wheel:
         parser.error('--stall-wheel requires --resume-wheel')
-    if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement == 0):
-        parser.error('--resume-wheel requires --feed --line-wheel --from-dock --check-refinement 0')
+    if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement in (0, 3)):
+        parser.error('--resume-wheel requires --feed --line-wheel --from-dock --check-refinement 0 or 3')
     if args.changing_title and not (args.tab and args.feed):
         parser.error('--changing-title requires --tab --feed')
     if args.check_text_webp:
         args.check_webp = True
-    if args.check_webp and not (args.feed and args.check_refinement in (0, 1)):
-        parser.error('--check-webp requires --feed --check-refinement 0 or 1')
+    if args.check_webp and not (args.feed and args.check_refinement in (0, 1, 3)):
+        parser.error('--check-webp requires --feed --check-refinement 0, 1 or 3')
     if args.feed:
         if not args.cards or args.trace_reversals or args.check_refinement is None:
             parser.error('--feed requires --cards --check-refinement and excludes --trace-reversals')
@@ -1862,7 +1862,7 @@ def main():
                 # the page negotiates its own scroll quality.
                 expected = ['6', '4', '6'] if '4' in levels else ['6']
                 expected.append(str(args.check_refinement))
-                if args.resume_wheel:
+                if args.resume_wheel and args.check_refinement == 0:
                     expected.extend(['1', '0'])
                 assert [level for level, _ in groupby(levels)] == expected, levels
             if args.feed:
