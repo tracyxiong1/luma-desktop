@@ -598,7 +598,8 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
     original_lease = desk.leases[-1]
     base = page.request.post(desk.base+'/files/archive', data=dict(lease=original_lease, files=selected),
                              headers={'Origin':desk.base})
-    assert base.status==200
+    assert base.status == 200, (base.status, base.json().get('error') if
+                                'application/json' in base.headers.get('content-type', '') else None)
     expected = base.body()
     revision = base.headers['x-luma-archive-revision']
     assert hashlib.sha256(expected).hexdigest()==revision and base.headers['x-luma-download-offset']=='0'

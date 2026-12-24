@@ -551,7 +551,8 @@ class Handler(ProxyRequestHandler):
             return self.json_response(error.status, {'error': error.reason}, close=True)
         pause_upload = self.path == '/files/upload/progress' and data.get('pause') is True
         upload_control = self.path == '/files/upload/progress' and (data.get('live') is True or pause_upload)
-        if not upload_control and not store.lock.acquire(blocking=False):
+        holds_slot = not upload_control
+        if holds_slot and not store.lock.acquire(blocking=False):
             return self.json_response(409, {'error': 'files_busy'}, close=True)
         self.close_connection = True
         started = False
@@ -589,6 +590,11 @@ class Handler(ProxyRequestHandler):
             if self.path == '/files/list':
                 result = store.list_outbox(data.get('query', ''), data.get('tracked'))
                 authorize(force=True)
+                # The snapshot is detached and downloads recheck revisions.
+                # A client can request the archive before this write returns.
+                store.lock.release()
+                holds_slot = False
+                started = True
                 return self.json_response(200, result, close=True)
             if self.path == '/files/upload':
                 name, size = self.file_upload_header()
@@ -691,7 +697,7 @@ class Handler(ProxyRequestHandler):
                         authorize(force=True)
                     self.wfile.write(block)
         except (FileError, OwnerError, OSError) as error:
-            if not upload_control and isinstance(error, OwnerError) and error.reason == 'files_locked':
+            if holds_slot and isinstance(error, OwnerError) and error.reason == 'files_locked':
                 try:
                     store.discard_pending_upload()
                 except OSError:
@@ -708,7 +714,7 @@ class Handler(ProxyRequestHandler):
                 except OSError:
                     pass
         finally:
-            if not upload_control:
+            if holds_slot:
                 store.lock.release()
 
     def file_manifest_length(self):
