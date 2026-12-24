@@ -382,10 +382,46 @@ ApplicationWindow {
         }
     }
     readonly property var displayState: displays.model
+    component DimensionArrow: Rectangle {
+        required property bool increase
+        required property bool pressed
+        width: 18
+        height: 11
+        x: parent.width - width - 4
+        y: parent.height / 2 - (increase ? height : 0)
+        radius: 4
+        color: pressed ? theme.tokens.colors.accentPressed : theme.tokens.colors.selection
+        Repeater {
+            model: 2
+            Rectangle {
+                required property int index
+                x: index ? 8 : 5
+                y: 5
+                width: 5
+                height: 2
+                radius: 1
+                rotation: (index === 0) === parent.increase ? -42 : 42
+                color: parent.pressed ? theme.tokens.colors.onAccent : parent.enabled
+                    ? theme.tokens.colors.text : theme.tokens.colors.disabled
+            }
+        }
+    }
     component DisplayDimension: SpinBox {
+        id: dimension
+        implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
+        leftPadding: 10
+        rightPadding: 30
+        up.indicator: DimensionArrow { increase: true; pressed: dimension.up.pressed }
+        down.indicator: DimensionArrow { increase: false; pressed: dimension.down.pressed }
+        background: Rectangle {
+            radius: 7
+            color: theme.tokens.colors.surface
+            border.width: dimension.visualFocus ? 2 : 1
+            border.color: dimension.visualFocus ? theme.tokens.colors.focus
+                : theme.highContrast ? theme.tokens.colors.text : Qt.alpha(theme.tokens.colors.text, 0.17)
+        }
         required property string axis
         required property int minimum
-        Layout.fillWidth: true
         from: minimum
         to: Math.max(minimum, window.displayState["max_" + axis])
         stepSize: 4
@@ -1975,24 +2011,26 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     columnSpacing: theme.tokens.space.section; rowSpacing: theme.tokens.space.control
-                    Label { text: qsTr("Desktop width") }
+                    Label { Layout.fillWidth: true; text: qsTr("Desktop width") }
                     DisplayDimension {
                         id: desktopWidth
+                        Layout.preferredWidth: 130
                         axis: "width"
                         minimum: 640
                         Accessible.name: qsTr("Desktop width")
                     }
-                    Label { text: qsTr("Desktop height") }
+                    Label { Layout.fillWidth: true; text: qsTr("Desktop height") }
                     DisplayDimension {
                         id: desktopHeight
+                        Layout.preferredWidth: 130
                         axis: "height"
                         minimum: 480
                         Accessible.name: qsTr("Desktop height")
                     }
-                    Label { text: qsTr("Scale") }
-                    ComboBox {
+                    Label { Layout.fillWidth: true; text: qsTr("Scale") }
+                    PreferenceChoice {
                         id: scaleChoice
-                        Layout.fillWidth: true
+                        Layout.preferredWidth: 130
                         model: window.displayState.supported_scales.map(value => Math.round(value*100) + "%")
                         currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
                         enabled: window.displayState.can_edit
@@ -2007,7 +2045,7 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     Label { text: qsTr("Primary display scale"); Layout.fillWidth: window.compactWidth; wrapMode: Text.WordWrap }
-                    ComboBox {
+                    PreferenceChoice {
                         id: virtualPrimaryScale
                         Layout.fillWidth: !window.compactWidth
                         Layout.preferredWidth: window.compactWidth ? 96 : implicitWidth
@@ -2034,7 +2072,7 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     Label { text: qsTr("Secondary display scale"); Layout.fillWidth: window.compactWidth; wrapMode: Text.WordWrap }
-                    ComboBox {
+                    PreferenceChoice {
                         id: virtualScaleChoice
                         Layout.fillWidth: !window.compactWidth
                         Layout.preferredWidth: window.compactWidth ? 96 : implicitWidth
@@ -2052,7 +2090,7 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
                     Label { text: qsTr("Secondary display rotation"); Layout.fillWidth: window.compactWidth; wrapMode: Text.WordWrap }
-                    ComboBox {
+                    PreferenceChoice {
                         id: rotationChoice
                         Layout.fillWidth: !window.compactWidth
                         Layout.preferredWidth: window.compactWidth ? 96 : implicitWidth

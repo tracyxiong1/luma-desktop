@@ -92,12 +92,16 @@ def report_modes(report, outputs):
 def click_probe(desk, report, right, x, y):
     window = desk.window(dual.APP)
     scale = right['scale']
-    px, py = (window['x'] - right['x'] + x) * scale, (window['y'] + y) * scale
+    before = helpers.read(report)
+    left, top = before['content_origin']
+    px = (window['x'] - right['x'] + left + x) * scale
+    py = (window['y'] - right['y'] + top + y) * scale
     width, height = right['physical_width'], right['physical_height']
     dx, dy = {0: (px, py), 90: (width - py, px),
               180: (width - px, height - py), 270: (py, height - px)}[right['rotation']]
     desk.send('mousemove', right['x'] + round(dx), round(dy), 'click', 1)
-    return wait(lambda: pos if (pos := helpers.read(report).get('click'))
+    return wait(lambda: pos if (sample := helpers.read(report))['click_count'] > before['click_count']
+                and (pos := sample.get('click'))
                 and abs(pos[0] - x) <= 1 and abs(pos[1] - y) <= 1 else None,
                 f'physical click reaches the expected logical coordinate at {right["rotation"]} degrees')
 

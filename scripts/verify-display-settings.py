@@ -166,7 +166,7 @@ def main():
                      'ordinary background Qt client mapped with real changing title')
                 activate_window_menu(control,run,original['id'],ev)
                 result['background_pid']=noise.pid
-            def click(name, *, require_enabled=False):
+            def click(name, *, require_enabled=False, step=0):
                 def settled():
                     diagnostic = settings()
                     ui = diagnostic['ui']
@@ -185,8 +185,9 @@ def main():
                 scale=state()['outputs'][0]['scale']
                 result.setdefault('clicks',[]).append(dict(control=name,box=box,
                     window=w,scrolling=diagnostic['ui']['scrolling'],content_y=diagnostic['ui']['content_y']))
-                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
-                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                offset = box['width'] - 13 if step else box['width']/2
+                ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+offset)*scale),
+                    round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2-step*5)*scale),'click',1)
             def number(name,value):
                 click(name);ev('key','ctrl+a')
                 ev('type', *(['--delay',160] if args.background_updates else []), '--clearmodifiers',str(value))
@@ -203,6 +204,13 @@ def main():
                 assert not settings()['events']
             else:
                 before=state()['outputs'][0]['configuration_id']
+                for axis in ('width', 'height'):
+                    initial = settings()['model']['draft'][axis]
+                    for step, target in ((-1, initial - 4), (1, initial)):
+                        click(axis, step=step)
+                        wait(lambda: settings()['model']['draft'][axis] == target, axis + ' stepper')
+                        assert state()['outputs'][0]['configuration_id'] == before
+                record('both dimension steppers edit only the draft in four-pixel steps')
                 number('width',1120);click('reset')
                 wait(lambda:not settings()['model']['dirty']and settings()['model']['draft']['width']==1280,'reset discards unapplied edits')
                 assert state()['outputs'][0]['configuration_id']==before
