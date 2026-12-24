@@ -1173,15 +1173,18 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             activate(files_id)
             record('retiring the held RFB gesture leaves the destination and file queue intact')
 
-        def copy_local(target_row, destination):
-            filename = 'a #%.txt'
-            initial_scan = files()['generation']
+        def start_local(filename):
             start_x, start_y = row_point(filename)
             desk.send('mousemove', start_x, start_y, 'mousedown', 1)
             wait(lambda: files()['selected_rows'] == [row_info(filename)['index']],
                  'mouse press selects the exact file to drag')
             desk.send('mousemove', start_x + 25, start_y)
             desk.send('sleep', .1, 'mousemove', start_x + 48, start_y)
+
+        def copy_local(target_row, destination):
+            filename = 'a #%.txt'
+            initial_scan = files()['generation']
+            start_local(filename)
             desk.send('sleep', .08, 'mousemove', *row_point(target_row.name))
             wait(lambda: highlighted(target_row), 'same-window drag highlights the destination after leaving its source row')
             desk.send('mouseup', 1)
@@ -1189,6 +1192,43 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                  'same Files window completes the copy and refreshes')
             assert (destination/filename).read_bytes() == (source/filename).read_bytes()
             assert (destination/filename).stat().st_ino != (source/filename).stat().st_ino
+
+        def hold_source():
+            start_local('unrelated.txt')
+            wait(lambda: files()['ui']['fileDragActive'], 'the native source drag starts')
+            x, y = row_point('unrelated.txt')
+            desk.send('mousemove', x + 52, y)
+            index = row_info('unrelated.txt')['index']
+            wait(lambda: files()['ui']['fileDragActive'] and files()['ui']['fileDragRow'] == index,
+                 'the source drag has entered the selected row')
+            assert not files()['ui']['fileDropActive']
+            # Let the source-row Wayland reply flush before stalling the
+            # client. There is no pause between folder entry and release.
+            desk.send('sleep', .15)
+
+        batches = {b['id'] for b in files()['batches']}
+        hold_source()
+        desk.send('mouseup', 1)
+        wait(lambda: not files()['ui']['fileDragActive'], 'same-row release finishes')
+        assert {b['id'] for b in files()['batches']} == batches and not files()['task_busy']
+        record('releasing over the selected source leaves the queue unchanged')
+
+        # Queue the final motion and release before Files can acknowledge
+        # the new destination. The compositor must still forward the drop.
+        initial_scan = files()['generation']
+        target = row_point(folder.name)
+        hold_source()
+        with os.fdopen(os.pidfd_open(window(files_id)['pid']), 'rb', buffering=0) as process:
+            signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+            try:
+                desk.send('mousemove', *target, 'mouseup', 1)
+                wait(lambda: not control.request('metrics')['pointer_grabbed'], 'release reaches compositor')
+            finally:
+                signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+        wait(lambda: (folder/'unrelated.txt').is_file() and settled_layout(initial_scan),
+             'fast same-window release copies the file despite delayed acceptance')
+        assert (folder/'unrelated.txt').read_bytes() == (source/'unrelated.txt').read_bytes()
+        record('a quick release over another folder survives a late Wayland acceptance')
 
         copy_local(folder, folder)
         record('dragging a file into its neighboring directory in the same Files window copies it')

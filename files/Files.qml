@@ -1262,6 +1262,7 @@ ApplicationWindow {
         property var probeSource: null
         property var rowAt: function(event) { return -1; }
         property var rowBounds: function(index) { return null; }
+        property var isSourceRow: function(drag, index) { return false; }
         readonly property bool refreshingFolder: destinationKind === "row" && browser.busy
             && !!boundRow && mode.length > 0 && fileTasks.fileDropTargetCurrent(area, "row", boundRow.index)
         readonly property bool showingTarget: containsDrag && mode.length > 0
@@ -1333,8 +1334,10 @@ ApplicationWindow {
                                                              : browser.probeDropFavorite(area, index)
                     if (!started) checkingTarget = false
                 }
-                // Keep receiving events during a probe or across an invalid row.
-                if (supported && (entering || checkingTarget)) drag.accept(Qt.CopyAction)
+                // Keep the Wayland offer alive over the source row. A fast
+                // release on the next folder can precede its accept message.
+                // clearTarget() still rejects a release on the source itself.
+                if (supported && (entering || checkingTarget || isSourceRow(drag, index))) drag.accept(Qt.CopyAction)
                 else drag.accepted = false
             }
         }
@@ -5403,6 +5406,9 @@ ApplicationWindow {
                             const item = listing.itemAtIndex(row)
                             return item && item.entryInfo.directory ? row : -1
                         }
+                        isSourceRow: function(drag, index) {
+                            return drag.source === fileDragSource && browser.rowSelected(index)
+                        }
                         rowAt: function(event) {
                             const point = listing.mapToItem(listing.contentItem, event.x, event.y)
                             return listing.indexAt(point.x, point.y)
@@ -6619,6 +6625,7 @@ ApplicationWindow {
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
+            fileDragRow: fileDrop.containsDrag ? fileDrop.rowAt(fileDrop.drag) : -1,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             toolbarNames: [up, locationButton, sort, changeViewButton, actionsButton, queueButton, taskHistory]
