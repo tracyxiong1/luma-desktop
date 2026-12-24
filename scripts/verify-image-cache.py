@@ -56,8 +56,15 @@ send 45 0 4 310 -1
     assert summarize(timeline)['active_pauses']['count'] == 2
     frames = [dict(start=100, end=450), dict(start=490, end=530)]
     assert delivery(timeline, frames)['count'] == 2
+    assert delivery(timeline, frames)['gaps_200ms'] == [
+        dict(start_ms=200, duration_ms=310, updates=2, before_ms=0,
+             fragmented_ms=270, between_ms=40, after_ms=0)]
+    assert delivery(timeline, [])['gaps_200ms'] == [dict(start_ms=200, duration_ms=310, updates=0)]
+    assert delivery(timeline, [dict(start=360, end=450)])['gaps_200ms'] == [
+        dict(start_ms=200, duration_ms=310, updates=1, before_ms=160,
+             fragmented_ms=90, between_ms=0, after_ms=60)]
     timeline['input_break'] = [250, 500]
-    assert delivery(timeline, frames) == dict(count=1, duration_ms=150, fragmented_ms=100, remaining_ms=50,
+    assert delivery(timeline, frames) == dict(count=1, duration_ms=150, gaps_200ms=[], fragmented_ms=100, remaining_ms=50,
         fragmented_by_update_ms=dict(copy_rect=0, other=0, unclassified=100))
     mixed = [dict(start=10, end=110, rectangles=[dict(encoding=7), dict(encoding=1)]),
              dict(start=110, end=170, rectangles=[dict(encoding=7)]),

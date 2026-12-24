@@ -255,9 +255,24 @@ def summarize_delivery(timeline, frames):
             kind = 'copy_rect' if any(r['encoding'] == 1 for r in rects) else 'other'
         by_update[kind] += sum(max(0, min(b, frame['end']) - max(a, frame['start']))
                                for a, b in pauses)
+    # Split long gaps at decoder boundaries, clipping both ends. An update
+    # already in progress at the last visible change has no leading wait.
+    long_gaps = []
+    for a, b in pauses:
+        if b - a < 200:
+            continue
+        spans = [(max(a, f['start']), min(b, f['end'])) for f in frames
+                 if f['start'] < b and f['end'] > a and f['start'] < f['end']]
+        row = dict(start_ms=round(a, 2), duration_ms=round(b-a, 2), updates=len(spans))
+        if spans:
+            row.update(before_ms=round(spans[0][0]-a, 2),
+                       fragmented_ms=round(sum(y-x for x, y in spans), 2),
+                       between_ms=round(sum(y[0]-x[1] for x, y in zip(spans, spans[1:])), 2),
+                       after_ms=round(b-spans[-1][1], 2))
+        long_gaps.append(row)
     overlap = sum(by_update.values())
     duration = sum(b - a for a, b in pauses)
-    return dict(count=len(pauses), duration_ms=round(duration, 2),
+    return dict(count=len(pauses), duration_ms=round(duration, 2), gaps_200ms=long_gaps,
                 fragmented_by_update_ms={k: round(v, 2) for k, v in by_update.items()},
                 fragmented_ms=round(overlap, 2), remaining_ms=round(duration - overlap, 2))
 
