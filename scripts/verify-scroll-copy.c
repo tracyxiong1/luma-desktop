@@ -1413,9 +1413,10 @@ static void check_strip(rfbClientPtr client, int level) {
     if (encode_rgb && free_webp) {
         assert(enable_webp(client, NULL, LUMA_WEBP));
         sraRgnOr(client->requestedRegion, full);
-        refine = sraRgnCreateRect(0, ROWS-160, 640, ROWS);
+        int right = level == 6 ? 960 : 640;
+        refine = sraRgnCreateRect(0, ROWS-160, right, ROWS);
         // A narrow hint above a fragmented icon must not fill both
-        // corners of a 320 x 240 bounding box.
+        // corners of a wide bounding box.
         if (level == 6) {
             sraRegion *hint = sraRgnCreateRect(400, ROWS-240, 560, ROWS-200);
             sraRgnOr(refine, hint);
@@ -1431,12 +1432,13 @@ static void check_strip(rfbClientPtr client, int level) {
             }
             assert(sraRgnCountRects(refine) > 32);
         }
-        for (int x = 320; x < 640; ++x) backing[ROWS-1][x] ^= 1;
+        for (int x = 320; x < right; ++x) backing[ROWS-1][x] ^= 1;
         refine_after_scroll(client);
-        size_t icon_pixels = 320 * 160 + (level == 6 ? 160 * 40 : 0);
+        size_t icon_pixels = (right - 320) * 160 + (level == 6 ? 160 * 40 : 0);
         assert(text_pending && text_job.running);
+        assert(text_job.budget_ms == (level == 6 ? 90 : 60));
         if (level == 4) assert(text_job.count == 5);
-        sraRegion *snapshot = sraRgnCreateRect(320, ROWS-160, 640, ROWS);
+        sraRegion *snapshot = sraRgnCreateRect(320, ROWS-160, right, ROWS);
         if (level == 6) {
             sraRegion *hint = sraRgnCreateRect(400, ROWS-240, 560, ROWS-200);
             sraRgnOr(snapshot, hint);
@@ -1450,7 +1452,7 @@ static void check_strip(rfbClientPtr client, int level) {
         sraRegion *needed = sraRgnCreateRgn(refine);
         assert(region_pixels(needed) == icon_pixels - (level == 6 ? 40 : 0));
         // A later icon change must invalidate the entire queued snapshot.
-        for (int x = 320; x < 640; ++x) backing[ROWS-1][x] ^= 1;
+        for (int x = 320; x < right; ++x) backing[ROWS-1][x] ^= 1;
         background_due = 0;
         refine_after_scroll(client);
         assert(!refine);

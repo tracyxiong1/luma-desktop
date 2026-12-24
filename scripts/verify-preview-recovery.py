@@ -54,6 +54,8 @@ def sample_preview(run, results, phase):
 def dock_intervals(probe):
     """Report canvas gaps and the portion after motion, without inferring frame causality."""
     frames, moves = probe['frames'], probe['moves']
+    stamps = [row[0] for row in frames]
+    delivery = probe.get('delivery')
     changes = [b[0] for a, b in zip(frames, frames[1:]) if a[1] != b[1]]
     motion = [b[0] for a, b in zip(moves, moves[1:]) if a[1:] != b[1:]]
     for start, end in zip(probe['starts'], probe['starts'][1:] + [frames[-1][0]]):
@@ -77,6 +79,22 @@ def dock_intervals(probe):
         # Separate the first movement after a pause from later stalls.
         timing = dict(motion_wait=describe(max(waits, default=None)),
                       first_motion_wait=describe(waits[0] if waits else None))
+        # Count lossless samples only between distinct moves. A normal
+        # stationary refinement after the final point is not a dropout.
+        first, stop = bisect_left(motion, start), bisect_left(motion, end)
+        if delivery and stop - first >= 2:
+            left = bisect_left(stamps, motion[first])
+            second = bisect_left(stamps, motion[first+1])
+            right = bisect_left(stamps, motion[stop-1])
+            samples = delivery[left:right]
+            timing['motion_delivery'] = dict(
+                step_ms=round(motion[first+1] - motion[first]),
+                entry_samples=second-left,
+                entry_lossless=sum(d['quality'] == 0 for d in delivery[left:second]),
+                samples=len(samples),
+                lossless=sum(d['quality'] == 0 for d in samples),
+                first_rate=samples[0]['rate'] if samples else None,
+                last_rate=samples[-1]['rate'] if samples else None)
         gaps = [(b-a, a, b) for a, b in zip(changes, changes[1:]) if start <= a < b < end]
         if not gaps:
             yield dict(max_ms=None, including_edges_ms=longest, **timing)

@@ -920,7 +920,11 @@ static int restore_hover(rfbClientPtr client) {
         sraRegion *tiles = sraRgnCountRects(refine) > 32 ? hover_bounds(s, runs, sent) : sraRgnCreateRgn(refine);
         size_t expanded = region_pixels(tiles);
         if (trace_enabled) fprintf(stderr, "hover_tiles %zu %zu\n", remaining, expanded);
-        if (expanded <= 128 * 1024 && expanded <= remaining * 5 / 4 && start_tiles(s, tiles, 60)) {
+        // Large hover jobs often finish near 60 ms. Allow three more
+        // polling intervals before falling back to a much larger Tight
+        // update. A new motion preview can still cancel the job.
+        int budget = expanded >= 96 * 1024 ? 90 : 60;
+        if (expanded <= 128 * 1024 && expanded <= remaining * 5 / 4 && start_tiles(s, tiles, budget)) {
             text_pending = tiles;
             background_due = monotonic_ms() + 10;
             return 0;
@@ -954,6 +958,7 @@ static void refine_after_scroll(rfbClientPtr client) {
                 // A delayed hover can consume the pending request. Use
                 // Tight before that happens if the CPU is still busy.
                 if (text_job.budget_ms && monotonic_ms() >= text_job.deadline) {
+                    if (trace_enabled) fprintf(stderr, "tile_timeout %d %d\n", text_job.budget_ms, text_job.count);
                     rfbMarkRegionAsModified(client->screen, refine);
                     clear_refinement();
                     return;
