@@ -228,6 +228,18 @@ def verify(version):
     messages.extend([webp, webp, first + webp + second, webp * 3,
                      webp[:-1] + b'x', webp[:13], webp[13:],
                      b'RIFF' + bytes([255])*4 + payload + webp, b'RIFF' + webp])
+    strip = tile(48, 636)
+    # Rotate all slots while a changing suffix keeps reusing one prefix.
+    messages.extend(strip[:-4] + i.to_bytes(2, "big") + strip[-2:] for i in range(520))
+    strips = len(messages)
+    changed = strip[:-3] + b'X' + strip[-2:]
+    messages.extend([strip, changed, strip, tile(49, 636), tile(48, 635),
+                     block(9)*28 + strip, block(9)*29 + strip])
+    if version >= 2:
+        aligned = ImageCache(version)
+        aligned.encode(strip)
+        pad = b'p' * 900
+        assert image_chunks(pad + strip, 1536, aligned) == (pad, strip)
     frames = [cache.encode(m) for m in messages]
     assert len(frames[webp_pair+1]) == 5 and len(frames[webp_pair+3]) == 13
     wire_frames = frames
@@ -255,6 +267,9 @@ def verify(version):
             assert (encoded[0] == 128) == enabled
             assert reader.decode(encoded) == pixels
     if version >= 2:
+        assert [packet[0] for packet in frames[strips:]] == [4, 4, 4, 3, 3, 32, 32]
+        assert len(frames[strips+1]) == 21 + 128
+        assert len(frames[strips+2]) == 21
         assert len(frames[dimensions+1]) == 17
         assert len(frames[dimensions+2]) == 13 + 127
         assert frames[dimensions+3][0] == 3

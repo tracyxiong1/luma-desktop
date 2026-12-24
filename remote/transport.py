@@ -255,6 +255,16 @@ def _dimension_gap(data, left, scan):
     return None
 
 
+def _strip_prefix(data, gap, scan, end):
+    # A thin scroll strip often starts with the same icon and label
+    # even when the row number changes. Leave at least 128 bytes behind.
+    if (gap is not None and end - scan >= 640
+            and 0 < int.from_bytes(data[gap:gap+2], 'big') <= 48
+            and int.from_bytes(data[gap+2:gap+4], 'big') >= 256):
+        return scan + 512
+    return None
+
+
 def image_chunks(data, limit, cache):
     """Split a read of up to twice the message limit into at most three parts."""
     if len(data) <= limit:
@@ -267,6 +277,10 @@ def image_chunks(data, limit, cache):
         scan = data.find(b'\xff\xda', left + 3, end if end >= 0 else left + limit)
         known_image = end >= limit - 1 and (data[left:end+2] in cache.index or
             (scan >= left + 256 and data[scan:end+2] in cache.index))
+        if not known_image and end >= limit - 1 and cache.version >= 2:
+            prefix = _strip_prefix(data, _dimension_gap(data, left, scan), scan, end+2)
+            known_image = (prefix is not None and data[scan:prefix] in cache.index
+                           and data[prefix:end+2] in cache.index)
         # If the cut splits the tables or the scan marker, even a partial
         # image can reuse a cached header. Never wait for the next read.
         known_header = False
@@ -347,6 +361,10 @@ class ImageCache:
                     gap = _dimension_gap(data, left, scan)
                     if gap is not None:
                         edges = (gap, scan, pos) if end >= 0 and pos - scan >= 128 else (gap, scan)
+                        if len(edges) == 3 and len(commands) <= 112:
+                            prefix = _strip_prefix(data, gap, scan, pos)
+                            if prefix is not None:
+                                edges = (gap, scan, prefix, pos)
             for edge in edges:
                 if left == gap:
                     left += 4
