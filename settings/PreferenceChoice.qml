@@ -14,7 +14,7 @@ ComboBox {
     rightPadding: 30
     contentItem: Label {
         text: choice.displayText
-        color: theme.tokens.colors.text
+        color: choice.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         Accessible.ignored: true
@@ -32,7 +32,8 @@ ComboBox {
         width: 18
         height: 18
         radius: 5
-        color: choice.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+        color: !choice.enabled ? theme.tokens.colors.muted
+            : choice.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
         Repeater {
             model: 4
             Rectangle {
@@ -43,7 +44,7 @@ ComboBox {
                 height: 2
                 radius: 1
                 rotation: index === 0 || index === 3 ? -42 : 42
-                color: theme.tokens.colors.onAccent
+                color: choice.enabled ? theme.tokens.colors.onAccent : theme.tokens.colors.surface
             }
         }
     }

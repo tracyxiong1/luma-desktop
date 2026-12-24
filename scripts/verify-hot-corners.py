@@ -8,6 +8,7 @@ import runpy
 import tempfile
 import time
 
+from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
@@ -90,6 +91,7 @@ def exercise(desk, preference, restart, record):
     def rows():
         return {row['key']: row for row in ui().get('hot_corners', [])}
 
+    wait(lambda: ui().get('native_focused'), 'Settings receives keyboard focus before search')
     desk.send('key', 'ctrl+f')
     wait(lambda: ui().get('finder', {}).get('field', {}).get('focused'), 'Settings search receives focus')
     desk.send('key', 'ctrl+a')
@@ -98,6 +100,24 @@ def exercise(desk, preference, restart, record):
     desk.send('key', 'Return')
     wait(lambda: ui()['section'] == 'appearance' and rows()['top_left']['action']['focused'],
          'search focuses the first real corner action')
+
+    def snapshot(name):
+        if not desk.remote:
+            time.sleep(0.2)  # Let the focused row reach the host window.
+            capture(desk.session['display'], desk.session['xauthority'], desk.run / (name + '.png'),
+                    desk.session['host_window'])
+
+    assert all(not row['modifier']['enabled'] for row in rows().values())
+    snapshot('off')
+    if not desk.remote:
+        group = list(rows().values())
+        assert len(group) == 4
+        for key in ('action', 'modifier'):
+            boxes = [row[key] for row in group]
+            assert len({(item['x'], item['width']) for item in boxes}) == 1, boxes
+            assert all(item['height'] >= 26 for item in boxes), boxes
+            assert all(a['y'] + a['height'] < b['y'] for a,b in zip(boxes, boxes[1:])), boxes
+            assert boxes[0]['y'] >= 40 and boxes[-1]['y'] + boxes[-1]['height'] <= 600, boxes
 
     def choose(corner, field, value, choices):
         row = rows()[corner]
@@ -126,6 +146,7 @@ def exercise(desk, preference, restart, record):
         if binding['modifier'] != 'none':
             choose(corner, 'modifier', binding['modifier'], MODIFIERS)
 
+    snapshot('configured')
     saved = SESSION['read'](preference)
     assert saved['hot_corners'] == CONFIGURED and saved['reduce_motion'] is True
     assert desk.control.request('set_hot_corners', bindings={})['reason'] == 'shell_registration_required'
@@ -217,7 +238,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='hot-corners-', dir=ROOT / '.local/verification'))
     print(target, flush=True)
@@ -227,7 +248,8 @@ def main():
     preference = profile / 'config/luma/appearance.json'
     preference.parent.mkdir(mode=0o700)
     write_private_json(preference, dict(version=1, scheme='light', reduce_motion=True))
-    product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    product, manifest, launch = (SESSION['installed_launch'](*args.installed_bundle)
+                                 if args.installed_bundle else (ROOT, None, SESSION['launch']))
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
                   bundle=manifest, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), checks=[])
     flags = ['--profile', 'release']
@@ -258,7 +280,8 @@ def main():
                         if remote:
                             remote.close(control)
         assert [path_identity(path) for path in references] == before
-        assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
+        if args.installed_bundle:
+            assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
         result['passed'] = True
     finally:
         (target / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

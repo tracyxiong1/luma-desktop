@@ -478,6 +478,11 @@ ApplicationWindow {
     function revealControl(control) {
         const flick = activePage().contentItem
         if (!control || !flick || !flick.contentItem) return
+        // Show all four corners together when there is room. Compact
+        // windows still scroll to the individual focused control.
+        if (section === "appearance" && control === hotCornerRepeater.itemAt(0)?.actionControl
+                && hotCornerGroup.height + 16 <= flick.height)
+            control = hotCornerGroup
         const point = control.mapToItem(flick.contentItem, 0, 0)
         const inset = Math.min(8, Math.max(0, (flick.height - control.height) / 2))
         let top = flick.contentY
@@ -1761,75 +1766,84 @@ ApplicationWindow {
                     color: theme.tokens.colors.muted
                     text: qsTr("Pause at a screen corner to run its action. Hold the selected key before entering the corner.")
                 }
-                Repeater {
-                    id: hotCornerRepeater
-                    model: [{key: "top_left", name: qsTr("Top left")},
-                            {key: "top_right", name: qsTr("Top right")},
-                            {key: "bottom_left", name: qsTr("Bottom left")},
-                            {key: "bottom_right", name: qsTr("Bottom right")}]
-                    delegate: GridLayout {
-                        id: cornerRow
-                        required property var modelData
-                        property alias actionControl: cornerActionChoice
-                        property alias modifierControl: cornerModifierChoice
-                        readonly property var binding: theme.hotCorners[modelData.key]
-                        Layout.fillWidth: true
-                        Layout.leftMargin: theme.tokens.space.page
-                        Layout.rightMargin: theme.tokens.space.page
-                        columns: width >= 420 ? 3 : 1
-                        columnSpacing: theme.tokens.space.md
-                        Label {
-                            text: cornerRow.modelData.name
-                            Layout.preferredWidth: 90
-                        }
-                        ComboBox {
-                            id: cornerActionChoice
+                PreferenceGroup {
+                    id: hotCornerGroup
+                    Repeater {
+                        id: hotCornerRepeater
+                        model: [{key: "top_left", name: qsTr("Top left")},
+                                {key: "top_right", name: qsTr("Top right")},
+                                {key: "bottom_left", name: qsTr("Bottom left")},
+                                {key: "bottom_right", name: qsTr("Bottom right")}]
+                        delegate: GridLayout {
+                            id: cornerRow
+                            required property var modelData
+                            property alias actionControl: cornerActionChoice
+                            property alias modifierControl: cornerModifierChoice
+                            readonly property var binding: theme.hotCorners[modelData.key]
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            model: [{text: qsTr("Off"), value: "off"},
-                                    {text: qsTr("Show Desktop"), value: "show_desktop"},
-                                    {text: qsTr("Window Overview"), value: "window_overview"},
-                                    {text: qsTr("Application Overview"), value: "application_overview"}]
-                            textRole: "text"
-                            valueRole: "value"
-                            currentIndex: indexOfValue(cornerRow.binding.action)
-                            Accessible.name: qsTr("%1 corner action").arg(cornerRow.modelData.name)
-                            Accessible.onPressAction: popup.open()
-                            onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
-                            onActivated: index => {
-                                if (!theme.chooseHotCornerAction(cornerRow.modelData.key, valueAt(index)))
-                                    currentIndex = Qt.binding(() => indexOfValue(cornerRow.binding.action))
+                            Layout.leftMargin: 14
+                            Layout.rightMargin: 14
+                            Layout.topMargin: 8
+                            Layout.bottomMargin: 8
+                            columns: width >= 440 ? 3 : 1
+                            columnSpacing: theme.tokens.space.md
+                            Label {
+                                text: cornerRow.modelData.name
+                                Layout.preferredWidth: 90
+                                Layout.fillWidth: cornerRow.columns === 1
+                                wrapMode: Text.WordWrap
                             }
-                            Connections {
-                                target: cornerActionChoice.popup
-                                function onOpened() { window.record() }
-                                function onClosed() { window.record() }
+                            PreferenceChoice {
+                                id: cornerActionChoice
+                                Layout.preferredWidth: 190
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: [{text: qsTr("Off"), value: "off"},
+                                        {text: qsTr("Show Desktop"), value: "show_desktop"},
+                                        {text: qsTr("Window Overview"), value: "window_overview"},
+                                        {text: qsTr("Application Overview"), value: "application_overview"}]
+                                textRole: "text"
+                                valueRole: "value"
+                                currentIndex: savedIndex(cornerRow.binding.action)
+                                Accessible.name: qsTr("%1 corner action").arg(cornerRow.modelData.name)
+                                Accessible.onPressAction: popup.open()
+                                onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                                onActivated: index => {
+                                    if (!theme.chooseHotCornerAction(cornerRow.modelData.key, valueAt(index)))
+                                        currentIndex = Qt.binding(() => savedIndex(cornerRow.binding.action))
+                                }
+                                Connections {
+                                    target: cornerActionChoice.popup
+                                    function onOpened() { window.record() }
+                                    function onClosed() { window.record() }
+                                }
                             }
-                        }
-                        ComboBox {
-                            id: cornerModifierChoice
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            enabled: cornerRow.binding.action !== "off"
-                            model: [{text: qsTr("No modifier"), value: "none"},
-                                    {text: qsTr("Hold Super"), value: "super"},
-                                    {text: qsTr("Hold Ctrl"), value: "control"},
-                                    {text: qsTr("Hold Shift"), value: "shift"},
-                                    {text: qsTr("Hold Alt"), value: "alt"}]
-                            textRole: "text"
-                            valueRole: "value"
-                            currentIndex: indexOfValue(cornerRow.binding.modifier)
-                            Accessible.name: qsTr("%1 corner modifier").arg(cornerRow.modelData.name)
-                            Accessible.onPressAction: popup.open()
-                            onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
-                            onActivated: index => {
-                                if (!theme.chooseHotCornerModifier(cornerRow.modelData.key, valueAt(index)))
-                                    currentIndex = Qt.binding(() => indexOfValue(cornerRow.binding.modifier))
-                            }
-                            Connections {
-                                target: cornerModifierChoice.popup
-                                function onOpened() { window.record() }
-                                function onClosed() { window.record() }
+                            PreferenceChoice {
+                                id: cornerModifierChoice
+                                Layout.preferredWidth: 140
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                enabled: cornerRow.binding.action !== "off"
+                                model: [{text: qsTr("No modifier"), value: "none"},
+                                        {text: qsTr("Hold Super"), value: "super"},
+                                        {text: qsTr("Hold Ctrl"), value: "control"},
+                                        {text: qsTr("Hold Shift"), value: "shift"},
+                                        {text: qsTr("Hold Alt"), value: "alt"}]
+                                textRole: "text"
+                                valueRole: "value"
+                                currentIndex: savedIndex(cornerRow.binding.modifier)
+                                Accessible.name: qsTr("%1 corner modifier").arg(cornerRow.modelData.name)
+                                Accessible.onPressAction: popup.open()
+                                onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                                onActivated: index => {
+                                    if (!theme.chooseHotCornerModifier(cornerRow.modelData.key, valueAt(index)))
+                                        currentIndex = Qt.binding(() => savedIndex(cornerRow.binding.modifier))
+                                }
+                                Connections {
+                                    target: cornerModifierChoice.popup
+                                    function onOpened() { window.record() }
+                                    function onClosed() { window.record() }
+                                }
                             }
                         }
                     }
