@@ -105,26 +105,17 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
     def choose_desktop_action(label):
         wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'],
              'the compositor has retired the previous Launcher popup')
-        top = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'real Desktops button')
-        desk.click(wait(lambda: panel('menu_bar'), 'native menu bar'), top)
+        desk.click_panel_control('menu_bar', lambda: shell().get('top_panel', {}).get('desktop_button'),
+                                 'real Desktops button')
 
         def positioned_action():
             menu = shell()['top_panel']['menu']
-            popup = desk.control.request('metrics')['shell_popup_geometry']
-            owner = panel('menu_bar')
-            if not (menu['native_focused'] and menu['page'] == 'desktops' and popup and owner):
-                return None
-            for row in menu['actions']:
-                if row['name'] != label or not row['visible'] or not row['enabled']:
-                    continue
-                box = row['geometry']
-                x, y = owner['x'] + box['x'], owner['y'] + box['y']
-                if (popup['x'] <= x < x + box['width'] <= popup['x'] + popup['width']
-                        and popup['y'] <= y < y + box['height'] <= popup['y'] + popup['height']):
-                    return owner, box
-            return None
+            if menu['native_focused'] and menu['page'] == 'desktops':
+                return next((row['geometry'] for row in menu['actions'] if row['name'] == label
+                             and row['visible'] and row['enabled']), None)
 
-        desk.click(*wait(positioned_action, f'{label} inside the presented menu bar popup'))
+        desk.click_panel_control('menu_bar', positioned_action,
+                                 f'{label} inside the presented menu bar popup', popup=True)
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'existing Notes window')
     if named_desktop_steps:
@@ -612,7 +603,16 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
                 and popup['x'] <= x < x + button['width'] <= popup['x'] + popup['width']
                 and popup['y'] <= y < y + button['height'] <= popup['y'] + popup['height'])
 
-    wait(narrow_history, 'the history navigation stays within the short Launcher popup')
+    try:
+        wait(narrow_history, 'the history navigation stays within the short Launcher popup')
+    except AssertionError:
+        tray = panel('dock') or {}
+        evidence = dict(output=desk.state()['outputs'], popup=desk.control.request('metrics')['shell_popup_geometry'],
+                        dock={k: tray.get(k) for k in ('x', 'y', 'width', 'height', 'geometry_offset')},
+                        button=ui().get('older_plan'), visible=shell().get('catalog_popup_visible'))
+        (desk.run/'history-layout.json').write_text(json.dumps(evidence, indent=2)+'\n')
+        screenshot('history-layout')
+        raise
     send('key', 'Tab')
     wait(lambda: ui().get('older_plan_focused'), 'Tab focuses Older plan')
     send('key', 'space')

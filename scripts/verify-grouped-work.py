@@ -284,6 +284,10 @@ def exercise_overflow(desk, record):
                          if row['desktop_id'] == desktop_id and len(row['root_window_ids']) == 2), None)
 
         fixtures.append(set(wait(launched, 'each real launch has two identified windows')['root_window_ids']))
+        # Each unpinned application grows the Dock and moves Launcher.
+        wait(lambda: any(button.get('desktop_id') == desktop_id for button in
+                         helpers.read(desk.run/'shell-state.json').get('switcher_ui', {}).get('dock_buttons', [])),
+             'Dock includes the new application before the next launch')
 
     activate_window_menu(desk.control, desk.run, note, desk.send)
     wait(lambda: active() == note, 'Notes focus before opening the full rail')

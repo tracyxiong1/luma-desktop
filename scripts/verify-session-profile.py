@@ -194,6 +194,37 @@ class Desktop:
             self.record_launch_state('mapping_timeout', read(self.run/'shell-state.json'))
             raise
 
+    def click_panel_control(self, panel, read_box, description, *, popup=False, hovered=None):
+        # Hover can change the layout. Only press after Core and the Shell
+        # agree on the mapped control location with the pointer over it.
+        previous = None
+
+        def positioned():
+            nonlocal previous
+            owner = next((w for w in self.state()['windows'] if w.get('shell_panel') == panel
+                          and w['visible'] and w['buffer'] and not w.get('layout_pending')), None)
+            box = read_box()
+            if not (owner and box and box.get('visible', True) and box.get('enabled', True)):
+                previous = None
+                return None
+            if popup:
+                bounds = self.control.request('metrics')['shell_popup_geometry']
+                x = owner['x'] - owner['geometry_offset']['x'] + box['x']
+                y = owner['y'] - owner['geometry_offset']['y'] + box['y']
+                if not bounds or not (bounds['x'] <= x < x + box['width'] <= bounds['x'] + bounds['width']
+                                      and bounds['y'] <= y < y + box['height'] <= bounds['y'] + bounds['height']):
+                    previous = None
+                    return None
+            point = self.hit_point(owner, box)
+            if previous != point:
+                self.send('mousemove', *point)
+                previous = point
+                return None
+            return point
+
+        wait(lambda: positioned() and (hovered is None or hovered()), description)
+        self.send('click', 1)
+
     def record_launch_state(self, phase, state):
         ui = state.get('switcher_ui', {})
         actions = ui.get('catalog_actions', {})

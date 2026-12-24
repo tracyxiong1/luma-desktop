@@ -120,16 +120,27 @@ def review_assistant_plan(ui, record):
              'Launcher has native search focus')
 
     def click(control):
-        box = wait(lambda: (item if (item := controls().get(control))
-                            and item['visible'] and item['enabled'] else None), f'visible Launcher control {control}')
-        desk.click(wait(dock, 'Launcher owning Dock'), box)
+        def hovered():
+            return controls().get('assistant_draft_hovered', True)
+
+        try:
+            desk.click_panel_control('dock', lambda: controls().get(control),
+                                     f'visible Launcher control {control}', popup=True,
+                                     hovered=hovered if control == 'assistant_draft' else None)
+        except AssertionError:
+            SHARED['shot'](desk, 'launcher-control')
+            raise
 
     def plan(status, labels):
         def matches():
             value = shell().get('automation', {})
             return (value.get('status') == status
                     and [step['status'] for step in value['steps']] == labels and value)
-        return wait(matches, f'actual {status} Launcher plan')
+        try:
+            return wait(matches, f'actual {status} Launcher plan')
+        except AssertionError:
+            SHARED['shot'](desk, 'launcher-plan')
+            raise
 
     ui.click('Question')
     assert not path.exists()

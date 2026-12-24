@@ -3097,6 +3097,15 @@ ApplicationWindow {
                         && applicationList.currentItem.hasActions
                     onActionErrorChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     onShowingActionsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                    // A native popup can move independently of the Dock's last frame.
+                    // Refresh the parent-relative hit targets after Qt applies the configure.
+                    Connections {
+                        target: applicationDirectory.opened ? applicationSearch.Window.window : null
+                        function onXChanged() { Qt.callLater(shellWindow.recordSwitcherUi) }
+                        function onYChanged() { Qt.callLater(shellWindow.recordSwitcherUi) }
+                        function onWidthChanged() { Qt.callLater(shellWindow.recordSwitcherUi) }
+                        function onHeightChanged() { Qt.callLater(shellWindow.recordSwitcherUi) }
+                    }
                     function actionSnapshot() {
                         const item = applicationList.currentItem
                         const surface = item?.Window.window?.contentItem
@@ -3131,6 +3140,7 @@ ApplicationWindow {
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
                             assistant_draft: shellWindow.buttonGeometry(assistantDraft, opened),
                             assistant_draft_focused: assistantDraft.activeFocus,
+                            assistant_draft_hovered: assistantDraft.hovered,
                             older_plan: shellWindow.buttonGeometry(olderPlan, opened),
                             newer_plan: shellWindow.buttonGeometry(newerPlan, opened),
                             older_plan_focused: olderPlan.activeFocus,
@@ -4742,6 +4752,9 @@ ApplicationWindow {
                                 Layout.preferredHeight: applicationDirectory.shortLayout ? 24 : implicitHeight
                                 topPadding: applicationDirectory.shortLayout ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
+                                onXChanged: if (applicationDirectory.opened && visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onYChanged: if (applicationDirectory.opened && visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onHoveredChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                                 onActiveFocusChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                                 onClicked: {
                                     const draft = desktop.directory.openAssistantDraft()
