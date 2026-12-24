@@ -2060,12 +2060,17 @@ try:
                         or [output['physical_width'], output['physical_height']] != physical
                         or view['pixels'] != physical or not app.get('buffer')):
                         return None
-                    if [app['buffer']['width'], app['buffer']['height']] != [round(app['width'] * scale), round(app['height'] * scale)]:
+                    # Qt rounds positive half pixels up (354 × 1.25 becomes 443).
+                    expected_buffer = [int(app[axis] * scale + 0.5) for axis in ('width', 'height')]
+                    if [app['buffer']['width'], app['buffer']['height']] != expected_buffer:
                         return None
                     assert all(abs(a - b) < 1 for a, b in zip(view['css'], [width, height])), view
-                    shell = next(w for w in state['windows'] if w['role'] == 'shell')
+                    shell = next((w for w in state['windows'] if w['role'] == 'shell'
+                                  and w['shell_panel'] == 'dock' and w['mapped'] and w['visible']), None)
+                    if shell is None:
+                        return None
                     assert shell['x'] == (width - shell['width']) // 2
-                    assert shell['y'] == height - shell['height'] - 16
+                    assert shell['y'] == height - shell['height'] - 6, shell  # BOTTOM_EDGE_INSET
                     assert (app['id'], app['pid']) == identity
                     return {'output': output, 'browser': view, 'qt_buffer': app['buffer'],
                             'shell_position': [shell['x'], shell['y']]}
