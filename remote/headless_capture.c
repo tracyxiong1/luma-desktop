@@ -1710,6 +1710,13 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
     // damage beside verified copies, even when both share a tile.
     for (int top = 0, next; top < height; top = next) {
         next = top + tile < height ? top + tile : height;
+        // A compact bottom update can include both the label and its
+        // magnified icon. Bound each separately without splitting a
+        // full-width panel band or the taller 2x icon updates.
+        int label_edge = screen->height - 90 - y0;
+        if (dock_preview && small && screen->width * screen->height <= 2 * 1024 * 1024 &&
+            y0 >= screen->height - 160 && label_edge >= 22 && top < label_edge && next > label_edge)
+            next = label_edge;
         if (y0 + top < copied.middle_start && y0 + next > copied.middle_start)
             next = copied.middle_start - y0;
         else if (y0 + top < copied.middle_end && y0 + next > copied.middle_end)

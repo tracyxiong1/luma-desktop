@@ -704,6 +704,24 @@ static void check_dock_bands(rfbScreenInfoPtr screen, rfbClientPtr client) {
         sraRgnDestroy(next);
         sraRgnDestroy(far);
     }
+    // A label and icon overlap horizontally but have different widths.
+    // Keep the unchanged corners out of the preview.
+    static uint32_t label[140][192];
+    label[11][80] = label[43][119] = label[60][0] = label[122][191] = 1;
+    for (int i = 81; i < 119; ++i) label[12][i] = 1;
+    for (int i = 1; i < 191; ++i) label[61][i] = 1;
+    int old_width = screen->width;
+    screen->width = 1280;
+    client->tightQualityLevel = 6;
+    memset(backing, 0, sizeof(backing));
+    refresh(screen, (const char *)label, 192, 140, X, ROWS-140, PARTIAL_FRAME);
+    sraRegion *hint = sraRgnCreateRect(X+80, ROWS-129, X+120, ROWS-96);
+    sraRegion *icons = sraRgnCreateRect(X, ROWS-80, X+192, ROWS-17);
+    sraRgnOr(hint, icons);
+    check_damage_and_clear(client, hint);
+    sraRgnDestroy(icons);
+    sraRgnDestroy(hint);
+    screen->width = old_width;
     // A simultaneous panel change makes the lower band full width.
     // Keep two icons separate, but combine the rows of each icon.
     static uint32_t band[160][PITCH];
