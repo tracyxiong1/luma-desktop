@@ -81,12 +81,17 @@ def check(scale):
         assert contrast > 240, values
     # A circle receives a plate only in the two tile variants. Padded
     # rounded squares and opaque custom icons keep their own backgrounds.
-    for shape in ('circle', 'portrait', 'landscape', 'rounded', 'opaque'):
+    for shape in ('circle', 'padded', 'badge', 'portrait', 'landscape', 'rounded', 'opaque'):
         file = path.with_name(shape + '.png')
         icon = Image.new('RGBA', (edge, edge), 'red' if shape == 'opaque' else None)
         draw = ImageDraw.Draw(icon)
         if shape == 'circle':
             draw.ellipse((0, 0, edge - 1, edge - 1), fill='red')
+        if shape in ('padded', 'badge'):
+            pad = edge // 10
+            draw.ellipse((pad, pad, edge-1-pad, edge-1-pad), fill='red')
+            if shape == 'badge':
+                draw.rectangle((edge-4, 0, edge-1, 3), fill='blue')
         if shape in ('portrait', 'landscape'):
             # Some theme files use a square canvas around a document icon.
             pad = round(edge * .09)
@@ -104,7 +109,18 @@ def check(scale):
                     for prefix in ('', 'tile-light/', 'tile-dark/')]
         plain, light, dark = variants
         assert all(i.size() == QSize(edge, edge) for i in variants)
-        if shape in ('circle', 'portrait', 'landscape'):
+        if shape in ('padded', 'badge'):
+            for framed in (light, dark):
+                span = sum(framed.pixelColor(x, edge//2).green() < 10 and
+                           framed.pixelColor(x, edge//2).red() > 240 for x in range(edge))
+                print(shape, edge, span, flush=True)
+                if shape == 'padded':
+                    assert span >= edge*.75-1, (shape, edge, span)
+                else:
+                    assert span < edge*.7
+                    assert any(framed.pixelColor(x,y).blue() > framed.pixelColor(x,y).red()+100
+                               for x in range(3*edge//4,edge) for y in range(edge//4))
+        elif shape in ('circle', 'portrait', 'landscape'):
             x, y = (edge//12, edge//2) if shape == 'landscape' else (edge//2, edge//12)
             assert plain.pixelColor(x, y).red() == 255
             assert light.pixelColor(x, y).green() > 220
@@ -130,7 +146,7 @@ def main():
             Image.new('RGB', (edge, edge), (edge, 0, 0)).save(theme/directory/'luma-scale-test.png')
         (theme/'index.theme').write_text('[Icon Theme]\nName=luma-proof\nDirectories=' +
                                          ','.join(sections) + '\n' + '\n'.join(sections.values()))
-        for scale in (1, 1.5, 2):
+        for scale in (1, 1.25, 1.5, 2):
             env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', QT_SCALE_FACTOR=str(scale),
                        XDG_DATA_HOME=home)
             subprocess.run([sys.executable, '-B', __file__, str(scale)], env=env, check=True)

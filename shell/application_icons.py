@@ -81,6 +81,23 @@ def application_tile(image, edge, dark):
                 for x in (corner, w - 1 - corner) for y in (corner, h - 1 - corner)):
             return image
 
+    # Some theme canvases already reserve a margin. Remove only common
+    # fully transparent rings, keeping off-centre badges and faint shadows.
+    # Cap the adjustment so intentionally small symbols stay small.
+    alpha = image.convertToFormat(QImage.Format_Alpha8)
+    stride = alpha.bytesPerLine()
+    data = alpha.constBits()
+    margin = 0
+    for i in range(min(w, h) // 10):
+        bottom = (h-1-i)*stride
+        if (any(data[i*stride:i*stride+w]) or any(data[bottom:bottom+w])
+                or any(data[i::stride]) or any(data[w-1-i::stride])):
+            break
+        margin += 1
+    if margin:
+        w, h = w-2*margin, h-2*margin
+        image = image.copy(margin, margin, w, h)
+
     tile = QImage(edge, edge, QImage.Format_ARGB32_Premultiplied)
     tile.fill(Qt.transparent)
     path = QPainterPath()
