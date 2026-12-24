@@ -272,8 +272,11 @@ Window {
         compactBudget: panel.compactHeaders ? 0 : 96
         running: panel.visible
     }
+    // Detach status sheets from the selected capsule. Short desktops
+    // need the full height for the calendar and the device picker.
+    readonly property int statusPopupGap: bridge.outputHeight >= 600 ? theme.tokens.space.sm : 0
     function statusPopupPosition(popupWidth) {
-        return Qt.point(Math.max(0, width - timeLabel.rightPadding - popupWidth), height)
+        return Qt.point(Math.max(0, width - timeLabel.rightPadding - popupWidth), height + statusPopupGap)
     }
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry

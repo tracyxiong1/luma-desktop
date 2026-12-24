@@ -503,7 +503,8 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
                     return None
                 expected_x = max(0, anchor['x'] + anchor['width'] - fitted['width'])
                 live_center[label] = dict(expected_x=expected_x, popup=fitted)
-                if (abs(fitted['x'] - expected_x) <= 1 and fitted['y'] == info['height']
+                gap = 6 if height >= 600 and not live_center.get('legacy_status_gap') else 0
+                if (abs(fitted['x'] - expected_x) <= 1 and fitted['y'] == info['height'] + gap
                         and fitted['y'] + fitted['height'] <= height):
                     return fitted
 
@@ -2390,6 +2391,8 @@ def main():
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
         result['installed_bundle'] = dict(name=name, commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
+        if args.live_center and 'statusPopupGap' not in (product/'shell/TopPanel.qml').read_text():
+            result['live_center']['legacy_status_gap'] = True
         if args.live_center and 'notificationButton.fromClock ? timeLabel' in (product/'shell/TopPanel.qml').read_text():
             result['live_center']['anchor'] = 'notification_button'
         if args.live_center and '#99ffffff' not in (product/'shell/PopupBackdrop.qml').read_text():

@@ -467,6 +467,11 @@ def verify_status_tiles(desk, a11y, record, appearance, worktree):
             assert label[0] == title[0] and label[1] >= title[1]+title[3], (heading, title, label)
     record('sound, battery and Bluetooth details remain accessible')
     popup = desk.control.request('metrics')['shell_popup_geometry']
+    if worktree:
+        panel = helpers.read(desk.run/'shell-state.json')['top_panel']
+        gap = popup['y'] - panel['height']
+        assert gap == 6, (popup, panel['height'])
+        record('Control Center clears the menu bar on a full-height desktop', gap=gap, popup=popup)
     for x, y, width, height in boxes:
         assert popup['x'] <= x < x+width <= popup['x']+popup['width'], (boxes, popup)
         assert popup['y'] <= y < y+height <= popup['y']+popup['height'], (boxes, popup)
@@ -864,7 +869,9 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
                     return None
                 expected_x = max(0, anchor['x'] + anchor['width'] - box['width'])
                 result.setdefault('live_anchors', {})[label] = dict(popup=box, expected_x=expected_x, anchor=anchor)
-                if abs(expected_x - box['x']) <= 1 and box['y'] == panel['height'] and box['y']+box['height'] <= height:
+                gap = 6 if height >= 600 and not result.get('legacy_status_gap') else 0
+                if (abs(expected_x - box['x']) <= 1 and box['y'] == panel['height'] + gap
+                        and box['y']+box['height'] <= height):
                     return box
 
             return wait(fitted, f'the original Control Center follows its right anchor at {width}x{height}')
@@ -1009,6 +1016,8 @@ def main():
         if args.installed_bundle:
             product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            if 'statusPopupGap' not in (product/'shell/TopPanel.qml').read_text():
+                result['legacy_status_gap'] = True
             if 'controlButton.x + controlButton.parent.x\n' in (product/'shell/TopPanel.qml').read_text():
                 result['legacy_anchor'] = 'control_button'
             result['control_center_sha256'] = hashlib.sha256((product/'shell/ControlCenter.qml').read_bytes()).hexdigest()
