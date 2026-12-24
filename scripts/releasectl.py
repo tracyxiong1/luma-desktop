@@ -659,6 +659,11 @@ def build(candidate, profile, work, upstream_portal_version=None):
     for cache in candidate.rglob('__pycache__'):
         if cache.is_dir() and not cache.is_symlink():
             shutil.rmtree(cache)
+    # Older revisions lack the staging helper and retain their original layout.
+    qml_build = candidate/'scripts/compile_release_qml.py'
+    if profile == 'release' and qml_build.is_file():
+        work.run([str(local/'venv/bin/python'), '-IB', str(qml_build)], cwd=candidate,
+                 env=bundle_environment(), check=True, stdout=sys.stderr)
     # Compile archived sources with the same interpreter the Shell uses.
     # Checked hashes allow source validation after the bundle is relocated.
     work.run([str(local/'venv/bin/python'), '-IB', '-m', 'compileall', '-q',
