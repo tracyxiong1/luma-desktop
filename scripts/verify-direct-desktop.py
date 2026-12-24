@@ -19,6 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path)
     parser.add_argument('--bundle')
+    parser.add_argument('--with-tools', action='store_true', help='also check optional audio and IME controls')
     args = parser.parse_args()
     if bool(args.store) != bool(args.bundle):
         parser.error('--store and --bundle must be supplied together')
@@ -40,7 +41,9 @@ def main():
         for name in ('first', 'return', 'temporary'):
             run = base/name
             saved = profile if name != 'temporary' else None
-            with launch(run, home, saved, demo=False, extra_args=flags) as (_, state):
+            transfer = ('--with-remote-files', '--with-remote-clipboard') if name == 'temporary' else ()
+            tools = ('--with-remote-audio', '--with-ime') if args.with_tools and name == 'return' else ()
+            with launch(run, home, saved, demo=False, extra_args=flags + transfer + tools) as (_, state):
                 assert state['session_profile'] == (str(saved) if saved else None)
                 url = (run/'remote-url').read_text().strip()
                 assert urlsplit(url).query == 'lite=1&hd=1'
@@ -49,6 +52,27 @@ def main():
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 caps = page.evaluate("async () => (await (await fetch('/session')).json()).transport.browser")
                 assert caps['named_cursor'] and caps['recovery_quality'] == 6
+                assert not page.locator('#reconnect').is_visible()
+                for selector in ('#ime', '#audio'):
+                    button = page.locator(selector)
+                    assert button.is_visible() == bool(tools), selector
+                    if tools:
+                        assert button.is_enabled(), selector
+                for tool in ('clipboard', 'files'):
+                    button = page.locator(f'#{tool}-open')
+                    assert button.is_visible() == bool(transfer), tool
+                    if transfer:
+                        button.click(timeout=5000)
+                        panel = page.locator(f'#{tool}-panel')
+                        panel.wait_for(timeout=5000)
+                        page.keyboard.press('Escape')
+                        panel.wait_for(state='hidden', timeout=5000)
+                layout = page.locator('.actions').evaluate('''el => ({
+                    width: el.clientWidth, content: el.scrollWidth,
+                    header: el.closest('header').offsetHeight
+                })''')
+                report[name + '_toolbar'] = layout
+                assert layout['width'] == layout['content'] and layout['header'] <= 64, layout
                 expected = ['org.luma.'+app+'.desktop' for app in ('Files', 'Terminal', 'Notes', 'Settings')]
                 if name == 'return':
                     expected = expected[::-1]

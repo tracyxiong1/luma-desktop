@@ -61,6 +61,25 @@ footer { display: grid; grid-template-columns: min(12em, 54%) minmax(0, 1fr); ga
   .fullscreen-control { grid-column: 3; grid-row: 1; }
   footer { padding: 7px 10px; }
 }
+@media (900px <= width <= 1080px) and (height > 320px) {
+  body.interactive-preview header {
+    grid-template-columns: max-content 5rem minmax(0, 1fr);
+    gap: 8px;
+    padding: 6px 12px;
+  }
+  body.interactive-preview header:has(.fullscreen-control:not([hidden])) {
+    grid-template-columns: max-content 5rem minmax(0, 1fr) max-content;
+  }
+  body.interactive-preview .actions {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    gap: 6px;
+    font-size: 13px;
+  }
+  body.interactive-preview .fullscreen-control { grid-column: 4; }
+  body.interactive-preview header button { padding-inline: 6px; }
+}
 @media (min-width: 280px) and (max-height: 320px) {
   header { --status-width: min(8rem, 22vw); grid-template-columns: var(--status-width) minmax(0, 1fr);
     gap: 8px; min-height: 0; padding: 4px 10px; }

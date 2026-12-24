@@ -2089,6 +2089,14 @@ function state(name, text, canCancelConnect = false) {
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
   files.update(activeLease, fileCapability, fileSource, name === 'resizing');
+  if (interactive) {
+    // Keep available tools in place while resizing or renewing the lease.
+    ime.hidden = !imeEnabled;
+    audio.button.hidden = !audio.format;
+    clipboardOpen.hidden = !clipboardMax;
+    files.button.hidden = !fileCapability;
+    reconnect.hidden = connected || name === 'resizing';
+  }
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   previewOutput.disabled = !connected || previewOutputControl.hidden;
