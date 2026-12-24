@@ -43,7 +43,7 @@ def motion_gaps(motion, timeline):
     return sorted(gaps, key=lambda gap: gap['duration_ms'], reverse=True)[:5]
 
 
-def exercise(page, run, control, result, proxy):
+def open_menu(page, run, control):
     def menu():
         return session['read'](run/'shell-state.json')['top_panel']['application_menu']
 
@@ -75,6 +75,12 @@ def exercise(page, run, control, result, proxy):
     adapter.input('mousemove', x, y)
     wait(lambda: menu()['selection'] == 4, 'Command 02 selected')
     page.wait_for_timeout(900)
+    return adapter, menu, window, original, box, x, y
+
+
+def exercise(page, run, control, result, proxy):
+    adapter, menu, window, original, box, x, y = open_menu(page, run, control)
+    canvas = adapter.canvas
     assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
     socket = proxy.latest()
     socket['packet_times'] = []
