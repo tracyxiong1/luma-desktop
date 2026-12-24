@@ -1245,12 +1245,16 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     }
     // Two 32 px selection rows plus the exposed edge can occupy
     // slightly more than one quarter of a short menu.
-    const int minimum = compact_menu(width, height)
+    // On HD panes a fixed band plus a coalesced wheel step can also
+    // exceed a quarter. Keep at least an eighth in each surviving strip.
+    const int hd = width * height > MAX_GRID_PIXELS;
+    const int minimum = hd || compact_menu(width, height)
         ? height * 2 / 3 : height * 3 / 4;
     if (length + second < minimum) return 0;
     int overlap = abs(dy) - gap;
     if (overlap > 0) {
         if (length + second - overlap < minimum) return 0;
+        if (hd && (dy > 0 ? second : length) - overlap < height / 8) return 0;
         if (dy > 0) {
             other += overlap;
             second -= overlap;
@@ -1258,6 +1262,8 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             length -= overlap;
         }
     }
+    if (trace_enabled && hd && length + second < height * 3 / 4)
+        fprintf(stderr, "split-hd %d %d %d %d %d\n", width, height, dy, length, second);
     sraRegion *both = sraRgnCreateRect(x, y + top, x + width, y + top + length);
     sraRegion *extra = sraRgnCreateRect(x, y + other, x + width, y + other + second);
     sraRgnOr(both, extra);
