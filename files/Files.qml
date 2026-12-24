@@ -5809,18 +5809,19 @@ ApplicationWindow {
                                     Layout.alignment: row.twoLineCaption ? Qt.AlignTop : Qt.AlignVCenter
                                     DetailHover {}
                                     Layout.fillWidth: true
-                                    text: row.entryInfo.name
+                                    text: wrappedName || row.entryInfo.name
                                     textFormat: Text.PlainText
                                     font: row.font
-                                    // Keep the extension visible when two lines are insufficient.
-                                    wrapMode: {
-                                        if (!row.twoLineCaption) return Text.NoWrap
+                                    readonly property string wrappedName: {
+                                        if (!row.twoLineCaption) return ""
+                                        const name = row.entryInfo.name
                                         const limit = row.availableWidth
-                                        const extent = rowMetrics.advanceWidth(text)
+                                        const extent = rowMetrics.advanceWidth(name)
                                         if (extent <= limit || extent > 2 * limit + rowMetrics.advanceWidth(" "))
-                                            return Text.NoWrap
-                                        return browser.fitsIconCaption(text, font, limit) ? Text.Wrap : Text.NoWrap
+                                            return ""
+                                        return browser.wrappedIconCaption(name, font, limit)
                                     }
+                                    wrapMode: wrappedName ? Text.Wrap : Text.NoWrap
                                     elide: Text.ElideMiddle
                                     horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
                                     color: row.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
@@ -6460,7 +6461,7 @@ ApplicationWindow {
                         thumbnailBox.paintedWidth = thumbnail.paintedWidth;
                         thumbnailBox.paintedHeight = thumbnail.paintedHeight;
                     }
-                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
+                    rows.push({index: item.index, name: item.entryInfo.name, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
                         nameLines: item.nameLabel.lineCount, nameBox: item.nameLabel.truncated ? box(item.nameLabel) : null,
                         typeTruncated: item.typeLabel.truncated, nameTruncated: item.nameLabel.truncated,

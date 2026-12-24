@@ -410,8 +410,8 @@ class Browser(QAbstractListModel):
             return list(dates.values())
         return []
 
-    @Slot(str, QFont, float, result=bool)
-    def fitsIconCaption(self, name, font, width):
+    @Slot(str, QFont, float, result=str)
+    def wrappedIconCaption(self, name, font, width):
         # Match Text.Wrap so an unbroken build number can use the second line.
         # Qt measures offsets in UTF-16 units. Keep the final suffix intact.
         layout = QTextLayout(name, font)
@@ -423,15 +423,21 @@ class Browser(QAbstractListModel):
             for index in range(2):
                 line = layout.createLine()
                 if not line.isValid():
-                    return True
+                    return name
                 line.setLineWidth(width)
                 if line.naturalTextWidth() > width:
-                    return False
+                    return ''
                 if index == 1:
                     dot = name.rfind('.')
                     if dot > 0 and line.textStart() > len(name[:dot].encode('utf-16-le')) // 2:
-                        return False
-            return not layout.createLine().isValid()
+                        # The default break falls inside the extension. Both
+                        # halves may still fit if we break before its dot.
+                        metrics = QFontMetricsF(font)
+                        if all(metrics.horizontalAdvance(part) <= width
+                               for part in (name[:dot], name[dot:])):
+                            return name[:dot] + '\n' + name[dot:]
+                        return ''
+            return '' if layout.createLine().isValid() else name
         finally:
             layout.endLayout()
 

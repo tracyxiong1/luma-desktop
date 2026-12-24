@@ -207,7 +207,7 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         build = tile('ProjectBuild20261224.zip')
         assert not build['nameTruncated'] and build['nameLines'] == 2, build
         suffix = tile('ProjectBuild.tarball')
-        assert suffix['nameTruncated'] and suffix['nameLines'] == 1, suffix
+        assert not suffix['nameTruncated'] and suffix['nameLines'] == 2, suffix
         chinese = tile('Q项目年度计划报告.txt')
         assert not chinese['nameTruncated'] and chinese['nameLines'] == 2, chinese
         long_name = tile('Q项目年度计划报告最终修改交付版本附录及财务数据.txt')
