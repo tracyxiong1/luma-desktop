@@ -186,7 +186,10 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         return floating
 
     def caption_click(window, slots):
-        x = round(window['x'] + window['width'] - slots*inset)
+        # Electron's native Wayland caption follows the session's
+        # close,minimize,maximize: preference. X11 uses the server frame.
+        offset = slots * inset
+        x = round(window['x'] + (offset if backend == 'wayland' else window['width'] - offset))
         y = window['y'] + inset//2
         desk.send(*point(x, y), 'sleep', .12, 'click', 1)
 
@@ -311,6 +314,13 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         caption_click(restored, .5)
         wait(lambda: current() is None, 'caption close removes the original window')
         check('pointer closes the original window from its caption')
+        # The next probe uses the launcher on a recentered Dock.
+        def released():
+            shell = ELECTRON_PROBE['SUPPORT']['read'](desk.run/'shell-state.json')
+            buttons = shell.get('switcher_ui', {}).get('dock_buttons')
+            return buttons is not None and all(b.get('desktop_id') != 'org.luma.ElectronFrame.' + backend + '.desktop'
+                                               for b in buttons)
+        wait(released, 'closed Electron application leaves the Dock')
     if backend == 'x11':
         custom, state = ELECTRON_PROBE['open_probe'](
             desk, electron, backend, 'org.luma.ElectronFrame.frameless', frameless=True)
@@ -356,7 +366,8 @@ def main():
         product, manifest, launch = support['installed_launch'](*args.installed_bundle)
         profile = manifest['profile']
         result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
-    flags = ('--profile', profile, '--with-x11')
+    # Keep the drag path clear of unrelated GTK probe alignment guides.
+    flags = ('--profile', profile, '--with-xwayland')
     if (args.scale != 1 or args.cycle_scales) and not args.remote:
         flags += ('--max-output-size', '3200x2400')
     try:

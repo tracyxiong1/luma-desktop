@@ -190,9 +190,18 @@ def main():
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             def state():return control.state()['state']
             wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
-            root=wait(lambda:next((w for w in state()['windows'] if w['pid']==session['shell_pid']
-                                  and w['shell_panel']=='dock' and w['mapped'] and w['visible'] and w['buffer']),None),
-                      'original authenticated Dock maps and commits a buffer')
+            # Notes can resize the Dock between the initial shell snapshot
+            # and the first committed layout. Click only matching geometry.
+            def dock_ready():
+                ui = shell().get('switcher_ui', {})
+                if not any(b.get('desktop_id') == 'org.luma.Notes.desktop' for b in ui.get('dock_buttons', [])):
+                    return None
+                size = ui.get('dock_width'), ui.get('dock_height')
+                return next((w for w in state()['windows'] if w['pid'] == session['shell_pid']
+                             and w['shell_panel'] == 'dock' and w['mapped'] and w['visible'] and w['buffer']
+                             and (w['width'], w['height']) == size
+                             and (w['buffer']['width'], w['buffer']['height']) == size), None)
+            root=wait(dock_ready, 'original authenticated Dock commits the Notes layout')
             if bundle:
                 proof['verify_qt'](session['shell_pid'], product, 'shell/main.py')
             if args.interaction=='pointer':
