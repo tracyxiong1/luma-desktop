@@ -759,6 +759,7 @@ ApplicationWindow {
     onVerticalDockChanged: if (dockApplications) {
         dockApplications.cancelFlick()
         dockApplications.cancelPinDrag()
+        dockApplications.followPreviewEnd = false
         dockApplications.contentX = 0
         dockApplications.contentY = 0
     }
@@ -807,6 +808,7 @@ ApplicationWindow {
     }
     function revealDockEntry(control) {
         if (!control || !control.dockEntry || dockApplications.viewportExtent <= 0) return
+        dockApplications.followPreviewEnd = false
         const entry = control.parent
         const start = dockAxis(entry.mapToItem(dockApplications.contentItem, 0, 0))
         const current = dockApplications.scrollPosition
@@ -820,6 +822,9 @@ ApplicationWindow {
         if (!desktop.rootFocused || switcherState.active) return
         // A pointer menu can briefly return Qt focus to its Dock button.
         // Only keyboard focus should move the application strip.
+        // A deliberate pointer scroll can leave keyboard focus offscreen.
+        // Wait for the next navigation action before revealing it again.
+        if (dockApplications.followPreviewEnd) return
         const control = dockControls().find(item => item.activeFocus)
         if (control && (desktop.dockKeyboard.active || control.visualFocus))
             revealDockEntry(control)
@@ -5016,6 +5021,7 @@ ApplicationWindow {
                     readonly property int lineHeight: hovered || pressed ? 6 : theme.highContrast ? 4 : 3
                     onPressedChanged: {
                         if (pressed) dockApplications.cancelFlick()
+                        dockApplications.rememberPreviewEnd(!pressed)
                         Qt.callLater(shellWindow.recordSwitcherUi)
                     }
                     background: Item {
@@ -5089,7 +5095,18 @@ ApplicationWindow {
                 clip: true
                 onWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                 onViewportExtentChanged: Qt.callLater(fitAfterResize)
+                // Preserve the trailing thumbnail when the remote desktop
+                // narrows. An absolute scroll offset would hide it again.
+                property bool followPreviewEnd: false
+                function rememberPreviewEnd(settled) {
+                    followPreviewEnd = settled && shellWindow.iconStrip && minimizedRepeater.count > 0
+                        && contentWidth > width && contentX >= contentWidth - width - 0.001
+                }
                 function fitAfterResize() {
+                    if (followPreviewEnd && !moving && !dockScrollBar.pressed && !pinDragActive) {
+                        scrollTo(contentExtent)
+                        rememberPreviewEnd(true)
+                    }
                     shellWindow.revealFocusedDockEntry()
                     if (!visible || !shellWindow.verticalDock || viewportExtent <= 0
                             || moving || pinDragActive || contentExtent <= viewportExtent) return
@@ -5209,12 +5226,17 @@ ApplicationWindow {
                     return error
                 }
                 function scrollTo(position) {
+                    followPreviewEnd = false
                     const bounded = Math.max(0, Math.min(position, contentExtent - viewportExtent))
                     if (shellWindow.verticalDock) contentY = bounded
                     else contentX = bounded
                 }
                 // A stationary release can finish scrolling without another frame swap.
-                onMovementEnded: Qt.callLater(shellWindow.recordSwitcherUi)
+                onMovementStarted: followPreviewEnd = false
+                onMovementEnded: {
+                    rememberPreviewEnd(true)
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
                 onVisibleChanged: if (!visible) cancelPinDrag()
                 DockFileScrollArea { id: dockFileScrollStart; direction: -1 }
                 DockFileScrollArea { id: dockFileScrollEnd; direction: 1 }
@@ -5268,6 +5290,7 @@ ApplicationWindow {
                         const distance = event.pixelDelta.y || event.angleDelta.y * (step / 120)
                         dockApplications.cancelFlick()
                         dockApplications.scrollTo(dockApplications.scrollPosition - distance)
+                        dockApplications.rememberPreviewEnd(true)
                     }
                 }
                 Grid {
@@ -7592,7 +7615,10 @@ ApplicationWindow {
                         id: minimizedRepeater
                         model: desktop.minimizedDockWindows
                         delegate: MinimizedDockEntry {}
-                        onCountChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                        onCountChanged: {
+                            if (!count) dockApplications.followPreviewEnd = false
+                            Qt.callLater(shellWindow.recordSwitcherUi)
+                        }
                     }
                 }
             }

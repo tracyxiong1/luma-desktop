@@ -400,20 +400,65 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
                    cards=len(cards), gap=gap, app_width=app_width, panel_width=panel['width'])
             assert all(c['in_view'] for c in cards) and 0 < gap < pitch / 2, (cards, gap)
 
+        if desk.remote:
+            original_output = desk.state()['outputs'][0]
+
+            def resize(width, height, scale=1):
+                response = desk.remote.configure_output(width, height, scale)
+                wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
+                     'the remote output presents the requested dimensions')
+
+            def narrow_panel(width):
+                return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
+                             and w['visible'] and w['buffer'] and not w.get('layout_pending')
+                             and w['width'] == view()['dock_width'] == width - 32), None)
+
+            def trailing_card():
+                ui = view()
+                scroll = ui['dock_scroll']
+                cards = [c for c in ui['dock_controls'] if c['key'].startswith('minimized:')]
+                if (len(cards) == 1 + len(opened) and cards[-1]['in_view']
+                        and abs(scroll['position'] - max(0, scroll['content_width'] - scroll['viewport_width'])) < .01):
+                    return scroll['position'], cards
+
+            start_width = 720 if pitch < 62 else 800
+            resize(start_width, 600)
+            panel = wait(lambda: narrow_panel(start_width), 'the Dock fits the first narrow desktop')
+            area = view()['dock_area']
+            desk.send('mousemove', *desk.hit_point(panel, area))
+            for _ in range(5):
+                desk.send('click', 5)
+            start, _ = wait(trailing_card, 'the wheel reaches the last window preview')
+            resize(640, 480)
+            panel = wait(lambda: narrow_panel(640), 'the Dock fits the smaller desktop')
+            end, cards = wait(trailing_card, 'the last preview remains visible without another wheel event')
+            assert end > start > 0
+            record('shrinking the desktop keeps the preview strip at its trailing edge',
+                   widths=[start_width, 640], positions=[start, end])
+
         while opened:
-            panel, cards, _, _ = wait(preview_layout, 'the remaining cards fit after each restoration')
+            if desk.remote:
+                _, cards = wait(trailing_card, 'the remaining preview stays reachable after restoring a window')
+            else:
+                panel, cards, _, _ = wait(preview_layout, 'the remaining cards fit after each restoration')
             desktop_id, app = opened.pop()
             card = next(c for c in cards if c['key'] == f"minimized:{app['id']}")
             desk.click(panel, card['geometry'])
             quit_app(desktop_id, app)
 
         wait(lambda: recents() == latest, 'restoring and closing in reverse order preserves recent order')
-        dock = wait(lambda: target[2] if (target := recent_target(desk, latest[0]))
-                    and target[2]['width'] == restored_width + pitch else None, 'the single-preview bounds return')
+        if desk.remote:
+            wait(trailing_card, 'the last Settings card is fully visible on the narrow output')
+            dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+        else:
+            dock = wait(lambda: target[2] if (target := recent_target(desk, latest[0]))
+                        and target[2]['width'] == restored_width + pitch else None, 'the single-preview bounds return')
         preview = wait(preview_control, 'the Settings preview is still visible after the divider clicks')
         desk.click(dock, preview['geometry'])
         wait(lambda: (item := desk.window(SETTINGS)) and item['id'] == settings_id and item['active']
              and not preview_control(), 'the actual thumbnail restores Settings')
+        if desk.remote:
+            resize(original_output['width'], original_output['height'], original_output['scale'])
         record('the separate minimized thumbnail remains clickable after a row retires')
 
     # The first surface after a restart can still be the 520x76 bootstrap
