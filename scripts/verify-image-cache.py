@@ -224,6 +224,7 @@ def verify(version):
         assert len(frames[dimensions+1]) == 9 + len(prefix) + 4 + len(tables)
     trace = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))['ImageTraceDecoder'](version)
     assert [trace.decode(frame) for frame in wire_frames] == messages
+    assert trace.webp_references == 7 and trace.webp_reused_bytes == 7 * len(webp)
     assert len(frames[2]) == 5 and len(frames[dimensions-3]) > 256 and len(frames[dimensions-2]) == 5
     assert len(frames[pair+1]) == 9 + len(second) - len(header)
     assert len(frames[pair+2]) == 9

@@ -359,6 +359,7 @@ class ImageTraceDecoder:
         self.packed = version == 3
         self.slots = {}
         self.cursor = 0
+        self.webp_references = self.webp_reused_bytes = 0
 
     def decode(self, payload):
         if self.packed and payload[0] == 0x80:
@@ -376,6 +377,9 @@ class ImageTraceDecoder:
             pos += prefix
             if code & 0x8000:
                 block = self.slots[code & 0x7fff]
+                if block.startswith(b'RIFF') and block[8:16] == b'WEBPVP8L':
+                    self.webp_references += 1
+                    self.webp_reused_bytes += len(block)
             else:
                 assert code >= self.minimum and pos + code <= len(payload)
                 block = payload[pos:pos+code]
@@ -458,7 +462,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         cdp.on('Network.webSocketFrameSent', sent)
         cdp.send('Network.enable')
     if trace_images:
-        wire_bytes = packed_packets = 0
+        wire_bytes = packed_packets = webp_references = webp_reused_bytes = 0
 
         def attach(socket):
             # Populate the dictionary during warm-up too. Reconnects start empty.
@@ -466,12 +470,17 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             decoder = ImageTraceDecoder(int(cached[0])) if cached in (['1'], ['2'], ['3']) else None
 
             def capture(payload):
-                nonlocal wire_bytes, packed_packets
+                nonlocal wire_bytes, packed_packets, webp_references, webp_reused_bytes
                 if isinstance(payload, bytes):
+                    if decoder:
+                        refs, reused = decoder.webp_references, decoder.webp_reused_bytes
                     decoded = decoder.decode(payload) if decoder else payload
                     if recording:
                         if decoder and decoder.packed and payload[0] == 0x80:
                             packed_packets += 1
+                        if decoder:
+                            webp_references += decoder.webp_references - refs
+                            webp_reused_bytes += decoder.webp_reused_bytes - reused
                         wire_bytes += len(payload)
                         messages.append(decoded)
 
@@ -881,6 +890,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         result['reuse'] = repeated_images(messages)
         result['reuse']['wire_payload'] = wire_bytes
         result['reuse']['packed_packets'] = packed_packets
+        result['reuse']['webp_references'] = webp_references
+        result['reuse']['webp_reused_bytes'] = webp_reused_bytes
         # Replay identical packet boundaries from empty dictionaries. This
         # excludes warm-up entries and avoids comparing different frame counts.
         sys.path[:0] = [str(ROOT/'remote'), str(ROOT/'.local/remote/usr/lib/python3/dist-packages')]
