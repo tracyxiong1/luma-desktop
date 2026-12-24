@@ -432,18 +432,50 @@ def exercise(desk, folder, original, record):
     target = (folder/'08-linked.png').resolve(strict=True)
     replacement = target.with_name('replacement.png')
     Image.new('RGB', (160, 120), (20, 160, 85)).save(replacement)
+
+    def invalidated(previous):
+        def rejected():
+            view = state()
+            preview = view['preview']
+            if (preview['name'] == '08-linked.png' and preview.get('target_changed')
+                    and preview['generation'] > previous and not preview['busy']
+                    and not view['ui']['previewCopyImage']['enabled']
+                    and not view['ui']['previewZoomIn']['enabled']):
+                return view
+        view = wait(rejected, 'the watcher invalidates the linked image and disables old actions')
+        preview = view['preview']
+        assert preview['status'] == 'error' and 'image changed' in preview['message'].lower()
+        assert not preview['image_url'] and not preview['copy_message']
+        return view
+
     original_inode = target.stat().st_ino
-    replacement.replace(target)
-    assert target.stat().st_ino != original_inode and preview_center() == (230, 35, 20)
     before = generation()
-    desk.click(desk.window(application.FILES), linked['ui']['previewCopyImage'])
-    message = wait(lambda: copy_message if (copy_message := state()['preview']['copy_message'])
-                   not in ('', 'Copying image…') else None, 'copying the changed target settles')
-    assert 'image changed' in message.lower(), f'Copy Image returned {message!r} for a changed preview target'
-    assert generation() == before and preview_center() == (230, 35, 20)
+    # Exercise both orderings. The copy worker must reject a new inode
+    # even before the listing notifies the UI. Then the watcher clears it.
+    reader = linked['worker_pid']
+    with os.fdopen(os.pidfd_open(reader), 'rb', buffering=0) as process:
+        signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+        try:
+            wait(lambda: '\nState:\tT' in Path(f'/proc/{reader}/status').read_text(),
+                 'the private directory reader pauses before target replacement')
+            replacement.replace(target)
+            assert target.stat().st_ino != original_inode and preview_center() == (230, 35, 20)
+            desk.click(desk.window(application.FILES), linked['ui']['previewCopyImage'])
+            message = wait(lambda: text if (text := state()['preview']['copy_message'])
+                           not in ('', 'Copying image…') else None, 'the independent copy worker checks the link')
+            assert 'image changed' in message.lower(), message
+            assert generation() == before and preview_center() == (230, 35, 20)
+            record('the copy worker refuses the replacement before the watcher notification', message=message)
+        finally:
+            signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+    rejected = invalidated(linked['preview']['generation'])
+    desk.click(desk.window(application.FILES), rejected['ui']['previewCopyImage'])
+    desk.send('key', 'ctrl+c')
+    message = invalidated(linked['preview']['generation'])['preview']['message']
+    assert generation() == before
     rgba = paste_image(gtk, 'gtk', 10)
     assert rgba.size == (800, 1200) and rgba.getpixel((200, 300)) == EXIF_RGBA[2]
-    record('copying a replaced symlink target preserves the paint and the previous real clipboard offer', message=message)
+    record('a replaced symlink target clears the image and preserves the previous real clipboard offer', message=message)
 
     activate(files)
     desk.send('key', 'Escape')
@@ -459,29 +491,16 @@ def exercise(desk, folder, original, record):
     assert rgba.size == (160, 120) and rgba.getpixel((80, 60)) == (20, 160, 85, 255)
     record('reopening the link previews and copies the replacement pixels at full size')
 
-    def image_render_after(previous):
-        def settled():
-            view = state()
-            preview = view['preview']
-            if (preview['generation'] > previous and preview['name'] == '08-linked.png'
-                    and view['ui']['previewOpened'] and not preview['busy']
-                    and (preview['status'] == 'error'
-                         or preview['status'] == 'ready' and view['ui']['previewImageStatus'] == 1)):
-                return preview
-        return wait(settled, 'the linked image render settles')
-
     activate(files)
     old = preview_ready('08-linked.png')
     assert old['preview']['copy_message'] == copied_text
     Image.new('RGB', (160, 120), (25, 80, 210)).save(replacement)
+    before = generation()
     replacement.replace(target)
     assert target.stat().st_ino != old['preview']['target_identity']['ino']
-    assert preview_center() == (20, 160, 85)
-    before = generation()
-    desk.click(desk.window(application.FILES), old['ui']['previewZoomIn'])
-    refused = image_render_after(old['preview']['generation'])
-    assert refused['status'] == 'error', f"zoom adopted a replacement image: {refused['status']}"
-    assert 'image changed' in refused['message'].lower() and not refused['image_url'] and not refused['copy_message']
+    rejected = invalidated(old['preview']['generation'])
+    desk.click(desk.window(application.FILES), rejected['ui']['previewZoomIn'])
+    refused = rejected['preview']
     assert generation() == before
 
     response = (desk.remote.configure_output(800, 600, 1.25) if desk.remote else
@@ -489,14 +508,15 @@ def exercise(desk, folder, original, record):
     assert response['status'] == 'accepted', response
     wait(lambda: state()['ui'].get('scale') == 1.25 and not desk.window(application.FILES)['layout_pending'],
          'the original preview window settles on the resized output')
-    resized = image_render_after(refused['generation'])
+    resized = invalidated(old['preview']['generation'])['preview']
+    assert resized['generation'] == refused['generation']
     assert resized['status'] == 'error' and 'image changed' in resized['message'].lower()
     assert not resized['image_url'] and generation() == before
     record('zoom and a later output change refuse a replaced image without restoring a previous success message')
 
     desk.click(desk.window(application.FILES), state()['ui']['previewRetry'])
-    updated = image_render_after(resized['generation'])
-    assert updated['status'] == 'ready' and updated['target_identity']['ino'] == target.stat().st_ino
+    updated = preview_ready('08-linked.png')['preview']
+    assert updated['generation'] > resized['generation'] and updated['target_identity']['ino'] == target.stat().st_ino
     wait(lambda: preview_center() == (25, 80, 210), 'Retry paints the new image')
     desk.click(desk.window(application.FILES), state()['ui']['previewCopyImage'])
     wait(lambda: state()['preview']['copy_message'] == copied_text and generation() > before,
