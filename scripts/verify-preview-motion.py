@@ -1078,6 +1078,10 @@ window.markSettings = name => {
                     assert restores > 0, 'Dock exit did not reuse resting pixels'
                 results['dock']['exact_return'] = True
                 # One vertical entry, with no horizontal sweep to extend the timer.
+                if args.mbps == 30:
+                    # Cross the 160 physical pixel band before reaching the inner 64 logical pixels.
+                    page.mouse.move(310, box['y'] + box['height'] - 74)
+                    page.wait_for_timeout(45)
                 log = run/'remote-exporter-1.log'
                 quality = 'Using image quality level 6 '
                 count = log.read_text().count(quality)

@@ -1446,7 +1446,8 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
 // On medium-rate links only a known high-latency edge crossing
 // qualifies for the short preview before sustained horizontal travel.
 for (const [rtt, origin, y, capable, expected, scale=1] of [
-  [81,799,896,true,true], [80,799,896,true,false], [90,800,950,true,false],
+  [81,799,896,true,true], [80,799,896,true,false], [90,800,950,true,false], [90,896,950,true,false], [90,895,896,true,false],
+  [90,831,832,true,false,2], [90,832,876,true,false,2],
   [90,799,895,true,false], [90,799,876,true,true,2], [90,null,950,true,false], [90,799,950,false,false]
 ]) {
   const dock = Object.assign(new PointerProbe(), pointer, {
@@ -1460,6 +1461,20 @@ for (const [rtt, origin, y, capable, expected, scale=1] of [
   dock.preview = null;
   dock._sendMouse(100,y,0);
   assert.equal(dock.preview,null);
+}
+for (const [scale, delay, expected] of [[1,119,true], [2,45,true], [2,120,false]]) {
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:{dock_sweep_quality:4}}, lastPointer:[100,799],
+    initRoundTripMs:90, framebufferScale:scale, losslessBitsPerMs:30000,
+    hdScrollQuality:MEDIUM_SCROLL_QUALITY, scrollPreviewQuality:0, bottomMoveAt:-Infinity, preview:null,
+  });
+  dock._sendMouse(100,800,0);
+  now += 30;
+  dock._sendMouse(100,960-64*scale-1,0);
+  assert.equal(dock.preview,null);
+  now += delay-30;
+  dock._sendMouse(100,960-64*scale,0);
+  assert.deepEqual(dock.preview,expected ? [MEDIUM_SCROLL_QUALITY,90] : null);
 }
 // Without that crossing, keep isolated hovers and jitter sharp.
 for (const [quality, capable, mask, current, expected] of [

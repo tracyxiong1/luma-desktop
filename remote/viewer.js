@@ -1500,8 +1500,16 @@ class ClearRFB extends RFB {
       // On a high-latency link a full icon can already be queued by
       // the time horizontal travel reveals a sweep. Probe only a known
       // crossing into the bottom 64 logical pixels, not a stationary sample.
-      const remoteEntry = trackSweep && this.initRoundTripMs > RECOVERED_RFB_ROUND_TRIP_MS &&
-        this.lastPointer?.[1] < bottom && point[1] >= this._fbHeight - 64 * (this.framebufferScale || 1);
+      // Fine steps can cross the outer and inner edges in separate events.
+      // Arm once per crossing, without extending the deadline on jitter.
+      if (!atDock || !trackSweep || !(this.initRoundTripMs > RECOVERED_RFB_ROUND_TRIP_MS)) {
+        this.dockApproachUntil = 0;
+      } else if (this.lastPointer?.[1] < bottom) {
+        this.dockApproachUntil = now + 120;
+      }
+      const remoteEntry = now < this.dockApproachUntil &&
+        point[1] >= this._fbHeight - 64 * (this.framebufferScale || 1);
+      if (remoteEntry) this.dockApproachUntil = 0;
       const previewEntry = this.hdScrollQuality === SLOW_SCROLL_QUALITY ||
         now < this.slowFrameUntil || probeDock || remoteEntry;
       if (atDock && (previewEntry || sweeping || trackSweep)) {
@@ -1567,7 +1575,7 @@ class ClearRFB extends RFB {
           this.sweepTimer = null;
         // After a pause inside the Dock, two fine steps can queue multiple
         // lossless icons before the full sweep threshold is reached.
-        } else if (previewEntry && !this.scrollPreviewQuality && (reverse || !this.lastPointer || this.lastPointer[1] < bottom ||
+        } else if (previewEntry && !this.scrollPreviewQuality && (remoteEntry || reverse || !this.lastPointer || this.lastPointer[1] < bottom ||
                    (advanced && this.bottomTravel >= 16 && this.bottomTravel > dx &&
                     this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS))) {
           // A vertical entry animates the icon again when its label opens.
