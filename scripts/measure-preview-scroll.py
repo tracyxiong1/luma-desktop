@@ -963,6 +963,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     active = [t for t in timeline['changes'] if t <= release]
     intervals = sorted(b - a for a, b in zip(active, active[1:]))
     samples = timeline['changes'] + timeline['late']
+    # Sampled canvas changes include the wait for the next animation frame.
+    # A response after release is still an observable first response.
+    first_input = timeline['inputs'][0]
+    first_change = next((t for t in samples if t > first_input), None)
+    result['scroll_start'] = dict(
+        dispatch_ms=round(first_input, 1),
+        first_change_ms=round(first_change - first_input, 1) if first_change is not None else None)
     result['while_scrolling'] = dict(
         changes=len(active),
         p95_ms=round(intervals[int(len(intervals)*.95)]) if intervals else None,
@@ -984,6 +991,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 for (const call of calls) call.at -= window.feedStart;
                 return calls;
             }''')
+            first_copy = next((call['at'] for call in calls if call['at'] > first_input), None)
+            if first_copy is not None:
+                result['scroll_start']['first_copy_ms'] = round(first_copy - first_input, 1)
             timeline['copy_calls'] = calls
             copies = [call['rect'] for call in calls]
             timeline['copy_rects'] = copies
