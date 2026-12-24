@@ -133,10 +133,26 @@ def main():
                 size = len(json.dumps(before, ensure_ascii=False, separators=(',', ':')).encode()) + 1
                 assert size > FRAME_BYTES, size
                 record('the real desktop model exceeds one control frame before Settings opens', windows=count, bytes=size)
-            root=wait(lambda:next((w for w in state()['windows'] if w.get('shell_panel')=='dock'
-                                    and w['mapped'] and w['visible'] and w['buffer']), None),
-                      'actual Launcher Dock buffer')
-            launcher=shell()['switcher_ui']['buttons']['launcher']
+            # The compositor recentres the Dock while startup clients map.
+            # Do not combine its first buffer with a later launcher layout.
+            previous_launcher = None
+            def settled_launcher():
+                nonlocal previous_launcher
+                root = next((w for w in state()['windows'] if w.get('shell_panel') == 'dock'
+                             and w['mapped'] and w['visible'] and w['buffer']), None)
+                ui = shell().get('switcher_ui', {})
+                launcher = ui.get('buttons', {}).get('launcher')
+                if (not root or not launcher or not launcher['visible'] or not launcher['enabled']
+                        or (root['width'], root['height']) != (ui.get('dock_width'), ui.get('dock_height'))
+                        or root['id'] not in control.request('metrics')['presented_windows']):
+                    previous_launcher = None
+                    return None
+                position = root['id'], root['x'], root['y'], launcher
+                stable = position == previous_launcher
+                previous_launcher = position
+                return (root, launcher) if stable else None
+
+            root, launcher = wait(settled_launcher, 'presented Launcher with stable Dock geometry')
             ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
             wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
             ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
@@ -231,11 +247,16 @@ def main():
                             return tuple(window[key] for key in ('x', 'y', 'width', 'height'))
 
                     previous = wait(settings_rect, 'initial Settings floating rectangle')
-                    assert previous[2] > 640 and previous[3] > 332, previous
                     number('width', 640);number('height', 480);click('apply')
                     wait(lambda:settings()['ui']['confirmation_visible'], 'small preview opens confirmation')
                     fitted = wait(settings_rect, 'Settings floating rectangle on the small output')
-                    assert fitted[2] <= 640 and fitted[3] <= 332, fitted
+                    output = state()['outputs'][0]
+                    assert (output['width'], output['height']) == (640, 480), output
+                    area = output['work_area']
+                    assert previous[2] > area['width'] and previous[3] > area['height'], previous
+                    for index, (origin, size) in enumerate((('x', 'width'), ('y', 'height'))):
+                        assert fitted[index] >= area[origin], (fitted, area)
+                        assert fitted[index] + fitted[index+2] <= area[origin] + area[size], (fitted, area)
                     ev('key', 'Escape')
                     wait(lambda: state()['outputs'][0]['width'] == 1280 and not settings()['ui']['confirmation_visible'],
                          'Escape restores the large output')

@@ -1830,7 +1830,14 @@ def verify(args, product, launcher, build_profile, bundle=None):
                         move(8, 150)
                         wait(lambda: guest_control.request('metrics')['pointer_window'] is None,
                              'the pointer crosses the empty desktop')
-                    move(first_window['x']+10, first_window['y']+12)
+                    # Restoring the scale can place the older window on either
+                    # side. Move directly to an edge outside the newer window.
+                    edge = next((x, y)
+                                for x in (first_window['x'] + 10, first_window['x'] + first_window['width'] - 10)
+                                for y in (first_window['y'] + 12, first_window['y'] + first_window['height'] - 12)
+                                if not (second_window['x'] <= x < second_window['x'] + second_window['width']
+                                        and second_window['y'] <= y < second_window['y'] + second_window['height']))
+                    move(*edge)
                     wait(lambda: guest_control.request('metrics')['pointer_window'] == first['id'],
                          'the older app receives pointer focus at its exposed edge')
                     send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
