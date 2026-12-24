@@ -1066,7 +1066,12 @@ class ClearRFB extends RFB {
     // If the viewer missed a whole frame budget between notches, keep
     // the current encoding for one late sample. Do not extend the input
     // gesture, infer new travel or start fast mode from a stalled frame.
-    const stalled = notch && this.wheelFrameDelayed && !continuing && now - this.lastWheelAt < 180;
+    const lateFrame = this.wheelPaintAt > this.lastWheelAt &&
+      (this.wheelPaintStalled || now - this.wheelPaintAt >= 120);
+    const stalled = notch && !continuing && ((this.wheelFrameDelayed && now - this.lastWheelAt < 180) ||
+      (lateFrame && now - this.lastWheelAt < 220));
+    this.wheelPaintAt = 0;
+    this.wheelPaintStalled = false;
     this.wheelFrameDelayed = false;
     if (this.fastWheel && !rapid && !delayedNotch && !stalled) {
       this.fastWheel = false;
@@ -1117,11 +1122,20 @@ class ClearRFB extends RFB {
       if (this.scrollPreviewQuality === SLOW_SCROLL_QUALITY) this._sendEncodings();
     }
     if (this.fastWheel && !stalled) {
-      // One callback per notch, with no animation loop while idle.
+      // A stall can begin after the first paint. Observe only the first
+      // 120 ms: a later stall cannot span 100 ms inside the 220 ms limit.
       this.wheelFrameDelayed = true;
-      requestAnimationFrame(() => {
-        if (this.lastWheelAt === now) this.wheelFrameDelayed = performance.now() - now >= 100;
-      });
+      const observe = () => {
+        if (this.lastWheelAt !== now) return;
+        const at = performance.now();
+        const previous = this.wheelPaintAt;
+        this.wheelFrameDelayed = !previous && at - now >= 100;
+        this.wheelPaintStalled = previous > now && at - previous >= 100;
+        this.wheelPaintAt = at;
+        if (!this.wheelFrameDelayed && !this.wheelPaintStalled && at > (previous || now) && at - now < 120)
+          requestAnimationFrame(observe);
+      };
+      requestAnimationFrame(observe);
     }
     const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);

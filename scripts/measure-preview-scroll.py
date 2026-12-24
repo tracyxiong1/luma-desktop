@@ -402,7 +402,7 @@ def replay_image_cache(messages, cache_type):
                 cold_v2_aligned=total, cold_v3=packed)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, steps=120, check_cards=False,
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, stall_wheel=False, steps=120, check_cards=False,
             minute_rollover=False):
     stock = password is not None
     messages = []
@@ -467,6 +467,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             # or modify its decoder or render queue in the shipped viewer.
             source = (ROOT/'remote/viewer.js').read_text() + """
                 window.sampleFrame = () => ({
+                    wheelPaintDelay: rfb?.fastWheel && rfb.wheelPaintAt > rfb.lastWheelAt
+                        ? rfb.wheelPaintAt - rfb.lastWheelAt : null,
                     fragment: !!rfb?.frameStart,
                     pulled: !!rfb?.frameStart?.pulled,
                     frameBytes: rfb?.frameStart ? rfb.health.receivedBytes - rfb.frameStart.bytes : null,
@@ -668,7 +670,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
     recording = True
-    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid]) => new Promise(resolve => {
+    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid,stallWheel]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -708,7 +710,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             window.feedFrames = [];
         }
         const viewer = [];
+        let paintBeforeStall;
         function tick() {
+            // Reproduce one busy viewer callback after a normal paint.
+            // Leave the scheduled mid-feed pause responsive.
+            if (stallWheel && next === 30) {
+                stallWheel = false;
+                paintBeforeStall = window.sampleFrame?.().wheelPaintDelay;
+                const until = performance.now() + 130;
+                while (performance.now() < until) {}
+            }
             const t = performance.now() - start;
             if (window.sampleFrame) viewer.push(window.sampleFrame());
             ticks.push(t);
@@ -758,6 +769,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
                     const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed},inputs:next,gaps,changed,railChanges,epoch};
+                    if (paintBeforeStall !== undefined) report.paint_before_stall_ms = paintBeforeStall;
                     if (grid) report.grid_tail = gridTail;
                     if (feed || !fromDock || !rgbDiff) return resolve(report);
                     const check = () => {
@@ -772,9 +784,15 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid])
+    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid, stall_wheel])
     if resume_wheel:
         inputs = result['timeline']['inputs']
+        if stall_wheel:
+            if not stock:
+                delay = result['paint_before_stall_ms']
+                assert delay is not None and 0 < delay < 100, delay
+            result['busy_gap_ms'] = inputs[30] - inputs[29]
+            assert 120 <= result['busy_gap_ms'] < 220, result['busy_gap_ms']
         result['resume_gap_ms'] = inputs[60] - inputs[59]
         assert 120 <= result['resume_gap_ms'] < 430, result['resume_gap_ms']
     result['wheel_unit'] = 'line' if line_wheel else 'pixel'
@@ -1287,6 +1305,8 @@ def main():
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--two-axis', action='store_true',
                         help='verify horizontal and diagonal touchpad travel in a wide browser document')
+    parser.add_argument('--stall-wheel', action='store_true',
+                        help='block one viewer callback for 130 ms during --resume-wheel')
     parser.add_argument('--resume-wheel', action='store_true',
                         help='pause halfway through a rapid line-wheel feed and verify quality re-entry')
     parser.add_argument('--line-wheel', action='store_true',
@@ -1313,6 +1333,8 @@ def main():
     steps = 240 if args.extended_feed else 120
     if args.minute_rollover and not (args.chrome and args.hd and args.trace_frames):
         parser.error('--minute-rollover requires --chrome --hd --trace-frames')
+    if args.stall_wheel and not args.resume_wheel:
+        parser.error('--stall-wheel requires --resume-wheel')
     if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement == 0):
         parser.error('--resume-wheel requires --feed --line-wheel --from-dock --check-refinement 0')
     if args.changing_title and not (args.tab and args.feed):
@@ -1418,7 +1440,7 @@ def main():
                     cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
                     minute_rollover=args.minute_rollover,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
-                    resume_wheel=args.resume_wheel, steps=steps)
+                    resume_wheel=args.resume_wheel, stall_wheel=args.stall_wheel, steps=steps)
                 if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()

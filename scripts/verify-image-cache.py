@@ -1460,6 +1460,36 @@ for (const [intervals, transitions] of [
   assert.deepEqual(changes, transitions);
   clearTimeout(probe.scrollTailPull);
 }
+// Replay scroll-pair-pv1ijz0h. A short normal paint precedes a long gap.
+// Wheel delivery can run on either side of the resumed paint callback.
+for (const [gap, paints, expected] of [
+  [144,[12],[]], [144,[12,144],[]], [191,[7,25,191],[]],
+  [181,[36,71,78,104,120,148,164],[false]], [220,[12],[false]],
+  [144,[25],[false]], [144,[24],[]],
+]) {
+  const changes = [];
+  const probe = {...narrow, fastWheel:false, scrollPreviewQuality:0,
+    health:{limits:{...limits,fast_scroll_quality:0}},
+    previewMotion(q) { this.scrollPreviewQuality = q; },
+    _sendEncodings() { changes.push(this.fastWheel); }};
+  const frames = [];
+  animationFrame = fn => frames.push(fn);
+  const start = now;
+  for (const offset of [0,40,80]) probe.trackHDScroll(now = start + offset,120,true);
+  for (const delay of paints) {
+    now = start + 80 + delay;
+    for (const paint of frames.splice(0)) paint();
+  }
+  probe.trackHDScroll(now = start + 80 + gap,120,true);
+  assert.deepEqual(changes,expected,JSON.stringify({gap,paints}));
+  if (!expected.length) {
+    for (const paint of frames.splice(0)) paint();
+    probe.trackHDScroll(now += 144,120,true);
+    assert.deepEqual(changes,[false]);
+  }
+  clearTimeout(probe.scrollTailPull);
+}
+animationFrame = fn => fn();
 // Replay scroll-pair-7f_o6vl3. A busy viewer tab delivers no
 // animation frame between two notches, but paints during the real pause.
 for (const [gap, frameDelay, expected] of [
@@ -1477,14 +1507,14 @@ for (const [gap, frameDelay, expected] of [
   for (const offset of [0, 40, 80, 189]) probe.trackHDScroll(now = start + offset, 120, true);
   if (frameDelay !== null) {
     now += frameDelay;
-    for (const paint of frames) paint();
+    for (const paint of frames.splice(0)) paint();
   }
   probe.trackHDScroll(now = start + 189 + gap, 120, true);
   assert.deepEqual(changes, expected, JSON.stringify({gap, frameDelay}));
   // A second gap cannot reuse the first stall, even if its callback
   // finally runs after the new wheel event.
   if (!expected.length) {
-    for (const paint of frames) paint();
+    for (const paint of frames.splice(0)) paint();
     probe.trackHDScroll(now += 132, 120, true);
     assert.deepEqual(changes, [false]);
   }
