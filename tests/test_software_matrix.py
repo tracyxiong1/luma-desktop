@@ -14,6 +14,49 @@ import software_matrix
 
 
 class MatrixTests(unittest.TestCase):
+    def run_m1(self, selected=()):
+        with TemporaryDirectory() as directory, patch('releasectl.Releases') as releases:
+            root = Path(directory)
+            manifest = {'remote': {}, 'terminal': {}, 'ime': {}}
+            store = releases.return_value
+            store.store = root
+            store.use_bundle.return_value = nullcontext((None, root, manifest, None))
+            store.validate.return_value = root, manifest
+            argv = ['verify-m1-software.py', '--installed-bundle', directory, 'fixture',
+                    '--report', str(root/'report'), '--interaction-regressions', '--xwayland-drag-regressions']
+            for option in ('chromium-executable', 'electron-executable', 'firefox-executable', 'gesture-host'):
+                argv.extend(['--'+option, sys.executable])
+            for name in selected:
+                argv.extend(['--case', name])
+            batches = []
+
+            def run(report, bundle, lane):
+                batches.append([name for name, _, _ in lane])
+                return [dict(case=name, exit_code=int(name == 'rfb-recovery')) for name, _, _ in lane]
+
+            with patch.object(sys, 'argv', argv), patch('validation.run_bundle_cases', run):
+                main = runpy.run_path(str(SCRIPTS/argv[0]))['main']
+                code = main()
+            result = json.loads((root/'report/result.json').read_text())
+            self.assertEqual(code == 0, result['passed'])
+            return batches, result
+
+    def test_m1_recovery_runs_separately_and_failure_is_reported(self):
+        batches, result = self.run_m1()
+        self.assertEqual(batches[-1], ['native-recovery', 'native-dock-recovery',
+                                      'rfb-recovery', 'rfb-dock-recovery'])
+        self.assertEqual(len({case['case'] for case in result['cases']}), 34)
+        self.assertEqual(len(result['cases']), 34)
+        self.assertTrue(result['complete_matrix'])
+        self.assertFalse(result['passed'])
+
+    def test_m1_filtered_runs_allow_either_phase_to_be_empty(self):
+        for case in ('native-recovery', 'rfb-window-state'):
+            batches, result = self.run_m1([case])
+            self.assertEqual(batches, [[case]])
+            self.assertFalse(result['complete_matrix'])
+            self.assertTrue(result['passed'])
+
     def test_all_verifiers_exist_and_names_are_unique(self):
         for milestone, size in [('m3', 43), ('m5', 19)]:
             lanes = runpy.run_path(str(SCRIPTS/f'verify-{milestone}-software.py'))['case_lanes']()

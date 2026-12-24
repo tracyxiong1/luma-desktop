@@ -150,7 +150,12 @@ def main():
         if unknown := sorted(selected - names):
             parser.error('checks are unavailable in the enabled matrix: ' + ', '.join(unknown))
         complete_matrix = selected == names
-        selected_lanes = [[case for case in lane if case[0] in selected] for lane in lanes]
+        # Both input modes measure a strict two-second recovery budget.
+        # Keep fault injection out of concurrent browser and toolkit loads.
+        recovery = [case for lane in lanes for case in lane
+                    if case[0] in selected and case[1] == 'verify-recovery.py']
+        selected_lanes = [[case for case in lane if case[0] in selected
+                           and case[1] != 'verify-recovery.py'] for lane in lanes]
         selected_lanes = [lane for lane in selected_lanes if lane]
         if args.report:
             report = args.report.absolute()
@@ -159,9 +164,14 @@ def main():
             report = Path(tempfile.mkdtemp(prefix='m1-software-', dir=ROOT/'.local/verification'))
         print(report, flush=True)
         bundle = ('--installed-bundle', str(releases.store), name)
-        with ThreadPoolExecutor(max_workers=len(selected_lanes)) as pool:
-            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
-            cases = [result for job in jobs for result in job.result()]
+        cases = []
+        if selected_lanes:
+            with ThreadPoolExecutor(max_workers=len(selected_lanes)) as pool:
+                jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
+                cases.extend(result for job in jobs for result in job.result())
+        if recovery:
+            cases.extend(run_bundle_cases(report, bundle, recovery))
+        assert sorted(case['case'] for case in cases) == sorted(selected)
         seal_error = None
         try:
             sealed = releases.validate(name) == (product, manifest)
