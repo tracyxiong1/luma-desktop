@@ -195,9 +195,28 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     latest = list(reversed(ENTRIES[-3:]))
     wait(lambda: recents() == latest, 'only the last three closed apps appear, newest first')
     assert [row['desktop_id'] for row in rows()[-3:]] == latest
+    # A no-window launch temporarily adds one icon before the recent group.
+    # The row model can shrink a frame before its panel. Track that geometry
+    # as well as the final, clickable divider.
+    layouts = []
+
+    def track_divider():
+        state = shell()
+        ui = state.get('switcher_ui', {})
+        buttons = ui.get('dock_buttons', [])
+        if dock_position == 'bottom' and len(buttons) == 4:
+            item = buttons[1]
+            marker = item['recent_separator']
+            if item['desktop_id'] == latest[0] and marker['visible']:
+                sample = [ui['dock_width'], marker['x'], item['geometry']['width']]
+                if not layouts or layouts[-1] != sample:
+                    layouts.append(sample)
+        return state
+
+    track_divider()
     desk.request_app(HEADLESS)
     wait(lambda: any(launch['desktop_id'] == HEADLESS and launch['state'] == 'exited'
-         for launch in shell().get('launches', [])), 'the managed headless process exits')
+         for launch in track_divider().get('launches', [])), 'the managed headless process exits')
     assert recents() == latest
     record('four real windowed app exits are deduplicated and bounded; a headless exit leaves the order intact', order=latest)
 
@@ -257,6 +276,10 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
         return (matching, bounds, dock, box) if matching >= max(region.size) // 2 else None
 
     pixels, bounds, dock, divider_box = wait(separator_pixels, 'the separator is rendered at the group boundary')
+    if dock_position == 'bottom':
+        track_divider()
+        record('recent divider geometry during row retirement', layouts=layouts)
+        assert layouts and all(entry[1:] == layouts[0][1:] for entry in layouts), layouts
     work_area = desk.state()['outputs'][0]['work_area']
     # Check every painted pixel across the divider, including the edge next
     # to the first recent app. An accidental launch can arrive after mouse-up.

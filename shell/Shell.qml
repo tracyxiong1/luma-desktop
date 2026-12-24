@@ -299,11 +299,16 @@ ApplicationWindow {
         if (!iconStrip) return 0
         if (utilitiesOnly) return Math.floor(utilitySpace / 6)
         if (fittedCell) return fittedCell
-        // An unpinned desktop should not reserve three blank app positions.
-        const entries = stripEntries
+        // A row can retire one frame before the panel shrinks. Keep the
+        // existing pitch until the compositor actually removes the space,
+        // otherwise the first recent app expands across the old divider.
+        const previews = minimizedRepeater.count
+        const pitch = dockMetric(60) + dockMetric(2)
+        const trim = 2 * (dockMetric(8) + dockMetric(5)) - dockMetric(4)
+        const capacity = Math.floor((width - trim) / pitch) - 6
+        const entries = previews ? stripEntries : Math.max(stripEntries, capacity)
         const slots = 6 + entries
         // Separate window previews have a fixed aspect ratio and their own divider.
-        const previews = minimizedRepeater.count
         const reserved = previews ? previews * (previewWidth + stripGap) + stripGap + theme.tokens.space.hairline : 0
         const available = width - 2 * (dockMetric(8) + stripDividerGap) - reserved
         const uniform = Math.floor((available + (entries ? stripGap : 0)) / slots) - stripGap
