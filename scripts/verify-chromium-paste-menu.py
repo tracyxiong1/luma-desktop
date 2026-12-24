@@ -803,9 +803,11 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
 
     shortcuts = [('ctrl+v', 'v')]
     if desk.remote:
-        # RFB encodes a keysym. A lowercase V with Shift held exercises the
-        # X server's temporary Shift release and restoration around that key.
-        shortcuts.extend([('ctrl+shift+V', 'V'), ('ctrl+shift+v', 'v')])
+        # With view-only capture the compositor owns input. It preserves
+        # Shift for Ctrl shortcuts even when RFB sends a lowercase keysym.
+        # The legacy XKB exporter temporarily releases Shift in that case.
+        direct = '-viewonly' in desk.session['remote_exporter']['argv']
+        shortcuts.extend([('ctrl+shift+V', 'V'), ('ctrl+shift+v', 'V' if direct else 'v')])
     else:
         shortcuts.append(('ctrl+shift+v', 'V'))
     for shortcut, expected_key in shortcuts:
