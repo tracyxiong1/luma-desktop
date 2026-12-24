@@ -1175,7 +1175,6 @@ static void check_grid_snapshot(rfbClientPtr client) {
 }
 
 static void check_dense_snapshot(rfbClientPtr client, int peer) {
-    register_webp();
     if (!encode_rgb || !free_webp) return; // Optional system library.
     sraRgnMakeEmpty(client->modifiedRegion);
     sraRgnMakeEmpty(client->copyRegion);
@@ -1411,6 +1410,25 @@ static void check_strip(rfbClientPtr client, int level) {
     refine_after_scroll(client);
     assert(!refine && sraRgnEmpty(client->requestedRegion) && sraRgnEmpty(client->modifiedRegion));
     sraRgnDestroy(changed_icon);
+    if (encode_rgb && free_webp) {
+        assert(enable_webp(client, NULL, LUMA_WEBP));
+        sraRgnOr(client->requestedRegion, full);
+        refine = sraRgnCreateRect(0, ROWS-160, 640, ROWS);
+        for (int x = 320; x < 640; ++x) backing[ROWS-1][x] ^= 1;
+        refine_after_scroll(client);
+        assert(text_pending && text_job.running && text_job.count == 5);
+        assert(region_pixels(text_pending) == 320 * 160);
+        assert(!pthread_join(text_job.thread, NULL));
+        text_job.running = 0;
+        // A later icon change must invalidate the entire queued snapshot.
+        for (int x = 320; x < 640; ++x) backing[ROWS-1][x] ^= 1;
+        background_due = 0;
+        refine_after_scroll(client);
+        assert(!refine && region_pixels(client->modifiedRegion) == 320 * 160);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        discard_text();
+        assert(!enable_webp(client, NULL, 0));
+    }
     sraRgnOr(client->requestedRegion, full);
     sraRgnDestroy(middle);
     sraRgnDestroy(original);
@@ -1935,6 +1953,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     close(channel[0]);
     close(channel[1]);
+    register_webp();
     check_strip(client, 4);
     check_strip(client, 6);
     check_dense_snapshot(client, sockets[1]);

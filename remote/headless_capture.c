@@ -762,12 +762,16 @@ static int start_tiles(rfbScreenInfoPtr s, sraRegion *region, int budget_ms) {
         return 0;
     discard_text();
     if (text_job.running) return 0;
+    // Avoid splitting every thin Dock fragment into 16 more rectangles.
+    int compact = budget_ms && region_pixels(region) <= 128 * 1024;
     sraRectangleIterator *it = sraRgnGetIterator(region);
     sraRect r;
     while (sraRgnIteratorNext(it, &r)) {
         int w = r.x2 - r.x1;
         if (w <= 0 || r.x1 < 0 || r.x2 > s->width || r.y1 < 0 || r.y2 > s->height) goto fail;
-        int rows = budget_ms ? (r.y2 - r.y1 + 15) / 16 : 512 * 1024 / w;
+        int rows = 512 * 1024 / w;
+        if (budget_ms) rows = compact ? 12288 / w : (r.y2 - r.y1 + 15) / 16;
+        if (!rows) goto fail;
         for (int y = r.y1; y < r.y2; y += rows) {
             if (text_job.count == TEXT_TILES) goto fail;
             int h = r.y2 - y < rows ? r.y2 - y : rows;
@@ -834,7 +838,7 @@ static int send_text(rfbClientPtr client) {
 // After a sweep most icons are back at rest. The magnified icon
 // prevents restoring the whole strip. Verify every row, even gaps in
 // the damage, before drawing a column from the viewer's clean snapshot.
-// Return false only when the next pull must decide what can be restored.
+// Return false while waiting for a pull or a lossless encoding job.
 static int restore_hover(rfbClientPtr client) {
     rfbScreenInfoPtr s = client->screen;
     if (!strip.enabled || strip.staged || !strip.pixels || strip.width != s->width ||
@@ -879,7 +883,16 @@ static int restore_hover(rfbClientPtr client) {
         sraRgnDestroy(run);
     }
     if (trace_enabled) fprintf(stderr, "hover_area %zu %zu\n", pixels, restored);
-    if (sent && trace_enabled) fprintf(stderr, "hover %d %zu\n", sent, region_pixels(refine));
+    size_t remaining = sent ? region_pixels(refine) : 0;
+    if (sent && trace_enabled) fprintf(stderr, "hover %d %zu\n", sent, remaining);
+    // Limit the largest icon tiles so workers can share the refinement.
+    // A new input can interrupt the job before it reaches the socket.
+    if (remaining >= 32 * 1024 && remaining <= 128 * 1024 &&
+        sraRgnEmpty(client->modifiedRegion) && start_tiles(s, refine, 60)) {
+        text_pending = sraRgnCreateRgn(refine);
+        background_due = monotonic_ms() + 10;
+        return 0;
+    }
     if (sent && sraRgnEmpty(refine) && sraRgnEmpty(client->modifiedRegion))
         sraRgnMakeEmpty(client->requestedRegion);
     return 1;
