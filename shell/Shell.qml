@@ -6660,7 +6660,7 @@ ApplicationWindow {
                                         shellWindow.recordDockKeyboardFocus()
                                     }
                                 }
-                                function cancelPresses(keepKeyboardWindowPresses = false, keepFocusedRow = false) {
+                                function cancelPresses(keepKeyboardWindowPresses = false, keepFocusedWindow = false) {
                                     // The repeater can still reference a delegate whose QML methods
                                     // have already been cleared during menu teardown.
                                     dockRetry?.cancelActivation?.()
@@ -6672,12 +6672,15 @@ ApplicationWindow {
                                     dockPinEndButton?.cancelConfirmation?.()
                                     for (let i = 0; i < windowItems.count; ++i) {
                                         const item = windowItems.itemAt(i)
-                                        const retained = keepFocusedRow && item?.activeFocus && item.windowTarget === selectedWindowTarget
+                                        const retained = keepFocusedWindow && item?.activeFocus && item.windowTarget === selectedWindowTarget
                                         if (!(keepKeyboardWindowPresses || retained) || !item?.activationKey)
                                             item?.cancelActivation?.()
                                     }
                                     for (const item of windowStateControls()) {
-                                        if (!keepKeyboardWindowPresses || !item?.stateKey)
+                                        // A sibling closing can also shrink the menu while
+                                        // Return is held on a state action for the surviving window.
+                                        const retained = keepFocusedWindow && item?.activeFocus && item.windowTarget === selectedWindowTarget
+                                        if (!(keepKeyboardWindowPresses || retained) || !item?.stateKey)
                                             item?.cancelState?.()
                                     }
                                     for (let i = 0; i < desktopActionItems.count; ++i) {
