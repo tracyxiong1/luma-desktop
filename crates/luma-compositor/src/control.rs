@@ -2218,17 +2218,12 @@ impl Luma {
         {
             workspace_model["last_window"] = Value::Null;
         }
-        let mut model = json!({"applications":self.applications.model, "switcher":self.switcher, "window_placement_storage":self.window_placements.model(), "scrolling":self.scrolling.model(), "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = json!({"applications":self.applications.model, "switcher":self.switcher, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
             "screencast_generation": self.screencast.active_generation().map(|generation| generation.to_string()),
             "screencast_window": self.screencast.sharing_window(),
-            "display_profile":self.display_profile.model(),
-            "display_preview":self.output_preview_model(),
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
-            "launch_intents":self.launch_intents.snapshot(),
             "x11_startup_feedback":self.external_startups.feedback(),
-            "window_owners":self.window_owners.snapshot(),
-            "dock_keyboard":self.dock_keyboard_snapshot(),
             "dock_auto_hide":self.dock_auto_hide,
             "menu_bar_auto_hide":self.menu_bar_auto_hide.name(),
             "hot_corners":self.hot_corners.bindings,
@@ -2245,15 +2240,25 @@ impl Luma {
             "dock_bottom_edge_inset":crate::dock_visibility::BOTTOM_EDGE_INSET,
             "switcher_output":self.switcher_output().map(|output| output.name()),
             "dock_position":self.dock_edge.name(),
-            "tile_preview":self.tile_preview_model(),
-            "dock_thumbnail":self.dock_thumbnail_model(),
-            "minimized_dock_previews":self.minimized_dock_preview_model(),
-            "dock_folder_drop":self.dock_folder_model(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
-            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed(),
-            "keyboard_layout":self.keyboard_layout_model(),
-            "shortcuts":self.shortcuts.model()});
+            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()
+        });
+        // These builders already return JSON. Move their trees directly instead
+        // of recursively serializing every field again on each dispatch.
+        model["window_placement_storage"] = self.window_placements.model();
+        model["scrolling"] = self.scrolling.model();
+        model["display_profile"] = self.display_profile.model();
+        model["display_preview"] = self.output_preview_model();
+        model["launch_intents"] = self.launch_intents.snapshot();
+        model["window_owners"] = self.window_owners.snapshot();
+        model["dock_keyboard"] = self.dock_keyboard_snapshot();
+        model["tile_preview"] = self.tile_preview_model().unwrap_or(Value::Null);
+        model["dock_thumbnail"] = self.dock_thumbnail_model();
+        model["minimized_dock_previews"] = Value::Array(self.minimized_dock_preview_model());
+        model["dock_folder_drop"] = self.dock_folder_model();
+        model["keyboard_layout"] = self.keyboard_layout_model();
+        model["shortcuts"] = self.shortcuts.model();
         // A relayout can leave the client with an obsolete local hover position.
         // Only publish the hit boundary, never the pointer coordinates.
         let over_dock = self.cursor.inside
