@@ -1,4 +1,4 @@
-"""Exercise the same GTK menu through X0tigervnc and direct Luma."""
+"""Exercise the same GTK menu or Dock through X0tigervnc and direct Luma."""
 import argparse
 from contextlib import ExitStack, closing
 import json
@@ -8,6 +8,7 @@ import runpy
 import secrets
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -15,6 +16,7 @@ from playwright.sync_api import sync_playwright
 from control_client import ControlClient
 from network_fault import FaultProxy
 from validation import wait
+from validation_remote import ViewerInput
 
 ROOT = Path(__file__).resolve().parents[1]
 helpers = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))
@@ -123,7 +125,106 @@ def wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y):
                 last_pixels=motion['frames'][-1][0]-end)
 
 
-def measure(base, browser, name, wheel):
+def dock_pair(page, run, proxy, control):
+    def ui():
+        return menus['session']['read'](run/'shell-state.json')['switcher_ui']
+
+    adapter = ViewerInput(page)
+    panel = next(w for w in control.state()['state']['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+    view = ui()
+    assert view['dock_magnification']
+    offset = panel['geometry_offset']
+
+    def center(app):
+        box = next(b['geometry'] for b in view['dock_buttons'] if b['desktop_id'] == f'org.luma.{app}.desktop')
+        return round(panel['x'] - offset['x'] + box['x'] + box['width']/2), round(panel['y'] - offset['y'] + box['y'] + box['height']/2)
+    left, y = center('Files')
+    right, _ = center('Settings')
+    adapter.input('mousemove', left, y-180)
+    page.wait_for_timeout(700)
+    socket = proxy.latest()
+    sent = socket['sent_down']
+    adapter.canvas.evaluate("""(c,[left,right,y]) => {
+        const ctx = c.getContext('2d'), start = performance.now();
+        const rect = c.getBoundingClientRect();
+        window.trace = {changes:[],moves:[],labels:[]};
+        c.addEventListener('mousemove', e => trace.moves.push([performance.now()-start,
+            Math.round((e.clientX-rect.x)*c.width/rect.width)]),true);
+        function hash(top,height) {
+            const data = ctx.getImageData(left-40,top,right-left+80,height).data;
+            let value=0;
+            for (let i=0;i<data.length;i+=16)
+                value = Math.imul(31,value)+(data[i]<<16|data[i+1]<<8|data[i+2])|0;
+            return value;
+        }
+        // Compare the final label with earlier samples on this same canvas.
+        // JPEG refinement can change a label that is already readable.
+        const patches = [];
+        const patch = () => ctx.getImageData(right-52,y-77,104,20).data;
+        window.finishDock = () => {
+            cancelAnimationFrame(requestId);
+            const ref = patch();
+            let ink=0, paper=0;
+            for (let i=0;i<ref.length;i+=4) {
+                if (ref[i]<90) ink++;
+                if (ref[i]>170) paper++;
+            }
+            trace.hintContrast = {ink,paper};
+            trace.hintErrors = patches.map(([t,p]) => {
+                let error=0;
+                for (let i=0;i<p.length;i+=4) error+=Math.abs(ref[i]-p[i]);
+                return [t,error/(p.length/4)];
+            });
+            return trace;
+        };
+        let icon, hint;
+        function sample() {
+            const t=performance.now()-start, a=hash(y-20,36), b=hash(y-92,30);
+            if (icon !== undefined && icon !== a) trace.changes.push(t);
+            if (hint !== undefined && hint !== b) trace.labels.push(t);
+            if (trace.moves.length && trace.moves.at(-1)[1] >= right-50)
+                patches.push([t,patch()]);
+            icon=a; hint=b;
+            window.requestId=requestAnimationFrame(sample);
+        }
+        sample();
+    }""", [left,right,y])
+    path = [round(left+(right-left)*i/36) for i in range(37)]
+    points = path + path[-2::-1] + path[1:] + path[-2::-1] + path[1:]
+    rect = adapter.canvas.bounding_box()
+    start = time.monotonic()
+    for i, x in enumerate(points):
+        time.sleep(max(0, start + i/30 - time.monotonic()))
+        page.mouse.move(rect['x'] + x*rect['width']/1280, rect['y'] + y*rect['height']/800)
+    page.wait_for_timeout(2000)
+    trace = page.evaluate('finishDock()')
+    hint = ui()['dock_name_hint']
+    trace.update(hint=hint, received=socket['sent_down']-sent, y=y)
+    (run/'motion.json').write_text(json.dumps(trace)+'\n')
+    adapter.canvas.screenshot(path=run/'after.png')
+    assert proxy.latest() is socket and hint.get('text') == 'System Settings' and hint.get('name_presented'), hint
+    assert [x for _,x in trace['moves']] == points
+    assert trace['hintContrast']['ink'] > 100 and trace['hintContrast']['paper'] > 1000
+    first, end = trace['moves'][0][0], trace['moves'][-1][0]
+    active = [t for t in trace['changes'] if first <= t <= end]
+    gaps = sorted(b-a for a,b in zip(active,active[1:]))
+    turns = [trace['moves'][i][0] for i in range(37, len(points), 36)]
+    # An update coinciding with a turn is still from the preceding sweep.
+    # Measure gaps around the expected response, not latency of an individual input.
+    turn_gaps = [round(max(b-a for a,b in zip(active,active[1:])
+                           if a < turn+300 and b >= turn+90)) for turn in turns]
+    # Require a sustained match, including the last 350 ms of observation.
+    errors = [(t,e) for t,e in trace['hintErrors'] if t >= end]
+    last_miss = max((i for i,(_,e) in enumerate(errors) if e > 12), default=-1)
+    matched = errors[last_miss+1][0]
+    assert errors[-1][0]-matched >= 350
+    return dict(path=[left,right,y], turn_gaps=turn_gaps, hint_match=round(matched-end), first=round(active[0]-first), changes=len(active),
+                longest=round(max(gaps)), p95=round(gaps[int(.95*len(gaps))]),
+                duration=round(end-first), bytes=trace['received'],
+                hint_tail=round(trace['labels'][-1]-end))
+
+
+def measure(base, browser, name, wheel, dock):
     tiger = name == 'tiger'
     home, run = base/(name+'-home'), base/name
     home.mkdir()
@@ -134,6 +235,8 @@ def measure(base, browser, name, wheel):
         page = browser.new_page(viewport=dict(width=1280,height=896))
         stack.callback(page.close)
         proxy = connect(stack, page, live, run, tiger)
+        if dock:
+            return dock_pair(page, run, proxy, control)
         adapter, menu, window, original, box, x, y = menus['open_menu'](page, run, control)
         if wheel:
             return wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y)
@@ -213,7 +316,9 @@ def measure(base, browser, name, wheel):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--wheel', action='store_true', help='send identical four-pixel wheel steps')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--dock', action='store_true', help='sweep from Files to Settings and back')
+    mode.add_argument('--wheel', action='store_true', help='send identical four-pixel wheel steps')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='menu-pair-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -221,8 +326,10 @@ if __name__ == '__main__':
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         results = {}
         for name in ('tiger','luma'):
-            results[name] = measure(base, browser, name, args.wheel)
+            results[name] = measure(base, browser, name, args.wheel, args.dock)
             print(name, results[name], flush=True)
         browser.close()
+        if args.dock:
+            assert results['luma']['path'] == results['tiger']['path']
         assert abs(results['luma']['duration'] - results['tiger']['duration']) <= .05 * results['tiger']['duration']
         (base/'result.json').write_text(json.dumps(results,indent=2)+'\n')
