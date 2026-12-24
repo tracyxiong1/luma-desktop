@@ -85,7 +85,7 @@ export class RemoteFiles {
     this.resultRows = new Map();
     this.retry = false;
 
-    this.button.addEventListener('click', () => {
+    const openPanel = () => {
       if (!this.lease || !this.capability || this.panel.open) return;
       const restoring = this.backgrounded;
       // A previous opening's close event can still be queued.
@@ -94,6 +94,45 @@ export class RemoteFiles {
       this.backgrounded = false;
       if (restoring) this.render();
       else void this.load();
+    };
+    this.button.addEventListener('click', openPanel);
+    const desktop = document.querySelector('#desktop');
+    const canDrop = () => this.lease && this.capability && !this.panel.open &&
+      !this.request && !this.backgrounded && !this.uploadAttempt && !this.folderAttempt &&
+      !desktop.inert && !this.folderDrop.hidden;
+    desktop.addEventListener('dragover', event => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      const ready = Boolean(canDrop());
+      event.dataTransfer.dropEffect = ready ? 'copy' : 'none';
+      desktop.classList.toggle('file-drop-ready', ready);
+    });
+    desktop.addEventListener('dragleave', event => {
+      if (!desktop.contains(event.relatedTarget)) desktop.classList.remove('file-drop-ready');
+    });
+    desktop.addEventListener('drop', event => {
+      desktop.classList.remove('file-drop-ready');
+      const data = event.dataTransfer;
+      if (!data?.types.includes('Files')) return;
+      event.preventDefault();
+      if (!canDrop()) return;
+      // A directory can appear as a zero-byte File. Reject the whole mixed
+      // selection rather than silently discarding part of it.
+      const items = Array.from(data.items).filter(item => item.kind === 'file');
+      const oversized = items.length > this.capability.batch_files;
+      const valid = !oversized && items.length && items.length === data.files.length &&
+        items.every(item => item.webkitGetAsEntry()?.isFile);
+      openPanel();
+      if (!this.panel.open) return;
+      if (!valid) {
+        const row = document.createElement('li');
+        row.textContent = oversized ? messages.archive_limits : '请只拖入普通文件。传输目录请使用「选择文件夹」。';
+        this.results.append(row);
+        return;
+      }
+      this.input.files = data.files;
+      this.pickFiles();
+      for (const file of this.queue) this.uploadResult(file, '等待确认上传');
     });
     this.backgroundButton.addEventListener('click', () => {
       if (!this.transferActive || !this.panel.open) return;
@@ -117,15 +156,7 @@ export class RemoteFiles {
     this.panel.addEventListener('close', () => {
       if (!this.panel.open && !this.backgrounded) this.clear();
     });
-    this.input.addEventListener('change', () => {
-      this.uploadAttempt = null;
-      this.queue = Array.from(this.input.files);
-      this.retry = false;
-      this.results.replaceChildren();
-      this.resultRows.clear();
-      this.status.textContent = '';
-      this.render();
-    });
+    this.input.addEventListener('change', () => this.pickFiles());
     this.upload.addEventListener('click', () => void this.send());
     this.folderInput.addEventListener('change', () => this.pickFolder());
     this.folderUpload.addEventListener('click', () => void this.sendFolder());
@@ -156,6 +187,16 @@ export class RemoteFiles {
     this.render();
   }
 
+  pickFiles() {
+    this.uploadAttempt = null;
+    this.queue = Array.from(this.input.files);
+    this.retry = false;
+    this.results.replaceChildren();
+    this.resultRows.clear();
+    this.status.textContent = '';
+    this.render();
+  }
+
   update(lease, capability, source, resizing) {
     const sourceChanged = this.source !== source;
     if (!capability || sourceChanged || (!source && this.lease !== lease)) {
@@ -168,6 +209,7 @@ export class RemoteFiles {
       if (this.panel.open) this.panel.close();
       this.clear();
     }
+    if (!lease || !capability) document.querySelector('#desktop').classList.remove('file-drop-ready');
     this.lease = lease;
     this.capability = capability;
     this.source = source;

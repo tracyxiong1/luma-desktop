@@ -32,6 +32,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 #fullscreen-status { inset-inline-end: 0; }
 #link-status { inset-inline-start: 10px; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
+#desktop.file-drop-ready::after {
+  content: "松开后确认上传到 Remote Inbox";
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  z-index: 3; pointer-events: none; padding: 14px 20px;
+  border: 1px solid #b5cdfb; border-radius: 12px; color: #183669; background: #f3f7ff;
+  box-shadow: 0 4px 20px #14234330;
+}
 .preview-scroll:focus { outline: 2px solid #5364e8; outline-offset: -2px; }
 .preview-frame { display: flex; flex: none; margin: auto; position: relative; }
 .preview-frame > div { display: flex; position: relative; }

@@ -654,6 +654,8 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md) 可同时上传多个文件，或在发件箱勾选文件后下载一个 ZIP。每批最多 16 个文件、128 MiB。[批量传输验证](docs/verification/2026-11-20-m4-remote-file-batches.md)
 
+使用 `./luma desktop --files` 或在底层命令中加入 `--with-remote-files` 后，可以从本机将一个或多个普通文件拖到浏览器的桌面画面上。松开后核对文件名，点「上传」才会发送，按 Esc 可取消。文件会进入 **Remote Inbox**，不会直接写入指针所在的文件夹。文件和文件夹请分开传输。浏览器不支持识别拖入的文件时，仍可从「文件」面板选择。若有未完成的上传或后台传输，请先从面板处理。
+
 传输时限随数据量增加，便于在窄带上完成大文件上传或下载。连接中断时，原页面仍可按文件和版本续传。[窄带传输验收](docs/verification/2026-12-06-m4-file-transfer-budget-671c510.md)
 
 文件面板底部显示当前文件的传输进度，批量上传逐个显示。上传按远端收到的字节计数，收到远端保存确认后显示成功。下载按浏览器收到并保留的字节计数。[进度与续传验收](docs/verification/2026-12-06-m4-file-progress-a6c21ea.md)

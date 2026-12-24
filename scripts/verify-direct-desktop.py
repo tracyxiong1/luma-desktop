@@ -15,11 +15,58 @@ ROOT = Path(__file__).resolve().parents[1]
 session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
+def check_drop(page, run, enabled):
+    first, second = run/'本机文件.txt', run/'second.bin'
+    first.write_text('Luma 测试')
+    second.write_bytes(bytes(range(256)))
+    folder = run/'mixed'
+    folder.mkdir()
+    inbox = run/'remote-files/Inbox'
+    panel = page.locator('#files-panel')
+    upload = page.locator('#files-upload')
+    results = page.locator('#files-results')
+    cdp = page.context.new_cdp_session(page)
+
+    def drop(paths):
+        box = page.locator('#desktop canvas').first.bounding_box()
+        for step in ('dragEnter', 'dragOver', 'drop'):
+            cdp.send('Input.dispatchDragEvent', dict(type=step, x=box['x'] + 100, y=box['y'] + 100,
+                     data=dict(items=[], files=list(map(str, paths)), dragOperationsMask=1)))
+
+    try:
+        drop([first, second])
+        if not enabled:
+            assert not panel.is_visible() and not inbox.exists()
+            assert page.locator('body[data-state=connected]').is_visible()
+            return
+        panel.wait_for(timeout=5000)
+        for file in (first, second):
+            assert file.name in results.inner_text()
+        assert not list(inbox.iterdir())
+        page.keyboard.press('Escape')
+        panel.wait_for(state='hidden', timeout=5000)
+        drop([folder, first])
+        panel.wait_for(timeout=5000)
+        assert '普通文件' in results.inner_text() and upload.is_disabled()
+        assert not list(inbox.iterdir())
+        page.keyboard.press('Escape')
+        panel.wait_for(state='hidden', timeout=5000)
+        drop([first, second])
+        panel.wait_for(timeout=5000)
+        assert not list(inbox.iterdir())
+        upload.click(timeout=5000)
+        wait(lambda: (inbox/second.name).exists(), 'confirmed desktop file drop')
+        assert {f.name: f.read_bytes() for f in inbox.iterdir()} == {f.name: f.read_bytes() for f in (first, second)}
+    finally:
+        cdp.detach()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path)
     parser.add_argument('--bundle')
     parser.add_argument('--with-tools', action='store_true', help='also check optional audio and IME controls')
+    parser.add_argument('--file-drop', action='store_true', help='exercise native browser drops onto the canvas')
     args = parser.parse_args()
     if bool(args.store) != bool(args.bundle):
         parser.error('--store and --bundle must be supplied together')
@@ -82,6 +129,9 @@ def main():
                     return [b['pin_id'] for b in buttons] == expected
                 wait(ready, 'rendered Dock order')
                 report[name] = expected
+                if args.file_drop and name != 'return':
+                    check_drop(page, run, bool(transfer))
+                    report[name + '_drop'] = 'confirmed' if transfer else 'disabled'
                 page.close()
             if name == 'first':
                 doc = read_private_json(pins, 4096)
