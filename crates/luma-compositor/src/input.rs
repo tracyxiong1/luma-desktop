@@ -49,6 +49,7 @@ impl Luma {
             && self.client_pointer_drag_active()
         {
             self.dispatch_wayland_requests();
+            self.flush_file_drag();
             if !self.remote_input.allows_input() {
                 return;
             }
@@ -240,6 +241,9 @@ impl Luma {
                     }
                     pointer.motion(self, under, &motion);
                     pointer.frame(self);
+                    if entering {
+                        self.flush_file_drag();
+                    }
                 }
                 self.hot_corner_motion(position);
                 self.needs_redraw |= self.host_cursor_icon() != cursor_before_motion;
@@ -635,6 +639,16 @@ impl Luma {
 }
 
 impl Luma {
+    // A release can be queued in the same input batch as entry. Send the
+    // offer and any requested source writes without waiting for redraw.
+    fn flush_file_drag(&mut self) {
+        if self.dock_file_drag_source.is_some() {
+            if let Err(error) = self.display_handle.flush_clients() {
+                tracing::warn!(%error, "Wayland file drag flush failed");
+            }
+        }
+    }
+
     fn foreign_file_target(
         &self,
         pos: Point<f64, Logical>,
@@ -682,6 +696,7 @@ impl Luma {
         self.arm_file_drag_motion(&motion);
         pointer.motion(self, Some(target), &motion);
         pointer.frame(self);
+        self.flush_file_drag();
     }
 
     // A browser can consume the entry motion while asynchronously reading

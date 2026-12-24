@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import signal
 import subprocess
@@ -205,7 +206,7 @@ def exercise_chooser(desk, page, sources, record, backend, expected_id):
     record('canceling a replacement keeps the previous selection')
 
 
-def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start):
+def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start, quick_release_ms):
     files = desk.open_app('Files', FILES)
 
     def browser_window():
@@ -313,9 +314,10 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
 
     failures = []
 
-    def drop_and_verify(description):
-        before = page_state()
-        desk.send('mouseup', 1)
+    def drop_and_verify(description, before=None):
+        if before is None:
+            before = page_state()
+            desk.send('mouseup', 1)
         observed = wait(lambda: state if (state := page_state())['drops'] > before['drops'] else None,
                         f'{label} receives a trusted drop')
         wait(no_grab, 'drop ends the pointer grab')
@@ -334,6 +336,54 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
         assert observed['changes'] == before['changes'] + 1, observed
         assert sorted(observed['files'], key=lambda file: file['name']) == contents, observed
         record(description, contents=observed)
+
+    if quick_release_ms is not None:
+        # Deliberately avoid any page round trip between entry and release.
+        before = page_state()
+        log = desk.run/'compositor.log'
+        offset = log.stat().st_size
+        desk.send('mousemove', *origin)
+        wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
+        desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
+        wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts the quick drag')
+        hold = ('sleep', quick_release_ms / 1000) if quick_release_ms else ()
+        desk.send('mousemove', *destination, *hold, 'mouseup', 1)
+        wait(no_grab, 'quick release ends the pointer grab')
+        wait(lambda: not files_state()['ui']['fileDragActive'], 'Files ends the quick drag')
+        with log.open('rb') as stream:
+            stream.seek(offset)
+            trace = stream.read().decode(errors='replace')
+        match = re.search(r'wl_data_device@\d+\.start_drag, \((\d+),', trace)
+        assert match, 'missing Wayland file drag'
+        source = f'wl_data_source@{match[1]}'
+        canceled = f'{source}.cancelled()' in trace
+        performed = f'{source}.dnd_drop_performed()' in trace
+        assert canceled != performed, 'missing or ambiguous outcome for the quick drag'
+        terminal = f'{source}.cancelled()' if canceled else f'{source}.dnd_drop_performed()'
+        negotiation = trace.split(terminal, 1)[0]
+        entries = list(re.finditer(r'(wl_data_device@\d+)\.enter\((\d+), .*?, (wl_data_offer@\d+)', negotiation))
+        assert entries, 'pointer missed the receiver'
+        target, serial, offer = entries[-1].groups()
+        replies = negotiation[entries[-1].end():].split(f'{target}.drop()', 1)[0]
+        accepted = f'{offer}.accept, ({serial}, Some("text/uri-list"))' in replies
+        copy = f'{offer}.action(1)' in replies
+        record('Wayland quick release outcome', accepted=accepted, copy=copy, canceled=canceled,
+               serial=int(serial))
+        if canceled:
+            assert not re.search(r'wl_data_device@\d+\.drop\(', trace)
+            activate_files()
+            observed = page_state()
+            assert not any(observed[key] for key in ('drops', 'changes', 'hoverFileCount', 'files', 'droppedNames')), observed
+            assert metrics()['clipboard_generation'] == generation
+            assert files_state()['selected_rows'] == selection
+            for path, (identity, payload) in sources.items():
+                assert (path.stat().st_ino, path.read_bytes()) == (identity, payload)
+            record('quick release canceled without exposing files to the page', contents=observed)
+        else:
+            assert accepted and copy and f'{target}.drop()' in negotiation, 'drop without URI acceptance and copy'
+            drop_and_verify('quick release delivers both files exactly once', before)
+            page.locator('#upload').evaluate('(field) => { field.value = ""; }')
+            activate_files()
 
     start_drag()
     drop_and_verify(f'{label} receives both selected filenames and exact file bytes')
@@ -450,7 +500,14 @@ def main():
                         help='enter the receiving window once without nudging the pointer over the file input')
     parser.add_argument('--delayed-start', action='store_true',
                         help='pause Files until the pointer reaches the receiver, implying --single-motion')
+    parser.add_argument('--quick-release-ms', type=int,
+                        help='release without waiting for dragover after this many milliseconds')
     args = parser.parse_args()
+    if args.quick_release_ms is not None:
+        if args.quick_release_ms < 0 or args.backend != 'wayland' or args.delayed_start or args.browser != 'chrome':
+            parser.error('quick release requires a nonnegative delay and ordinary Chrome Wayland drag startup')
+        os.environ['WAYLAND_DEBUG'] = 'server'
+        args.single_motion = True
     if args.delayed_start:
         args.single_motion = True
     if args.single_motion and (args.download or args.chooser):
@@ -473,7 +530,7 @@ def main():
     print(base, flush=True)
     label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
     result = dict(passed=False, checks=[], single_motion=args.single_motion, delayed_start=args.delayed_start,
-                  chooser=args.chooser,
+                  quick_release_ms=args.quick_release_ms, chooser=args.chooser,
                   download=args.download, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if args.browser == 'chrome':
@@ -537,7 +594,8 @@ def main():
                                     failures = []
                                 else:
                                     failures = exercise(desk, page, sources, record, backend=args.backend, label=label,
-                                                        single_motion=args.single_motion, delayed_start=args.delayed_start)
+                                                        single_motion=args.single_motion, delayed_start=args.delayed_start,
+                                                        quick_release_ms=args.quick_release_ms)
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:
