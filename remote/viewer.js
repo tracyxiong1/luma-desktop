@@ -2916,7 +2916,35 @@ const fullscreenButton = document.querySelector('#preview-fullscreen');
 const fullscreenStatus = document.querySelector('#fullscreen-status');
 if (document.fullscreenEnabled) {
   fullscreenButton.parentElement.hidden = false;
+  const tools = document.querySelector('header');
+  let revealTimer;
+  function hideTools() {
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    document.body.classList.remove('show-tools');
+  }
+  function revealAtTop(event) {
+    if (tools.contains(event.target)) return;
+    if (event.type === 'pointerdown' || event.pointerType !== 'mouse' || event.buttons ||
+        event.clientY > 3 || Math.abs(event.clientX - innerWidth / 2) > 100) {
+      if (revealTimer) hideTools();
+      return;
+    }
+    if (!revealTimer) revealTimer = setTimeout(() => document.body.classList.add('show-tools'), 250);
+  }
+  if (interactive) fullscreenButton.title = '全屏时将鼠标停在顶部中央可显示工具栏';
   document.addEventListener('fullscreenchange', () => {
+    hideTools();
+    if (interactive && document.fullscreenElement) {
+      if (document.activeElement === fullscreenButton && rfb?.inputConnected()) rfb.focus();
+      document.addEventListener('pointermove', revealAtTop, true);
+      document.addEventListener('pointerdown', revealAtTop, true);
+      document.addEventListener('pointerleave', hideTools);
+    } else {
+      document.removeEventListener('pointermove', revealAtTop, true);
+      document.removeEventListener('pointerdown', revealAtTop, true);
+      document.removeEventListener('pointerleave', hideTools);
+    }
     fullscreenButton.textContent = document.fullscreenElement ? '退出全屏' : '全屏预览';
     fullscreenStatus.textContent = '';
   });

@@ -126,6 +126,40 @@ def check_xwayland(page, session, home, result):
                 app.wait(timeout=5)
 
 
+def check_fullscreen(page, canvas, result, base):
+    button = page.locator('#preview-fullscreen')
+    before = canvas.evaluate('c => c.height')
+    button.click()
+    page.mouse.move(540, 400)
+    page.wait_for_function("""() => document.fullscreenElement &&
+        document.body.dataset.state === 'connected' &&
+        document.querySelector('#desktop canvas').height === 1600 &&
+        getComputedStyle(document.querySelector('header')).opacity === '0'""", timeout=15000)
+    assert canvas.bounding_box() == dict(x=0, y=0, width=1120, height=800)
+    page.screenshot(path=base/'fullscreen.png', scale='css')
+    page.keyboard.press('Control+Alt+Shift+p')
+    page.wait_for_function("""() => document.activeElement.id === 'fit' &&
+        getComputedStyle(document.querySelector('header')).opacity === '1'""", timeout=3000)
+    canvas.focus()
+    page.wait_for_function("""() => document.activeElement.tagName === 'CANVAS' &&
+        getComputedStyle(document.querySelector('header')).opacity === '0'""", timeout=3000)
+    page.mouse.move(560, 2)
+    page.wait_for_function("""() => document.body.classList.contains('show-tools') &&
+        getComputedStyle(document.querySelector('header')).opacity === '1'""", timeout=3000)
+    page.mouse.move(560, 180)
+    page.wait_for_function("() => getComputedStyle(document.querySelector('header')).opacity === '0'", timeout=3000)
+    page.mouse.move(560, 2)
+    page.wait_for_function("() => document.body.classList.contains('show-tools')", timeout=3000)
+    page.mouse.move(660, 30)
+    assert button.evaluate("b => document.elementFromPoint(b.offsetWidth/2 + b.getBoundingClientRect().x, 32) === b")
+    assert canvas.evaluate('c => c.height') == 1600
+    button.click()
+    page.wait_for_function("""h => !document.fullscreenElement &&
+        document.body.dataset.state === 'connected' &&
+        document.querySelector('#desktop canvas').height === h""", arg=before, timeout=15000)
+    result['fullscreen'] = dict(before=before, during=1600, after=canvas.evaluate('c => c.height'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--with-apps', action='store_true', help='enable XWayland and Fcitx and exercise X11 input')
@@ -162,6 +196,7 @@ def main():
                 result['direct_toolbar'] = toolbar
                 assert toolbar['disconnectVisible'] and toolbar['content'] == toolbar['width'], toolbar
                 result['direct_hd'] = True
+                check_fullscreen(page, canvas, result, base)
                 check_cursor(page, canvas, session, run, home, result)
                 if args.with_apps:
                     check_xwayland(page, session, home, result)

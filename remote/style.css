@@ -193,3 +193,28 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 
 /* Keep local pointer motion independent of the remote cursor image. */
 body.interactive-preview #desktop canvas { cursor: var(--luma-cursor, default) !important; }
+
+/* Overlay viewer controls without renegotiating the output on each reveal. */
+@media (hover: hover) and (pointer: fine) {
+  :root:fullscreen body.interactive-preview > :is(header, footer) {
+    position: fixed;
+    inset-inline: 0;
+    z-index: 2;
+    background: #fafbfe;
+  }
+  :root:fullscreen body.interactive-preview > header { top: 0; }
+  /* A persistent microphone indicator must not cover the desktop menu. */
+  :root:fullscreen body.interactive-preview:has(#microphone[aria-pressed="true"]) > header {
+    position: relative;
+  }
+  :root:fullscreen body.interactive-preview > footer { bottom: 0; }
+  :root:fullscreen body.interactive-preview[data-state="connected"]:not(.show-tools):not(:has(
+    header:focus-within, .viewer-notice:not(:empty), #microphone[aria-pressed="true"]
+  )) > :is(header, footer) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  :root:fullscreen body.interactive-preview[data-state="connected"] > footer {
+    pointer-events: none;
+  }
+}
