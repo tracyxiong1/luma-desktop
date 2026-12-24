@@ -1730,10 +1730,10 @@ def launch_generation(parser, args, core_recovery=None):
                            children, timeout=5)
                 shell = launch_shell("shell")
 
-        # Compile only the pinned Files UI while the preview connects. Qt
-        # validates its own per-session cache when the user opens Files.
+        # Release bundles already ship Files bytecode. Only warm the
+        # session cache when the preview would otherwise compile on demand.
         files_cache = None
-        if (interactive and args.with_remote
+        if (interactive and args.with_remote and not (ROOT/'files/Files.qmlc').is_file()
                 and not qt_env.get('QML_DISABLE_DISK_CACHE')):
             try:
                 files_cache = launch([str(ROOT/'.local/venv/bin/python'), 'scripts/cache-files-qml.py'],

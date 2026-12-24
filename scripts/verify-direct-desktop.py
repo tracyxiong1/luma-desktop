@@ -65,16 +65,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path)
     parser.add_argument('--bundle')
+    parser.add_argument('--expect-precompiled', action='store_true',
+                        help='require mapped Shell bytecode and no redundant Files cache process')
     parser.add_argument('--with-tools', action='store_true', help='also check optional audio and IME controls')
     parser.add_argument('--low-bandwidth', action='store_true')
     parser.add_argument('--file-drop', action='store_true', help='exercise native browser drops onto the canvas')
     args = parser.parse_args()
     if bool(args.store) != bool(args.bundle):
         parser.error('--store and --bundle must be supplied together')
+    if args.expect_precompiled and not args.bundle:
+        parser.error('--expect-precompiled needs an installed bundle')
     launch = session['launch']
     flags = ('--direct-desktop', '--profile', 'release')
     if args.bundle:
-        _, manifest, launch = session['installed_launch'](args.store, args.bundle)
+        product, manifest, launch = session['installed_launch'](args.store, args.bundle)
         flags = ('--direct-desktop',)
 
     if args.low_bandwidth:
@@ -95,6 +99,12 @@ def main():
             tools = ('--with-remote-audio', '--with-ime') if args.with_tools and name == 'return' else ()
             with launch(run, home, saved, demo=False, extra_args=flags + transfer + tools) as (_, state):
                 assert state['session_profile'] == (str(saved) if saved else None)
+                if args.expect_precompiled:
+                    maps = Path(f"/proc/{state['shell_pid']}/maps").read_text()
+                    assert str(product/'shell/Shell.qmlc') in maps
+                    assert (product/'files/Files.qmlc').is_file()
+                    assert not (run/'files-cache.log').exists()
+                    report[name + '_precompiled'] = True
                 url = (run/'remote-url').read_text().strip()
                 assert urlsplit(url).query == f'lite=1&hd={int(not args.low_bandwidth)}'
                 page = browser.new_page(viewport=dict(width=1024, height=768),
