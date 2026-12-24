@@ -81,6 +81,11 @@ damage 786432 1 -92
 send 175 3 5 500 -1
 capture 210
 """) == [30]
+    active = metrics['active_scroll_metrics']
+    assert active(dict(inputs=[25, 300], changes=[5, 40, 160, 220, 300, 637])) == dict(
+        changes=4, p95_ms=120, longest_ms=120, pauses_over_100_ms=1)
+    assert active(dict(inputs=[0, 40], changes=[30, 70])) == dict(
+        changes=1, p95_ms=None, longest_ms=None, pauses_over_100_ms=0)
     position = metrics['grid_position_ms']
     moving = dict(ms=50, errors=[12, 1, 15, 10])
     arrived = dict(ms=100, errors=[1.5, 17, 6, 20])

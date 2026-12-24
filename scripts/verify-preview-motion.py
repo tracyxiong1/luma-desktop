@@ -742,6 +742,16 @@ window.motionReady = () => {
 };
 """
                 if args.check_grid_refinement:
+                    for marker, event in [
+                        ('const complete = strip || super._handleDataRect();', 'rect'),
+                        ('this.health?.frameDecoded(fullFrame);', 'decoded'),
+                    ]:
+                        assert modified.count(marker) == 1
+                        modified = modified.replace(marker, marker + """
+      if (window.jumpTrace && (EVENT === 'decoded' || (complete && this._FBU.encoding === encodings.encodingCopyRect)))
+          window.jumpTrace.push([+(performance.now()-window.lastMotionInput).toFixed(2), EVENT,
+              this.health.receivedBytes-window.jumpStartBytes, this._FBU.width, this._FBU.height]);
+""".replace('EVENT', repr(event)))
                     marker = 'const quality = compact ? MEDIUM_SCROLL_QUALITY : this.hdScrollQuality;'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + '''
@@ -1439,14 +1449,31 @@ window.markSettings = name => {
                         start = catalog()['result_offset']
                         cursor = log.stat().st_size
                         arm_refinement(region)
-                        dispatch_wheel([[0, direction * step]] * count)
-                        probe = page.evaluate("window.scrollProbe()")
-                        page.evaluate('''() => {
+                        ws = proxy.latest()
+                        ws['uplink_trace'] = []
+                        ws['delivery_trace'] = []
+                        # Start the browser clock in the same task as the first wheel event.
+                        epoch, probe = canvas.evaluate("""(c, [dy, count]) => {
+                            const box = c.getBoundingClientRect();
+                            window.jumpTrace = [];
+                            window.jumpStartBytes = window.motionBytes();
                             window.lastMotionInput = performance.now();
+                            for (let i = 0; i < count; i++)
+                                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true,
+                                    clientX:box.x+310, clientY:box.y+370, deltaY:dy}));
                             window.refinement = window.startRefinement();
                             delete window.startRefinement;
-                        }''')
+                            return [performance.timeOrigin + window.lastMotionInput, window.scrollProbe()];
+                        }""", [direction * step, count])
                         settled = check_refinement()
+                        assert proxy.latest() is ws
+                        for key in ('uplink_trace', 'delivery_trace'):
+                            probe[key] = [[round(us / 1000 - epoch, 2), size] for us, size in ws.pop(key)]
+                        probe['events'] = page.evaluate("""() => {
+                            const trace = window.jumpTrace;
+                            delete window.jumpTrace;
+                            return trace;
+                        }""")
                         delta = catalog()['result_offset'] - start
                         with log.open('rb') as stream:
                             stream.seek(cursor)

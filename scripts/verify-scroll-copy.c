@@ -516,14 +516,38 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int h
         int split = abs(dy) <= 48 && !(hover_height == 60 && abs(dy) >= 24)
                     && !(hover_height == 72 && abs(dy) == 48);
         const int columns = abs(dy) == 96;
-        sraRegion *hole = sraRgnCreateRect(X + (split || columns ? LEFT : 0), Y + (columns ? 0 : TOP),
-                                           X + (split || columns ? RIGHT : WIDTH), Y + (columns ? HEIGHT : END));
+        sraRegion *hole = sraRgnCreateRect(X + (split || columns ? LEFT : 0), Y + TOP,
+                                           X + (split || columns ? RIGHT : WIDTH), Y + END);
         sraRgnSubtract(copy, hole);
         for (int boundary = TOP; split && boundary <= END; boundary += END - TOP) {
             sraRegion *strip = sraRgnCreateRect(X, Y + boundary + (dy < 0 ? dy : 0),
                                                X + WIDTH, Y + boundary + (dy > 0 ? dy : 0));
             sraRgnSubtract(copy, strip);
             sraRgnDestroy(strip);
+        }
+        if (columns) {
+            // The viewer must read every source before a preceding
+            // rectangle can overwrite it. Verify the actual RFB order.
+            assert(client->ublen == 0);
+            assert(rfbSendCopyRegion(client, client->copyRegion, 0, dy));
+            assert(client->ublen == 4 * 16);
+            sraRegion *written = sraRgnCreate();
+            for (int k = 0; k < 4; ++k) {
+                uint16_t rect[8];
+                memcpy(rect, client->updateBuf + k * 16, sizeof(rect));
+                int x = ntohs(rect[0]), y = ntohs(rect[1]), w = ntohs(rect[2]), h = ntohs(rect[3]);
+                assert(ntohs(rect[6]) == x && ntohs(rect[7]) == y - dy);
+                sraRegion *src = sraRgnCreateRect(x, y - dy, x + w, y - dy + h);
+                sraRgnAnd(src, written);
+                assert(sraRgnEmpty(src));
+                sraRgnDestroy(src);
+                sraRegion *dst = sraRgnCreateRect(x, y, x + w, y + h);
+                sraRgnOr(written, dst);
+                sraRgnDestroy(dst);
+            }
+            check_region(written, copy);
+            sraRgnDestroy(written);
+            client->ublen = 0;
         }
         check_region(client->copyRegion, copy);
         sraRegion *damage = sraRgnCreateRect(X, Y, X + WIDTH, Y + HEIGHT);

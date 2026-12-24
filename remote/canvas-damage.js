@@ -93,16 +93,16 @@ export function installCanvasDamage(display) {
 // A second canvas self-copy can force a snapshot of the entire HD buffer.
 // Read the first large band only when another CopyRect header is already
 // buffered. Never wait for that header or consume any part of it.
-export function copyVisibleStrip(display, canvas, socket, rect, leading = false) {
+export function copyVisibleStrip(display, canvas, socket, rect, leading = false, compact = false) {
   const {x, y, width, height} = rect;
   const view = display._viewportLoc;
   const dirty = display._damageBounds;
   if (leading) {
-    if (width * height < 384 * 1024 || width * height > 1024 * 1024 ||
+    if (width * height < (compact ? 64 : 384) * 1024 || width * height > (compact ? 384 : 1024) * 1024 ||
         rect.rects < 2 || socket.rQlen < 16) return false;
     const next = socket.rQslice(12, 16);
     if (next[0] || next[1] || next[2] || next[3] !== 1) return false;
-  } else if (width * height > 96 * 1024) return false;
+  } else if (width * height > (compact ? 384 : 96) * 1024) return false;
   if (!width || !height ||
       view.x || view.y || view.w !== canvas.width || view.h !== canvas.height ||
       x + width > view.w || y + height > view.h || display.pending() || socket.rQlen < 4)

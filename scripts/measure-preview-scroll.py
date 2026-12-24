@@ -305,6 +305,17 @@ def summarize_delivery(timeline, frames):
                 fragmented_ms=round(overlap, 2), remaining_ms=round(duration - overlap, 2))
 
 
+def active_scroll_metrics(timeline):
+    """Measure intervals between visible changes while input is active."""
+    start, release = timeline['inputs'][0], timeline['inputs'][-1]
+    active = [t for t in timeline['changes'] if start <= t <= release]
+    intervals = sorted(b - a for a, b in zip(active, active[1:]))
+    return dict(changes=len(active),
+                p95_ms=round(intervals[int(len(intervals)*.95)]) if intervals else None,
+                longest_ms=round(intervals[-1]) if intervals else None,
+                pauses_over_100_ms=sum(gap > 100 for gap in intervals))
+
+
 def grid_position_ms(samples):
     """Estimate return to the starting row separately from later refinement."""
     settled = None
@@ -973,8 +984,6 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert counts == dict(motion=steps, axis=steps), counts
     timeline = result.pop('timeline')
     release = timeline['inputs'][-1]
-    active = [t for t in timeline['changes'] if t <= release]
-    intervals = sorted(b - a for a, b in zip(active, active[1:]))
     samples = timeline['changes'] + timeline['late']
     # Sampled canvas changes include the wait for the next animation frame.
     # A response after release is still an observable first response.
@@ -983,12 +992,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     result['scroll_start'] = dict(
         dispatch_ms=round(first_input, 1),
         first_change_ms=round(first_change - first_input, 1) if first_change is not None else None)
-    result['while_scrolling'] = dict(
-        changes=len(active),
-        p95_ms=round(intervals[int(len(intervals)*.95)]) if intervals else None,
-        longest_ms=round(intervals[-1]) if intervals else None)
+    active = result['while_scrolling'] = active_scroll_metrics(timeline)
     result['after_release'] = dict(
-        changes=len(samples) - len(active),
+        changes=sum(t > release for t in samples),
         last_change_ms=round(max(0, samples[-1] - release)) if samples else None,
         observed_ms=round(timeline['observed'] - release),
         quiet_ms=round(timeline['observed'] - max(release, samples[-1])) if samples else None)
@@ -1027,10 +1033,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     assert not result['railChanges'], result
     gaps = sorted(result['gaps'])
     assert ws is proxy.latest() and result['inputs'] == steps and len(gaps) >= 2, result
-    motion = sorted(result['gaps'][1:])
-    result.update(motion_p95_ms=motion[int(len(motion)*.95)],
-                  pauses_over_100_ms=sum(gap > 100 for gap in motion))
-    result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=max(result['gaps'][1:]),
+    # The legacy gaps array includes early post-release repainting.
+    # Keep it intact but don't count refinement as a scroll pause.
+    result.update(motion_p95_ms=active['p95_ms'],
+                  pauses_over_100_ms=active['pauses_over_100_ms'])
+    result.update(first_ms=result['gaps'][0], longest_during_scroll_ms=active['longest_ms'],
                   changes=len(gaps), p95_ms=gaps[int(len(gaps)*.95)], max_ms=max(gaps),
                   bytes=ws['sent_down']-start)
     epoch = result.pop('epoch')

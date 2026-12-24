@@ -41,19 +41,23 @@ with sync_playwright() as driver:
                 }
             }
             let checked = 0;
-            for (const dy of [-24,-5,5,24]) {
+            for (const dy of [-24,-5,5,24,-96,96]) {
                 back.putImageData(image,0,0);
                 expected.putImageData(image,0,0);
                 const display = new Display();
                 display._viewportLoc = {x:0,y:0,w,h};
                 installCanvasDamage(display);
                 display._damageBounds = {left:w,top:h,right:0,bottom:0};
-                for (const [x,y,width,height,leading] of [[311,286,1905,435,true],[311,760,273,68,false],[1144,760,1072,68,false]]) {
+                const compact = Math.abs(dy) === 96;
+                const bands = [[144,516,888,140],[144,656,448,202],[808,656,224,202],[144,858,888,194]];
+                if (dy > 0) bands.reverse();
+                const copies = compact ? bands.map((r,i)=>[...r,i===0]) : [[311,286,1905,435,true],[311,760,273,68,false],[1144,760,1072,68,false]];
+                for (const [x,y,width,height,leading] of copies) {
                     const sy = y-dy;
                     const packet = Uint8Array.of(x>>8,x,sy>>8,sy,0,0,0,0,0,0,0,0,0,0,0,1);
                     const socket = {rQlen:packet.length, rQslice:(a,b)=>packet.subarray(a,b),
                         rQskipBytes(n) { this.rQlen -= n; }};
-                    if (!copyVisibleStrip(display,front.canvas,socket,{x,y,width,height,rects:2},leading)
+                    if (!copyVisibleStrip(display,front.canvas,socket,{x,y,width,height,rects:2},leading,compact)
                         || socket.rQlen !== 12) throw Error('copy did not consume one source position');
                     expected.drawImage(expected.canvas,x,sy,width,height,x,y,width,height);
                     const pixels = ctx => new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);

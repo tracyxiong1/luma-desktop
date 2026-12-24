@@ -1257,19 +1257,22 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             right = col;
             if (right - left > width / 2) break;
         }
-        // Large shifts consume both safety strips. Instead use full-height
-        // columns with disjoint x ranges, even after the vertical move.
+        // Move the backing rows once. Copying a region with a hole can
+        // overwrite a later source in the local buffer. The RFB encoder
+        // orders CopyRects by displacement, so send all four matching
+        // sides and repaint the entire hole, even its unchanged pixels.
         if (columns && right > left && right - left <= width / 2 &&
             gap * width - (other + second - top) * (right - left) >= min_saved) {
             int a = y + top, b = y + other + second;
-            sraRegion *sides = sraRgnCreateRect(x, a, x + width, b);
-            sraRegion *hole = sraRgnCreateRect(x + left, a, x + right, b);
-            sraRgnSubtract(sides, hole);
-            rfbDoCopyRegion(screen, sides, 0, dy);
+            rfbDoCopyRect(screen, x, a, x + width, b, 0, dy);
+            sraRegion *hole = sraRgnCreateRect(x + left, y + top + length, x + right, y + other);
+            sraRgnSubtract(screen->clientHead->copyRegion, hole);
+            rfbMarkRectAsModified(screen, x + left, y + top + length, x + right, y + other);
             sraRgnDestroy(hole);
-            sraRgnDestroy(sides);
-            copied->middle_start = a;
-            copied->middle_end = b;
+            copied->split_edges[0] = a;
+            copied->split_edges[1] = y + top + length;
+            copied->split_edges[2] = y + other;
+            copied->split_edges[3] = b;
             if (trace_enabled)
                 fprintf(stderr, "scroll-columns %d %d %d %d %d\n", width, height, dy, left, right);
             return 1;
