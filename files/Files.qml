@@ -5807,7 +5807,13 @@ ApplicationWindow {
                                 Text {
                                     id: fileName
                                     Layout.alignment: row.twoLineCaption ? Qt.AlignTop : Qt.AlignVCenter
-                                    DetailHover {}
+                                    readonly property bool abbreviated: truncated ||
+                                        (wrappedName !== "" && wrappedName !== row.entryInfo.name &&
+                                         wrappedName.replace("\n", "") !== row.entryInfo.name)
+                                    DetailHover {
+                                        label: row.entryInfo.name
+                                        enabled: fileName.abbreviated
+                                    }
                                     Layout.fillWidth: true
                                     text: wrappedName || row.entryInfo.name
                                     textFormat: Text.PlainText
@@ -5817,7 +5823,7 @@ ApplicationWindow {
                                         const name = row.entryInfo.name
                                         const limit = row.availableWidth
                                         const extent = rowMetrics.advanceWidth(name)
-                                        if (extent <= limit || extent > 2 * limit + rowMetrics.advanceWidth(" "))
+                                        if (extent <= limit)
                                             return ""
                                         return browser.wrappedIconCaption(name, font, limit)
                                     }
@@ -6463,8 +6469,8 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.entryInfo.name, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
-                        nameLines: item.nameLabel.lineCount, nameBox: item.nameLabel.truncated ? box(item.nameLabel) : null,
-                        typeTruncated: item.typeLabel.truncated, nameTruncated: item.nameLabel.truncated,
+                        nameLines: item.nameLabel.lineCount, nameBox: item.nameLabel.abbreviated ? box(item.nameLabel) : null,
+                        typeTruncated: item.typeLabel.truncated, nameTruncated: item.nameLabel.abbreviated,
                         modifiedLabel: item.detailCells[2].text, modifiedTruncated: item.detailCells[2].truncated,
                         detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});

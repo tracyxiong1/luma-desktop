@@ -437,7 +437,19 @@ class Browser(QAbstractListModel):
                                for part in (name[:dot], name[dot:])):
                             return name[:dot] + '\n' + name[dot:]
                         return ''
-            return '' if layout.createLine().isValid() else name
+            if not layout.createLine().isValid():
+                return name
+            # Keep Qt's first line intact, including complete graphemes.
+            # Only shorten the remainder so similar names retain more context.
+            split = line.textStart() * 2
+            encoded = name.encode('utf-16-le')
+            first = encoded[:split].decode('utf-16-le')
+            rest = encoded[split:].decode('utf-16-le')
+            metrics = QFontMetricsF(font)
+            tail = metrics.elidedText(rest, Qt.ElideMiddle, width)
+            if dot > 0 and not tail.endswith(name[dot:]):
+                tail = metrics.elidedText(rest, Qt.ElideLeft, width)
+            return first + '\n' + tail
         finally:
             layout.endLayout()
 

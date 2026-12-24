@@ -211,7 +211,11 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         chinese = tile('Q项目年度计划报告.txt')
         assert not chinese['nameTruncated'] and chinese['nameLines'] == 2, chinese
         long_name = tile('Q项目年度计划报告最终修改交付版本附录及财务数据.txt')
-        assert long_name['nameTruncated'] and long_name['nameLines'] == 1, long_name
+        assert long_name['nameTruncated'] and long_name['nameLines'] == 2, long_name
+        desk.send('mousemove', *point(long_name['nameBox']))
+        wait(lambda: ui()['detailHintText'] == long_name['name'], 'hover reveals the complete filename')
+        desk.send('mousemove', 1, 1)
+        wait(lambda: not ui()['detailHintText'], 'the complete filename hides after pointer exit')
         assert tile(archive.name)['nameLines'] == 1
         record('unbroken build names and Chinese captions wrap without splitting extensions')
 
