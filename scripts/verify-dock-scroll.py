@@ -33,14 +33,16 @@ def exercise(desk, record, result):
     def overflow():
         ui = view()
         scroll = ui.get('dock_scroll', {})
-        return ui if len(ui.get('dock_buttons', [])) == 4 and scroll['content_width'] > scroll['viewport_width'] else None
+        return ui if len(ui.get('dock_buttons', [])) == 6 and scroll['content_width'] > scroll['viewport_width'] else None
 
-    # Four buttons now fit on a wide bottom Dock. Exercise overflow with
-    # the same applications and the same panel on a genuinely narrow output.
+    # The adaptive strip fits four entries even on narrow outputs. Add two
+    # real applications so the last entry starts completely outside the viewport.
+    desk.open_app('Files', 'org.luma.Files')
+    desk.open_app('System Settings', 'org.luma.Settings')
     subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '552', '600'],
                    env=desk.env, check=True, timeout=5)
     wait(lambda: desk.state()['outputs'][0]['width'] == 552, 'narrow output for the scrolling Dock')
-    ui = wait(overflow, 'four visible application entries overflow the Dock')
+    ui = wait(overflow, 'six visible application entries overflow the Dock')
     dock = wait(lambda: next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
                               and w['visible'] and w['buffer']), None), 'live Dock')
 
@@ -118,7 +120,7 @@ def exercise(desk, record, result):
     record('the scroll thumb reveals the last app without changing the active window', scroll=revealed['dock_scroll'])
     restored = drag_bottom_thumb(desk, dock, view, to_end=False)
     assert [row['geometry'] for row in restored['dock_buttons']] == [row['geometry'] for row in left['dock_buttons']]
-    record('dragging the thumb back restores all four original hitboxes')
+    record('dragging the thumb back restores all six original hitboxes')
     right = wheel_position(extent, 5)
     assert [w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']] == [selected['id']]
     exposed = next(row['geometry'] for row in right['dock_buttons'] if row['application'] == rightmost['application'])
