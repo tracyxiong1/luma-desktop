@@ -297,6 +297,28 @@ static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client, int hov
     sraRgnMakeEmpty(client->modifiedRegion);
 }
 
+static void check_panel_scroll(rfbScreenInfoPtr screen, rfbClientPtr client, int hover) {
+    enum { width = 700, height = 554, edge = 173, right = 697 };
+    static uint32_t frame[height][width];
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            backing[Y+y][X+x] = (x < edge || x >= right) && y >= 250 ? 0 : y * width + x;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            frame[y][x] = x < edge || x >= right || y < 108 ? backing[Y+y][X+x] :
+                (hover && y >= 230 && y < 266) || y >= height-12 ? UINT32_MAX : backing[Y+y+12][X+x];
+    frame[8][660] ^= 1;
+    refresh(screen, (const char *)frame, width, height, X, Y, PARTIAL_FRAME);
+    for (int y = 0; y < height; ++y)
+        assert(!memcmp(frame[y], &backing[Y+y][X], sizeof(frame[y])));
+    assert(client->copyDY == -12 && sraRgnCountRects(client->copyRegion) == (hover ? 2u : 1u));
+    assert(region_pixels(client->copyRegion) == (right-edge)*(434 - (hover ? 36u : 0u)));
+    sraRgnMakeEmpty(client->copyRegion);
+    sraRgnMakeEmpty(client->modifiedRegion);
+}
+
 static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
                                int WIDTH, int HEIGHT, int GAP, int END) {
     uint32_t (*frame)[WIDTH] = malloc(HEIGHT * sizeof(*frame));
@@ -2022,6 +2044,9 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_split_scroll(screen, client, 1714, 806, 339, 467);
     check_split_scroll(screen, client, 1714, 806, 395, 411);
     check_split_scroll(screen, client, 892, 632, 313, 319);
+    check_panel_scroll(screen, client, 0);
+    check_panel_scroll(screen, client, 1);
+    check_split_scroll(screen, client, 700, 554, 132, 307);
     check_split_scroll(screen, client, 338, 282, 110, 174);
     check_hd_bands(screen, client, 460, 1);
     check_hd_bands(screen, client, 460, 24);

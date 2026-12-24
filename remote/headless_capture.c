@@ -1216,7 +1216,10 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             second = count;
         }
     }
-    if (second < height / 5) return 0;
+    // A simultaneous panel update adds a stationary header above a compact
+    // list. Accept a shorter verified upper band for small displacements.
+    const int compact = y < 32 && compact_scroll_pane(width * height) && abs(dy) <= 48;
+    if (second < height / (compact ? 8 : 5)) return 0;
     // Do not make either destination a source for the other rectangle.
     // Widen a narrow gap on the side that would be overwritten first.
     if (top > other) {
@@ -1280,13 +1283,13 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // Fast wheel bursts can leave two shorter bands around a floating
     // toolbar. Neither needs trimming when the gap spans the displacement.
     const int independent = hd && gap >= shift && shift <= height / 4;
-    const int minimum = independent ? 2 * (height / 5) :
+    const int minimum = compact ? height * 3 / 5 : independent ? 2 * (height / 5) :
         (hd || compact_menu(width, height) ? height * 2 / 3 : height * 3 / 4);
     if (length + second < minimum) return 0;
     int overlap = abs(dy) - gap;
     if (overlap > 0) {
         if (length + second - overlap < minimum) return 0;
-        if (hd && (dy > 0 ? second : length) - overlap < height / 8) return 0;
+        if ((hd || compact) && (dy > 0 ? second : length) - overlap < height / 8) return 0;
         if (dy > 0) {
             other += overlap;
             second -= overlap;
@@ -1406,6 +1409,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     if (!best) return 0;
     int top = 0, length = 0, run = 0;
     int left = 0, right = width, run_left = 0, run_right = width;
+    const int panel = y < 32 && width >= 640 && compact_scroll_pane(width * height) && abs(best) <= 48;
     int shared_left = 0, shared_right = width, long_runs = 0;
     const int end = width - trailing;
     for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
@@ -1432,7 +1436,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         ++run;
         // Long bands above and below a floating control can meet
         // different sidebar labels. Retain the common verified columns.
-        if (large_pane && run >= height / 5) {
+        if ((large_pane || panel) && run >= height / 5) {
             if (run == height / 5) ++long_runs;
             if (run_left > shared_left) shared_left = run_left;
             if (run_right < shared_right) shared_right = run_right;
@@ -1470,7 +1474,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         // Bound the width traded for a second band. Always keep the
         // longest run's full width for the single-copy fallback.
         const int common = shared_right - shared_left;
-        const int use_shared = common < right - left && common * 10 >= (right - left) * 9;
+        const int use_shared = common < right - left && common * 10 >= (right - left) * (panel ? 7 : 9);
         const int start = use_shared ? shared_left : left;
         const int span = use_shared ? common : right - left;
         if (copy_split_rows(screen, pixels + (start - inset) * 4, old + (start - inset) * 4,
@@ -1479,6 +1483,16 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
                 fprintf(stderr, "shared-hd %d %d %d %d %d\n", width, height, best, right - left, span);
             return 1;
         }
+    }
+    // A stationary sidebar can match the lower band by coincidence but
+    // contain labels alongside the upper band. Probe inside the pane before
+    // accepting a single full-width copy. The larger inset prevents recursion.
+    if (panel &&
+        left == 0 && right == width && top >= height / 3 && length >= min_rows &&
+        inset == 32 && trailing == 32) {
+        if (try_copy_scroll(screen, pixels - inset * 4, x, y, width, height,
+                            width / 4, 32, copied))
+            return 1;
     }
     if (length < min_rows) return 0;
 
@@ -1937,6 +1951,15 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         fprintf(stderr, "refresh_ms %lld %lld\n", (long long)refresh_start, (long long)monotonic_ms());
         fprintf(stderr, "damage %zu %zu %d\n", region_pixels(current->copyRegion),
             region_pixels(current->modifiedRegion), current->copyDY);
+        if (current->copyDY && y < 32 && height > 256) {
+            for (int k = 0; k < 2; ++k) {
+                sraRectangleIterator *it = sraRgnGetIterator(k ? current->modifiedRegion : current->copyRegion);
+                sraRect r;
+                while (sraRgnIteratorNext(it, &r))
+                    fprintf(stderr, "panel-%s %d %d %d %d\n", k ? "dirty" : "copy", r.x1, r.y1, r.x2, r.y2);
+                sraRgnReleaseIterator(it);
+            }
+        }
     }
     if (current && strip.pixels && !refine && current->tightQualityLevel < 0 &&
         !sraRgnEmpty(current->modifiedRegion)) {
