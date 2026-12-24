@@ -995,6 +995,20 @@ pointer._sendMouse(150,950,0);
 assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
 pointer.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
 const entry = pointer.scrollEnd;
+// Only a true vertical entry on a refinable HD link should span the
+// delayed label animation. A first-ever sample has no known origin.
+for (const [rate, supported, origin, hold] of [
+  [1500,true,[150,500],320], [4000,true,[150,500],320],
+  [6000,true,[150,500],90], [1500,false,[150,500],90], [1500,true,null,90],
+]) {
+  const icon = Object.assign(new PointerProbe(), pointer, {
+    losslessBitsPerMs:rate, lastPointer:origin, scrollPreviewQuality:0, preview:null,
+    health:{limits:{dock_sweep_quality:supported ? 4 : undefined}},
+  });
+  icon._sendMouse(150,950,0);
+  assert.deepEqual(icon.preview,[MEDIUM_SCROLL_QUALITY,hold]);
+  assert.equal(icon.scrollEnd,icon.dockEntryTimer);
+}
 // A delayed fine step can precede the entry timeout callback or land
 // during its one-shot wait for pixels. Neither case should reset travel.
 for (const [age, phase, renew] of [[91,'entry',true],[119,'wait',true],

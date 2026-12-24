@@ -1438,8 +1438,11 @@ class ClearRFB extends RFB {
         } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom ||
                    (advanced && this.bottomTravel >= 16 && this.bottomTravel > dx &&
                     this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS))) {
-          // Cover the first icon update without shortening an active scroll.
-          this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
+          // A vertical entry animates the icon again when its label opens.
+          // Keep these intermediate frames out of the lossless queue.
+          const entering = this.lastPointer && this.lastPointer[1] < bottom &&
+            this.health?.limits?.dock_sweep_quality === 4 && this.losslessBitsPerMs < 6000;
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, entering ? 320 : 90);
           this.dockEntryTimer = this.scrollEnd;
           this.awaitingDockPixels = true;
         } else if (sweeping && advanced && this.bottomTravel > 0 &&

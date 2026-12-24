@@ -914,6 +914,7 @@ window.markSettings = name => {
                                 f['headless_export']['pixels']] for f in trace['samples'] if 'headless_export' in f]
                     writes = [[round(us / 1000 - epoch, 2), size] for us, size in socket.pop('delivery_trace')
                               if 0 <= us / 1000 - epoch < 1900]
+                    results['dock'][phase + '_bytes'] = sum(size for _, size in writes)
                     (base/f'dock-{phase}.json').write_text(json.dumps(dict(epoch=epoch, exports=exports,
                         writes=writes, changes=changes, restores=restores), indent=2)+'\n')
                     return restores
