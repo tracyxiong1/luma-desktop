@@ -2046,6 +2046,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_split_scroll(screen, client, 1714, 806, 339, 467);
     check_split_scroll(screen, client, 1714, 806, 395, 411);
     check_split_scroll(screen, client, 888, 632, 222, 410);
+    check_split_scroll(screen, client, 888, 632, 216, 430);
     check_split_scroll(screen, client, 892, 632, 313, 319);
     check_panel_scroll(screen, client, 0);
     check_panel_scroll(screen, client, 1);

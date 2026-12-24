@@ -1219,7 +1219,8 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // A simultaneous panel update adds a stationary header above a compact
     // list. Accept a shorter verified upper band for small displacements.
     const int compact = y < 32 && compact_scroll_pane(width * height) && abs(dy) <= 48;
-    if (second < height / (compact ? 8 : 5)) return 0;
+    const int launcher = width * height > 512 * 1024 && width * height <= 576 * 1024;
+    if (second < height / 8) return 0;
     // Do not make either destination a source for the other rectangle.
     // Widen a narrow gap on the side that would be overwritten first.
     if (top > other) {
@@ -1235,6 +1236,9 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // Two coalesced 12 logical pixel steps move 48 rows on a 2x grid.
     const int gap = other - top - length;
     const int shift = abs(dy);
+    // An off-center hover tile leaves a shorter band on one side.
+    const int separated = launcher && shift <= height / 4 && gap >= shift;
+    if (!compact && !separated && (length < height / 5 || second < height / 5)) return 0;
     // Two full-width safety strips are needed around a partial copy.
     // Skip scanning short rows when even a zero-width hole cannot pay for them.
     const int min_saved = 8 * 1024;
@@ -1285,8 +1289,7 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // A stationary hover tile can also interrupt a launcher scroll.
     // Only relax the coverage threshold when the two source and
     // destination bands are independent, even after a coalesced step.
-    const int launcher = width * height > 512 * 1024 && width * height <= 576 * 1024;
-    const int independent = (hd || launcher) && gap >= shift && shift <= height / 4;
+    const int independent = separated || (hd && gap >= shift && shift <= height / 4);
     const int minimum = compact ? height * 3 / 5 : independent ? 2 * (height / 5) :
         (hd || compact_menu(width, height) ? height * 2 / 3 : height * 3 / 4);
     if (length + second < minimum) return 0;

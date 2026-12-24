@@ -722,6 +722,8 @@ def main():
                 modified = original.replace(marker, marker.replace('if (', 'if (window.motionJPEG || '))
                 modified += """
 window.motionQuality = () => rfb.scrollPreviewQuality;
+window.scrollProbe = () => ({width:rfb._fbWidth,height:rfb._fbHeight,rate:rfb.losslessBitsPerMs,
+  level:rfb.hdScrollQuality,quality:rfb.scrollPreviewQuality});
 window.motionBytes = () => rfb.health.receivedBytes;
 window.dockTravel = () => rfb.bottomTravel;
 window.scrollTravel = () => rfb.scrollTravel;
@@ -1438,6 +1440,7 @@ window.markSettings = name => {
                         cursor = log.stat().st_size
                         arm_refinement(region)
                         dispatch_wheel([[0, direction * step]] * count)
+                        probe = page.evaluate("window.scrollProbe()")
                         page.evaluate('''() => {
                             window.lastMotionInput = performance.now();
                             window.refinement = window.startRefinement();
@@ -1449,7 +1452,7 @@ window.markSettings = name => {
                             stream.seek(cursor)
                             damage = [list(map(int, line.split()[1:])) for line in stream
                                       if line.startswith(b'damage ')]
-                        jumps.append(dict(delta=delta, step=step, count=count, capture_damage=damage, **settled))
+                        jumps.append(dict(delta=delta, step=step, count=count, probe=probe, capture_damage=damage, **settled))
                         (base/'grid-jumps.json').write_text(json.dumps(jumps)+'\n')
                         assert abs(delta - direction * step * count) <= 1 and not settled['different_pixels'], jumps
             if args.motion_jpeg:
