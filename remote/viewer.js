@@ -456,6 +456,12 @@ class ClearRFB extends RFB {
         !(this.bottomTravel >= 32 && now - this.bottomMoveAt < 120) ||
         bytes < 4096 || bytes > 32768 || elapsed <= 0) return;
     const rate = bytes * 8 / elapsed;
+    // A sweep may be followed by idle time without another full-frame
+    // estimate. Use three consistent samples only for panel opening.
+    const medium = rate < 6000 ? 1 : -1;
+    this.panelSamples = medium * this.panelSamples > 0 ? this.panelSamples + medium : medium;
+    if (this.panelSamples >= 3) this.panelMediumUntil = now + 45000;
+    if (this.panelSamples <= -3) this.panelMediumUntil = 0;
     const direction = rate < NARROW_PULL_BITS_PER_MS ? -1 : rate >= 3200 ? 1 : 0;
     this.dockSamples = direction * this.dockSamples > 0 ? this.dockSamples + direction : direction;
     if (this.dockSamples <= -2) this.dockConstrained = true;
@@ -519,6 +525,7 @@ class ClearRFB extends RFB {
             // Keep the selected level stable for the gesture. Compressed
             // frames are poor predictors of lossless repaint time.
             this.panelNarrowUntil = this.dockProbeUntil = 0;
+            this.panelMediumUntil = this.panelSamples = 0;
             this.losslessBitsPerMs = bytes * 8 / elapsed;
             this.hdScrollQuality = slow ? SLOW_SCROLL_QUALITY
               : bytes * 8 < elapsed * HD_SCROLL_BITS_PER_MS ? MEDIUM_SCROLL_QUALITY : 0;
@@ -1062,7 +1069,8 @@ class ClearRFB extends RFB {
     // window before the previous state reaches a slow HD viewer.
     if (event.type === 'mousedown' && event.button === 0 && this.inputConnected() &&
         hd.checked && this.fullFrameReady && !this.waitingForOutputBoundary &&
-        (this.hdScrollQuality === SLOW_SCROLL_QUALITY || performance.now() < this.panelNarrowUntil)) {
+        (this.hdScrollQuality === SLOW_SCROLL_QUALITY || performance.now() < this.panelNarrowUntil ||
+         performance.now() < this.panelMediumUntil)) {
       const now = performance.now();
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       // Cold panel popups can appear after the pointer timer expires.
@@ -1076,7 +1084,7 @@ class ClearRFB extends RFB {
         const narrow = this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS || now < this.panelNarrowUntil;
         const fromLaunch = now < this.launchPreviewUntil && now < this.transitionUntil &&
           this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY;
-        if ((!this.scrollPreviewQuality || fromLaunch) && (narrow || this.losslessBitsPerMs < 6000) &&
+        if ((!this.scrollPreviewQuality || fromLaunch) && (narrow || this.losslessBitsPerMs < 6000 || now < this.panelMediumUntil) &&
             this.health?.limits?.recovery_quality === 6) {
           // A panel click following Dock activation ends the launch gesture.
           // Otherwise each submenu key prolongs its 1.8 s preview.
@@ -1310,7 +1318,7 @@ class ClearRFB extends RFB {
     this.bottomTravel = 0;
     this.narrowSweep = false;
     this.dockConstrained = undefined;
-    this.dockSamples = 0;
+    this.panelSamples = this.dockSamples = 0;
     this.awaitingDockPixels = false;
     this.bottomAnchor = this.lastPointer;
     this.bottomStartX = this.lastPointer?.[0];
@@ -1601,7 +1609,7 @@ class ClearRFB extends RFB {
       } else {
         this.dockTurn = null;
         this.bottomMoveAt = -Infinity;
-        this.dockSamples = 0;
+        this.panelSamples = this.dockSamples = 0;
         this.dockConstrained = undefined;
         this.awaitingDockPixels = false;
         if (this.narrowSweep) {

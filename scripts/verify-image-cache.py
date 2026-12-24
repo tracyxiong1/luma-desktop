@@ -1562,6 +1562,12 @@ for (const [delay, size, elapsed, leave, expected] of [
   assert.deepEqual(levels, [true]);
   observe(22);
   assert.equal(dock.panelNarrowUntil,0);
+  assert.equal(dock.panelMediumUntil,now+45000);
+  observe(10);
+  observe(10);
+  assert.equal(dock.panelMediumUntil,now+45000);
+  observe(10);
+  assert.equal(dock.panelMediumUntil,0);
   assert.equal(dock.dockProbeUntil,0);
   assert.deepEqual(levels,[true,false]);
   dock._sendMouse(255,950,0);
@@ -1696,7 +1702,9 @@ for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefine
   probe.extendLaunchPreview();
   assert.deepEqual(previews.pop(), [expected,1800]);
 }
-for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY, sweep, level=sweep ?? 6] of [
+for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY, sweep, level=sweep ?? 6, panelMediumUntil] of [
+  [30000,31,true,0,true,0,6,4,6,1001], [30000,31,true,0,false,0,6,4,6,1000],
+  [30000,32,true,0,false,0,6,4,6,1001], [30000,31,false,0,false,0,6,4,6,1001],
   [30000,31,true,0,true,1001,0,4], [1500,31,false,0,false,1001,0,4],
   [30000,31,true,0,true,1001,0], [30000,31,true,0,false,1000,0],
   [30000,31,true,0,true,1001,6], [30000,900,true,0,false,1001,0],
@@ -1708,7 +1716,7 @@ for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_S
   [1500,31,false,0,false], [1500,31,true,4,false],
 ]) {
   const probe = Object.assign(new PointerProbe(), menu, {
-    launchPreviewUntil:0, losslessBitsPerMs:rate, framebufferScale:1, panelNarrowUntil, hdScrollQuality:quality,
+    launchPreviewUntil:0, losslessBitsPerMs:rate, framebufferScale:1, panelNarrowUntil, panelMediumUntil, hdScrollQuality:quality,
     health:{limits:{recovery_quality:capable ? 6 : undefined, dock_sweep_quality:sweep}}, scrollPreviewQuality:current,
     previewRegions:{}, _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
   });
