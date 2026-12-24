@@ -1252,6 +1252,30 @@ for (const [rate, capable, distance, extended] of [
   }
 }
 now = pointer.bottomMoveAt;
+// A long sweep can turn back before stopping. At the start coordinate
+// net travel is zero, but the final accepted step still has a direction.
+for (const sign of [-1,1]) {
+  for (const offset of [0,100]) {
+    for (const reverse of [false,true]) {
+      const turn = Object.assign(new PointerProbe(), pointer, {
+        health:{limits:{dock_sweep_quality:4}}, losslessBitsPerMs:4000, bottomStartX:205
+      });
+      now = pointer.bottomMoveAt + 10;
+      turn._sendMouse(205+sign*200,950,0);
+      now += 60;
+      const stop = 205+sign*offset;
+      turn._sendMouse(stop,950,0);
+      now += 20;
+      turn._sendMouse(stop+sign*2,950,0); // below the motion threshold
+      turn.endHDScroll();
+      turn.preview = null;
+      now += 660;
+      turn._sendMouse(stop+sign*(reverse ? 16 : -16),950,0);
+      assert.deepEqual(turn.preview,reverse ? [MEDIUM_SCROLL_QUALITY,160] : null);
+    }
+  }
+}
+now = pointer.bottomMoveAt;
 // Only the first real reversal shortly after a long horizontal sweep
 // gets an entry preview. Endpoint repeats must not extend the window.
 for (const [age, dx, dy, rate, expect] of [

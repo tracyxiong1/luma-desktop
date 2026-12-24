@@ -707,7 +707,10 @@ window.dockDelivery = () => ({
                (results['vary_link'] and len(changes) < 3)):
             if results['vary_link']:
                 sample_preview(run, results, 'hd_dock')
-                canvas.evaluate('(_,delay) => window.markDockSweep(delay)', results['turn_delay_ms'])
+                delay = results['turn_delay_ms']
+                if results['pause_after_return'] and len(changes) % 2:
+                    delay = 0
+                canvas.evaluate('(_,delay) => window.markDockSweep(delay)', delay)
                 vary_link(first, len(changes))
                 first['downlink_trace'] = []
             count = 0
@@ -1285,6 +1288,8 @@ def main():
     parser.add_argument('--second-step-ms', type=int, default=0,
                         help='minimum interval between first and second distinct moves after reversing')
     parser.add_argument('--turn-delay-ms', type=int, default=0, help='minimum pointer interval at HD sweep reversals')
+    parser.add_argument('--pause-after-return', action='store_true',
+                        help='apply --turn-delay-ms only after a full Dock round trip')
     parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
     parser.add_argument('--trace-dock', action='store_true', help='sample viewer delivery state during --vary-link Dock sweeps')
     parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
@@ -1319,6 +1324,8 @@ def main():
         parser.error('--window-menu requires --chrome-tabs or --foreground')
     if args.second_step_ms < 0 or (args.second_step_ms and not args.vary_link):
         parser.error('--second-step-ms needs --vary-link and a nonnegative duration')
+    if args.pause_after_return and not args.turn_delay_ms:
+        parser.error('--pause-after-return requires --turn-delay-ms')
     if args.turn_delay_ms < 0 or (args.turn_delay_ms and not args.vary_link):
         parser.error('--turn-delay-ms needs --vary-link and a nonnegative duration')
     if args.vary_link:
@@ -1342,7 +1349,7 @@ def main():
     home.mkdir(mode=0o700)
     results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
                    trace_grid=args.trace_grid, trace_dock=args.trace_dock, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
-                   skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms, second_step_ms=args.second_step_ms,
+                   pause_after_return=args.pause_after_return, skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms, second_step_ms=args.second_step_ms,
                    fullscreen=args.fullscreen, brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,

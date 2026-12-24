@@ -1456,7 +1456,8 @@ class ClearRFB extends RFB {
           this.bottomStartX = point[0];
           this.bottomTravel = 0;
         }
-        const dx = Math.abs(point[0] - this.bottomAnchor[0]);
+        const stepX = point[0] - this.bottomAnchor[0];
+        const dx = Math.abs(stepX);
         const dy = Math.abs(point[1] - this.bottomAnchor[1]);
         const advanced = dx >= 8 && dx > dy;
         if (advanced || dy >= 8) {
@@ -1494,7 +1495,7 @@ class ClearRFB extends RFB {
               this.losslessBitsPerMs < 6000) {
             this.previewMotion(MEDIUM_SCROLL_QUALITY, longSweepHold);
             this.longSweepTimer = this.scrollEnd;
-            this.dockTurn = {x:point[0], y:point[1], direction:Math.sign(point[0] - this.bottomStartX),
+            this.dockTurn = {x:point[0], y:point[1], direction:Math.sign(stepX),
                              until:now + 1100};
           } else {
             this.previewMotion(MEDIUM_SCROLL_QUALITY);
