@@ -1735,7 +1735,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
         const size_t count = (width == 2144 || width == 824) ? sizeof(shifts) / sizeof(*shifts) : 2;
         for (size_t j = 0; j < count; ++j) {
             int dy = shifts[j];
-            int rows = j < 2 ? panes[i].rows : abs(dy) <= LARGE - LARGE / 5 ? LARGE - abs(dy) : 0;
+            int rows = j < 2 ? panes[i].rows : abs(dy) <= LARGE - LARGE / 8 ? LARGE - abs(dy) : 0;
             sraRgnMakeEmpty(client->modifiedRegion);
             sraRgnMakeEmpty(client->copyRegion);
             for (int row = 0; row < ROWS; ++row)

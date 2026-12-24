@@ -1177,6 +1177,14 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     return 1;
 }
 
+// A probe spans 32 bytes even when the row ends in a partial block.
+static size_t differing_span(const char *line, const char *other, size_t bytes) {
+    size_t offset = 0;
+    while (offset + 32 < bytes && !memcmp(line + offset, other + offset, 32))
+        offset += 32;
+    return offset + 32 > bytes ? bytes - 32 : offset;
+}
+
 // A vertically scrolled list often retains whole scanlines. Find a candidate
 // displacement on a few changed rows, then verify every byte before telling
 // the client to copy pixels. Leave edge controls to the normal tile pass.
@@ -1189,11 +1197,13 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     pixels += inset * 4;
     // On a 2x browser pane a few coalesced wheel steps can move more
     // than 256 physical rows. Keep the smaller search on compact views.
-    enum { max_shift = 768 };
+    enum { max_shift = 896 };
     int votes[2 * max_shift + 1] = {0}, best = 0;
     // A fixed header can leave only an eighth of a fast HD scroll reusable.
     const int large_pane = width * height > MAX_GRID_PIXELS;
-    const int cap = large_pane ? max_shift : 256;
+    // Only extend the search where the existing edge probes cover the
+    // entire last eighth. Taller windows keep their original probe budget.
+    const int cap = large_pane ? (height <= 1024 ? max_shift : 768) : 256;
     const int min_rows = height / (large_pane ? 8 : 3);
     const int range = large_pane ? height - min_rows : height / 2;
     const int limit = range < cap ? range : cap;
@@ -1224,18 +1234,21 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             // Prefer a changed span, still verifying every candidate in full.
             size_t anchor = bytes / 3;
             const char *previous = old + row * pitch;
-            if (large_pane && !memcmp(line + anchor, previous + anchor, 32)) {
-                anchor = 0;
-                while (anchor + 32 < bytes && !memcmp(line + anchor, previous + anchor, 32))
-                    anchor += 32;
-                if (anchor + 32 > bytes) anchor = bytes - 32;
-            }
+            if (large_pane && !memcmp(line + anchor, previous + anchor, 32))
+                anchor = differing_span(line, previous, bytes);
+            int retried = 0;
             for (int src = row > limit ? row - limit : 0; src <= row + limit && src < height; ++src) {
                 const char *candidate = old + src * pitch;
-                if (!memcmp(line + anchor, candidate + anchor, 32) &&
-                    !memcmp(line, candidate, bytes)) {
+                if (memcmp(line + anchor, candidate + anchor, 32)) continue;
+                if (!memcmp(line, candidate, bytes)) {
                     if (match) { match = 0; ambiguous = 1; break; }
                     match = row - src;
+                } else if (large_pane && !retried) {
+                    // Repeating patterns can pass the probe on hundreds
+                    // of rows. Switch once to a span that rejected this
+                    // candidate. Every surviving row still needs a full check.
+                    retried = 1;
+                    anchor = differing_span(line, candidate, bytes);
                 }
             }
             // Repeated blank rows can match at several offsets. Vary the
