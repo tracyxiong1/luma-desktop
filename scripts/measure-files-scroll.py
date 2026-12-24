@@ -53,6 +53,7 @@ def exercise(page, live, run, control, report, link):
         before_clock = clock_pixels()
     start = layout()['contentY']
     for delta in (12, -12):
+        skipped = layout()["skippedScrollSnapshots"]
         if report["probe_after_input"]:
             for _ in range(100):
                 if page.evaluate("window.probeReady()"):
@@ -119,8 +120,11 @@ def exercise(page, live, run, control, report, link):
             active_changes=len(active),
             gaps_over_50ms=sum(gap > 50 for gap in gaps),
         )
-        trace.update(delta=delta, offset=layout()['contentY']-start)
+        settled_ui = layout()
+        trace.update(delta=delta, offset=settled_ui["contentY"]-start,
+                     skipped_snapshots=settled_ui["skippedScrollSnapshots"]-skipped)
         report['runs'].append(trace)
+        assert (trace["skipped_snapshots"] > 0) == report["settled_log"], "unexpected snapshot mode"
         if report['minute_rollover'] and delta > 0:
             after_clock = clock_pixels()
             trace['clock_changed_pixels'] = sum(
@@ -143,6 +147,8 @@ def main():
     parser.add_argument('--fixed-scroll-timer', action='store_true',
                         help='compare a 16 ms active pixel scroll timer in the isolated viewer')
     parser.add_argument('--trace-pulls', action='store_true', help='record viewer pull scheduling during input')
+    parser.add_argument('--settled-log', action='store_true',
+                        help='skip periodic Files snapshots while the listing offset changes')
     parser.add_argument('--mbps', type=float, default=2)
     parser.add_argument('--probe-after-input', action='store_true',
                         help='make an idle graphics check due just after the first wheel event')
@@ -156,10 +162,11 @@ def main():
     home.mkdir()
     for n in range(160):
         (home/f'Project review {n:03d}.txt').touch()
-    report = dict(passed=False, minute_rollover=args.minute_rollover, width=args.width, trace_pulls=args.trace_pulls,
+    report = dict(passed=False, settled_log=args.settled_log, minute_rollover=args.minute_rollover, width=args.width, trace_pulls=args.trace_pulls,
                   fixed_scroll_timer=args.fixed_scroll_timer, probe_after_input=args.probe_after_input, mbps=args.mbps, runs=[])
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
+                                extra_env={'LUMA_FILES_SETTLED_SCROLL_LOG': '1' if args.settled_log else '0'},
                                 extra_args=['--headless','--desktop-preview','--profile','release']) as (_,live),
               ControlClient(live['runtime']) as control):
             url = (run/'remote-url').read_text().strip()

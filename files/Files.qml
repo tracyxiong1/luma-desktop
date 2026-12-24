@@ -6394,7 +6394,17 @@ ApplicationWindow {
         id: uiDiagnostics
         interval: 80; repeat: true; running: browser.diagnostics
         property bool layoutPending: false
-        onTriggered: if (!layoutPending && !conflictDialog.visible) publish()
+        property real lastOffset: 0
+        property int skippedScrollSnapshots: 0
+        onTriggered: {
+            // Performance runs only need the listing position after it settles.
+            if (browser.settledScrollDiagnostics && listing.contentY !== lastOffset) {
+                lastOffset = listing.contentY
+                ++skippedScrollSnapshots
+                return
+            }
+            if (!layoutPending && !conflictDialog.visible) publish()
+        }
         function box(item) {
             if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);
@@ -6539,6 +6549,7 @@ ApplicationWindow {
             const snapshot = {chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: goPanel.visible ? goDestination.text : address.text, goVisible: goPanel.visible, goTitle: goTitle.text, backHintVisible: back.hintVisible, goFailure: goPanel.failure, goFeedbackBox: box(goFeedback), goChecking: goPanel.checking, goFocused: goDestination.activeFocus, goChoices: goPanel.choices,
                 goRows: goPanel.visible ? goPanel.choices.map((_, i) => box(goResults.itemAtIndex(i))) : [],
                 back: box(back), forward: box(forward), up: box(up),
+            skippedScrollSnapshots: uiDiagnostics.skippedScrollSnapshots,
             folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,

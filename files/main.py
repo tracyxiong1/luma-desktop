@@ -551,6 +551,10 @@ class Browser(QAbstractListModel):
     @Property(bool, constant=True)
     def diagnostics(self): return self._diagnostic_path is not None
 
+    @Property(bool, constant=True)
+    def settledScrollDiagnostics(self):
+        return self.diagnostics and os.environ.get('LUMA_FILES_SETTLED_SCROLL_LOG') == '1'
+
     @Property(bool, notify=changed)
     def closingReady(self): return self._closing and not self._readers and (self.tasks is None or not self.tasks.busy) and (self.preview is None or self.preview.quiet)
 
