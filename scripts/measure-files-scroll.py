@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(page, live, run, control, report):
+def exercise(page, live, run, control, report, link):
     adapter = ViewerInput(page)
     canvas = adapter.canvas
     page.wait_for_function("""width => {
@@ -41,14 +41,17 @@ def exercise(page, live, run, control, report):
     page.wait_for_timeout(2500)
     start = layout()['contentY']
     for delta in (12, -12):
+        link['uplink_trace'] = []
+        link['delivery_trace'] = []
         trace = canvas.evaluate("""async (c,[x,y,delta]) => {
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
             const tail = [], inputs = [], changes = [], start = performance.now();
-            let last;
+            let last, epoch;
             for (;;) {
                 await new Promise(requestAnimationFrame);
                 const t = performance.now()-start;
                 if (inputs.length < 120 && t >= inputs.length*17) {
+                    if (!inputs.length) epoch = Date.now();
                     c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:delta,
                         clientX:rect.left+x*rect.width/c.width,clientY:rect.top+y*rect.height/c.height}));
                     inputs.push(t);
@@ -70,11 +73,14 @@ def exercise(page, live, run, control, report):
                         Math.round(at-inputs.at(-1)),
                         ink.filter(i => pixels[i]<140).length/ink.length
                     ]);
-                    return {inputs,changes,matches,ink:ink.length};
+                    return {epoch,inputs,changes,matches,ink:ink.length};
                 }
             }
         }""", [x,y,delta])
         inputs, changes = trace['inputs'], trace['changes']
+        for key in ('uplink_trace', 'delivery_trace'):
+            trace[key] = [[round(t/1000-trace['epoch'], 2), size]
+                          for t, size in link.pop(key) if 0 <= t/1000-trace['epoch'] < 400]
         active = [t for t in changes if t <= inputs[-1]]
         gaps = sorted(b-a for a,b in zip(active, active[1:]))
         trace.update(delta=delta, offset=layout()['contentY']-start)
@@ -113,7 +119,7 @@ def main():
                 page = browser.new_page(viewport=dict(width=args.width, height=852))
                 page.goto(urlsplit(proxy.url(url))._replace(query='lite=1').geturl())
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
-                exercise(page, live, run, control, report)
+                exercise(page, live, run, control, report, proxy.latest())
                 assert sum(c['websocket'] for c in proxy.connections) == 1
                 browser.close()
         report['passed'] = True

@@ -1778,6 +1778,27 @@ static void check_flat_strips(rfbClientPtr client) {
     sraRgnDestroy(body);
     sraRgnDestroy(edge);
     client->copyDY = 0;
+    // A list hover splits the first copy into two bands. Only the
+    // uncovered flat text qualifies, never a large merged repaint.
+    for (int width = 640; width <= 641; ++width) {
+        sraRegion *top = sraRgnCreateRect(0, 0, width, 256);
+        sraRegion *bottom = sraRgnCreateRect(0, 300, width, 556);
+        sraRegion *row = sraRgnCreateRect(0, 256, width, 300);
+        sraRgnOr(client->modifiedRegion, row);
+        client->copyDY = -12;
+        sraRgnOr(client->copyRegion, top);
+        assert(!flat_scroll_strips(client));
+        sraRgnOr(client->copyRegion, bottom);
+        assert(flat_scroll_strips(client) == (width == 640));
+        sraRgnOr(client->modifiedRegion, top);
+        assert(!flat_scroll_strips(client));
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        sraRgnDestroy(top);
+        sraRgnDestroy(bottom);
+        sraRgnDestroy(row);
+    }
+    client->copyDY = 0;
     // A flat popup in the upper half can arrive in a launch preview.
     // A photo, a wider combined repaint and the Dock keep their encoding.
     for (int popup_level = 4; popup_level <= 7; popup_level += 3) {

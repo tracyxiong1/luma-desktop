@@ -132,7 +132,7 @@ static int flat_scroll_strips(rfbClientPtr client) {
     int merged = level == 7 && changed >= 64 * 1024;
     int compact = popup || merged;
     if (level == 7 && !popup) {
-        if (copied < 32 * 1024 || copied > 128 * 1024) return 0;
+        if (copied < 32 * 1024 || copied > (merged ? 128 : 320) * 1024u) return 0;
         if (merged) {
             // Several scrolls without a pull can invalidate an entire
             // queued copy. Preserve the final text in that case.
