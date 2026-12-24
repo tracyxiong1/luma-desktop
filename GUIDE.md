@@ -557,6 +557,12 @@ scripts/run-session.sh --direct-desktop --profile release \
   --with-xwayland --with-ime --with-x11-ime
 ```
 
+也可以从已打包的版本启动。将 `STORE` 和 `NAME` 换成版本库目录和版本名。指定版本只影响本次启动，默认版本保持不变。版本需包含远程组件和无头 RFB 导出程序。
+
+```bash
+python3 scripts/releasectl.py --store STORE launch --bundle NAME -- --direct-desktop
+```
+
 想保留 Dock 固定项和外观设置时，在上述任一命令后追加 `--session-profile "$PWD/.local/desktop-profile"`。首次使用请指定一个新目录。退出后重新使用同一个目录，打开新会话生成的链接。已有配置不会被预览初始值覆盖。省略配置目录时，`--direct-desktop` 等同于 `--headless --desktop-preview --with-remote`。直连桌面保留应用启动状态提示，省去 Dock 反复弹跳、窗口切换进度过渡和显示桌面时的边框淡入淡出。本地会话仍按原设置播放动画。
 
 两种命令生成的 `remote-url` 已包含 `?lite=1&hd=1`，直接打开完整链接即可。使用端口转发时只替换主机和端口，保留查询参数与 `#token=…`。旧版链接如果没有查询参数，可在 `#token=…` 前加 `?lite=1&hd=1`。

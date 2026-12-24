@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check the direct browser desktop on first login, relogin and a fresh preview."""
+import argparse
 import json
 from pathlib import Path
 import runpy
@@ -15,20 +16,31 @@ session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--store', type=Path)
+    parser.add_argument('--bundle')
+    args = parser.parse_args()
+    if bool(args.store) != bool(args.bundle):
+        parser.error('--store and --bundle must be supplied together')
+    launch = session['launch']
+    flags = ('--direct-desktop', '--profile', 'release')
+    if args.bundle:
+        _, manifest, launch = session['installed_launch'](args.store, args.bundle)
+        flags = ('--direct-desktop',)
+
     base = Path(tempfile.mkdtemp(prefix='direct-desktop-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home = base/'home'
     home.mkdir(mode=0o700)
     profile = base/'profile'
     pins = profile/'config/luma/dock-pins.json'
-    report = {}
+    report = {'commit': manifest['commit']} if args.bundle else {}
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         for name in ('first', 'return', 'temporary'):
             run = base/name
             saved = profile if name != 'temporary' else None
-            with session['launch'](run, home, saved, demo=False,
-                                   extra_args=('--direct-desktop', '--profile', 'release')) as (_, state):
+            with launch(run, home, saved, demo=False, extra_args=flags) as (_, state):
                 assert state['session_profile'] == (str(saved) if saved else None)
                 url = (run/'remote-url').read_text().strip()
                 assert urlsplit(url).query == 'lite=1&hd=1'

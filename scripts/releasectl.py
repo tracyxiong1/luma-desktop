@@ -1426,10 +1426,11 @@ class Releases:
             arguments = [*arguments, '--stock-ime']
         if backports and '--with-ime' in arguments and '--ime-backports' not in arguments:
             arguments = [*arguments, '--ime-backports']
-        if '--with-remote' in arguments:
+        direct = '--direct-desktop' in arguments
+        if direct or '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
-            if '--headless' in arguments:
+            if direct or '--headless' in arguments:
                 if not manifest['remote'].get('headless_capture_sha256'):
                     raise ValueError('This bundle has no headless RFB exporter')
             elif manifest['remote'].get('capture') == 'stock':
