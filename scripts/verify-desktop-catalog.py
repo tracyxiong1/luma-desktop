@@ -52,6 +52,21 @@ def main():
             assert not errors and entries['luma.desktop'].name == '中文应用'
             assert not {'hidden.desktop', 'other.desktop', 'excluded.desktop', 'missing.desktop'}.intersection(entries)
             record('NoDisplay, desktop visibility and TryExec filters are applied; locale-specific names use the requested language and territory')
+            tool = first/'probe-tool'
+            tool.write_text('#!/bin/sh\nexit 0\n')
+            tool.chmod(0o700)
+            path = entry(first, 'changing.desktop', f'TryExec={tool}\n', name='Before')
+            assert scan_catalog(environment)[0]['changing.desktop'].name == 'Before'
+            tool.chmod(0o600)
+            assert 'changing.desktop' not in scan_catalog(environment)[0]
+            tool.chmod(0o700)
+            stamp = path.stat()
+            path.write_text(path.read_text().replace('Before', 'Edited'))
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            assert scan_catalog(environment)[0]['changing.desktop'].name == 'Edited'
+            assert scan_catalog(dict(environment, LANG='C', LC_ALL='C', LANGUAGE=''))[0]['luma.desktop'].name == 'Test'
+            path.unlink()
+            record('repeated scans notice TryExec permissions, same-size edits with restored mtime and locale changes')
             entry(first, 'localized-search.desktop', r'''GenericName[zh]=文件管理器
 Keywords=default;
 Keywords[zh_CN]=wenjian;literal\;semicolon;trailing\\;wenjian;

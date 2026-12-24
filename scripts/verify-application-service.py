@@ -19,7 +19,7 @@ import traceback
 from application_model import SessionApplications, install_fixture_entry, process_start
 from application_process import OwnedApplicationProcess
 from application_service import ApplicationService, MAX_OUTPUT
-from desktop_catalog import DesktopEntry
+from desktop_catalog import DesktopEntry, EntryError
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +51,29 @@ def main():
             encoded = (json.dumps(dict(event='snapshot', epoch=service.epoch, revision=1, state=snapshot), ensure_ascii=False)+'\n').encode()
             assert len(encoded) < MAX_OUTPUT-4096 and len(snapshot['catalog']) < 512 and len(snapshot['catalog_errors']) == 33
             result['checks'].append(dict(name='bounded complete catalogue envelope including entry fingerprints', passed=True, bytes=len(encoded)))
+            executable = runtime/'display-probe'
+            executable.write_text('#!/bin/sh\nexit 0\n')
+            executable.chmod(0o700)
+            desktop = 'org.luma.DisplayProbe.desktop'
+            install_fixture_entry(run/'data', desktop, 'Display Probe', [str(executable)], visible=True)
+            service.refresh()
+            rows = service.display_catalog()
+            assert rows is service.display_catalog()
+            assert next(row for row in service.snapshot()['catalog'] if row['desktop_id'] == desktop)['state'] == 'available'
+            executable.chmod(0o600)
+            try:
+                service.entry_plan(service.catalog[desktop])
+            except EntryError:
+                pass
+            else:
+                raise AssertionError('cached metadata allowed a non-executable launch')
+            wait(lambda: any(row['desktop_id'] == desktop and row['launch_blocked']
+                             for row in service.snapshot()['catalog']), 'external permission change reaches the catalog')
+            (run/'data'/'applications'/desktop).unlink()
+            service.refresh()
+            assert all(row['desktop_id'] != desktop for row in service.snapshot()['catalog'])
+            result['checks'].append(dict(name='display cache never authorizes launches and refreshes on removal', passed=True))
+
             def serve():
                 try:
                     service.serve(stop)

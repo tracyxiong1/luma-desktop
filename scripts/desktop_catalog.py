@@ -5,7 +5,8 @@ them without a shell. Terminal entries use an independent Wayland terminal.
 """
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
+from types import MappingProxyType
 import hashlib
 import json
 import os
@@ -420,6 +421,20 @@ class DesktopEntry:
         return hashlib.sha256(declared.encode()).hexdigest()
 
 
+def _parse_groups(raw):
+    parser = ConfigParser(interpolation=None, delimiters=('=',), strict=True)
+    parser.optionxform = str
+    parser.read_string(raw.decode('utf-8'))
+    if parser.defaults() or 'Desktop Entry' not in parser:
+        raise EntryError('Missing Desktop Entry group')
+    return MappingProxyType({name: MappingProxyType(dict(parser[name])) for name in parser.sections()})
+
+
+# Repeated scans still read the actual file and re-evaluate TryExec, desktop,
+# and locale. Only reuse immutable syntax for identical small files.
+_cached_groups = lru_cache(maxsize=64)(_parse_groups)
+
+
 def read_entry(identity, path, environment, *, for_handlers=False):
     with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK | os.O_NOCTTY)) as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -427,11 +442,7 @@ def read_entry(identity, path, environment, *, for_handlers=False):
         raw = source.read(MAX_FILE_BYTES+1)
     if len(raw) > MAX_FILE_BYTES:
         raise EntryError('Desktop entry exceeds the 128 KiB limit')
-    parser = ConfigParser(interpolation=None, delimiters=('=',), strict=True)
-    parser.optionxform = str
-    parser.read_string(raw.decode('utf-8'))
-    if parser.defaults() or 'Desktop Entry' not in parser:
-        raise EntryError('Missing Desktop Entry group')
+    parser = _cached_groups(raw) if len(raw) <= 32 * 1024 else _parse_groups(raw)
     values = parser['Desktop Entry']
     if (values.get('Type') != 'Application' or values.get('Hidden')=='true'
             or(not for_handlers and values.get('NoDisplay')=='true')):

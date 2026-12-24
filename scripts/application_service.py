@@ -242,6 +242,8 @@ class ApplicationService(NativeWindowOwners):
         self.token = (self.runtime/'control.token').read_text()
         self.revision = 0
         self.catalog, self.catalog_errors = {}, []
+        self.catalog_rows = []
+        self.catalog_rows_until = 0
         self.catalog_watch = CatalogWatch(self.environment)
         self.slots, self.plans, self.preparations, self.commits, self.peers = {}, {}, {}, {}, {}
         self.journal = None
@@ -295,6 +297,7 @@ class ApplicationService(NativeWindowOwners):
     def refresh(self):
         directories = set()
         self.catalog, self.catalog_errors = scan_catalog(self.environment, observe_directory=directories.add)
+        self.catalog_rows_until = 0
         self.catalog_watch.sync(directories)
 
     def audit(self, command, **values):
@@ -2062,13 +2065,15 @@ class ApplicationService(NativeWindowOwners):
             # already closed the authority connection on storage failure.
             self.audit('plan_reclamation_unavailable', reason=str(error)[:256])
 
-    def snapshot(self):
-        launches = [*self.recent_launches, *[slot.public() for slot in self.slots.values() if slot.spawned]]
-        entries = []
+    def display_catalog(self):
+        # Only cache display metadata. Executable permissions and working
+        # directories can change outside watched XDG roots. Launch requests
+        # always resolve their plans independently of these rows.
+        now = time.monotonic()
+        if now < self.catalog_rows_until:
+            return self.catalog_rows
+        rows = []
         for entry in sorted(self.catalog.values(), key=lambda value: (value.name.casefold(), value.desktop_id)):
-            item = next((launch for launch in reversed(launches) if launch['desktop_id'] == entry.desktop_id), None)
-            applications = [app for app in self.core_state['applications']
-                            if app['desktop_id'] == entry.desktop_id and app['mapped_window_ids']]
             try:
                 fingerprint, _, _ = self.entry_plan(entry)
                 launch_error = ''
@@ -2090,6 +2095,18 @@ class ApplicationService(NativeWindowOwners):
                                                 if (form := pinyin_forms(name)) is not None))
             if pronunciation:
                 public['pronunciation'] = pronunciation
+            rows.append((entry.desktop_id, public, fingerprint, launch_error))
+        self.catalog_rows = rows
+        self.catalog_rows_until = now + 1
+        return rows
+
+    def snapshot(self):
+        launches = [*self.recent_launches, *[slot.public() for slot in self.slots.values() if slot.spawned]]
+        entries = []
+        for desktop_id, public, fingerprint, launch_error in self.display_catalog():
+            item = next((launch for launch in reversed(launches) if launch['desktop_id'] == desktop_id), None)
+            applications = [app for app in self.core_state['applications']
+                            if app['desktop_id'] == desktop_id and app['mapped_window_ids']]
             entries.append(dict(public, entry_fingerprint=fingerprint, launch_blocked=bool(launch_error),
                 state=item['state'] if item else ('running' if applications else 'unavailable' if launch_error else 'available'),
                 detail=launch_error or (item['detail'] if item else 'Running' if applications else ''),
