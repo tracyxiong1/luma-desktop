@@ -1166,6 +1166,7 @@ static int listen_local(const char *path) {
 
 struct copied_area {
     int left, top, right, bottom;
+    int split_edges[4];
     int middle_start, middle_end; // absolute rows enclosing a partial-width band
 };
 
@@ -1265,6 +1266,12 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
         } else {
             length -= overlap;
         }
+    }
+    if (hd) {
+        copied->split_edges[0] = y + top;
+        copied->split_edges[1] = y + top + length;
+        copied->split_edges[2] = y + other;
+        copied->split_edges[3] = y + other + second;
     }
     if (trace_enabled && hd && length + second < height * 3 / 4)
         fprintf(stderr, "split-hd %d %d %d %d %d\n", width, height, dy, length, second);
@@ -1372,6 +1379,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     if (!best) return 0;
     int top = 0, length = 0, run = 0;
     int left = 0, right = width, run_left = 0, run_right = width;
+    int shared_left = 0, shared_right = width;
     const int end = width - trailing;
     for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
         if (memcmp(pixels + row * stride, old + (row - best) * pitch, bytes)) {
@@ -1394,7 +1402,14 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
             while (col + 1 < run_right && !memcmp(line + col * 4, source + col * 4, 4)) ++col;
             run_right = col;
         }
-        if (++run > length) {
+        ++run;
+        // Long bands above and below a floating control can meet
+        // different sidebar labels. Retain the common verified columns.
+        if (large_pane && run >= height / 5) {
+            if (run_left > shared_left) shared_left = run_left;
+            if (run_right < shared_right) shared_right = run_right;
+        }
+        if (run > length) {
             length = run;
             top = row + 1 - run;
             left = run_left;
@@ -1421,10 +1436,20 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // Only rescan if a second band can fit on either side of this run.
     const int above = top - (best > 0 ? best : 0);
     const int below = height + (best < 0 ? best : 0) - top - length;
-    if (large_pane && length >= height / 3 && (above >= height / 5 || below >= height / 5) &&
-        copy_split_rows(screen, pixels + (left - inset) * 4, old + (left - inset) * 4,
-                        x + left, y, right - left, height, best, stride, copied))
-        return 1;
+    if (large_pane && length >= height / 3 && (above >= height / 5 || below >= height / 5)) {
+        // Bound the width traded for a second band. Always keep the
+        // longest run's full width for the single-copy fallback.
+        const int common = shared_right - shared_left;
+        const int use_shared = common < right - left && common * 10 >= (right - left) * 9;
+        const int start = use_shared ? shared_left : left;
+        const int span = use_shared ? common : right - left;
+        if (copy_split_rows(screen, pixels + (start - inset) * 4, old + (start - inset) * 4,
+                            x + start, y, span, height, best, stride, copied)) {
+            if (trace_enabled && use_shared)
+                fprintf(stderr, "shared-hd %d %d %d %d %d\n", width, height, best, right - left, span);
+            return 1;
+        }
+    }
     if (length < min_rows) return 0;
 
     // A large update can include a static sidebar or header. Cap the
@@ -1682,6 +1707,13 @@ static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int 
             next = copied.middle_start - y0;
         else if (y0 + top < copied.middle_end && y0 + next > copied.middle_end)
             next = copied.middle_end - y0;
+        // A dirty sidebar must not merge with an exposed strip across
+        // a copy boundary, or the entire band gets repainted.
+        if (copied.split_edges[3])
+            for (int i = 0; i < 4; ++i) {
+                int edge = copied.split_edges[i] - y0;
+                if (top < edge && edge < next) next = edge;
+            }
         int bottom = next;
         int row = top;
         while (row < bottom && same_row(base, pixels, pitch, stride, row, &copied))

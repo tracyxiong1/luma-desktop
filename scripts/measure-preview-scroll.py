@@ -1583,12 +1583,13 @@ def main():
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
                     markers = ('capture ', 'refresh_ms ', 'damage ', 'pull_ms ', 'encode_start ',
-                               'encode_end ', 'send ', 'sparse ', 'refine ', 'split-hd ')
+                               'encode_end ', 'send ', 'sparse ', 'refine ', 'split-hd ', 'shared-hd ')
                     (base/'luma.capture.log').write_text(''.join(
                         line for line in log.splitlines(True) if line.startswith(markers)))
                     results[name]['timing']['capture_to_send'] = summarize_capture(timeline, log)
                     if args.floating_bar:
                         results[name]['split_hd'] = sum(line.startswith('split-hd ') for line in log.splitlines())
+                        results[name]['shared_hd'] = sum(line.startswith('shared-hd ') for line in log.splitlines())
                     if args.minute_rollover:
                         results[name]['panel_rollover'] = panel_rollover(timeline, log)
                 if args.check_cursor and name == 'luma':

@@ -246,8 +246,10 @@ static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client)
 }
 
 // A fixed scrollbar and a small hover change interrupt the first HD scroll.
-static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client, int hover) {
+static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client, int hover, int staggered_rows) {
     enum { WIDTH = 1056, HEIGHT = 920, LEFT = 13, RIGHT = WIDTH - 27 };
+    const int staggered = staggered_rows > 0;
+    const int resume = hover + (staggered ? staggered_rows : 1);
     static uint32_t frame[HEIGHT][WIDTH];
     for (int dy = -24; dy <= 24; dy += 48) {
         sraRgnMakeEmpty(client->copyRegion);
@@ -255,8 +257,12 @@ static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client, int hov
         for (int y = 0; y < HEIGHT; ++y)
             for (int x = 0; x < WIDTH; ++x) {
                 backing[Y + y][X + x] = y * WIDTH + x;
-                frame[y][x] = x < LEFT || x >= RIGHT ? backing[Y + y][X + x]
-                    : y == hover && x == 420 ? UINT32_MAX : (uint32_t)((y - dy) * WIDTH + x);
+                // In the staggered case the top band reaches farther
+                // left and the bottom band reaches farther right.
+                int left = staggered && y < hover ? LEFT - 8 : LEFT;
+                int right = staggered && y >= resume ? RIGHT + 8 : RIGHT;
+                frame[y][x] = x < left || x >= right ? backing[Y + y][X + x]
+                    : y >= hover && y < resume && x == 420 ? UINT32_MAX : (uint32_t)((y - dy) * WIDTH + x);
             }
         refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
         for (int y = 0; y < HEIGHT; ++y)
@@ -264,7 +270,28 @@ static void check_hd_bands(rfbScreenInfoPtr screen, rfbClientPtr client, int hov
         assert(client->copyDY == dy);
         assert(sraRgnCountRects(client->copyRegion) == 2);
         assert(region_pixels(client->copyRegion) == (size_t)(HEIGHT - 2 * abs(dy)) * (RIGHT - LEFT));
-        assert(region_pixels(client->modifiedRegion) == (size_t)2 * abs(dy) * (RIGHT - LEFT));
+        if (!staggered)
+            assert(region_pixels(client->modifiedRegion) == (size_t)2 * abs(dy) * (RIGHT - LEFT));
+        else {
+            sraRegion *dirty = sraRgnCreateRect(X + LEFT, Y, X + RIGHT, Y + HEIGHT);
+            sraRegion *upper = sraRgnCreateRect(X + LEFT - 8, Y, X + LEFT, Y + hover);
+            sraRegion *lower = sraRgnCreateRect(X + RIGHT, Y + resume, X + RIGHT + 8, Y + HEIGHT);
+            sraRgnOr(dirty, upper);
+            sraRgnOr(dirty, lower);
+            sraRgnSubtract(dirty, client->copyRegion);
+            // A one-row obstruction shares a 24-row safety strip with
+            // one margin. Its enclosing rectangle includes that last row.
+            if (staggered_rows == 1) {
+                int edge = dy < 0 ? LEFT - 8 : RIGHT;
+                sraRegion *corner = sraRgnCreateRect(X + edge, Y + hover, X + edge + 8, Y + resume);
+                sraRgnOr(dirty, corner);
+                sraRgnDestroy(corner);
+            }
+            check_damage_and_clear(client, dirty);
+            sraRgnDestroy(upper);
+            sraRgnDestroy(lower);
+            sraRgnDestroy(dirty);
+        }
     }
     sraRgnMakeEmpty(client->copyRegion);
     sraRgnMakeEmpty(client->modifiedRegion);
@@ -1910,9 +1937,11 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_split_scroll(screen, client, 1714, 806, 395, 411);
     check_split_scroll(screen, client, 892, 632, 313, 319);
     check_split_scroll(screen, client, 338, 282, 110, 174);
-    check_hd_bands(screen, client, 460);
-    check_hd_bands(screen, client, 230);
-    check_hd_bands(screen, client, 690);
+    check_hd_bands(screen, client, 460, 1);
+    check_hd_bands(screen, client, 460, 24);
+    check_hd_bands(screen, client, 460, 0);
+    check_hd_bands(screen, client, 230, 0);
+    check_hd_bands(screen, client, 690, 0);
     check_tall_damage(screen, client);
     check_grid_hover(screen, client, 0, 202);
     check_grid_hover(screen, client, 1, 202);
