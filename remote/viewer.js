@@ -3182,7 +3182,14 @@ document.addEventListener('visibilitychange', () => {
 // owns focus. Reconcile before noVNC handles the next trusted input. A wheel
 // carries modifier state without changing the held pointer buttons.
 for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup', 'wheel']) {
-  window.addEventListener(type, event => { if (connected) rfb?.reconcileInput(event); }, true);
+  window.addEventListener(type, event => {
+    if ((type === 'keydown' || type === 'keyup') && textInput.consumesAfterClose(event)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (connected) rfb?.reconcileInput(event);
+  }, true);
 }
 window.addEventListener('pagehide', () => {
   clearTimeout(recoveryTimer);

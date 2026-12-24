@@ -430,9 +430,17 @@ def exercise(view, browser, record, use_system_ime):
     expect(field).to_have_value('你好🚀\n')
     page.keyboard.press('Backspace')
     expect(field).to_have_value('你好🚀')
-    shortcut = 'Control+Enter' if use_system_ime else 'Meta+Enter'
-    page.keyboard.press(shortcut)
+    modifier = 'Control' if use_system_ime else 'Meta'
+    log = view.run/'chromium.log'
+    start = log.stat().st_size
+    page.keyboard.down(modifier)
+    page.keyboard.down('Enter')
     expect(page.locator('#local-text-panel')).to_be_hidden()
+    expect(page.locator('canvas')).to_be_focused()
+    page.keyboard.up(modifier)
+    # The held local Enter now repeats over the newly focused canvas.
+    page.keyboard.down('Enter')
+    page.keyboard.up('Enter')
     expect(page.locator('#local-text-result')).to_have_text('已插入远端输入框。')
     original = 'Luma Chromium | 浏览器输入🙂'
     updated = 'Luma Chromium | 浏览器输入你好🚀'
@@ -441,6 +449,13 @@ def exercise(view, browser, record, use_system_ime):
     for key, title in (('Control+z', original), ('Control+Shift+z', updated)):
         page.keyboard.press(key)
         assert view.window(title)['id'] == committed_window['id']
+    events = [line for line in log.read_bytes()[start:].splitlines() if b'LUMA_PROBE_INPUT' in line]
+    assert any(b'KeyZ' in line for line in events), events
+    assert not any(b'Enter' in line for line in events), events
+    page.keyboard.press('Enter')
+    wait(lambda: any(b'LUMA_PROBE_INPUT' in line and b'Enter' in line
+                     for line in log.read_bytes()[start:].splitlines()), 'a fresh Enter reaches the document')
+    record('holding the Insert shortcut across refocus does not send Enter to the browser')
     assert view.generation() == clipboard_generation
     record('selection replacement, undo and redo preserve Unicode and the clipboard in the same browser window')
 
@@ -670,7 +685,7 @@ def main():
         print(name, flush=True)
 
     try:
-        with SUPPORT['launch'](run, home, None, remote=True, extra_env={'LUMA_GTK_SECOND_ENTRY':'password'},
+        with SUPPORT['launch'](run, home, None, remote=True, extra_env={'LUMA_GTK_SECOND_ENTRY':'password', 'LUMA_CHROMIUM_INPUT_TRACE':'1'},
                                session_root=product, launcher=launcher,
                                extra_args=('--with-gtk','--with-x11','--with-chromium','--with-ime',
                                            '--profile',profile,*target_args)) as (

@@ -29,6 +29,7 @@ export class TextInputPanel {
     this.ready = false;
     this.edit = null;
     this.composing = false;
+    this.localKeys = new Set();
     this.button.addEventListener('click', () => this.open());
     this.closeButton.addEventListener('click', () => this.dismiss());
     this.dialog.addEventListener('cancel', event => {
@@ -74,6 +75,20 @@ export class TextInputPanel {
     this.button.hidden = !this.limit;
     this.button.disabled = !this.ready;
     this.render();
+  }
+
+  // A commit can refocus the desktop before Enter is released. Keep
+  // repeats and the release with the dialog that received the press.
+  // A fresh press recovers immediately even if focus loss hid a keyup.
+  consumesAfterClose(event) {
+    const key = event.code || event.key;
+    if (event.type === 'keydown' && !event.repeat) {
+      if (this.dialog.open) this.localKeys.add(key);
+      else this.localKeys.delete(key);
+      return false;
+    }
+    const local = event.type === 'keyup' ? this.localKeys.delete(key) : this.localKeys.has(key);
+    return local && !this.dialog.open;
   }
 
   render() {

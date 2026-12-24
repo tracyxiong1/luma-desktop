@@ -39,3 +39,31 @@ test('only a deliberate insert shortcut submits a ready local draft once', t => 
   enter();
   assert.deepEqual(requests, [['commit', '你好']]);
 });
+
+test('local keys stay local until release even across a dialog close', () => {
+  const panel = Object.assign(Object.create(TextInputPanel.prototype), {
+    localKeys: new Set(), dialog: {open: true},
+  });
+  const down = (code, repeat = false) => panel.consumesAfterClose({type:'keydown', code, repeat});
+  const up = code => panel.consumesAfterClose({type:'keyup', code});
+  assert.equal(down('ControlLeft'), false);
+  assert.equal(down('Enter'), false);
+  assert.equal(down('Enter', true), false);
+  assert.equal(up('ControlLeft'), false);
+  panel.dialog.open = false;
+  assert.equal(down('Enter', true), true);
+  assert.equal(down('NumpadEnter'), false);
+  assert.equal(up('NumpadEnter'), false);
+  assert.equal(up('Enter'), true);
+  assert.equal(down('Enter'), false);
+  assert.equal(down('Enter', true), false);
+  assert.equal(up('Enter'), false);
+
+  // If the operating system consumed a keyup, never eat the next press.
+  panel.dialog.open = true;
+  assert.equal(down('Escape'), false);
+  panel.dialog.open = false;
+  assert.equal(down('Escape'), false);
+  assert.equal(up('Escape'), false);
+  assert.equal(panel.localKeys.size, 0);
+});
