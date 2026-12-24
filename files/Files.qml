@@ -3394,6 +3394,19 @@ ApplicationWindow {
                                 required property int index
                                 required property var tabEntry
                                 objectName: "file-tab-" + index
+                                readonly property string numberKey: index >= 0 && index < 8 ? "Alt+" + (index + 1) : ""
+                                readonly property bool lastTab: index === tabButtons.count - 1
+                                Shortcut {
+                                    sequences: (tabButton.numberKey ? [tabButton.numberKey] : [])
+                                        .concat(tabButton.lastTab ? ["Alt+9"] : [])
+                                    enabled: tabButtons.count > 1 && root.canChangeView && !tabContext.visible
+                                        && !placesDrawer.visible && !actionsMenu.visible
+                                    autoRepeat: false
+                                    onActivated: {
+                                        browser.switchTab(tabButton.index)
+                                        root.focusFiles()
+                                    }
+                                }
                                 property bool selectionEventsReady: false
                                 readonly property bool selected: tabs.selectedIdentity === tabEntry.id
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
@@ -3625,7 +3638,9 @@ ApplicationWindow {
                                     appearance: theme
                                     visible: !goPanel.visible && tabButton.hovered && !tabClose.hovered && !tabs.Drag.active
                                     delay: 650
-                                    text: tabEntry.location + (tabButtons.count > 1 ? "\nDrag to reorder · Ctrl+Shift+←/→" : "")
+                                    text: tabEntry.location + (tabButtons.count > 1
+                                        ? (tabButton.numberKey ? " · " + tabButton.numberKey : tabButton.lastTab ? " · Alt+9" : "")
+                                          + "\nDrag to reorder · Ctrl+Shift+←/→" : "")
                                 }
                             }
                         }

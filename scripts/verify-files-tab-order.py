@@ -98,6 +98,14 @@ def exercise(base, remote_input, report, record):
                         wait(lambda: len(snapshot()['tabs']) == index + 1, 'new tab')
                     APP['navigate'](desk, folder)
                     APP['expect_tabs'](run, folders[:index+1], index)
+                    if index in (1, 9):
+                        for number in ((1, 9, 1, 2) if index == 1 else (1, 8, 9)):
+                            target = index if number == 9 else number - 1
+                            desk.send('key', f'alt+{number}')
+                            APP['expect_tabs'](run, folders[:index+1], target)
+                            wait(lambda: geometry(target) and ui()['listingFocused'],
+                                 f'Alt+{number} reveals the target tab with focus in the listing')
+                record('number shortcuts reach clipped tabs and Alt+9 follows the last tab as the strip grows')
 
                 actor = ACCESSIBILITY(session, run)
                 wait(lambda: actor.request('retarget', pid=window['pid']), 'Files AT-SPI root')

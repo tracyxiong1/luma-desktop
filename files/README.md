@@ -23,7 +23,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - 用 `Ctrl+[` 或 `Alt+Left` 后退，用 `Ctrl+]` 或 `Alt+Right` 前进。`Alt+Up` 打开父目录，`Ctrl+Shift+G` 或 `Ctrl+L` 选中地址以输入新路径，`Ctrl+R` 或 F5 刷新。[导航快捷键验证](../docs/verification/2026-12-23-files-navigation-keys.md)
 - 在 **前往** 菜单中可直接打开个人、桌面、文稿和下载目录。按 `Ctrl+Shift+H` 回到个人目录，`Ctrl+Shift+O` 打开文稿，`Ctrl+Alt+L` 打开下载。使用系统配置的目录，侧栏中不可用的标准位置会在菜单中置灰。
 - 后退和前进恢复该次访问的选区与键盘焦点。每个标签在内存中保留最近 16 个历史位置的选区和名称筛选。文件身份变化后需重新选择，焦点在视口外时列表会自动滚动。[导航选区验证](../docs/verification/2026-11-16-m2-files-browser.md#前进和后退恢复选区)
-- **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
+- **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 顺序切换，[Alt+1 至 Alt+8 直接切换到对应位置，Alt+9 跳到最后一个标签](../docs/verification/2026-12-25-files-numbered-tabs.md)。Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
 - 文件夹行菜单中的 **Open in New Tab** 会在新标签打开该文件夹，原标签保留目录和该行选区。文件夹链接也支持此操作。标签达到上限时，可继续用 **Open Folder** 在当前标签打开。[新标签验证](../docs/verification/2026-11-24-m2-files-tabs.md#从文件夹菜单打开新标签)
 - **Open in Background Tab** 将该文件夹或目录链接加入标签栏。当前标签继续显示原目录、名称筛选和选区，并监听目录变化。切换到新标签时开始读取其中的内容。
 - 选中多个可读文件夹时，**Open in Background Tabs** 按当前列表顺序将整批文件夹加入后台标签。剩余标签位不足时，该操作停用。
