@@ -762,18 +762,23 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
             paste_text('Clipboard sample 3')
             record('Delete removes the focused history row, cancels a held copy, and focuses the next match')
 
-            copy_text('Regular clipboard owner')
+            # Every proper prefix matches the older samples too. One match
+            # therefore means the final keystroke has reached the results.
+            owner = 'Clipboard sample 7'
+            copy_text(owner)
             ui.open()
             ui.click('search')
-            desk.send('type', '--clearmodifiers', '--', 'Regular clipboard owner')
+            desk.send('type', '--clearmodifiers', '--', owner)
             ui.expect(count=8, matches=1)
+            a11y.node('Search copied text', focused=True)
+            a11y.node(owner)
             before = generation()
             desk.send('key', 'Down', 'Delete')
             ui.expect(count=7, matches=0)
             a11y.node('Search copied text', focused=True)
             assert generation() == before
             ui.close()
-            paste_text('Regular clipboard owner')
+            paste_text(owner)
             record('removing a history record for an ordinary clipboard copy preserves the regular clipboard owner')
 
             ui.open()
