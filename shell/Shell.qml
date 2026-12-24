@@ -5099,8 +5099,9 @@ ApplicationWindow {
                 // narrows. An absolute scroll offset would hide it again.
                 property bool followPreviewEnd: false
                 function rememberPreviewEnd(settled) {
-                    followPreviewEnd = settled && shellWindow.iconStrip && minimizedRepeater.count > 0
-                        && contentWidth > width && contentX >= contentWidth - width - 0.001
+                    followPreviewEnd = settled && (shellWindow.iconStrip || shellWindow.verticalDock)
+                        && minimizedRepeater.count > 0 && contentExtent > viewportExtent
+                        && scrollPosition >= contentExtent - viewportExtent - 0.001
                 }
                 function fitAfterResize() {
                     if (followPreviewEnd && !moving && !dockScrollBar.pressed && !pinDragActive) {

@@ -17,7 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, side_dock_height
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -196,6 +196,8 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     latest = list(reversed(ENTRIES[-3:]))
     wait(lambda: recents() == latest, 'only the last three closed apps appear, newest first')
     assert [row['desktop_id'] for row in rows()[-3:]] == latest
+    side = dock_position != 'bottom'
+
     if separate_preview:
         settings_id = desk.window(SETTINGS)['id']
         preview_key = f'minimized:{settings_id}'
@@ -204,9 +206,10 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
             return next((item for item in view()['dock_controls']
                          if item['key'] == preview_key and item['in_view']), None)
 
-        activate_window_menu(desk.control, desk.run, settings_id, desk.send, operation='minimize')
-        wait(lambda: preview_control() and recent_target(desk, latest[0]),
-             'the Settings preview and the first recent app fit in the same Dock')
+        if not side:
+            activate_window_menu(desk.control, desk.run, settings_id, desk.send, operation='minimize')
+            wait(lambda: preview_control() and recent_target(desk, latest[0]),
+                 'the Settings preview and the first recent app fit in the same Dock')
 
     # A no-window launch temporarily adds one icon before the recent group.
     # The row model can shrink a frame before its panel. Track that geometry
@@ -239,7 +242,7 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
         snapshot = track_divider()
         if any(item['desktop_id'] == HEADLESS and item['state'] == 'exited'
                for item in snapshot.get('launches', [])):
-            if dock_position != 'bottom' or len(snapshot['switcher_ui']['dock_buttons']) == 4:
+            if len(snapshot['switcher_ui']['dock_buttons']) == 4:
                 break
         assert time.monotonic() < deadline, layouts
         time.sleep(.005)
@@ -372,8 +375,13 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
            neighbor_scale=scales[next_recent['key']])
 
     if separate_preview:
+        if side:
+            # A side Dock may scroll even before the first thumbnail.
+            # Finish the divider clicks before changing its visible rows.
+            activate_window_menu(desk.control, desk.run, settings_id, desk.send, operation='minimize')
+            wait(lambda: any(c['key'] == preview_key for c in view()['dock_controls']), 'Settings has a side preview')
         pitch = desk.state()['dock_icon_pitch']
-        restored_width = dock['width'] - pitch
+        restored_width = dock['width'] if side else dock['width'] - pitch
         opened = []
 
         def preview_layout():
@@ -394,6 +402,10 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
             app = launch(desktop_id)
             opened.append((desktop_id, app))
             activate_window_menu(desk.control, desk.run, app['id'], desk.send, operation='minimize')
+            if side:
+                wait(lambda: any(c['key'] == f"minimized:{app['id']}" for c in view()['dock_controls']),
+                     'the new side preview has been laid out')
+                continue
             first_recent_divider(latest[len(opened)])
             panel, cards, gap, app_width = wait(preview_layout, 'the panel expands to include another preview')
             record('the last preview leaves less than half a slot before the next tool',
@@ -408,33 +420,47 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
                 wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
                      'the remote output presents the requested dimensions')
 
-            def narrow_panel(width):
+            extent = 'height' if side else 'width'
+
+            def narrow_panel(length):
                 return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
                              and w['visible'] and w['buffer'] and not w.get('layout_pending')
-                             and w['width'] == view()['dock_width'] == width - 32), None)
+                             and w[extent] == view()['dock_'+extent] == length - (60 if side else 32)), None)
 
             def trailing_card():
                 ui = view()
                 scroll = ui['dock_scroll']
                 cards = [c for c in ui['dock_controls'] if c['key'].startswith('minimized:')]
-                if (len(cards) == 1 + len(opened) and cards[-1]['in_view']
-                        and abs(scroll['position'] - max(0, scroll['content_width'] - scroll['viewport_width'])) < .01):
+                if len(cards) != 1 + len(opened) or not cards[-1]['in_view']:
+                    return None
+                # The model can remove a row before the grid has placed
+                # the remaining cards. Check the actual hit target as well.
+                axis = 'y' if side else 'x'
+                area, last = ui['dock_area'], cards[-1]['geometry']
+                content = scroll['content_'+extent]
+                viewport = scroll['viewport_'+extent]
+                edge = area[axis] + min(content, viewport)
+                if (abs(scroll['position'] - max(0, content - viewport)) < .01
+                        and abs(last[axis] + last[extent] - edge) < .01):
                     return scroll['position'], cards
 
             start_width = 720 if pitch < 62 else 800
-            resize(start_width, 600)
-            panel = wait(lambda: narrow_panel(start_width), 'the Dock fits the first narrow desktop')
+            # The large side Dock pairs its utilities at 480p, so a
+            # 600p starting panel would already have the same row count.
+            start_height = 780 if side and pitch > 62 else 600
+            resize(start_width, start_height)
+            panel = wait(lambda: narrow_panel(start_height if side else start_width), 'the Dock fits the first narrow desktop')
             area = view()['dock_area']
             desk.send('mousemove', *desk.hit_point(panel, area))
-            for _ in range(5):
+            for _ in range(10 if side else 5):
                 desk.send('click', 5)
             start, _ = wait(trailing_card, 'the wheel reaches the last window preview')
             resize(640, 480)
-            panel = wait(lambda: narrow_panel(640), 'the Dock fits the smaller desktop')
+            panel = wait(lambda: narrow_panel(480 if side else 640), 'the Dock fits the smaller desktop')
             end, cards = wait(trailing_card, 'the last preview remains visible without another wheel event')
             assert end > start > 0
             record('shrinking the desktop keeps the preview strip at its trailing edge',
-                   widths=[start_width, 640], positions=[start, end])
+                   axis=extent, lengths=[start_height, 480] if side else [start_width, 640], positions=[start, end])
 
         while opened:
             if desk.remote:
@@ -467,8 +493,17 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
         target = recent_target(desk, latest[0])
         if separate_preview and target and target[2]["width"] != restored_width:
             return None
-        if target and target[1]['width'] > 0 and desk.state()['dock_items'] == 4:
-            return target
+        if not target or target[1]['width'] <= 0:
+            return None
+        state = desk.state()
+        if state['dock_items'] != 4:
+            return None
+        # A side panel keeps the same width while its rows are being
+        # restored. Wait for its original height before capturing bounds.
+        if side and separate_preview and target[2]['height'] != side_dock_height(
+                state, original_output['height'], state['dock_size']):
+            return None
+        return target
 
     original = wait(settled_target, 'the four-entry Dock settles before Shell replacement')[2]
     old, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'the original Dock is presented')
@@ -582,8 +617,8 @@ def main():
                         help='open a recently closed Files window from a different workspace')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args=parser.parse_args()
-    if args.separate_preview and (args.dock_position != 'bottom' or args.restore_files_position):
-        parser.error('--separate-preview requires the bottom recent-app layout')
+    if args.separate_preview and (args.restore_files_position or (args.dock_position != 'bottom' and not args.remote_input)):
+        parser.error('--separate-preview requires a recent-app layout and --remote-input for side Docks')
     product,bundle,launch=(SESSION['installed_launch'](*args.installed_bundle) if args.installed_bundle
                            else (ROOT,None,SESSION['launch']))
     base=Path(tempfile.mkdtemp(prefix='dock-recent-apps-',dir=ROOT/'.local/verification'))
