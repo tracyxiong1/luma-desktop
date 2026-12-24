@@ -1575,6 +1575,39 @@ narrow.scrollTailPull.fn();
 assert.equal(tails, 1);
 narrow.trackHDScroll(1110, 12);
 assert.equal(timers.size, 0);
+// Replay the final update starts relative to release in w3x5x16q and
+// 4cyho_am. A current frame, competing timer or disconnected viewer
+// must still restore immediately without starting another request.
+{
+  const saved = {now,rfb};
+  for (const [offset, change, delay] of [
+    [-118, {}, 240], [-247, {}, 240], [392, {}, 0], [0, {}, 0],
+    [-42, {frameStart:{time:1010}}, 0], [-99, {frameStart:{time:937}}, 240], [-42, {fastWheel:false}, 0],
+    [-42, {wheelTailTimer:{}}, 0], [-42, {offline:true}, 0],
+    [-42, {late:240}, 0], [-42, {late:185}, 55], [-42, {refused:true}, 0],
+  ]) {
+    const timer = {};
+    let ended = 0, requested = 0;
+    now = 1430 + (change.late || 0);
+    const tail = {...finish, fastWheel:true, scrollEnd:timer, wheelTailTimer:timer,
+      lastWheelAt:1000, lastWheelFrameStart:1000+offset, ...change,
+      requestInputFrame(){ ++requested; return !change.refused; }, endHDScroll(){ ++ended; }};
+    rfb = change.offline ? null : tail;
+    tail.finishPreview();
+    assert.equal(requested, delay || change.refused ? 1 : 0);
+    if (delay) {
+      assert.equal(ended,0);
+      assert.equal(tail.scrollEnd.delay,delay);
+      clearTimeout(tail.scrollEnd);
+      now += delay;
+      tail.scrollEnd.fn();
+      assert.equal(requested,1);
+    }
+    assert.equal(ended,1);
+  }
+  now = saved.now;
+  rfb = saved.rfb;
+}
 // A cache hit during a slow transfer must not queue an extra frame.
 // Preserve the regular pull and resume speculation once the link drains.
 for (const [elapsed, age, expected, initRoundTripMs] of [

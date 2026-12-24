@@ -457,6 +457,7 @@ class ClearRFB extends RFB {
       // Large transitions can span several updates separated by a pull
       // round trip. A gap between two updates is not necessarily idle.
       if (this.transitionUntil) this.transitionFrameAt = performance.now();
+      if (this.fastWheel) this.lastWheelFrameStart = this.frameStart?.time ?? performance.now();
       if (this.frameStart) {
         const now = performance.now();
         const elapsed = now - this.frameStart.time;
@@ -1139,6 +1140,7 @@ class ClearRFB extends RFB {
     }
     const hold = compact && sustained ? 160 : constrained ? 430 : 240;
     this.previewMotion(sustained ? quality : this.scrollPreviewQuality, hold);
+    this.wheelTailTimer = constrained && this.fastWheel && magnitude >= 50 ? this.scrollEnd : null;
     // Let the last smooth-scroll commit drain before switching back to
     // lossless updates, even if a large frame is still in flight.
     clearTimeout(this.scrollTailPull);
@@ -1185,6 +1187,15 @@ class ClearRFB extends RFB {
       this.dockWaitTimer = this.scrollEnd = setTimeout(() => this.finishPreview(), 120);
       return;
     }
+    // Under load even the newest update may predate the last wheel event.
+    // Give the pending motion one more preview pull before asking for a
+    // large lossless repaint. Never rearm this wait without fresh input.
+    if (this.wheelTailTimer && this.scrollEnd === this.wheelTailTimer &&
+        this.fastWheel && (this.frameStart?.time ?? this.lastWheelFrameStart) < this.lastWheelAt &&
+        now - this.lastWheelAt < 670 && rfb === this && this.requestInputFrame()) {
+      this.scrollEnd = setTimeout(() => this.finishPreview(), 670 - (now - this.lastWheelAt));
+      return;
+    }
     const remaining = this.transitionUntil - now;
     // A pointer entering a newly opened pane often precedes a wheel
     // gesture. Avoid queueing a full lossless repaint ahead of that input.
@@ -1196,6 +1207,8 @@ class ClearRFB extends RFB {
     this.endHDScroll();
   }
   endHDScroll() {
+    this.wheelTailTimer = null;
+    this.lastWheelFrameStart = undefined;
     clearTimeout(this.scrollTailPull);
     this.resizePreviewUntil = 0;
     this.launchPreviewUntil = 0;

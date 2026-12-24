@@ -17,7 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import Event, Thread, Timer
 import time
 from urllib.parse import parse_qs, urlsplit
 import zlib
@@ -430,7 +430,7 @@ def replay_image_cache(messages, cache_type):
                 cold_v2_aligned=total, cold_v3=packed)
 
 
-def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, stall_wheel=False, steps=120, check_cards=False,
+def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, stall_wheel=False, delay_tail=False, steps=120, check_cards=False,
             minute_rollover=False):
     stock = password is not None
     messages = []
@@ -502,6 +502,8 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     frameBytes: rfb?.frameStart ? rfb.health.receivedBytes - rfb.frameStart.bytes : null,
                     losslessBitsPerMs: Math.round(rfb?.losslessBitsPerMs),
                     previewQuality: rfb?.scrollPreviewQuality,
+                    tailPending: !!rfb?.wheelTailTimer && rfb.wheelTailTimer === rfb.scrollEnd,
+                    wheelFrameAge: rfb?.fastWheel ? rfb.lastWheelAt - rfb.lastWheelFrameStart : null,
                     reuseActive: performance.now() < rfb?.imageReuse?.until,
                     lastFragmentMs: rfb?.lastFragmentMs,
                     handshakeMs: rfb?.initRoundTripMs,
@@ -697,6 +699,14 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     if control and trace_images:
         page.evaluate('() => { window.copyTrace = []; }')
     start = ws['sent_down']
+    tail_blocks = []
+    if delay_tail:
+        def hold_uplink():
+            blocked = proxy.latest()['blocked']
+            blocked.add('up')
+            tail_blocks.append(time.time_ns() // 1_000_000)
+            Timer(.55, blocked.discard, args=('up',)).start()
+        page.expose_function('delayTail', hold_uplink)
     recording = True
     result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid,stallWheel]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
@@ -758,6 +768,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             const pause = resumeWheel && next >= 60
                 ? Math.max(160, inputs[59] + 160 - 60*40) : 0;
             if (next < steps && t >= next*40 + pause) {
+                if (next === steps - 5) window.delayTail?.();
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                     clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,
                     deltaY:(feed || next%40<20 ? 1 : -1) * (lineWheel ? 3 : 60)}));
@@ -900,6 +911,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
     deliveries = ws.pop('delivery_trace')
     timeline['writes'] = [(t / 1000 - epoch, size) for t, size in deliveries]
     timeline['epoch_ms'] = epoch
+    if delay_tail:
+        assert len(tail_blocks) == 1, tail_blocks
+        timeline['tail_block_ms'] = tail_blocks[0] - timeline['epoch_ms']
     if chrome:
         timeline['reads'] = [(t - epoch, direction, size)
                              for t, direction, size in ws.pop('packet_times')]
@@ -1337,6 +1351,8 @@ def main():
     parser.add_argument('--mbps', type=float, default=4, help='simulated bandwidth in Mbps')
     parser.add_argument('--two-axis', action='store_true',
                         help='verify horizontal and diagonal touchpad travel in a wide browser document')
+    parser.add_argument('--delay-tail', action='store_true',
+                        help='hold upstream traffic for 550 ms near the final five wheel inputs')
     parser.add_argument('--stall-wheel', action='store_true',
                         help='block one viewer callback for 130 ms during --resume-wheel')
     parser.add_argument('--resume-wheel', action='store_true',
@@ -1365,6 +1381,8 @@ def main():
     steps = 240 if args.extended_feed else 120
     if args.minute_rollover and not (args.chrome and args.hd and args.trace_frames):
         parser.error('--minute-rollover requires --chrome --hd --trace-frames')
+    if args.delay_tail and not args.resume_wheel:
+        parser.error('--delay-tail requires --resume-wheel')
     if args.stall_wheel and not args.resume_wheel:
         parser.error('--stall-wheel requires --resume-wheel')
     if args.resume_wheel and not (args.feed and args.line_wheel and args.from_dock and args.check_refinement == 0):
@@ -1472,7 +1490,7 @@ def main():
                     cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
                     minute_rollover=args.minute_rollover,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
-                    resume_wheel=args.resume_wheel, stall_wheel=args.stall_wheel, steps=steps)
+                    resume_wheel=args.resume_wheel, stall_wheel=args.stall_wheel, delay_tail=args.delay_tail, steps=steps)
                 if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
