@@ -60,6 +60,8 @@ def connect(stack, page, live, run, tiger, bps):
             document.body.replaceChildren(viewer);
             window.client = new RFB(viewer, 'ws://' + location.host + '/websockify',
                                     {credentials:{password}});
+            client.addEventListener('connect', () => document.body.dataset.state = 'connected');
+            client.addEventListener('disconnect', () => document.body.dataset.state = 'disconnected');
         }""", password)
     else:
         page.goto(proxy.url(url).replace('/#','/?lite=1&hd=1#'))
@@ -246,7 +248,8 @@ def mixed_session(page, run, proxy, control, cycles):
     page.on('pageerror', lambda error: errors.append(str(error)))
 
     def checkpoint(phase):
-        recovery['sample_preview'](run, report, phase)
+        if run.name == 'luma':
+            recovery['sample_preview'](run, report, phase)
         report['seconds'] = round(time.monotonic()-started, 2)
         report['sockets'] = sum(c['websocket'] for c in proxy.connections)
         assert report['sockets'] == 1 and proxy.latest() is first
@@ -380,8 +383,11 @@ if __name__ == '__main__':
     mode.add_argument('--dock', action='store_true', help='sweep from Files to Settings and back')
     mode.add_argument('--wheel', action='store_true', help='send identical four-pixel wheel steps')
     mode.add_argument('--mixed-cycles', type=int, default=0, help='repeat Dock and menu gestures on one direct connection')
+    parser.add_argument('--compare-mixed', action='store_true', help='also run the mixed cycles through TigerVNC')
     parser.add_argument('--kbps', type=int, default=4000, help='initial downstream bandwidth in kbit/s')
     args = parser.parse_args()
+    if args.compare_mixed and not args.mixed_cycles:
+        parser.error('--compare-mixed requires --mixed-cycles')
     if args.kbps <= 0:
         parser.error('expected positive bandwidth')
     if args.mixed_cycles < 0:
@@ -391,11 +397,17 @@ if __name__ == '__main__':
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         results = {}
-        for name in (('luma',) if args.mixed_cycles else ('tiger','luma')):
+        for name in (('luma',) if args.mixed_cycles and not args.compare_mixed else ('tiger','luma')):
             results[name] = measure(base, browser, name, args.wheel, args.dock, args.mixed_cycles, args.kbps * 1000)
             if not args.mixed_cycles:
                 print(name, results[name], flush=True)
         browser.close()
+        if args.compare_mixed:
+            for tiger, luma in zip(results['tiger']['cycles'], results['luma']['cycles'], strict=True):
+                assert tiger['bps'] == luma['bps'] and tiger['dock']['path'] == luma['dock']['path']
+                for action in ('dock', 'wheel'):
+                    duration = tiger[action]['duration']
+                    assert abs(luma[action]['duration'] - duration) <= .05 * duration
         if args.dock:
             assert results['luma']['path'] == results['tiger']['path']
         if not args.mixed_cycles:
