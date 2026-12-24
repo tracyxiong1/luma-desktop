@@ -1427,8 +1427,25 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   dock._sendMouse(310,950,0);
   assert.equal(changes, Number(expected));
 }
-// Medium-rate links can probe sustained travel without compressing
-// an isolated icon, jitter, a held drag or an unrelated wheel gesture.
+// On medium-rate links only a known high-latency edge crossing
+// qualifies for the short preview before sustained horizontal travel.
+for (const [rtt, origin, y, capable, expected, scale=1] of [
+  [81,799,896,true,true], [80,799,896,true,false], [90,800,950,true,false],
+  [90,799,895,true,false], [90,799,876,true,true,2], [90,null,950,true,false], [90,799,950,false,false]
+]) {
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:capable ? {dock_sweep_quality:4} : {}},
+    lastPointer:origin === null ? null : [100,origin], initRoundTripMs:rtt, framebufferScale:scale,
+    losslessBitsPerMs:30000, hdScrollQuality:MEDIUM_SCROLL_QUALITY, scrollPreviewQuality:0,
+    bottomMoveAt:-Infinity, preview:null,
+  });
+  dock._sendMouse(100,y,0);
+  assert.deepEqual(dock.preview,expected ? [MEDIUM_SCROLL_QUALITY,90] : null);
+  dock.preview = null;
+  dock._sendMouse(100,y,0);
+  assert.equal(dock.preview,null);
+}
+// Without that crossing, keep isolated hovers and jitter sharp.
 for (const [quality, capable, mask, current, expected] of [
   [6,true,0,0,true], [6,false,0,0,false], [0,true,0,0,false],
   [6,true,1,0,false], [6,true,0,3,false]

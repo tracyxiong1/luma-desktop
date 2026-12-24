@@ -1495,13 +1495,15 @@ class ClearRFB extends RFB {
       } else if (!atDock || this.scrollPreviewQuality) {
         this.dockCandidateAt = this.slowIconAt = undefined;
       }
-      const previewEntry = this.hdScrollQuality === SLOW_SCROLL_QUALITY ||
-        now < this.slowFrameUntil || probeDock;
-      // A previous medium-rate sample can outlive a bandwidth drop.
-      // Track travel before a lossless queue forms, but keep a single
-      // hover sharp until the pointer actually sweeps across icons.
       const trackSweep = !this.scrollPreviewQuality && this.hdScrollQuality === MEDIUM_SCROLL_QUALITY &&
         this.health?.limits?.dock_sweep_quality === 4;
+      // On a high-latency link a full icon can already be queued by
+      // the time horizontal travel reveals a sweep. Probe only a known
+      // crossing into the bottom 64 logical pixels, not a stationary sample.
+      const remoteEntry = trackSweep && this.initRoundTripMs > RECOVERED_RFB_ROUND_TRIP_MS &&
+        this.lastPointer?.[1] < bottom && point[1] >= this._fbHeight - 64 * (this.framebufferScale || 1);
+      const previewEntry = this.hdScrollQuality === SLOW_SCROLL_QUALITY ||
+        now < this.slowFrameUntil || probeDock || remoteEntry;
       if (atDock && (previewEntry || sweeping || trackSweep)) {
         // Accumulate net displacement from the last accepted sample.
         // Fine pointer steps can cross an entire icon at high refresh rates.
