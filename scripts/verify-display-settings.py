@@ -399,9 +399,22 @@ def main():
                 assert not ui['display_image_ready']
                 assert (ui['displayed_width'], ui['displayed_height']) == (320, 480)
                 click('scale', require_enabled=True)
-                ev('key', 'Home', 'Down', 'Return')
-                wait(lambda: settings()['model']['draft']['scale'] == 1.25, 'narrow scale choice')
-                assert settings()['ui']['displayed_width'] == settings()['model']['draft']['width'] == 640
+                ev('key', 'Home', 'Down')
+                wait(lambda: (ui := settings()['ui'])['scale_highlighted'] == 1 and ui['scale_option'],
+                     'highlight second scale without applying')
+                time.sleep(.2)
+                capture(session['display'],session['xauthority'],run/'scale-menu.png',session['host_window'])
+                ev('key', 'Escape')
+                wait(lambda: not settings()['ui']['scale_option'] and not settings()['model']['dirty'],
+                     'Escape preserves the original scale')
+                click('scale', require_enabled=True)
+                ev('key', 'Home', 'Down')
+                wait(lambda: (ui := settings()['ui'])['scale_highlighted'] == 1 and ui['scale_option'],
+                     'second scale available for pointer selection')
+                click('scale_option')
+                wait(lambda: (snapshot := settings())['model']['draft']['scale'] == 1.25
+                     and snapshot['ui']['displayed_width'] == snapshot['model']['draft']['width'] == 640
+                     and not snapshot['ui']['scale_option'], 'pointer selection updates the narrow draft')
                 click('reset')
                 wait(lambda: not settings()['model']['dirty'] and settings()['ui']['displayed_width'] == 320,
                      'narrow reset restores the current host width')

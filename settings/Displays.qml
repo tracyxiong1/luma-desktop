@@ -633,6 +633,9 @@ ApplicationWindow {
             display_controls: box(displayControls), displayed_width: desktopWidth.value, displayed_height: desktopHeight.value,
             display_image: box(displayImage), display_image_ready: displayImage.status === Image.Ready,
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
+            scale_option: scaleChoice.popup.visible && scaleChoice.popup.contentItem.currentItem
+                ? box(scaleChoice.popup.contentItem.currentItem) : null,
+            scale_highlighted: scaleChoice.highlightedIndex,
             confirmation_visible: confirmDisplay.opened, keep_display: box(keepDisplay), revert_display: box(revertDisplay),
             virtual_primary_scale: box(virtualPrimaryScale), virtual_primary_popup: virtualPrimaryScale.popup.visible,
             virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
@@ -2092,6 +2095,12 @@ ApplicationWindow {
                         Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: qsTr("Scale") }
                         PreferenceChoice {
                             id: scaleChoice
+                            onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                            Connections {
+                                target: scaleChoice.popup
+                                function onOpened() { Qt.callLater(window.record) }
+                                function onClosed() { Qt.callLater(window.record) }
+                            }
                             Layout.preferredWidth: 130
                             model: window.displayState.supported_scales.map(value => Math.round(value*100) + "%")
                             currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
