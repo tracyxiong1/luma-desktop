@@ -105,6 +105,8 @@ def main():
     parser.add_argument('--portal-settings', action='store_true', help='read and subscribe through the standard Settings portal')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--check-preview-pixels', action='store_true',
+                        help='also require miniature desktop previews in an installed release')
     args = parser.parse_args()
     if args.portal_settings:
         args.auto = args.accent = True
@@ -469,7 +471,9 @@ def main():
                         color = choice.get(key, {}).get(scheme, {}).get('accent', tokens[key][scheme]['accent'])
                         actual = frame.getpixel((round(x * scale), round(y * scale)))[:3]
                         assert actual == tuple(bytes.fromhex(color[1:])), (name, scheme, actual, color)
-                if not args.installed_bundle and box['height'] >= 64:
+                if args.check_preview_pixels:
+                    assert box['height'] >= 64, 'the requested preview is not visible'
+                if (not args.installed_bundle or args.check_preview_pixels) and box['height'] >= 64:
                     # Sample the window body below its miniature toolbar.
                     scale = state()['outputs'][0]['scale']
                     samples = {}

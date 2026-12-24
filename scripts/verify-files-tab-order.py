@@ -10,6 +10,7 @@ import time
 import traceback
 
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -18,7 +19,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 ACCESSIBILITY = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 
 
-def exercise(base, remote_input, report, record):
+def exercise(base, remote_input, report, record, launch, product, bundle):
     home, profile, run = (base/name for name in ('home', 'profile', 'session'))
     home.mkdir(mode=0o700)
     folders = [home/f'Page {number:02}' for number in range(10)]
@@ -78,8 +79,11 @@ def exercise(base, remote_input, report, record):
         if order is None or [item['name'] for item in tabs] == [folder.name for folder in order]:
             return tabs
 
-    with helpers.launch(run, home, profile, demo=False, remote=remote_input, extra_args=args,
-                        extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
+    verify_core = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor']
+    with launch(run, home, profile, demo=False, remote=remote_input, extra_args=args,
+                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
+        if bundle:
+            verify_core(session, product, bundle)
         report['core_sha256'] = session['compositor_build']['sha256']
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control) if remote_input else None
@@ -232,7 +236,9 @@ def exercise(base, remote_input, report, record):
                     remote.close(control)
 
     restored = base/'restored'
-    with helpers.launch(restored, home, profile, demo=False, restore_apps=True, extra_args=args) as (_, session):
+    with launch(restored, home, profile, demo=False, restore_apps=True, extra_args=args) as (_, session):
+        if bundle:
+            verify_core(session, product, bundle)
         assert session['compositor_build']['sha256'] == report['core_sha256']
         state = APP['expect_tabs'](restored, moved, 0)
         assert [state['rows'][index]['name'] for index in state['selected_rows']] == ['Chosen.txt']
@@ -242,14 +248,19 @@ def exercise(base, remote_input, report, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle, launch = ROOT, None, APP['helpers'].launch
+    if args.installed_bundle:
+        product, bundle, launch = APP['helpers'].installed_launch(*args.installed_bundle)
     base = ROOT/'.local/verification'/f'files-tab-order-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(mode=0o700, parents=True)
     sources = ('files/menu_translations.py', 'files/main.py', 'files/Files.qml', 'files/tab_session.py', 'files/scan.py',
                'scripts/verify-files-tab-order.py', 'scripts/verify-session-profile.py',
                'scripts/verify-shell-accessibility.py', 'scripts/validation_remote.py')
     def hashes():
-        return {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources}
+        return {name: hashlib.sha256(((product if name.startswith('files/') else ROOT)/name).read_bytes()).hexdigest()
+                for name in sources}
     report = dict(passed=False, remote_input=args.remote_input, checks=[], sources=hashes())
     refs = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')))
     before = list(map(path_identity, refs))
@@ -259,7 +270,13 @@ def main():
         print(name, flush=True)
 
     try:
-        exercise(base, args.remote_input, report, record)
+        if bundle:
+            report['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+        exercise(base, args.remote_input, report, record, launch, product, bundle)
+        if bundle:
+            store, name = args.installed_bundle
+            assert Releases(Path(store)).validate(name) == (product, bundle)
+            report['sealed_after_run'] = True
         assert before == list(map(path_identity, refs))
         assert report['sources'] == hashes()
         record('both isolated sessions close and the reference display retains its identity')

@@ -15,6 +15,7 @@ import traceback
 
 from capture import capture
 from profile_record import write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import wait
@@ -1066,6 +1067,8 @@ def main():
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--high-contrast', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--check-current-toolbar', action='store_true',
+                        help='check the current toolbar layout and hints in an installed release')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     source.add_argument('--worktree', action='store_true')
@@ -1085,7 +1088,8 @@ def main():
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
-    if not bundle:
+    check_hints = not bundle or args.check_current_toolbar
+    if check_hints:
         sources += (product/'files/open_content.py', product/'files/PlaceSymbol.qml', product/'files/ToolbarGlyph.qml', product/'files/FileDate.qml', product/'files/menu_translations.py', product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
     result = dict(passed=False, scheme=args.scheme, high_contrast=args.high_contrast, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
@@ -1103,10 +1107,15 @@ def main():
                 product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, not bundle, args.scheme, args.high_contrast)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot,
+                         check_hints, args.scheme, args.high_contrast)
             finally:
                 if remote:
                     remote.close(control)
+        if bundle:
+            store, name = args.installed_bundle
+            assert Releases(Path(store)).validate(name) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

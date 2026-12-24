@@ -1515,7 +1515,11 @@ def main():
     modes.add_argument('--short-output', action='store_true', help='resize the live Launcher and return from Actions on a 320x240 native output')
     parser.add_argument('--right-dock', action='store_true', help='check the Launcher beside the right Dock during dual-output resize')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--check-retry-hint', action='store_true',
+                        help='require the retry hint when testing a resized installed Launcher')
     args = parser.parse_args()
+    if args.check_retry_hint and not (args.compact or args.live_resize or args.short_output):
+        parser.error('--check-retry-hint requires a resize scenario')
     if (args.dark or args.contrast) and (not args.menu_bar or args.installed_bundle):
         parser.error('--dark or --contrast requires a worktree --menu-bar run')
     if args.panel_placement and args.installed_bundle:
@@ -1576,7 +1580,7 @@ def main():
                     elif args.compact or live_resize:
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output, right_dock=args.right_dock,
-                                         check_retry_hint=not bundle)
+                                         check_retry_hint=not bundle or args.check_retry_hint)
                     else:
                         exercise(desk, record, args.menu_bar, installed=bool(bundle), contrast=args.contrast, dark=args.dark)
                 finally:
