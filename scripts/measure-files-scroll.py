@@ -43,7 +43,9 @@ def exercise(page, live, run, control, report, link):
     for delta in (12, -12):
         link['uplink_trace'] = []
         link['delivery_trace'] = []
-        trace = canvas.evaluate("""async (c,[x,y,delta]) => {
+        before = control.request('metrics')['remote_pointer_redraw_requests']
+        assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+        canvas.evaluate("""(c,[x,y,delta]) => { window.scrollResult = (async () => {
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
             const tail = [], inputs = [], changes = [], start = performance.now();
             let last, epoch;
@@ -76,7 +78,13 @@ def exercise(page, live, run, control, report, link):
                     return {epoch,inputs,changes,matches,ink:ink.length};
                 }
             }
-        }""", [x,y,delta])
+        })(); }""", [x,y,delta])
+        page.wait_for_timeout(500)
+        metrics = control.request('metrics')
+        control.request('trace_frames', enabled=False)
+        trace = page.evaluate('window.scrollResult')
+        trace['early_redraws'] = metrics['remote_pointer_redraw_requests'] - before
+        trace['frames'] = metrics['frame_trace']
         inputs, changes = trace['inputs'], trace['changes']
         for key in ('uplink_trace', 'delivery_trace'):
             trace[key] = [[round(t/1000-trace['epoch'], 2), size]
