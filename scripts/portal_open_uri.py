@@ -403,7 +403,14 @@ class OpenURI:
             return None
         if reply.message_type != MessageType.ERROR or reply.error_name != 'org.freedesktop.portal.Error.NotFound':
             return None
-        # With no saved history, the frontend supplies GIO's current default.
+        # The frontend's GIO monitor may still have the handler from before
+        # Settings saved the association. Never expand its offered choices.
+        if scheme in MANAGED_SCHEMES and not default_file:
+            try:
+                current, _ = await asyncio.to_thread(scheme_handlers, scheme, self.backend.environment)
+            except (OSError, ValueError, ConfigError):
+                return None
+            return current if current and current in choices else None
         initial = options.get('last_choice')
         if initial and initial.signature == 's' and initial.value in choices:
             return initial.value
