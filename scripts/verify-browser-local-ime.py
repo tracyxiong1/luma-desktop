@@ -411,6 +411,39 @@ def exercise(view, browser, record, use_system_ime):
     assert committed_window['pid']==view.session['chromium_pid']
     record('a Wayland Chromium application receives its exact document input')
 
+    # Select the final emoji through the viewer. A new text-input commit
+    # must replace both UTF-16 units in the same document, without pasting.
+    page.locator('canvas').focus()
+    page.keyboard.press('Shift+ArrowLeft')
+    field = view.open_editor()
+    if use_system_ime:
+        physical('type','--clearmodifiers','--delay','75','--','nihao')
+        wait(lambda: field.input_value().replace(' ', '') == 'nihao', 'second local Pinyin preedit')
+        expect(submit).to_be_disabled()
+        physical('key','space')
+        expect(field).to_have_value('你好')
+        page.keyboard.insert_text('🚀')
+    else:
+        field.fill('你好🚀')
+    expect(field).to_have_value('你好🚀')
+    page.keyboard.press('Enter')
+    expect(field).to_have_value('你好🚀\n')
+    page.keyboard.press('Backspace')
+    expect(field).to_have_value('你好🚀')
+    shortcut = 'Control+Enter' if use_system_ime else 'Meta+Enter'
+    page.keyboard.press(shortcut)
+    expect(page.locator('#local-text-panel')).to_be_hidden()
+    expect(page.locator('#local-text-result')).to_have_text('已插入远端输入框。')
+    original = 'Luma Chromium | 浏览器输入🙂'
+    updated = 'Luma Chromium | 浏览器输入你好🚀'
+    assert view.window(updated)['id'] == committed_window['id']
+    page.locator('canvas').focus()
+    for key, title in (('Control+z', original), ('Control+Shift+z', updated)):
+        page.keyboard.press(key)
+        assert view.window(title)['id'] == committed_window['id']
+    assert view.generation() == clipboard_generation
+    record('selection replacement, undo and redo preserve Unicode and the clipboard in the same browser window')
+
     focus(QT_NOTE, None)
     page.keyboard.press('Control+Space')
     page.keyboard.type('ceshi', delay=60)
@@ -597,8 +630,14 @@ def main():
     mode.add_argument('--cdp', action='store_true', help='exercise Chromium composition without local Fcitx')
     mode.add_argument('--firefox-executable', type=Path, help='exercise system IME in Playwright Firefox')
     parser.add_argument('--profile', choices=('debug','release'), default='debug')
+    parser.add_argument('--desktop-browser', type=Path, metavar='BINARY',
+                        help='verify the actual Wayland target process against the installed browser binary')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    target_args = ()
+    if args.desktop_browser:
+        target = args.desktop_browser.resolve(strict=True)
+        target_args = ('--chromium-executable', str(target))
     product, launcher, manifest = ROOT, None, None
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -634,10 +673,15 @@ def main():
         with SUPPORT['launch'](run, home, None, remote=True, extra_env={'LUMA_GTK_SECOND_ENTRY':'password'},
                                session_root=product, launcher=launcher,
                                extra_args=('--with-gtk','--with-x11','--with-chromium','--with-ime',
-                                           '--profile',profile)) as (
+                                           '--profile',profile,*target_args)) as (
             process, session
         ):
             result['core_sha256'] = session['compositor_build']['sha256']
+            if args.desktop_browser:
+                executable = Path('/proc', str(session['chromium_pid']), 'exe').resolve(strict=True)
+                assert executable == target, executable
+                with executable.open('rb') as stream:
+                    result['desktop_browser'] = dict(path=str(target), sha256=hashlib.file_digest(stream, 'sha256').hexdigest())
             if manifest:
                 core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
                 assert core == product/'target'/profile/'luma-compositor'

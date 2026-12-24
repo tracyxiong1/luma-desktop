@@ -44,6 +44,13 @@ export class TextInputPanel {
       this.composing = false;
       this.render();
     });
+    this.field.addEventListener('keydown', event => {
+      // A candidate confirmation must stay local until composition ends.
+      if (event.key !== 'Enter' || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey ||
+          event.isComposing || this.composing || event.keyCode === 229 || event.defaultPrevented) return;
+      event.preventDefault();
+      if (!event.repeat && !this.submit.hidden) this.commit();
+    });
     this.submit.addEventListener('click', () => this.commit());
     this.reselect.addEventListener('click', () => {
       if (this.reselect.hidden || this.reselect.disabled) return;
