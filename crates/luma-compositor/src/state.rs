@@ -2,6 +2,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
+    os::fd::AsFd,
     sync::Arc,
 };
 
@@ -164,6 +165,7 @@ pub struct Luma {
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
+    display: Option<Display<Self>>,
 
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
@@ -254,7 +256,7 @@ impl Luma {
         // Outputs become views of a part of the Space and can be rendered via Space::render_output.
         let space = Space::default();
 
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let socket_name = Self::init_wayland_listener(&display, event_loop);
 
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
@@ -377,6 +379,7 @@ impl Luma {
             presented_windows: Vec::new(),
             start_time,
             display_handle: dh,
+            display: Some(display),
 
             space,
             loop_signal,
@@ -413,7 +416,7 @@ impl Luma {
     }
 
     fn init_wayland_listener(
-        display: Display<Luma>,
+        display: &Display<Luma>,
         event_loop: &mut EventLoop<'static, Luma>,
     ) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
@@ -465,21 +468,27 @@ impl Luma {
             })
             .expect("Failed to init the wayland event source.");
 
-        // You also need to add the display itself to the event loop, so that client events will be processed by wayland-server.
+        // Keep the display available to input dispatch as well as calloop.
+        let poll_fd = display.as_fd().try_clone_to_owned().unwrap();
         loop_handle
             .insert_source(
-                Generic::new(display, Interest::READ, Mode::Level),
-                |_, display, state| {
-                    // Safety: we don't drop the display
-                    unsafe {
-                        display.get_mut().dispatch_clients(state).unwrap();
-                    }
+                Generic::new(poll_fd, Interest::READ, Mode::Level),
+                |_, _, state| {
+                    state.dispatch_wayland_requests();
                     Ok(PostAction::Continue)
                 },
             )
             .unwrap();
 
         socket_name
+    }
+
+    pub(crate) fn dispatch_wayland_requests(&mut self) {
+        // A Wayland callback may itself cause input cleanup. Never re-enter it.
+        if let Some(mut display) = self.display.take() {
+            display.dispatch_clients(self).unwrap();
+            self.display = Some(display);
+        }
     }
 
     pub fn surface_under(

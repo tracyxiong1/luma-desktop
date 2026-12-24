@@ -39,6 +39,20 @@ impl Luma {
             _ if !self.remote_input.allows_input() => return,
             _ => {}
         }
+        // The input source can run before the Wayland socket in the same
+        // poll cycle. Drain already queued offer replies before Smithay
+        // decides whether to drop. Never wait for an unresponsive target.
+        if matches!(&event, InputEvent::PointerButton { event, .. }
+            if event.state() == ButtonState::Released && event.button_code() == 0x110)
+            && !self.system_keys.remote_input_cleanup
+            && !self.session_locked()
+            && self.client_pointer_drag_active()
+        {
+            self.dispatch_wayland_requests();
+            if !self.remote_input.allows_input() {
+                return;
+            }
+        }
         if let InputEvent::Keyboard { event, .. } = &event {
             if !self.remote_input.enabled()
                 && self.native_host_keys.input_blocked(

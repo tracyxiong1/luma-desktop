@@ -1031,7 +1031,10 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         replacement.replace(other/'Shortcut')
         wait(lambda: files(2)['generation'] > prior_generation and layout_ready(2), 'Files rescans the original link')
         activate(files_id)
-        move_drag(row_point('Shortcut', second['id'], 2), lambda: files(2)['ui'].get('fileDropMode') == 'move')
+        # Release as soon as the second window highlights the link. No
+        # follow-up motion or dwell should be needed to complete the offer.
+        move_drag(row_point('Shortcut', second['id'], 2),
+                  lambda: files(2)['ui'].get('fileDropMode') == 'move', single=True)
         end_move()
         wait(lambda: (folder/first.name).exists() and layout_ready(2), 'move through a link in another Files window')
         assert not first.exists() and (folder/first.name).stat().st_ino == originals[first.name][0]
