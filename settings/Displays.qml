@@ -478,11 +478,16 @@ ApplicationWindow {
     function revealControl(control) {
         const flick = activePage().contentItem
         if (!control || !flick || !flick.contentItem) return
-        // Show all four corners together when there is room. Compact
-        // windows still scroll to the individual focused control.
-        if (section === "appearance" && control === hotCornerRepeater.itemAt(0)?.actionControl
-                && hotCornerGroup.height + 16 <= flick.height)
-            control = hotCornerGroup
+        // Keep the corner name, action and modifier together when they
+        // stack vertically. Very short windows still reveal the focus.
+        if (section === "appearance") {
+            const row = hotCornerRows().find(item =>
+                control === item.actionControl || control === item.modifierControl)
+            if (row && hotCornerGroup.height + 16 <= flick.height)
+                control = hotCornerGroup
+            else if (row && row.height <= flick.height)
+                control = row
+        }
         const point = control.mapToItem(flick.contentItem, 0, 0)
         const inset = Math.min(8, Math.max(0, (flick.height - control.height) / 2))
         let top = flick.contentY
@@ -891,7 +896,7 @@ ApplicationWindow {
         }
         blendIntoContent: sectionHeading
         readonly property var selectedPage: window.selectedNavigation()
-        displayCaption: !sectionHeading ? caption : finder.searching ? qsTr("Search Results")
+        displayCaption: finder.searching ? qsTr("Search Results")
             : selectedPage?.Accessible.name || selectedPage?.text || caption
         sidebarSize: window.compactNavigation ? Qt.size(0, 0) : Qt.size(sidebarSlot.width, sidebarSlot.height)
         implicitHeight: window.height < 180 ? 28 : 40

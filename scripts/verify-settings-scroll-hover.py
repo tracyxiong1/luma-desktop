@@ -32,6 +32,62 @@ def check(window):
     def sample(point):
         return window.grabWindow().pixelColor(point).name()
 
+    if args.corners:
+        args.corners.mkdir(parents=True, exist_ok=True)
+        dark = ui()["dark"]
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                         QPoint(round(dark["x"]+dark["width"]/2), round(dark["y"]+dark["height"]/2)))
+        QTest.qWait(100)
+        assert ui()["scheme"] == "dark"
+        QTest.keyClick(window, Qt.Key_F, Qt.ControlModifier)
+        for letter in "hot corners":
+            QTest.keyClick(window, letter)
+        QTest.qWait(150)
+        QTest.keyClick(window, Qt.Key_Return)
+        QTest.qWait(150)
+        assert ui()["hot_corners"][0]["action"]["focused"]
+        for i in range(3):
+            QTest.keyClick(window, Qt.Key_Tab)
+        for step, width in enumerate((740, 480, 320, 740)):
+            window.resize(width, 360)
+            QTest.qWait(200)
+            info = ui()
+            assert info["chrome"]["displayCaption"] == "Appearance"
+            assert info["chrome"]["caption"] == "System Settings"
+            box = info["hot_corners"][3]["action"]
+            clip = info["viewport"]
+            modifier = info["hot_corners"][3]["modifier"]
+            assert window.grabWindow().save(str(args.corners / f"dark-{step}-{width}.png"))
+            assert box["focused"]
+            for item in (box, modifier):
+                for axis, extent in (("x", "width"), ("y", "height")):
+                    assert clip[axis] <= item[axis] < item[axis]+item[extent] <= clip[axis]+clip[extent], item
+            if width < 740:
+                assert box["y"] + box["height"] < modifier["y"]
+            else:
+                assert box["x"] + box["width"] < modifier["x"]
+            if width == 320:
+                current = 3
+                for index in (2, 1, 0, 1, 2, 3):
+                    if index < current:
+                        QTest.keyClick(window, Qt.Key_Backtab, Qt.ShiftModifier)
+                    else:
+                        QTest.keyClick(window, Qt.Key_Tab)
+                    QTest.qWait(80)
+                    current = index
+                    row = ui()["hot_corners"][index]
+                    assert row["action"]["focused"]
+                    assert row["action"]["y"] >= clip["y"] + 16, row
+                    end = row["modifier"]["y"] + row["modifier"]["height"]
+                    assert end <= clip["y"] + clip["height"], row
+                window.resize(320, 148)
+                QTest.qWait(180)
+                info = ui()
+                box, clip = info["hot_corners"][3]["action"], info["viewport"]
+                assert box["focused"] and clip["y"] <= box["y"]
+                assert box["y"] + box["height"] <= clip["y"] + clip["height"]
+        return
+
     if args.without_log:
         from PySide6.QtQml import qmlContext
         displays = qmlContext(window).contextProperty("displays")
@@ -122,6 +178,7 @@ def show(window, *args, **kwargs):
 parser = argparse.ArgumentParser()
 parser.add_argument("--normal-contrast", action="store_true")
 modes = parser.add_mutually_exclusive_group()
+modes.add_argument("--corners", type=Path, help="check dark Hot Corners at compact widths and save captures")
 modes.add_argument("--without-log", action="store_true",
                    help="check scrolling without building the diagnostics map")
 modes.add_argument("--measure-preview", action="store_true",
