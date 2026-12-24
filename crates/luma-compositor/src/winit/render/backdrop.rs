@@ -400,8 +400,8 @@ impl Backdrop {
             })
             .collect::<Vec<_>>();
         let bar = matches!(shape.kind, BackdropKind::Dock | BackdropKind::MenuBar);
-        let changed = if bar && strip_unchanged(&mut target.observed, &scene) {
-            false
+        let damage = if bar && strip_unchanged(&mut target.observed, &scene) {
+            None
         } else {
             let mut framebuffer = renderer
                 .bind(&mut target.source.texture)
@@ -412,7 +412,7 @@ impl Backdrop {
                 .render_output(renderer, &mut framebuffer, 1, &scene, CLEAR)
                 .map_err(|error| error.to_string())?
                 .damage
-                .is_some()
+                .and_then(|rects| rects.iter().copied().reduce(|a, b| a.merge(b)))
         };
         let filter = FilterShape {
             bounds,
@@ -430,16 +430,21 @@ impl Backdrop {
         let program = self.program.as_ref().unwrap();
         // Record geometry even when source damage already invalidated the cache.
         let shape_changed = target.shape.replace(filter) != Some(filter);
-        let changed = changed || shape_changed;
+        let changed = damage.is_some() || shape_changed;
         if let Some(cache) = target.filtered.as_mut() {
             // A short-lived change behind a stationary bar should invalidate
             // the output once. Switching to direct drawing and back assigns
             // two successive element IDs, damaging the whole bar twice.
             let refresh_bar = changed && !shape_changed && cache.ready.is_some() && bar;
-            if changed && !refresh_bar {
+            // A clock tick can touch just the padding above a glass title bar.
+            // Keep the existing pixels beyond the kernel's reach.
+            let patch = damage
+                .filter(|_| filter.application && !shape_changed && cache.ready.is_some())
+                .and_then(|rect| filter.patch(rect, strip));
+            if changed && !refresh_bar && patch.is_none() {
                 cache.ready = None;
-            } else if refresh_bar || cache.ready.is_none() {
-                match cache.refresh(renderer, &target.source, program, filter) {
+            } else if refresh_bar || patch.is_some() || cache.ready.is_none() {
+                match cache.refresh(renderer, &target.source, program, filter, patch) {
                     Ok(()) => self.passes.refreshed += 1,
                     Err(error) => {
                         tracing::debug!(%error, "Backdrop cache refresh failed, drawing directly");
@@ -489,6 +494,21 @@ impl Backdrop {
 }
 
 impl FilterShape {
+    fn patch(
+        self,
+        damage: Rectangle<i32, Physical>,
+        strip: Rectangle<i32, Physical>,
+    ) -> Option<Rectangle<i32, Physical>> {
+        let visible = self.bounds.intersection(strip)?;
+        // Include one extra pixel for bilinear texture sampling.
+        let pad = self.radius.ceil() as i32 + 1;
+        let margin = Point::from((pad, pad));
+        let expanded = Rectangle::new(damage.loc - margin, damage.size + margin.to_size() * 2);
+        expanded
+            .intersection(visible)
+            .filter(|area| *area != visible)
+    }
+
     fn element(
         self,
         renderer: &GlesRenderer,
@@ -548,12 +568,13 @@ impl FilteredBackdrop {
         source: &OffscreenTarget,
         program: &GlesTexProgram,
         filter: FilterShape,
+        patch: Option<Rectangle<i32, Physical>>,
     ) -> Result<(), GlesError> {
         let layer = filter.element(renderer, source, program, filter.bounds.loc);
         let mut target = renderer.bind(&mut self.texture)?;
         let mut frame = renderer.render(&mut target, source.size, Transform::Normal)?;
-        let area = Rectangle::from_size(source.size)
-            .intersection(filter.bounds)
+        let area = patch
+            .or_else(|| Rectangle::from_size(source.size).intersection(filter.bounds))
             .expect("material has a visible intersection with the sample");
         frame.clear([0.0; 4].into(), &[area])?;
         let damage = Rectangle::new(area.loc - filter.bounds.loc, area.size);
@@ -575,6 +596,26 @@ impl FilteredBackdrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_bar_patch_covers_filter_taps_and_clips_to_visible_glass() {
+        let filter = FilterShape {
+            bounds: Rectangle::new((-10, 12).into(), (710, 44).into()),
+            radius: 12.0,
+            corner_radius: 0.0,
+            grid: false,
+            menu_bar: false,
+            application: true,
+            dock_scale: 0.0,
+        };
+        let strip = Rectangle::from_size((700, 68).into());
+        let clock = Rectangle::new((640, 0).into(), (60, 12).into());
+        assert_eq!(
+            filter.patch(clock, strip),
+            Some(Rectangle::new((627, 12).into(), (73, 13).into()))
+        );
+        assert_eq!(filter.patch(strip, strip), None);
+    }
 
     #[test]
     fn strip_follows_outside_commits_but_does_not_miss_visible_damage() {
