@@ -24,7 +24,7 @@ from validation import wait
 from profile_record import read_private_json, write_private_json
 
 ROOT = Path(__file__).resolve().parents[1]
-launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+helpers = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
 def check_dock_input(page, run, box, control):
@@ -670,6 +670,8 @@ def main():
                         help='require a verified cache restore on Dock exit, including refinement checks')
     parser.add_argument('--check-dock-input', action='store_true',
                         help='exercise keyboard focus, pin reordering and launch after a sweep')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='launch a validated release with its unmodified viewer')
     args = parser.parse_args()
     if args.check_dock_input and not args.dock_only:
         parser.error('--check-dock-input requires --dock-only')
@@ -693,6 +695,12 @@ def main():
         parser.error('link cap must be finite')
     if min(args.rtt_ms, args.mbps, args.settings_delay_ms, args.section_delay_ms, args.sidebar_delay_ms) < 0:
         parser.error('link parameters and settings delay must be nonnegative')
+    launch, bundle = helpers['launch'], None
+    if args.installed_bundle:
+        if (args.trace_browser or args.motion_jpeg or args.check_dock_refinement
+                or args.check_grid_refinement or args.trace_settings):
+            parser.error('viewer instrumentation requires a workspace run')
+        product, bundle, launch = helpers['installed_launch'](*args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='preview-motion-', dir=ROOT/'.local/verification'))
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
@@ -700,6 +708,8 @@ def main():
     with launch(run, home, None, demo=False, remote=True,
                 extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), \
             ControlClient(session['runtime']) as control:
+        if bundle:
+            assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
         if args.long_grid:
             # Keep the same speed and reversal times as the short catalog.
             # Late-sorting test entries live only in this disposable profile.
@@ -1029,6 +1039,8 @@ window.markSettings = name => {
                         raise AssertionError('lossless Dock refresh timed out')
                     compare_dock_strip(base, phase, settled, canvas.evaluate(snapshot))
             results = {'network': vars(args), 'dock': measure(page, proxy, control, base, 'dock', args)}
+            if bundle:
+                results['installed_bundle'] = {k: bundle[k] for k in ('name', 'commit', 'profile')}
             # A fast sweep may skip names, but resting must still show the
             # correct label without a click or a second pointer movement.
             if args.check_dock_refinement:
