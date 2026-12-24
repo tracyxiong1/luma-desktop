@@ -213,12 +213,12 @@ ApplicationWindow {
         const shoulder = Math.max(0, Math.min(1, (distance - 0.7) / 0.5))
         return (1 - t*t) * (1 - t*t) * (1 + 0.6 * shoulder*shoulder * (3 - 2*shoulder))
     }
-    // During a rapid HD sweep follow the pointer curve directly. Easing
+    // During a rapid remote sweep follow the pointer curve directly. Easing
     // every previous icon back to rest keeps sending obsolete artwork.
-    // Leaving the HD strip should send the resting artwork in one update.
+    // Leaving the remote strip should send the resting artwork in one update.
     // A shrinking wave can otherwise queue behind the disappearing hint.
     readonly property bool directStripExit: iconStrip && desktop.headlessPreview
-        && desktop.panelDisplays[0]?.scale === 2 && stripPointer.exiting
+        && stripPointer.exiting
     readonly property int stripMotionDuration: dockHint.followSweep || directStripExit ? 0 : theme.tokens.motion.control
     // Spread only the artwork. Fitted cells need their full width for zoom.
     component StripSpread: DockHoverMotion {
@@ -523,7 +523,7 @@ ApplicationWindow {
             // A single step from a settled name needs only a short pause.
             // Continued movement restarts the full sweep window.
             // A short pause at a reversal can exceed 160 ms. Keep the
-            // compact HD wave through it without delaying single steps.
+            // compact remote wave through it without delaying single steps.
             settleDelay.interval = pointerSettled ? 72 : sweeping && sweepSteps >= 3 ? 210 : 160
             settling = true
             settleDelay.restart()
@@ -541,9 +541,9 @@ ApplicationWindow {
                 followSweep = false
             }
         }
-        // Start with the first HD hover. Waiting for a second target sends
+        // Start with the first remote hover. Waiting for a second target sends
         // the full neighboring wave before the pointer can cross the gap.
-        readonly property bool sweeping: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
+        readonly property bool sweeping: desktop.headlessPreview
             && shellWindow.iconStrip && theme.dockMagnification && !theme.reduceMotion && settling
         readonly property bool pointerSettled: pointerReady && !settling
         readonly property bool trashResult: trashButton.visible && trashButton.enabled
@@ -2429,7 +2429,7 @@ ApplicationWindow {
                 // Filter one-pixel tremor only for the remote artwork.
                 // Hit testing uses the real pointer. Settle at its exact
                 // position after a fine adjustment stops.
-                readonly property bool remoteWave: desktop.headlessPreview && desktop.panelDisplays[0]?.scale === 2
+                readonly property bool remoteWave: desktop.headlessPreview
                 property real waveX: 0
                 readonly property Timer settleWave: Timer {
                     interval: 100

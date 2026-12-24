@@ -1010,7 +1010,7 @@ window.markSettings = name => {
             else:
                 raise AssertionError(('missing settled Dock name or neighbor growth', hint, ui['dock_buttons']))
             results['dock']['sweeps'] = ui['dock_sweeps']
-            assert not ui['dock_sweeping'] and bool(ui['dock_sweeps']) == (scale == 2), ui['dock_sweeps']
+            assert not ui['dock_sweeping'] and ui['dock_sweeps'] > 0, ui['dock_sweeps']
             results['dock']['settled_hint'] = hint['text']
             if args.check_dock_refinement:
                 check_strip('hover')
@@ -1188,11 +1188,15 @@ window.markSettings = name => {
                 }''')
                 assert 0 <= correction[0] < 32 and correction[1] == 0, correction
                 check_strip('fine-steps')
-            if args.check_dock_refinement and scale == 2:
+            if args.check_dock_refinement or args.check_dock_startup:
                 # Stay in the Settings cell for longer than the dwell delay.
                 # Horizontal motion should keep a single narrow wave active.
                 def dock_state():
                     return json.loads((run/'shell-state.json').read_text())['switcher_ui']
+                # Start outside Settings even when the HD fine-step sequence was skipped.
+                page.mouse.move(387, box['y'] + box['height'] - 42)
+                page.wait_for_timeout(800)
+                assert not dock_state()['dock_sweeping']
                 before = dock_state()['dock_sweeps']
                 # Slow down without leaving the cell. Both coarse and fine
                 # steps should postpone the hint until the pointer stops.
