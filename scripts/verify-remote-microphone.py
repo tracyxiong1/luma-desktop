@@ -297,7 +297,9 @@ def check_desktop_input(desk, value, dpr, logical_size=(1280, 800)):
     scale = output['scale']
     assert scale == dpr
     assert (output['width'], output['height']) == logical_size
-    x, y = round((window['x']+20)*scale), round((window['y']+120)*scale)
+    # The first line starts below the 44 px title bar and 20 px editor
+    # padding. A stacked title adds 20 px, still inside this same strip.
+    x, y = round((window['x']+20)*scale), round((window['y']+64)*scale)
     width, height = round(360*scale), round(72*scale)
     box = canvas.bounding_box()
     dimensions = canvas.evaluate('canvas => [canvas.width, canvas.height]')
