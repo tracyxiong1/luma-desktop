@@ -15,6 +15,7 @@ import tempfile
 import time
 import traceback
 
+from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
@@ -89,6 +90,31 @@ def exercise(desk, result):
     current, row, _, _ = wait(snapshot, 'the same Chrome dialog regains focus through the Dock')
     assert (current['id'], row['id'], row['name']) == (window['id'], dock['id'], dock['name'])
     result['checks'].append('the displayed Chrome item returns to the original setup window')
+
+    # Anonymous first-run windows have no desktop ID. Verify the supplied
+    # application artwork actually reaches the button we just clicked.
+    x, y = (result['reactivation'][axis] for axis in ('x', 'y'))
+    def chrome_artwork():
+        image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        tile = image.crop((x-28, y-34, x+28, y+28))
+        tile.save(desk.run/'chrome-dock.png')
+        counts = dict(red=0, green=0, yellow=0, blue=0)
+        for j in range(tile.height):
+            for i in range(tile.width):
+                r, g, b = tile.getpixel((i, j))
+                if j < 28 and r > 175 and g < 120 and b < 110:
+                    counts['red'] += 1
+                if i < 28 and g > r+45 and g > b+35:
+                    counts['green'] += 1
+                if i >= 28 and r > 180 and g > 130 and b < 95:
+                    counts['yellow'] += 1
+                if 16 <= i < 40 and 18 <= j < 46 and b > r+70 and b > g+35:
+                    counts['blue'] += 1
+        result['icon_pixels'] = counts
+        return min(counts.values()) >= 30
+
+    wait(chrome_artwork, 'Chrome artwork on the reactivated Dock button')
+    result['checks'].append('the clicked Dock button renders the Chrome colors around a blue center')
 
     desk.send('key', 'Escape')
 
