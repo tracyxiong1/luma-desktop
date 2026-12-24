@@ -862,8 +862,11 @@ ApplicationWindow {
         if (!root.active || root.chromeBlocked || root.previewVisible) return
         const index = browser.tabs.findIndex(entry => entry.id === identity)
         if (root.shortBrowser && tabPicker.visible) tabPicker.forceActiveFocus(Qt.OtherFocusReason)
-        else if (!root.shortBrowser && index >= 0) tabs.focusTab(index)
-        else root.focusFiles()
+        else if (!root.shortBrowser && index >= 0) {
+            tabRow.forceLayout()
+            tabs.focusTab(index)
+            tabs.revealCurrent()
+        } else root.focusFiles()
     }
     FileActionMenu {
         id: tabContext
@@ -929,6 +932,18 @@ ApplicationWindow {
                 if (tabContext.current && browser.duplicateTab(tabContext.target))
                     tabContext.target = browser.activeTabId
             }
+        }
+        TabContextAction {
+            id: moveTabFirst
+            text: qsTr("Move Tab to Start")
+            enabled: tabContext.current && tabContext.target !== tabContext.order[0]
+            onTriggered: if (tabContext.current) browser.moveTabBefore(tabContext.target, tabContext.order[0])
+        }
+        TabContextAction {
+            id: moveTabLast
+            text: qsTr("Move Tab to End")
+            enabled: tabContext.current && tabContext.target !== tabContext.order[tabContext.order.length - 1]
+            onTriggered: if (tabContext.current) browser.moveTabBefore(tabContext.target, 0)
         }
         TabContextAction {
             id: moveExistingTab
@@ -3247,8 +3262,11 @@ ApplicationWindow {
                         const destination = button.index + distance
                         if (!tabButtons.itemAt(destination)) return
                         const next = tabButtons.itemAt(distance < 0 ? destination : destination + 1)
-                        if (browser.moveTabBefore(button.tabEntry.id, next ? next.tabEntry.id : 0))
-                            Qt.callLater(reveal, button)
+                        if (browser.moveTabBefore(button.tabEntry.id, next ? next.tabEntry.id : 0)) {
+                            // The model index changes before Row assigns its new x position.
+                            tabRow.forceLayout()
+                            reveal(button)
+                        }
                     }
                     function insertionAt(x, offset) {
                         for (let index = 0; index < tabButtons.count; ++index) {
@@ -3465,7 +3483,10 @@ ApplicationWindow {
                                     }
                                     if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return
                                     event.accepted = true
-                                    tabs.focusTab(event.key === Qt.Key_Home ? 0 : tabButtons.count - 1)
+                                    const edge = event.key === Qt.Key_Home ? 0 : tabButtons.count - 1
+                                    if (event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
+                                        tabs.moveFocused(tabButton, edge - index)
+                                    else tabs.focusTab(edge)
                                 }
                                 Keys.onReturnPressed: tabs.activateTab(index)
                                 Keys.onEnterPressed: tabs.activateTab(index)
@@ -6625,6 +6646,8 @@ ApplicationWindow {
                 others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled,
                 close: box(closeNamedTab),
                 duplicate: box(duplicateTabAction), duplicateEnabled: duplicateTabAction.enabled,
+                first: box(moveTabFirst), last: box(moveTabLast),
+                firstEnabled: moveTabFirst.enabled, lastEnabled: moveTabLast.enabled,
                 moveExisting: moveExistingTab.visible ? box(moveExistingTab) : ({}), moveWindow: box(moveTabWindow)},
             tabMoveTargets: {opened: tabMoveTargets.opened, target: tabMoveTargets.target,
                 entries: tabMoveTargets.destinations.map((item, index) => ({

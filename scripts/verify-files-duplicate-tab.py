@@ -148,6 +148,16 @@ def exercise(base, remote_input, record, launch, verify_runtime):
             desk.send('key', 'alt+Right')
             expect([home, saved, branch, middle], 2)
             wait(lambda: view()['nameFilterText'] == 'draft', 'the copy carries the previous forward visit filter')
+            # Folder sort preferences follow the visited directory. Give the
+            # child a distinct descending column before testing restoration.
+            child = expect([home, saved, branch, middle], 2)
+            assert child['sort'] == 0 and not child['descending']
+            modified = wait(lambda: next((c['geometry'] for c in view()['sortColumns'] if c['field'] == 2), None),
+                            'the Modified column is available in the child folder')
+            desk.click(window, modified)
+            wait(lambda: APP.files_state(run, 1)['sort'] == 2, 'child sorted by modification time')
+            desk.click(window, modified)
+            wait(lambda: APP.files_state(run, 1)['descending'], 'child sorted in descending order')
             set_filter(desk, 'paper')
             desk.send('key', 'alt+Left')
             expect([home, saved, saved, middle], 2)
@@ -176,7 +186,8 @@ def exercise(base, remote_input, record, launch, verify_runtime):
             expect([home, saved, branch, middle], 2)
             expect_filter('paper')
             restored = expect([home, saved, branch, middle], 2)
-            assert [row['name'] for row in restored['rows']] == ['paper.txt'] and restored['descending']
+            assert [row['name'] for row in restored['rows']] == ['paper.txt']
+            assert restored['sort'] == 2 and restored['descending']
             primary, = WINDOWS['windows'](desk.control)
             if verify_runtime:
                 verify_runtime(session, primary['pid'])

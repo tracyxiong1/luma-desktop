@@ -43,6 +43,16 @@ def exercise(base, remote_input, report, record):
                 and box['x'] + box['width'] <= viewport['x'] + viewport['width'] + .5):
             return box
 
+    def edge_button(index):
+        current = ui()
+        strip = current['tabs']
+        tab = next((t['geometry'] for t in current['tabTargets'] if t['index'] == index), None)
+        if not tab or not tab['focused']:
+            return None
+        # A model move can publish the new index before the new row positions.
+        edge = strip['x'] + (strip['width'] - tab['width'] if index else 0)
+        return tab if abs(tab['x'] - edge) <= .5 else None
+
     def point(box, fraction):
         window = desk.window(app_id)
         offset = window['geometry_offset']
@@ -121,6 +131,25 @@ def exercise(base, remote_input, report, record):
                 expect_state(folders, 9, initial)
                 record('keyboard reorders active and inactive tabs while retaining the reader, selection and focus')
 
+                to_end = [*folders[1:], folders[0]]
+                for key, order, active, target in [('End', to_end, 8, 9), ('Home', folders, 9, 0)]:
+                    desk.send('key', 'ctrl+shift+' + key)
+                    expect_state(order, active, initial)
+                    wait(lambda: edge_button(target), 'keyboard reveals moved tab at ' + key)
+                for index, action, disabled, order, active, target in [
+                        (0, 'last', 'first', to_end, 8, 9), (9, 'first', 'last', folders, 9, 0)]:
+                    button = wait(lambda: edge_button(index), 'visible background tab')
+                    desk.send('mousemove', *point(button, .5), 'click', 3)
+                    menu = wait(lambda: (m := ui().get('tabContext', {})).get('opened') and m['others']['focused'] and m,
+                                'tab context menu opens')
+                    assert menu['target'] == initial['tabs'][0]['id'], menu
+                    assert menu[action + 'Enabled'] and not menu[disabled + 'Enabled']
+                    desk.click(desk.window(app_id), menu[action])
+                    expect_state(order, active, initial)
+                    wait(lambda: not ui()['tabContext']['opened'] and edge_button(target),
+                         'tab menu restores focus at the new edge')
+                record('keyboard and context menu move a background tab across the strip without changing selection')
+
                 desk.send('key', 'End')
                 source = wait(lambda: geometry(9, focused=True), 'last tab is revealed')
                 viewport = ui()['tabs']
@@ -140,10 +169,14 @@ def exercise(base, remote_input, report, record):
 
                 assert actor.request('focus', path=node_by_name[moved[0].name])
                 source = wait(lambda: geometry(0, focused=True), 'first tab is in view')
-                next_tab = wait(lambda: geometry(1), 'second tab is in view')
-                start_drag(source, 1)
-                desk.send('mousemove', *point(next_tab, 0.85))
-                wait(lambda: ui().get('tabInsertionIndex') == 2, 'a different insertion point is shown')
+                def drag_to_end(source):
+                    # Narrow strips need edge scrolling even to reach the second tab.
+                    start_drag(source, 1)
+                    desk.send('mousemove', *point(ui()['tabs'], .98))
+                    wait(lambda: ui().get('tabInsertionIndex') == len(moved) and geometry(len(moved) - 1),
+                         'the final insertion boundary is visible before cancellation')
+
+                drag_to_end(source)
                 desk.send('key', 'Escape')
                 wait(lambda: not ui().get('tabReorderActive'), 'Escape cancels the Wayland tab drag')
                 desk.send('mouseup', 1)
@@ -151,9 +184,10 @@ def exercise(base, remote_input, report, record):
                 record('Escape cancels the pending move even when a different insertion position is shown')
 
                 if remote:
-                    start_drag(source, 1)
-                    desk.send('mousemove', *point(next_tab, 0.85))
-                    wait(lambda: ui().get('tabInsertionIndex') == 2, 'remote pointer holds a pending reorder')
+                    desk.send('key', 'End')
+                    wait(lambda: geometry(9, focused=True), 'focus at the end after cancelling')
+                    desk.send('key', 'Home')
+                    drag_to_end(wait(lambda: geometry(0, focused=True), 'return to the original first tab'))
                     report['retired_input'] = remote.close(control)['phase']
                     wait(lambda: not ui().get('tabReorderActive'), 'retiring the lease cancels the drag')
                     remote = RemoteInput(session, run, control)
@@ -203,7 +237,7 @@ def main():
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'files-tab-order-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(mode=0o700, parents=True)
-    sources = ('files/main.py', 'files/Files.qml', 'files/tab_session.py', 'files/scan.py',
+    sources = ('files/menu_translations.py', 'files/main.py', 'files/Files.qml', 'files/tab_session.py', 'files/scan.py',
                'scripts/verify-files-tab-order.py', 'scripts/verify-session-profile.py',
                'scripts/verify-shell-accessibility.py', 'scripts/validation_remote.py')
     def hashes():

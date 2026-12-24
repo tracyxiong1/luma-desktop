@@ -35,6 +35,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - **Move Tab to Existing Window…** 将标签移到另一个已打开的 Files 窗口，也会保留上述浏览状态。源窗口须有至少两个标签，目标窗口会继续显示当前标签。
 - 按 Tab 进入标签栏后，用左右方向键或 Home／End 移动焦点，按 Enter 或 Space 打开。焦点移到视口外时标签栏会自动滚动，也能用鼠标滚轮浏览。Orca 会读出同名标签所在的父目录，按 Space 后播报选中。完整路径可从标签说明读取。[标签栏验证](../docs/verification/2026-11-24-m2-files-tabs.md)
 - 焦点在标签栏时，Ctrl+T 会聚焦新标签，Ctrl+W 会聚焦关闭后选中的相邻标签。
+- 右键点击标签，选 **移到最前** 或 **移到最后**，可把它放到标签栏两端。焦点在标签上时也可按 Ctrl+Shift+Home 或 Ctrl+Shift+End。移动后台标签不会切换当前目录。[标签排序验证](../docs/verification/2026-12-25-files-tab-edges.md)
 - 拖动标签可调整顺序。拖到标签栏边缘会继续滚动，标线显示放下的位置。标签有焦点时也可以按 Ctrl+Shift+Left 或 Ctrl+Shift+Right 移动。Escape 取消拖动。会话恢复时沿用保存的顺序。
 - 打开多个标签时，可点 **Tabs** 查看全部标签。用滚轮或方向键浏览，Home／End 到首尾，Enter 打开，Escape 返回。
 - 在 **Tabs** 中点击搜索框，或按 Ctrl+Shift+F 直接搜索当前窗口的标签。搜索匹配完整路径，能按父目录区分同名文件夹。按 ↓ 浏览结果，按 Enter 打开。退出后再次打开会显示全部标签。
