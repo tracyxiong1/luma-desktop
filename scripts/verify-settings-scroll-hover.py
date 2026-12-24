@@ -30,7 +30,8 @@ def check(window):
         QTest.qWait(20)
 
     def sample(point):
-        return window.grabWindow().pixelColor(point).name()
+        frame = window.grabWindow()
+        return frame.pixelColor(point * window.devicePixelRatio()).name()
 
     if args.edge_return:
         window.resize(740, 360)
@@ -130,6 +131,15 @@ def check(window):
         return
 
     if args.measure_preview:
+        info = ui()
+        frame = window.grabWindow()
+        for mode, expected in (("light", (True, True)), ("dark", (False, False)), ("automatic", (True, False))):
+            box = info[mode]
+            center = QPointF(box["x"] + box["width"] / 2, box["y"] + 53)
+            for dx, light in zip((-8, 8), expected):
+                pixel = ((center + QPointF(dx, 0)) * window.devicePixelRatio()).toPoint()
+                red = frame.pixelColor(pixel).red()
+                assert (red > 230 if light else red < 60), (mode, pixel, red)
         view = window.activePage().property("contentItem")
         digest = hashlib.sha256()
         samples = []

@@ -182,7 +182,9 @@ ApplicationWindow {
                 id: preview
                 // Reuse the miniature desktop during scroll. Pressed feedback extends
                 // four pixels outside the layer, so draw it directly while pressed.
+                // Software layers can retain a clipped miniature on scaled outputs.
                 layer.enabled: visible && appearancePage.visible && !scheme.down
+                    && Screen.devicePixelRatio === 1 && (window.displayState.output.scale || 1) === 1
                 visible: height > 0
                 width: Math.min(132, parent.width - 12)
                 height: parent.height < 64 ? 0 : 68

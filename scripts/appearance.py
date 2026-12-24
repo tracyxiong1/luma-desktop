@@ -100,12 +100,13 @@ class Appearance(QObject):
         self._preference = Preferences()
         self._scheme = 'light'
         self._error, self.revision = '', 0
+        self._load_failed = False
         self.clock = QTimer(self)
         self.clock.setSingleShot(True)
         self.clock.setTimerType(Qt.TimerType.PreciseTimer)
         self.clock.timeout.connect(self.refresh_schedule)
         self.watcher = PreferenceWatch(self, self.path)
-        self.watcher.changed.connect(self.reload)
+        self.watcher.changed.connect(self.directory_changed)
         self.reload()
 
     @Property(str, notify=changed)
@@ -294,14 +295,26 @@ class Appearance(QObject):
 
     @Slot()
     def reload(self):
+        self.read_settings(explicit=True)
+
+    @Slot()
+    def directory_changed(self):
+        self.read_settings(explicit=False)
+
+    def read_settings(self, *, explicit):
         try:
             preference = read_preference(self.path, self.source)
         except (OSError, ValueError):
             if not self.revision:
                 self.apply(Preferences())
-            self.report_error('Appearance could not be loaded. Your current preferences have been kept.')
+            self.report_error('Appearance could not be loaded. Your current preferences have been kept.',
+                              load_failed=True)
             return
-        self.apply(preference)
+        # Sibling files share this watcher. An unchanged read cannot confirm
+        # a failed save, but it can confirm repair of a malformed file.
+        clear_error = explicit or self._load_failed or preference != self._preference
+        self._load_failed = False
+        self.apply(preference, clear_error=clear_error)
 
     @Slot()
     def refresh_schedule(self):
@@ -453,7 +466,8 @@ class Appearance(QObject):
         return self.save_preference(expected_schedule=(previous_light, previous_dark),
                                     light_at=light_at, dark_at=dark_at)
 
-    def report_error(self, message):
+    def report_error(self, message, *, load_failed=False):
+        self._load_failed = load_failed
         self._error = message
         self.changed.emit()
         self.record()
