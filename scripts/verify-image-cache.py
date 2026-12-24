@@ -1229,8 +1229,32 @@ for (const [age, dx, dy, rate, expect] of [
   assert.equal(turn.preview,null);
   now += 60;
   turn._sendMouse(405+dx,950+dy,0);
-  assert.deepEqual(turn.preview,expect ? [MEDIUM_SCROLL_QUALITY,90] : null);
-  if (expect) assert.equal(turn.dockTurn,null);
+  assert.deepEqual(turn.preview,expect ? [MEDIUM_SCROLL_QUALITY,160] : null);
+  if (expect) {
+    assert.equal(turn.dockTurn,null);
+    // Replay the 99 ms second sample and 100 ms third sample from
+    // sweep 13, including a faster estimate during this gesture.
+    turn.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
+    turn.awaitingDockPixels = false;
+    turn.hdScrollQuality = MEDIUM_SCROLL_QUALITY;
+    turn.slowFrameUntil = 0;
+    turn.losslessBitsPerMs = 7689;
+    for (const [delay, replaced] of [[159,false], [160,false], [99,true]]) {
+      const late = Object.assign(new PointerProbe(), turn);
+      if (replaced) late.previewMotion(MEDIUM_SCROLL_QUALITY, 240);
+      const timer = late.scrollEnd;
+      now = turn.bottomMoveAt + delay;
+      late._sendMouse(405+dx-20,950,0);
+      assert.equal(late.scrollEnd !== timer,delay < 160 && !replaced);
+    }
+    now = turn.bottomMoveAt + 99;
+    turn._sendMouse(405+dx-20,950,0);
+    assert.equal(turn.bottomTravel,36);
+    assert.deepEqual(turn.preview,[MEDIUM_SCROLL_QUALITY]);
+    now += 100;
+    turn._sendMouse(405+dx-40,950,0);
+    assert.equal(turn.bottomTravel,56);
+  }
 }
 now = pointer.bottomMoveAt;
 // Tiny tremors can continue after the preview expires. A small correction

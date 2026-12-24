@@ -1430,7 +1430,12 @@ class ClearRFB extends RFB {
         (this.scrollEnd === this.dockEntryTimer || this.scrollEnd === this.dockWaitTimer);
       const longSweepHold = 430;
       const sweepHold = this.scrollEnd && this.scrollEnd === this.longSweepTimer ? longSweepHold : 240;
-      const recent = now - this.bottomMoveAt < (activeSweep ? sweepHold : entryPending ? 120 : 90);
+      // A reversal can span two delayed pointer samples. Keep its
+      // displacement even when the first icon has already arrived.
+      const turnHold = 160;
+      const turning = this.scrollEnd && this.scrollEnd === this.dockTurnTimer;
+      const entryHold = turning ? turnHold : entryPending ? 120 : 90;
+      const recent = now - this.bottomMoveAt < (activeSweep ? sweepHold : entryHold);
       const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
@@ -1502,7 +1507,8 @@ class ClearRFB extends RFB {
           // Keep these intermediate frames out of the lossless queue.
           const entering = this.lastPointer && this.lastPointer[1] < bottom &&
             this.health?.limits?.dock_sweep_quality === 4 && this.losslessBitsPerMs < 6000;
-          this.previewMotion(MEDIUM_SCROLL_QUALITY, entering ? 320 : 90);
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, entering ? 320 : reverse ? turnHold : 90);
+          if (reverse) this.dockTurnTimer = this.scrollEnd;
           this.dockEntryTimer = this.scrollEnd;
           this.awaitingDockPixels = true;
         } else if (sweeping && advanced && this.bottomTravel > 0 &&

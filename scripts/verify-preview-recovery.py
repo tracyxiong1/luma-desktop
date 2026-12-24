@@ -665,15 +665,19 @@ window.dockDelivery = () => ({
                 };
                 window.addEventListener('mousemove',move,true);
                 frame();
-                window.markDockSweep = async delay => {
+                window.waitDockMove = async delay => {
                     const last = trace.moves.at(-1);
                     if (last && delay > stamp()-last[0])
                         await new Promise(resolve => setTimeout(resolve,delay-(stamp()-last[0])));
+                };
+                window.markDockSweep = async delay => {
+                    await window.waitDockMove(delay);
                     trace.starts.push(stamp());
                 };
                 window.finishDockProbe = () => {
                     cancelAnimationFrame(id);
                     window.removeEventListener('mousemove',move,true);
+                    delete window.waitDockMove;
                     delete window.markDockSweep;
                     delete window.finishDockProbe;
                     return trace;
@@ -702,6 +706,8 @@ window.dockDelivery = () => ({
             for i in range(40):
                 if i == 0 and changes and results['skip_repeat']:
                     continue
+                if i == 2 and changes and results['second_step_ms']:
+                    canvas.evaluate('(_,delay) => window.waitDockMove(delay)', results['second_step_ms'])
                 step = i if len(changes) % 2 == 0 else 39-i
                 page.mouse.move(box['x'] + box['width']/2 - 195 + step*10,
                                 box['y'] + box['height'] - 36)
@@ -1258,6 +1264,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--soak-seconds', type=int, default=0)
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
+    parser.add_argument('--second-step-ms', type=int, default=0,
+                        help='minimum interval between first and second distinct moves after reversing')
     parser.add_argument('--turn-delay-ms', type=int, default=0, help='minimum pointer interval at HD sweep reversals')
     parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
     parser.add_argument('--trace-dock', action='store_true', help='sample viewer delivery state during --vary-link Dock sweeps')
@@ -1291,6 +1299,8 @@ def main():
     args = parser.parse_args()
     if args.window_menu and not (args.chrome_tabs or args.foreground):
         parser.error('--window-menu requires --chrome-tabs or --foreground')
+    if args.second_step_ms < 0 or (args.second_step_ms and not args.vary_link):
+        parser.error('--second-step-ms needs --vary-link and a nonnegative duration')
     if args.turn_delay_ms < 0 or (args.turn_delay_ms and not args.vary_link):
         parser.error('--turn-delay-ms needs --vary-link and a nonnegative duration')
     if args.vary_link:
@@ -1314,7 +1324,7 @@ def main():
     home.mkdir(mode=0o700)
     results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
                    trace_grid=args.trace_grid, trace_dock=args.trace_dock, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
-                   skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms,
+                   skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms, second_step_ms=args.second_step_ms,
                    fullscreen=args.fullscreen, brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,
