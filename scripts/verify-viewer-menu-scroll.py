@@ -262,8 +262,19 @@ def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
             result['resume'] = dict(origin_us=origin, **{
                 key: [[round((t-origin)/1000, 2), size] for t, size in socket.pop(key)]
                 for key in ('uplink_trace', 'delivery_trace')})
+        # A recognizable row can still contain blurred glyphs or an old
+        # preview. Compare with the same row under uninterrupted delivery.
+        # Standard JPEG can differ across rectangle boundaries.
+        if not result['standard']:
+            page.wait_for_function('ref => distance(menuText(),window[ref]) === 0',
+                                   arg=reference, timeout=4000)
+            result[reference + '_exact_ms'] = round((time.monotonic() - started) * 1000)
         page.wait_for_timeout(800)
-        assert page.evaluate('ref => distance(menuText(),window[ref]) < separation / 3', reference)
+        diff = page.evaluate('ref => distance(menuText(),window[ref])', reference)
+        result[reference + '_settled_diff'] = diff
+        assert diff < result['text_distance'] / 3
+        if not result['standard']:
+            assert diff == 0, 'HD menu text changed after exact recovery'
 
 
 def main():
