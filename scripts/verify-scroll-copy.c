@@ -301,10 +301,11 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
                                int WIDTH, int HEIGHT, int GAP, int END) {
     uint32_t (*frame)[WIDTH] = malloc(HEIGHT * sizeof(*frame));
     assert(frame);
-    const int shifts[] = {-18, 18, -4, 4, -120, 120, -132, 132};
+    const int shifts[] = {-18, 18, -4, 4, -120, 120, -132, 132, -191, 191, -192, 192, -193, 193};
     for (size_t i = 0; i < sizeof(shifts)/sizeof(*shifts); ++i) {
         int dy = shifts[i];
         if (abs(dy) > 18 && WIDTH * HEIGHT <= MAX_GRID_PIXELS) continue;
+        if (abs(dy) > 132 && END - GAP < 192) continue;
         int overlap = abs(dy) > END - GAP ? abs(dy) - (END - GAP) : 0;
         sraRgnMakeEmpty(client->copyRegion);
         sraRgnMakeEmpty(client->modifiedRegion);
@@ -319,11 +320,16 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
         for (int y = 0; y < HEIGHT; ++y)
             assert(!memcmp(frame[y], &backing[Y + y][X], sizeof(frame[y])));
         assert(client->copyDY == dy);
+        // One row beyond the 192-row gap, a second copy would overwrite
+        // source pixels and trimming it cannot meet the old area budget.
+        const int single = abs(dy) == 193;
+        if (single) overlap = 0;
         sraRegion *both = sraRgnCreateRect(X, Y + (dy > 0 ? dy : 0),
                                            X + WIDTH, Y + GAP - (dy < 0 ? overlap : 0));
         sraRegion *bottom = sraRgnCreateRect(X, Y + END + (dy > 0 ? overlap : 0),
                                              X + WIDTH, Y + HEIGHT + (dy < 0 ? dy : 0));
-        sraRgnOr(both, bottom);
+        if (single && dy > 0) sraRgnMakeEmpty(both);
+        if (!single || dy > 0) sraRgnOr(both, bottom);
         check_region(client->copyRegion, both);
         sraRegion *remaining = sraRgnCreateRect(X, Y, X + WIDTH, Y + HEIGHT);
         sraRgnSubtract(remaining, both);
@@ -1933,6 +1939,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
         }
     }
     awaiting_pull = 0;
+    check_split_scroll(screen, client, 1905, 982, 395, 587);
     check_split_scroll(screen, client, 1714, 806, 339, 467);
     check_split_scroll(screen, client, 1714, 806, 395, 411);
     check_split_scroll(screen, client, 892, 632, 313, 319);

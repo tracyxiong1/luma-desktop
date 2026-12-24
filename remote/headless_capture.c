@@ -1253,8 +1253,11 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // On HD panes a fixed band plus a coalesced wheel step can also
     // exceed a quarter. Keep at least an eighth in each surviving strip.
     const int hd = width * height > MAX_GRID_PIXELS;
-    const int minimum = hd || compact_menu(width, height)
-        ? height * 2 / 3 : height * 3 / 4;
+    // Fast wheel bursts can leave two shorter bands around a floating
+    // toolbar. Neither needs trimming when the gap spans the displacement.
+    const int independent = hd && gap >= shift && shift <= height / 4;
+    const int minimum = independent ? 2 * (height / 5) :
+        (hd || compact_menu(width, height) ? height * 2 / 3 : height * 3 / 4);
     if (length + second < minimum) return 0;
     int overlap = abs(dy) - gap;
     if (overlap > 0) {
@@ -1379,7 +1382,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     if (!best) return 0;
     int top = 0, length = 0, run = 0;
     int left = 0, right = width, run_left = 0, run_right = width;
-    int shared_left = 0, shared_right = width;
+    int shared_left = 0, shared_right = width, long_runs = 0;
     const int end = width - trailing;
     for (int row = best > 0 ? best : 0; row < height && row - best < height; ++row) {
         if (memcmp(pixels + row * stride, old + (row - best) * pitch, bytes)) {
@@ -1406,6 +1409,7 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         // Long bands above and below a floating control can meet
         // different sidebar labels. Retain the common verified columns.
         if (large_pane && run >= height / 5) {
+            if (run == height / 5) ++long_runs;
             if (run_left > shared_left) shared_left = run_left;
             if (run_right < shared_right) shared_right = run_right;
         }
@@ -1436,7 +1440,8 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     // Only rescan if a second band can fit on either side of this run.
     const int above = top - (best > 0 ? best : 0);
     const int below = height + (best < 0 ? best : 0) - top - length;
-    if (large_pane && length >= height / 3 && (above >= height / 5 || below >= height / 5)) {
+    const int paired = long_runs >= 2 && abs(best) <= height / 4;
+    if (large_pane && (paired || length >= height / 3) && (above >= height / 5 || below >= height / 5)) {
         // Bound the width traded for a second band. Always keep the
         // longest run's full width for the single-copy fallback.
         const int common = shared_right - shared_left;
