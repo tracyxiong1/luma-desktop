@@ -206,24 +206,25 @@ def exercise_chooser(desk, page, sources, record, backend, expected_id):
     record('canceling a replacement keeps the previous selection')
 
 
+def protocol_time(trace, message):
+    # wayland-backend prints Unix microseconds modulo 2**32 in milliseconds.
+    line = next(line for line in trace.splitlines() if message in line)
+    return int(line[1:line.index(']')].replace('.', ''))
+
+
+def protocol_delta(later, earlier):
+    return (later - earlier + 2**31) % 2**32 - 2**31
+
+
 def record_uri_write(path, trace, source, target, record):
-    # wayland-backend debug timestamps are Unix microseconds modulo 2**32,
-    # printed in milliseconds. strace -ttt prints full Unix seconds.
-    def protocol_time(message):
-        line = next(line for line in trace.splitlines() if message in line)
-        return int(line[1:line.index(']')].replace('.', ''))
-
-    def delta(later, earlier):
-        return (later - earlier + 2**31) % 2**32 - 2**31
-
     write = re.search(r'^(\d+)\.(\d{6}) write\(\d+<pipe:\[\d+\]>, "file:///.*", (\d+)\) = (\d+)',
                       path.read_text(), re.MULTILINE)
     assert write and write[3] == write[4], 'missing or incomplete Files URI pipe write'
     written = int(write[1]) * 1_000_000 + int(write[2])
-    requested = protocol_time(f'{source}.send(Some("text/uri-list")')
-    dropped = protocol_time(f'{target}.drop()')
-    record('Files URI pipe write', size=int(write[4]), request_to_write_us=delta(written, requested),
-           write_to_drop_us=delta(dropped, written))
+    requested = protocol_time(trace, f'{source}.send(Some("text/uri-list")')
+    dropped = protocol_time(trace, f'{target}.drop()')
+    record('Files URI pipe write', size=int(write[4]), request_to_write_us=protocol_delta(written, requested),
+           write_to_drop_us=protocol_delta(dropped, written))
 
 
 def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start, quick_release_ms, trace_source_write):
@@ -329,8 +330,12 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
 
     def no_grab():
         status = metrics()
-        return not (status['pointer_grabbed'] or status['pointer_buttons_pressed']
-                    or status['pointer_internal_pressed_count'])
+        if status['pointer_grabbed'] or status['pointer_buttons_pressed'] or status['pointer_internal_pressed_count']:
+            return False
+        # Fail on the first observation after release. Waiting out a
+        # leftover 50 ms motion timer would hide a cleanup regression.
+        assert not status.get('file_drag_motion_pending', False), 'file motion timer outlived its grab'
+        return True
 
     failures = []
 
@@ -400,8 +405,10 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
         replies = negotiation[entries[-1].end():].split(f'{target}.drop()', 1)[0]
         accepted = f'{offer}.accept, ({serial}, Some("text/uri-list"))' in replies
         copy = f'{offer}.action(1)' in replies
+        entered = protocol_time(trace, f'{target}.enter({serial},')
+        ended = protocol_time(trace, terminal if canceled else f'{target}.drop()')
         record('Wayland quick release outcome', accepted=accepted, copy=copy, canceled=canceled,
-               serial=int(serial))
+               serial=int(serial), enter_to_terminal_us=protocol_delta(ended, entered))
         if canceled:
             assert not re.search(r'wl_data_device@\d+\.drop\(', trace)
             activate_files()

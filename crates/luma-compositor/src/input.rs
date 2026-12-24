@@ -178,9 +178,7 @@ impl Luma {
             }
             InputEvent::PointerMotion { .. } => {}
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                if let Some(timer) = self.file_drag_motion_timer.take() {
-                    self.loop_handle.remove(timer);
-                }
+                self.cancel_file_drag_motion();
                 let button_held = !self.pressed_pointer_buttons.is_empty();
                 if button_held {
                     self.flush_system_prefix();
@@ -697,6 +695,12 @@ impl Luma {
         pointer.frame(self);
     }
 
+    pub(crate) fn cancel_file_drag_motion(&mut self) {
+        if let Some(timer) = self.file_drag_motion_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+    }
+
     // A browser can consume the entry motion while asynchronously reading
     // the URI offer. Repeat the position once if this drag is still there.
     fn arm_file_drag_motion(&mut self, motion: &MotionEvent) {
@@ -714,6 +718,7 @@ impl Luma {
         };
         let start = Instant::now();
         let time = motion.time;
+        self.cancel_file_drag_motion();
         self.file_drag_motion_timer = self
             .loop_handle
             .insert_source(
@@ -746,6 +751,7 @@ impl Luma {
                             },
                         );
                         pointer.frame(state);
+                        state.flush_file_drag();
                     }
                     TimeoutAction::Drop
                 },

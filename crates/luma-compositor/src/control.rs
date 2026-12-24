@@ -1234,6 +1234,8 @@ impl Control {
                                 .and_then(|window| state.window_ids.get(&window).copied()));
                             reply["pointer_grabbed"] =
                                 json!(pointer.as_ref().is_some_and(|p| p.is_grabbed()));
+                            reply["file_drag_motion_pending"] =
+                                json!(state.file_drag_motion_timer.is_some());
                             reply["pointer_buttons_pressed"] =
                                 json!(state.pressed_pointer_buttons.len());
                             reply["pointer_internal_pressed_count"] =

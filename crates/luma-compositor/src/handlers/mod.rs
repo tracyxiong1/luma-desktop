@@ -217,6 +217,7 @@ impl DataDeviceHandler for Luma {
 impl ClientDndGrabHandler for Luma {
     fn started(&mut self, source: Option<WlDataSource>, _: Option<WlSurface>, seat: Seat<Self>) {
         if seat == self.seat {
+            self.cancel_file_drag_motion();
             self.clear_dock_folder_release();
             self.set_dock_file_drag_source(source);
             self.file_drag_start = self
@@ -228,6 +229,8 @@ impl ClientDndGrabHandler for Luma {
 
     fn dropped(&mut self, target: Option<WlSurface>, validated: bool, seat: Seat<Self>) {
         if seat == self.seat {
+            self.cancel_file_drag_motion();
+            self.file_drag_start = None;
             self.dock_file_drag_source = None;
             self.record_dock_folder_release(target.as_ref(), validated);
         }
