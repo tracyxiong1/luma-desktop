@@ -240,6 +240,17 @@ def verify(version):
         aligned.encode(strip)
         pad = b'p' * 900
         assert image_chunks(pad + strip, 1536, aligned) == (pad, strip)
+    # The changing middle shifts repeated columns, including a final
+    # exactly 128-byte block. Exhaust spare commands in a packed message.
+    marker = b'\xff\x00'
+    columns = (marker + b'c'*254)*4 + marker + b'd'*124 + b'\xff\xd9'
+    row = strip[:-128] + b'f'*256 + columns
+    shifted = strip[:-128] + b'f'*263 + columns
+    messages.extend([row, shifted, row, row*4, block(9)*27 + shifted,
+                     row[:-4] + row[-3:], strip[:-128] + b'f'*256 + columns[:-2] + columns])
+    if version >= 2:
+        aligned.encode(row)
+        assert image_chunks(pad + row, len(row), aligned) == (pad, row)
     frames = [cache.encode(m) for m in messages]
     assert len(frames[webp_pair+1]) == 5 and len(frames[webp_pair+3]) == 13
     wire_frames = frames
@@ -267,7 +278,9 @@ def verify(version):
             assert (encoded[0] == 128) == enabled
             assert reader.decode(encoded) == pixels
     if version >= 2:
-        assert [packet[0] for packet in frames[strips:]] == [4, 4, 4, 3, 3, 32, 32]
+        assert [packet[0] for packet in frames[strips:strips+7]] == [4, 4, 4, 3, 3, 32, 32]
+        assert [p[0] for p in frames[-7:]] == [9, 9, 9, 32, 32, 8, 9]
+        assert len(frames[-6]) == 41 + 263
         assert len(frames[strips+1]) == 21 + 128
         assert len(frames[strips+2]) == 21
         assert len(frames[dimensions+1]) == 17

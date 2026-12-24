@@ -265,6 +265,20 @@ def _strip_prefix(data, gap, scan, end):
     return None
 
 
+def _strip_edges(data, prefix, end, available):
+    # Variable-length filename data shifts the metadata columns within
+    # each JPEG scan. Use stuffed bytes as landmarks, never as proof of
+    # equality. Bound dictionary churn and leave a legal final block.
+    edges = [prefix]
+    for _ in range(min(5, available)):
+        marker = data.find(b'\xff\x00', edges[-1] + 256, end - 126)
+        if marker < 0:
+            break
+        edges.append(marker)
+    edges.append(end)
+    return edges
+
+
 def image_chunks(data, limit, cache):
     """Split a read of up to twice the message limit into at most three parts."""
     if len(data) <= limit:
@@ -279,8 +293,9 @@ def image_chunks(data, limit, cache):
             (scan >= left + 256 and data[scan:end+2] in cache.index))
         if not known_image and end >= limit - 1 and cache.version >= 2:
             prefix = _strip_prefix(data, _dimension_gap(data, left, scan), scan, end+2)
-            known_image = (prefix is not None and data[scan:prefix] in cache.index
-                           and data[prefix:end+2] in cache.index)
+            if prefix is not None and data[scan:prefix] in cache.index:
+                edges = _strip_edges(data, prefix, end+2, 5)
+                known_image = all(data[a:b] in cache.index for a, b in zip(edges, edges[1:]))
         # If the cut splits the tables or the scan marker, even a partial
         # image can reuse a cached header. Never wait for the next read.
         known_header = False
@@ -364,7 +379,8 @@ class ImageCache:
                         if len(edges) == 3 and len(commands) <= 112:
                             prefix = _strip_prefix(data, gap, scan, pos)
                             if prefix is not None:
-                                edges = (gap, scan, prefix, pos)
+                                spare = (112 - len(commands)) // 4
+                                edges = (gap, scan, *_strip_edges(data, prefix, pos, spare))
             for edge in edges:
                 if left == gap:
                     left += 4
