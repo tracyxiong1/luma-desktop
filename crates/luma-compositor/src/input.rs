@@ -706,6 +706,7 @@ impl Luma {
     fn arm_file_drag_motion(&mut self, motion: &MotionEvent) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
         use std::time::{Duration, Instant};
+        self.file_drag_entered = Some(Instant::now());
         let pos = motion.location;
         let Some(target) = self.surface_under(pos) else {
             return;

@@ -227,7 +227,7 @@ def record_uri_write(path, trace, source, target, record):
            write_to_drop_us=protocol_delta(dropped, written))
 
 
-def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start, quick_release_ms, trace_source_write):
+def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start, quick_release_ms, trace_source_write, quiet_protocol):
     files = desk.open_app('Files', FILES)
 
     def browser_window():
@@ -365,6 +365,7 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
     if quick_release_ms is not None:
         # Deliberately avoid any page round trip between entry and release.
         before = page_state()
+        sequence = metrics().get('file_drag_outcome', {}).get('sequence', 0)
         log = desk.run/'compositor.log'
         offset = log.stat().st_size
         tracer = None
@@ -388,29 +389,44 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
             if tracer:
                 tracer.terminate()
                 tracer.wait(timeout=5)
-        with log.open('rb') as stream:
-            stream.seek(offset)
-            trace = stream.read().decode(errors='replace')
-        match = re.search(r'wl_data_device@\d+\.start_drag, \((\d+),', trace)
-        assert match, 'missing Wayland file drag'
-        source = f'wl_data_source@{match[1]}'
-        canceled = f'{source}.cancelled()' in trace
-        performed = f'{source}.dnd_drop_performed()' in trace
-        assert canceled != performed, 'missing or ambiguous outcome for the quick drag'
-        terminal = f'{source}.cancelled()' if canceled else f'{source}.dnd_drop_performed()'
-        negotiation = trace.split(terminal, 1)[0]
-        entries = list(re.finditer(r'(wl_data_device@\d+)\.enter\((\d+), .*?, (wl_data_offer@\d+)', negotiation))
-        assert entries, 'pointer missed the receiver'
-        target, serial, offer = entries[-1].groups()
-        replies = negotiation[entries[-1].end():].split(f'{target}.drop()', 1)[0]
-        accepted = f'{offer}.accept, ({serial}, Some("text/uri-list"))' in replies
-        copy = f'{offer}.action(1)' in replies
-        entered = protocol_time(trace, f'{target}.enter({serial},')
-        ended = protocol_time(trace, terminal if canceled else f'{target}.drop()')
-        record('Wayland quick release outcome', accepted=accepted, copy=copy, canceled=canceled,
-               serial=int(serial), enter_to_terminal_us=protocol_delta(ended, entered))
+        outcome = metrics().get('file_drag_outcome')
+        if outcome:
+            record('compositor quick release outcome', **outcome)
+            assert outcome['sequence'] == sequence + 1 and outcome['since_entry_us'] is not None, outcome
+        if quiet_protocol:
+            assert outcome, 'missing compositor file drag result'
+            canceled = not outcome['validated']
+        else:
+            with log.open('rb') as stream:
+                stream.seek(offset)
+                trace = stream.read().decode(errors='replace')
+            match = re.search(r'wl_data_device@\d+\.start_drag, \((\d+),', trace)
+            assert match, 'missing Wayland file drag'
+            source = f'wl_data_source@{match[1]}'
+            canceled = f'{source}.cancelled()' in trace
+            performed = f'{source}.dnd_drop_performed()' in trace
+            assert canceled != performed, 'missing or ambiguous outcome for the quick drag'
+            terminal = f'{source}.cancelled()' if canceled else f'{source}.dnd_drop_performed()'
+            negotiation = trace.split(terminal, 1)[0]
+            entries = list(re.finditer(r'(wl_data_device@\d+)\.enter\((\d+), .*?, (wl_data_offer@\d+)', negotiation))
+            assert entries, 'pointer missed the receiver'
+            target, serial, offer = entries[-1].groups()
+            replies = negotiation[entries[-1].end():].split(f'{target}.drop()', 1)[0]
+            accepted = f'{offer}.accept, ({serial}, Some("text/uri-list"))' in replies
+            copy = f'{offer}.action(1)' in replies
+            entered = protocol_time(trace, f'{target}.enter({serial},')
+            ended = protocol_time(trace, terminal if canceled else f'{target}.drop()')
+            record('Wayland quick release outcome', accepted=accepted, copy=copy, canceled=canceled,
+                   serial=int(serial), enter_to_terminal_us=protocol_delta(ended, entered))
+            if canceled:
+                assert not re.search(r'wl_data_device@\d+\.drop\(', trace)
+            else:
+                assert accepted and copy and f'{target}.drop()' in negotiation, 'drop without URI acceptance and copy'
+                if trace_source_write:
+                    record_uri_write(desk.run/'files-writes.log', trace, source, target, record)
+            if outcome:
+                assert outcome['validated'] == (not canceled), outcome
         if canceled:
-            assert not re.search(r'wl_data_device@\d+\.drop\(', trace)
             activate_files()
             observed = page_state()
             assert not any(observed[key] for key in ('drops', 'changes', 'hoverFileCount', 'files', 'droppedNames')), observed
@@ -420,9 +436,6 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
                 assert (path.stat().st_ino, path.read_bytes()) == (identity, payload)
             record('quick release canceled without exposing files to the page', contents=observed)
         else:
-            assert accepted and copy and f'{target}.drop()' in negotiation, 'drop without URI acceptance and copy'
-            if trace_source_write:
-                record_uri_write(desk.run/'files-writes.log', trace, source, target, record)
             drop_and_verify('quick release delivers both files exactly once', before)
             page.locator('#upload').evaluate('(field) => { field.value = ""; }')
             activate_files()
@@ -544,15 +557,22 @@ def main():
                         help='pause Files until the pointer reaches the receiver, implying --single-motion')
     parser.add_argument('--quick-release-ms', type=int,
                         help='release without waiting for dragover after this many milliseconds')
+    parser.add_argument('--quiet-protocol', action='store_true',
+                        help='use compositor metrics instead of WAYLAND_DEBUG during quick release')
     parser.add_argument('--trace-source-write', action='store_true',
                         help='trace the private Files URI write during --quick-release-ms using strace')
     args = parser.parse_args()
+    if args.quiet_protocol and (args.quick_release_ms is None or args.trace_source_write or args.installed_bundle):
+        parser.error('--quiet-protocol requires a source build and --quick-release-ms without strace')
     if args.trace_source_write and args.quick_release_ms is None:
         parser.error('--trace-source-write requires --quick-release-ms')
     if args.quick_release_ms is not None:
         if args.quick_release_ms < 0 or args.backend != 'wayland' or args.delayed_start or args.browser != 'chrome':
             parser.error('quick release requires a nonnegative delay and ordinary Chrome Wayland drag startup')
-        os.environ['WAYLAND_DEBUG'] = 'server'
+        if args.quiet_protocol:
+            os.environ.pop('WAYLAND_DEBUG', None)
+        else:
+            os.environ['WAYLAND_DEBUG'] = 'server'
         args.single_motion = True
     if args.delayed_start:
         args.single_motion = True
@@ -576,7 +596,7 @@ def main():
     print(base, flush=True)
     label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
     result = dict(passed=False, checks=[], single_motion=args.single_motion, delayed_start=args.delayed_start,
-                  quick_release_ms=args.quick_release_ms, chooser=args.chooser,
+                  quick_release_ms=args.quick_release_ms, quiet_protocol=args.quiet_protocol, chooser=args.chooser,
                   download=args.download, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if args.browser == 'chrome':
@@ -642,7 +662,8 @@ def main():
                                     failures = exercise(desk, page, sources, record, backend=args.backend, label=label,
                                                         single_motion=args.single_motion, delayed_start=args.delayed_start,
                                                         quick_release_ms=args.quick_release_ms,
-                                                        trace_source_write=args.trace_source_write)
+                                                        trace_source_write=args.trace_source_write,
+                                                        quiet_protocol=args.quiet_protocol)
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:

@@ -218,6 +218,7 @@ impl ClientDndGrabHandler for Luma {
     fn started(&mut self, source: Option<WlDataSource>, _: Option<WlSurface>, seat: Seat<Self>) {
         if seat == self.seat {
             self.cancel_file_drag_motion();
+            self.file_drag_entered = None;
             self.clear_dock_folder_release();
             self.set_dock_file_drag_source(source);
             self.file_drag_start = self
@@ -231,6 +232,15 @@ impl ClientDndGrabHandler for Luma {
         if seat == self.seat {
             self.cancel_file_drag_motion();
             self.file_drag_start = None;
+            if self.dock_file_drag_source.is_some() {
+                // Smithay reports protocol validation, not consumption by the app.
+                let sequence = self.file_drag_outcome.map_or(1, |v| v.0.wrapping_add(1));
+                let elapsed = self
+                    .file_drag_entered
+                    .take()
+                    .map(|t| t.elapsed().as_micros());
+                self.file_drag_outcome = Some((sequence, validated, elapsed));
+            }
             self.dock_file_drag_source = None;
             self.record_dock_folder_release(target.as_ref(), validated);
         }
