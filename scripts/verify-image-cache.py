@@ -1124,6 +1124,23 @@ for (const [rate, supported, origin, hold] of [
   icon._sendMouse(150,950,0);
   assert.deepEqual(icon.preview,[MEDIUM_SCROLL_QUALITY,hold]);
   assert.equal(icon.scrollEnd,icon.dockEntryTimer);
+  const originalTimer = icon.scrollEnd;
+  icon.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
+  now += 60;
+  icon._sendMouse(158,950,0);
+  assert.equal(icon.bottomTravel,8);
+  assert.equal(icon.scrollEnd === originalTimer,hold === 320);
+  if (hold === 320) {
+    now += 100;
+    icon._sendMouse(166,950,0);
+    assert.equal(icon.scrollEnd,originalTimer);
+    now += 100;
+    icon._sendMouse(174,950,0);
+    assert.notEqual(icon.scrollEnd,originalTimer);
+    assert.deepEqual(icon.preview,[MEDIUM_SCROLL_QUALITY,90]);
+    now -= 200;
+  }
+  now -= 60;
 }
 // A delayed fine step can precede the entry timeout callback or land
 // during its one-shot wait for pixels. Neither case should reset travel.

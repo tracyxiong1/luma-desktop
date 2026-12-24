@@ -1515,16 +1515,20 @@ class ClearRFB extends RFB {
           // Keep these intermediate frames out of the lossless queue.
           const entering = this.lastPointer && this.lastPointer[1] < bottom &&
             this.health?.limits?.dock_sweep_quality === 4 && this.losslessBitsPerMs < 6000;
-          this.previewMotion(MEDIUM_SCROLL_QUALITY, entering ? 320 : reverse ? turnHold : 90);
+          const hold = entering ? 320 : reverse ? turnHold : 90;
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, hold);
+          this.dockEntryUntil = now + hold;
           if (reverse) this.dockTurnTimer = this.scrollEnd;
           this.dockEntryTimer = this.scrollEnd;
           this.awaitingDockPixels = true;
         } else if (sweeping && advanced && this.bottomTravel > 0 &&
                    (entryPending || this.dockEntryTimer === this.scrollEnd)) {
           // Steps as small as 8px can take several intervals to reach
-          // the sweep threshold. Only renew our own short entry timer.
-          this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
-          this.dockEntryTimer = this.scrollEnd;
+          // the sweep threshold. Never shorten the label or reversal hold.
+          if (this.scrollEnd !== this.dockEntryTimer || now + 90 >= (this.dockEntryUntil ?? 0)) {
+            this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
+            this.dockEntryTimer = this.scrollEnd;
+          }
         }
         this.bottomMoveAt = now;
       } else {
