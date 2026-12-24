@@ -69,17 +69,21 @@ def dock_intervals(probe):
             first, stop = bisect_left(motion, a), bisect_left(motion, b)
             if first < stop:
                 waits.append((b-motion[first], motion[first]-start, stop-first, i == len(inside)))
-        wait = None
-        if waits:
-            duration, offset, count, truncated = max(waits)
-            wait = dict(ms=round(duration), start_ms=round(offset), moves=count, truncated=truncated)
+        def describe(sample):
+            if sample is None:
+                return None
+            duration, offset, count, truncated = sample
+            return dict(ms=round(duration), start_ms=round(offset), moves=count, truncated=truncated)
+        # Separate the first movement after a pause from later stalls.
+        timing = dict(motion_wait=describe(max(waits, default=None)),
+                      first_motion_wait=describe(waits[0] if waits else None))
         gaps = [(b-a, a, b) for a, b in zip(changes, changes[1:]) if start <= a < b < end]
         if not gaps:
-            yield dict(max_ms=None, including_edges_ms=longest, motion_wait=wait)
+            yield dict(max_ms=None, including_edges_ms=longest, **timing)
             continue
         duration, left, right = max(gaps)
         yield dict(max_ms=round(duration), including_edges_ms=longest, start_ms=round(left-start),
-                   motion_wait=wait, moves=sum(left < t <= right for t in motion),
+                   **timing, moves=sum(left < t <= right for t in motion),
                    after_300_ms=max((round(d) for d, a, _ in gaps if a-start >= 300), default=None))
 
 
