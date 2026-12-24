@@ -418,10 +418,12 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int h
     }
     const struct { int dy, waiting; } cases[] = {
         {-2, 0}, {2, 0}, {-12, 0}, {12, 0}, {-2, 1}, {2, 1},
-        {-24, 0}, {24, 0}, {-24, 1}, {24, 1}
+        {-24, 0}, {24, 0}, {-24, 1}, {24, 1},
+        {-25, 0}, {25, 0}, {-48, 0}, {48, 0}, {-48, 1}, {48, 1}, {-49, 0}, {49, 0}
     };
     for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {
         int dy = cases[i].dy;
+        if (abs(dy) == 49 && hover_height != 150) continue;
         sraRgnMakeEmpty(client->copyRegion);
         sraRgnMakeEmpty(client->modifiedRegion);
         for (int y = 0; y < HEIGHT; ++y)
@@ -445,7 +447,8 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int h
                                            X + WIDTH, Y + HEIGHT + (dy < 0 ? dy : 0));
         // At 60 rows and a 24-row shift, the safety strips leave
         // too little reusable area to justify splitting this rectangle.
-        int split = !(hover_height == 60 && abs(dy) == 24);
+        int split = abs(dy) <= 48 && !(hover_height == 60 && abs(dy) >= 24)
+                    && !(hover_height == 72 && abs(dy) == 48);
         sraRegion *hole = sraRgnCreateRect(X + (split ? LEFT : 0), Y + TOP,
                                            X + (split ? RIGHT : WIDTH), Y + END);
         sraRgnSubtract(copy, hole);
@@ -1781,6 +1784,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_tall_damage(screen, client);
     check_grid_hover(screen, client, 0, 202);
     check_grid_hover(screen, client, 1, 202);
+    check_grid_hover(screen, client, 1, 150);
     check_grid_hover(screen, client, 0, 72);
     check_grid_hover(screen, client, 1, 72);
     check_grid_hover(screen, client, 1, 60);

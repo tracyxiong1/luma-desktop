@@ -1115,13 +1115,13 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     }
     // Removing a hover fill can interrupt matching rows for a whole
     // tile. Verify the columns beside it and exclude the changed box.
-    // A 12 logical pixel wheel step moves 24 rows on a 2x grid.
+    // Two coalesced 12 logical pixel steps move 48 rows on a 2x grid.
     const int gap = other - top - length;
     const int shift = abs(dy);
     // Two full-width safety strips are needed around a partial copy.
     // Skip scanning short rows when even a zero-width hole cannot pay for them.
     const int min_saved = 8 * 1024;
-    if (shift <= 24 && length + second >= height / 2 &&
+    if (shift <= 48 && shift < length && shift < second && length + second >= height / 2 &&
         (gap - 2 * shift) * width >= min_saved) {
         int left = width, right = 0;
         for (int row = top + length; row < other; ++row) {
