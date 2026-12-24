@@ -295,8 +295,9 @@ def exercise(run, runtime, page, proxy, results):
             socket.on('framesent', sent)
 
         page.on('websocket', track)
-    if results['trace_grid']:
+    if results['trace_grid'] or results['trace_dock']:
         source = (ROOT/'remote/viewer.js').read_text()
+    if results['trace_grid']:
         for marker, name in [('this.frameCopied = false;', 'decoded'),
                              ('  _sendEncodings(outputBoundary = false) {', 'encoding')]:
             assert source.count(marker) == 1
@@ -306,6 +307,15 @@ def exercise(run, runtime, page, proxy, results):
 window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.receivedBytes,
     rfb.scrollPreviewQuality, rfb._display.pending(), rfb.losslessBitsPerMs, Boolean(rfb.frameCopied), rfb.lastFragmentMs]);
 """
+    if results['trace_dock']:
+        source += '''
+window.dockDelivery = () => ({
+    bytes: rfb.health.receivedBytes, quality: rfb.scrollPreviewQuality,
+    sweep: !!rfb.narrowSweep, travel: rfb.bottomTravel, samples: rfb.dockSamples,
+    rate: rfb.losslessBitsPerMs, pending: !!rfb.frameStart, lastMs: rfb.lastFragmentMs,
+});
+'''
+    if results['trace_grid'] or results['trace_dock']:
         page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
     page.goto(link.geturl())
     connected = page.locator('body[data-state=connected]')
@@ -623,7 +633,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             # from the previous sweep are still arriving.
             canvas.evaluate("""c => {
                 const ctx = c.getContext('2d');
-                const trace = {frames: [], moves: [], starts: []};
+                const trace = {frames: [], moves: [], starts: [], delivery: []};
                 const stamp = () => Math.round(performance.now()*10)/10;
                 const move = e => {
                     if (e.isTrusted) trace.moves.push([stamp(),e.clientX,e.clientY]);
@@ -634,6 +644,7 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
                     let hash = 0;
                     for (let i=0; i<row.length; i+=4) hash=(31*hash+row[i])|0;
                     trace.frames.push([stamp(),hash]);
+                    if (window.dockDelivery) trace.delivery.push(window.dockDelivery());
                     id = requestAnimationFrame(frame);
                 };
                 window.addEventListener('mousemove',move,true);
@@ -739,6 +750,8 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             probe = canvas.evaluate('() => window.finishDockProbe()')
             assert len(probe['starts']) == len(changes) and probe['moves'] and probe['frames']
             (run.parent/'dock-trace.json').write_text(json.dumps(probe)+'\n')
+            if results['trace_dock']:
+                assert len(probe['delivery']) == len(probe['frames'])
             for sweep, interval in zip(results['hd_link'], dock_intervals(probe)):
                 sweep['canvas_interval'] = interval
             with exporter.open('rb') as log:
@@ -1224,6 +1237,7 @@ def main():
     parser.add_argument('--hd-soak-seconds', type=int, default=0)
     parser.add_argument('--turn-delay-ms', type=int, default=0, help='minimum pointer interval at HD sweep reversals')
     parser.add_argument('--skip-repeat', action='store_true', help='omit duplicate Dock endpoints on reversal')
+    parser.add_argument('--trace-dock', action='store_true', help='sample viewer delivery state during --vary-link Dock sweeps')
     parser.add_argument('--trace-grid', action='store_true', help='record HD grid launch, compositor export and decode timing')
     parser.add_argument('--grid-seconds', type=int, default=0, help='scroll the launcher in both resolutions and after recovery')
     fault = parser.add_mutually_exclusive_group()
@@ -1259,6 +1273,8 @@ def main():
     if args.vary_link:
         args.hd_soak_seconds = args.hd_soak_seconds or 12
         args.grid_seconds = args.grid_seconds or 12
+    if args.trace_dock and not args.vary_link:
+        parser.error('--trace-dock requires --vary-link')
     if args.trace_grid and not args.grid_seconds:
         parser.error('--trace-grid requires --grid-seconds or --vary-link')
     if args.interrupt_standard_grid:
@@ -1274,7 +1290,7 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
-                   trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
+                   trace_grid=args.trace_grid, trace_dock=args.trace_dock, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms,
                    fullscreen=args.fullscreen, brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,

@@ -439,12 +439,20 @@ class ClearRFB extends RFB {
     if (!hd.checked || this.scrollPreviewQuality !== MEDIUM_SCROLL_QUALITY ||
         this.awaitingDockPixels ||
         !(this.bottomTravel >= 32 && now - this.bottomMoveAt < 120) ||
-        bytes < 5120 || bytes > 32768 || elapsed <= 0) return;
+        bytes < 4096 || bytes > 32768 || elapsed <= 0) return;
     const rate = bytes * 8 / elapsed;
     const direction = rate < NARROW_PULL_BITS_PER_MS ? -1 : rate >= 3200 ? 1 : 0;
     this.dockSamples = direction * this.dockSamples > 0 ? this.dockSamples + direction : direction;
     if (this.dockSamples <= -2) this.dockConstrained = true;
     if (this.dockSamples >= 3) this.dockConstrained = false;
+    // Negotiate before the completion pull, not a pointer interval later.
+    // Only the current sweep may change quality between input events.
+    if (this.sweepTimer && this.sweepTimer === this.scrollEnd &&
+        this.health?.limits?.dock_sweep_quality === 4 &&
+        this.dockConstrained !== undefined && !!this.narrowSweep !== this.dockConstrained) {
+      this.narrowSweep = this.dockConstrained;
+      this._sendEncodings();
+    }
   }
 
   _framebufferUpdate() {
@@ -965,7 +973,11 @@ class ClearRFB extends RFB {
       const slowDock = hd.checked && this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY &&
         now - this.bottomMoveAt < 120 && this.losslessBitsPerMs < 1250 &&
         this.dockConstrained !== false;
-      const delay = slowDock ? 96 : narrowDock ? 64 : fastScroll ? 16 : 32;
+      // Back off speculative pulls after one slow sample. A quality change
+      // still needs confirmation from another transfer.
+      const slowing = hd.checked && this.dockSamples === -1 && this.bottomTravel >= 32 &&
+        this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120;
+      const delay = slowDock ? 96 : narrowDock || slowing ? 64 : fastScroll ? 16 : 32;
       this.motionTimer = setTimeout(pull, delay);
     };
     pull();

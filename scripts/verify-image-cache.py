@@ -539,7 +539,9 @@ for (const [rate,bytes,age,sweeping,expected] of [
   rfb = undefined;
 }
 // Check timer spacing independently from the first, immediate request.
-for (const [rate,travel,age,constrained,delay] of [
+for (const [rate,travel,age,constrained,delay,samples] of [
+  [4000,32,119,false,64,-1], [4000,32,120,false,32,-1],
+  [4000,31,0,false,32,-1], [4000,32,0,false,32,1],
   [1000,0,0,undefined,96], [1249,32,119,true,96], [1250,32,0,true,64],
   [1500,0,0,undefined,32], [1000,32,120,true,32], [1000,32,0,false,32],
 ]) {
@@ -547,7 +549,7 @@ for (const [rate,travel,age,constrained,delay] of [
   rfb = Object.assign(new PointerProbe(), {
     inputConnected:()=>true, _display:{pending:()=>false}, health:{check:()=>true},
     losslessBitsPerMs:rate, bottomMoveAt:now-age, bottomTravel:travel,
-    scrollPreviewQuality:MEDIUM_SCROLL_QUALITY, dockConstrained:constrained,
+    scrollPreviewQuality:MEDIUM_SCROLL_QUALITY, dockConstrained:constrained, dockSamples:samples,
     requestInputFrame(){ requests++; return true; },
   });
   rfb.followPointerMotion();
@@ -1204,15 +1206,28 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   dock._sendMouse(225,950,0);
   assert.deepEqual(levels, []);
   observe(55);
+  assert.deepEqual(levels,[true]); // do not wait for the next pointer event
   dock._sendMouse(235,950,0);
   observe(22);
   observe(22);
   dock._sendMouse(245,950,0);
   assert.deepEqual(levels, [true]);
   observe(22);
+  assert.deepEqual(levels,[true,false]);
   dock._sendMouse(255,950,0);
   assert.deepEqual(levels, [true,false]);
   assert.equal(dock.losslessBitsPerMs,4000);
+  // A narrow reversal often carries 4–5 KiB of icon pixels after one
+  // large frame. Ignore smaller samples and require two eligible ones.
+  observe(49);
+  dock.observeDockTransfer(4095,24,now);
+  assert.deepEqual(levels,[true,false]);
+  dock.observeDockTransfer(4677,23,now);
+  assert.deepEqual(levels,[true,false,true]);
+  dock.scrollEnd = {}; // another gesture has replaced the sweep timer
+  for (let i=0; i<3; ++i) dock.observeDockTransfer(4096,8,now);
+  assert.equal(dock.dockConstrained,false);
+  assert.deepEqual(levels,[true,false,true]);
   dock.endHDScroll();
   assert.equal(dock.dockConstrained,undefined);
   assert.equal(dock.dockSamples,0);
