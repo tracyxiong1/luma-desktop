@@ -1109,7 +1109,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == gtk_id,
                  'pointer reaches the actual drag source window before pressing')
-            drag(origin, row_point(target.name), ready,
+            # Wait for the XDND source to see the negotiated action as well
+            # as the Files highlight before releasing an accepted drop.
+            def accepted():
+                return ready() and (not xwayland_source or gtk_state()['file_drag_accepted'])
+
+            drag(origin, row_point(target.name), accepted if ready else None,
                  lambda: gtk_state()['file_drags_started'] > before)
 
         def finish():
@@ -1159,6 +1164,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         incoming(link, lambda: highlighted(link))
         initial_scan = files()['generation']
+        reads = gtk_state()['file_drag_reads']
         replacement_link = source/'.new-shortcut'
         replacement_link.symlink_to(new_link_target, target_is_directory=True)
         replacement_link.replace(link)
@@ -1166,6 +1172,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         x, y = row_point(link.name)
         desk.send('mousemove', x+3, y, 'sleep', .08, 'mousemove', x+6, y)
         finish()
+        if xwayland_source:
+            assert gtk_state()['file_drag_reads'] == reads, 'revoked link requested the source payload'
         assert not list(new_link_target.iterdir()) and {b['id'] for b in files()['batches']} == copies
         assert {item.name: item.read_bytes() for item in link_target.iterdir()} == originals
         record('moving within a retargeted link row does not copy to its new directory')

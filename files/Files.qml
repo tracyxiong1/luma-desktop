@@ -1304,7 +1304,8 @@ ApplicationWindow {
                     generation = browser.generation
                 }
                 const ready = !loadingRow || (refreshingFolder && index === boundRow.index)
-                drag.accept(ready && mode.length ? Qt.CopyAction : Qt.IgnoreAction)
+                if (ready && mode.length) drag.accept(Qt.CopyAction)
+                else drag.accepted = false
                 return
             }
             boundRow = null
@@ -1371,7 +1372,9 @@ ApplicationWindow {
         onDropped: drop => {
             const bindingFormat = "application/x-luma-desktop-file-copy+json"
             const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
-            if (offersCopy(drop) && fileTasks.dropFiles(area, destinationKind, indexAt(drop), drop.source || null,
+            // A rescan can revoke the hovered row before the source releases.
+            // Do not request a payload for a target we have already rejected.
+            if (mode.length && offersCopy(drop) && fileTasks.dropFiles(area, destinationKind, indexAt(drop), drop.source || null,
                                                        drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
                                                        desktopCopy ? drop.getDataAsArrayBuffer(bindingFormat) : new ArrayBuffer(0)))
                 drop.accept(Qt.CopyAction)
