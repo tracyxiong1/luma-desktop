@@ -151,22 +151,32 @@ def exercise(page, live, run, control, report, link):
 
     # Keep pushing past the first row. The visible text must return while
     # the wheel is still sending outward momentum, not only after release.
-    report['edge_ink'] = canvas.evaluate("""async (c,[x,y]) => {
+    edge_probe = """async (c,[x,y,step]) => {
         const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
         const read = () => ctx.getImageData(x-145,y-80,290,160).data;
         const before = read(), ink = [], samples = [];
         for (let i=0; i<before.length; i+=4) if (before[i]<100) ink.push(i);
         if (ink.length<100) throw Error('missing reference text');
         for (let n=0; n<48; n++) {
-            c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:-12,
+            c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:-step,
                 clientX:rect.left+x*rect.width/c.width,clientY:rect.top+y*rect.height/c.height}));
             await new Promise(resolve=>setTimeout(resolve,24));
             const pixels = read();
             samples.push(ink.filter(i=>pixels[i]<140).length/ink.length);
         }
         return samples;
-    }""", [x,y])
-    assert min(report['edge_ink']) < .9 and min(report['edge_ink'][-5:]) >= .95, report['edge_ink']
+    }"""
+    for key, step in (("edge_ink", 12), ("fine_edge_ink", 2), ("bottom_edge_ink", -2)):
+        if step < 0:
+            desk.click(window, box)
+            desk.send("key", "End")
+            wait(lambda: layout()["contentY"] > 1440, "End reaches the last page")
+            page.wait_for_timeout(700)
+            report["bottom_offset"] = layout()["contentY"]
+        if key == "fine_edge_ink":
+            time.sleep(.2)  # Start a new gesture after the momentum tail.
+        samples = report[key] = canvas.evaluate(edge_probe, [x, y, step])
+        assert min(samples) < .9 and min(samples[-5:]) >= .95, (key, samples)
 
 
 def main():

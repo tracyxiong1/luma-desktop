@@ -13,6 +13,12 @@ WheelHandler {
     // A trackpad can keep sending momentum long after reaching the edge.
     // Once saturated, let the return finish even during that tail.
     property Timer edgeTail: Timer { interval: 140 }
+    // Fine momentum can approach the cap for seconds. Limit how long
+    // outward samples can postpone the return, even below saturation.
+    property Timer stretchWindow: Timer {
+        interval: 112
+        onTriggered: if (scroll.settle.running) scroll.edgeTail.restart()
+    }
     // Keep the fractional stretch between events even when the grid
     // rounds contentY to a whole pixel. Rebase after external movement.
     property real lastEdge: 0
@@ -58,6 +64,7 @@ WheelHandler {
     onReduceMotionChanged: {
         if (!reduceMotion || !view) return
         edgeTail.stop()
+        stretchWindow.stop()
         rebound.stop()
         settle.stop()
         if (view.contentY !== boundedY) {
@@ -92,7 +99,8 @@ WheelHandler {
         const edge = Math.max(view.originY, Math.min(bottom, boundedY - distance))
         const excess = boundedY - distance - edge
         let stretch = 0
-        if (pixels && excess && !reduceMotion && view.height > 0 && bottom > view.originY) {
+        if (pixels && excess && !reduceMotion && stretchLimit > 0 && view.height > 0 && bottom > view.originY) {
+            if (!continuing || excess * lastStretch <= 0) stretchWindow.restart()
             // Resist outward motion. A reversal immediately moves the list
             // back into its range without paying off the previous stretch.
             const cap = Math.min(stretchLimit, view.height / 6)

@@ -129,6 +129,22 @@ Flickable {
         assert offsets[-5:] == [0] * 5, offsets
         assert wheel(-direction * 6) == edge + direction * 6
     view.setProperty('stretchLimit', 40)
+    # Fine trackpad momentum may never reach the stretch cap. It must
+    # still return to rest while the device is sending outward events.
+    tails = []
+    for limit, step in ((10, 1), (40, 2)):
+        view.setProperty('stretchLimit', limit)
+        for edge, direction in ((0, 1), (400, -1)):
+            view.setProperty('contentY', edge)
+            offsets = []
+            for _ in range(36):
+                offsets.append((edge - wheel(step * direction)) * direction)
+                QTest.qWait(16)
+            print('fine tail', limit, edge, offsets)
+            tails.append(offsets)
+            assert 0 < max(offsets) <= limit and min(offsets) >= 0, offsets
+            assert wheel(-direction * 6) == edge + direction * 6
+    assert all(row[-5:] == [0] * 5 for row in tails), tails
     # Splitting a wheel notch must preserve its total travel.
     for count in (8, 10, 12, 24, 120):
         view.setProperty('contentY', 100)
