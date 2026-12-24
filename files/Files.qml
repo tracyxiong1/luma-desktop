@@ -3158,9 +3158,10 @@ ApplicationWindow {
                 }
                 Item {
                     id: inlineTrail
-                    // Composite the scrolling path inside its own bounds so a resize
-                    // cannot paint a clipped ancestor over the search group.
-                    layer.enabled: chrome.tabbedNavigation && visible
+                    // Isolate the trail from Search during resize. On scaled
+                    // software outputs a cached layer can crop the glyphs.
+                    layer.enabled: chrome.tabbedNavigation && visible && browser.renderScale === 1
+                    clip: chrome.tabbedNavigation && !layer.enabled
                     visible: chrome.navigationOnly
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0

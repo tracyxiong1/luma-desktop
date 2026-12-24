@@ -799,6 +799,33 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             record('icon size and reopen fit simultaneously after opening and closing a second tab')
 
     if desk.remote:
+        if screenshot and check_hints and not dark and not contrast:
+            desk.remote.configure_output(840, 520, 1.5)
+
+            def fractional_trail():
+                ui = view()
+                current = desk.window(FILES)
+                if ui.get('scale') != 1.5 or current['layout_pending'] or ui['resizeFrame']['width'] != 840:
+                    return None
+                trail = ui['trailBox']
+                left = round((current['x'] - current['geometry_offset']['x'] + trail['x']) * 1.5)
+                cy = round((current['y'] - current['geometry_offset']['y'] + trail['y'] + trail['height']/2) * 1.5)
+                image = capture(desk.session['display'], desk.session['xauthority'], None,
+                                desk.session['host_window'])
+                if image.size != (1260, 780):
+                    return None
+                # The Home icon must extend above and below the trail center.
+                # A cropped layer can still expose the full accessible button.
+                for top in (cy-13, cy+3):
+                    band = image.crop((left, top, left+62, top+10)).convert('RGB')
+                    if sum(b-r > 80 for r, g, b in band.get_flattened_data()) < 12:
+                        return None
+                gap = image.crop((left-12, cy-6, left, cy+6)).convert('L')
+                return image if gap.getextrema()[0] > 190 else None
+
+            image = wait(fractional_trail, 'complete inline Home icon separated from Search at 1.5x')
+            image.save(desk.run/'trail-fractional.png')
+            record('scaled inline path draws both halves of Home without overlapping Search')
         desk.remote.configure_output(640, 480, 1.5)
         frame = wait(lambda: (ui := view()).get('scale') == 1.5 and ui['resizeFrame']['width'] <= 640
                      and not desk.window(FILES)['layout_pending'] and ui['resizeFrame'],
