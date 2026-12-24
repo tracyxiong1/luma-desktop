@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Drive the offline assistant and revocable screen context through native UI."""
 import argparse
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ import tempfile
 from control_client import ControlClient
 from profile_record import read_private_json
 from session_profile import SessionProfile
-from validation import path_identity, upstream_qt_mappings, wait
+from validation import DesktopTarget, path_identity, upstream_qt_mappings, wait
 from validation_remote import RemoteInput
 
 
@@ -38,7 +37,7 @@ class Interface:
         self.desk, self.a11y = desk, a11y
         window = desk.open_app(TITLE, APP)
         self.pid = window['pid']
-        upstream_qt_mappings(self.pid)
+        upstream_qt_mappings(self.pid, desk.session.get('verification_qt_libraries'))
         self.restore()
 
     def target(self, pid):
@@ -404,7 +403,11 @@ def main():
     parser.add_argument('--compact', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    target = DesktopTarget(HELPERS, args.installed_bundle)
+    if target.manifest:
+        args.profile = target.manifest['profile']
     base = Path(tempfile.mkdtemp(prefix='context-assistant-', dir=ROOT/'.local/verification'))
     home, profile, run = base/'home', base/'profile', base/'live'
     home.mkdir(mode=0o700)
@@ -430,7 +433,7 @@ def main():
         'scripts/profile_record.py'))]
     result = dict(passed=False, capture=args.with_capture, remote=args.remote_input, compact=args.compact,
                   profile=args.profile, checks=[],
-                  source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})
+                  source_sha256=target.sources(paths))
 
     def record(name):
         result['checks'].append(name)
@@ -439,7 +442,7 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identity = [path_identity(path) for path in reference]
     try:
-        with HELPERS['launch'](run, home, profile, demo=args.with_capture, remote=args.remote_input,
+        with target.launch(run, home, profile, demo=args.with_capture, remote=args.remote_input,
                                extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
@@ -460,6 +463,7 @@ def main():
                         remote.close(control)
         assert identity == [path_identity(path) for path in reference]
         record('the isolated desktop retires without modifying the reference display')
+        target.check_seal(result)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

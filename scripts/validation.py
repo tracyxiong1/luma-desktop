@@ -142,3 +142,47 @@ def owned_process(*args, stop_timeout=3, **kwargs):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+class DesktopTarget:
+    """Launch the checkout or a named sealed release using the same desktop fixture."""
+
+    def __init__(self, helpers, bundle):
+        self.root = Path(__file__).resolve().parents[1]
+        self.start = helpers['launch']
+        self.manifest = None
+        if bundle:
+            from releasectl import Releases
+
+            self.root, self.manifest, self.start = helpers['installed_launch'](*bundle)
+            self.releases = Releases(Path(bundle[0]))
+            self.name = bundle[1]
+            self.libraries, = self.root.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+
+    def sources(self, paths):
+        checkout = Path(__file__).resolve().parents[1]
+        hashes = {}
+        for path in paths:
+            relative = path.relative_to(checkout)
+            # Fixture clients and verification scripts are built/run by the checkout.
+            fixture = path.name.startswith('verify-') or relative.parts[0] == 'tests' or path.name == 'validation_compact.py'
+            source = path if fixture else self.root/relative
+            hashes[str(relative)] = hashlib.sha256(source.read_bytes()).hexdigest()
+        return hashes
+
+    @contextmanager
+    def launch(self, *args, **kwargs):
+        with self.start(*args, **kwargs) as (process, session):
+            if self.manifest:
+                binary = self.root/'target'/self.manifest['profile']/'luma-compositor'
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == binary
+                with binary.open('rb') as stream:
+                    assert hashlib.file_digest(stream, 'sha256').hexdigest() == session['compositor_build']['sha256']
+                session = dict(session, verification_qt_libraries=self.libraries)
+            yield process, session
+
+    def check_seal(self, result):
+        if self.manifest:
+            result['bundle'] = {key: self.manifest[key] for key in ('name', 'commit', 'payload')}
+            result['sealed_after_run'] = self.releases.validate(self.name) == (self.root, self.manifest)
+            assert result['sealed_after_run']

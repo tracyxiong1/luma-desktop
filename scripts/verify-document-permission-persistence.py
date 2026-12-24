@@ -556,10 +556,10 @@ def main():
     before = [path_identity(path) for path in reference]
     sources = ['scripts/run-session.py', 'scripts/portal_documents.py']
     if portal_version:
-        sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py',
-                        'scripts/document_restrictions.py'))
-        if (product/'scripts/portal_document_receipts.py').exists():
-            sources.append('scripts/portal_document_receipts.py')
+        sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py'))
+        for module in ('scripts/document_restrictions.py', 'scripts/portal_document_receipts.py'):
+            if (product/module).is_file():
+                sources.append(module)
     else:
         sources.extend(('dependencies/portal/frontend-source.json',
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))

@@ -12,7 +12,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import DesktopTarget, path_identity, wait
 from validation_compact import fills_compact_primary
 from validation_remote import RemoteInput
 from widget_registry import WidgetRegistry
@@ -309,7 +309,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compact', action='store_true', help='exercise the 320-pixel primary and confirm controls')
     parser.add_argument('--remote-input', action='store_true', help='use authenticated RFB input for the compact run')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    target = DesktopTarget(HELPERS, args.installed_bundle)
     if args.remote_input and not args.compact:
         parser.error('--remote-input requires --compact')
     directory = ROOT/'.local/verification'
@@ -330,8 +332,7 @@ def main():
         'run-session.py', 'widget_host.py', 'widget_registry.py', 'widget_sandbox.py',
         'widget_extension_runner.py', 'validation_compact.py', 'verify-widget-host.py')),
         *(ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Widgets.qml', 'widget_extensions.py'))]
-    result = dict(passed=False, checks=[], compact=args.compact, remote_input=args.remote_input, source_sha256={
-        str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
+    result = dict(passed=False, checks=[], compact=args.compact, remote_input=args.remote_input, source_sha256=target.sources(sources))
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -343,7 +344,7 @@ def main():
         if args.compact:
             run = base/'compact'
             flags = [*FLAGS, '--profile', 'release', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
-            with HELPERS['launch'](run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session):
+            with target.launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session):
                 result['compositor_sha256'] = session['compositor_build']['sha256']
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -353,11 +354,12 @@ def main():
                         if remote:
                             remote.close(control)
             assert process.returncode == 0 and [path_identity(path) for path in reference] == identity
+            target.check_seal(result)
             result['passed'] = True
             return
 
         run = base/'native'
-        with HELPERS['launch'](run, home, profile, extra_args=FLAGS) as (_, session):
+        with target.launch(run, home, profile, extra_args=FLAGS) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 native(HELPERS['Desktop'](run, session, control), registry, program, record)
@@ -365,7 +367,7 @@ def main():
         program.unlink()
         manifest.unlink()
         run = base/'remote'
-        with HELPERS['launch'](run, home, profile, remote=True, extra_args=FLAGS) as (_, session):
+        with target.launch(run, home, profile, remote=True, extra_args=FLAGS) as (_, session):
             assert result['compositor_sha256'] == session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control)
@@ -375,14 +377,14 @@ def main():
                     remote.close(control)
 
         run = base/'reopened'
-        with HELPERS['launch'](run, home, profile, extra_args=FLAGS) as (_, session):
+        with target.launch(run, home, profile, extra_args=FLAGS) as (_, session):
             with ControlClient(session['runtime']) as control:
                 remove_reopened(HELPERS['Desktop'](run, session, control), registry, record)
 
         manifest.write_bytes(manifest_bytes)
         program.write_text(SOURCE)
         run = base/'temporary'
-        with HELPERS['launch'](run, home, None, extra_args=FLAGS) as (_, session):
+        with target.launch(run, home, None, extra_args=FLAGS) as (_, session):
             with ControlClient(session['runtime']) as control:
                 desk = HELPERS['Desktop'](run, session, control)
                 page(desk)
@@ -394,7 +396,7 @@ def main():
         record('a session without a persistent profile uses its own temporary registry')
 
         run = base/'default'
-        with HELPERS['launch'](run, home, profile) as (_, session):
+        with target.launch(run, home, profile) as (_, session):
             assert session['widgets'] == {'status': 'disabled'}
             with ControlClient(session['runtime']) as control:
                 desk = HELPERS['Desktop'](run, session, control)
@@ -403,6 +405,7 @@ def main():
                 assert not section(desk)['available']
         assert [path_identity(path) for path in reference] == identity
         record('ordinary sessions keep the management page disabled and the host reference display intact')
+        target.check_seal(result)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

@@ -13,7 +13,7 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import DesktopTarget, path_identity, wait
 from validation_remote import RemoteInput
 
 
@@ -190,7 +190,9 @@ def exercise(desk, binary, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    target = DesktopTarget(HELPERS, args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='sdr-color-', dir=ROOT/'.local/verification'))
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
@@ -199,8 +201,7 @@ def main():
         'crates/luma-compositor/src/main.rs', 'crates/luma-compositor/src/control.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/virtual_secondary.rs',
         'crates/luma-compositor/src/winit/render.rs', 'settings/Displays.qml', 'Cargo.lock'))]
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
-        str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=target.sources(sources))
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in refs]
 
@@ -211,7 +212,7 @@ def main():
     try:
         binary, result['protocol_sha256'] = build(base)
         options = ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
-        with HELPERS['launch'](run, home, None, remote=args.remote_input, demo=False, extra_args=options,
+        with target.launch(run, home, None, remote=args.remote_input, demo=False, extra_args=options,
                                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
@@ -223,6 +224,7 @@ def main():
                         device.close(control)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == original
         record('the isolated desktop retires and reference display is untouched')
+        target.check_seal(result)
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

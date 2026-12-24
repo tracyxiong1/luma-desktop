@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the native screen text entry point and revocation against real input."""
 import argparse
-from hashlib import sha256
 import json
 from pathlib import Path
 import runpy
@@ -15,10 +14,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from capture import capture
 from control_client import ControlClient
-from ocr_runtime import verify
+from ocr_runtime import destination, verify
 from portal_screen_text import LEASE_SECONDS, SOCKET_NAME
 from session_profile import SessionProfile
-from validation import path_identity, upstream_qt_mappings, wait
+from validation import DesktopTarget, path_identity, upstream_qt_mappings, wait
 from validation_remote import RemoteInput
 
 
@@ -93,7 +92,7 @@ def exercise(desk, a11y, commands, report, record):
     images = runtime/'screenshots'
     app = desk.open_app('Screen Text', APP)
     app_pid = app['pid']
-    report['qt_mappings'] = upstream_qt_mappings(app_pid)
+    report['qt_mappings'] = upstream_qt_mappings(app_pid, desk.session.get('verification_qt_libraries'))
     record('Screen Text maps the official PySide Qt Gui, Wayland client and xdg-shell plugin')
 
     def dock_rows():
@@ -333,7 +332,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compact', action='store_true')
     mode.add_argument('--fullscreen-requester', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    target = DesktopTarget(HELPERS, args.installed_bundle)
+    if target.manifest:
+        args.profile = target.manifest['profile']
     base = Path(tempfile.mkdtemp(prefix='screen-text-', dir=ROOT/'.local/verification'))
     commands = base/'commands'
     commands.mkdir(mode=0o700)
@@ -355,9 +358,8 @@ def main():
         'shell/main.py', 'scripts/application_service.py'))]
     result = dict(passed=False, remote=args.remote_input, compact=args.compact, profile=args.profile,
                   fullscreen_requester=args.fullscreen_requester,
-                  checks=[], ocr_runtime_lock=verify()[1],
-                  source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
-                                 for path in source_files})
+                  checks=[], ocr_runtime_lock=verify(target.root/destination().relative_to(ROOT) if target.manifest else None)[1],
+                  source_sha256=target.sources(source_files))
 
     def record(name):
         result['checks'].append(name)
@@ -368,7 +370,7 @@ def main():
     try:
         flags = ['--with-screen-text', '--session-locker', wrapper, '--profile', args.profile]
         env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
-        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
+        with target.launch(run, home, profile, demo=False, remote=args.remote_input,
                                extra_args=flags, extra_env=env) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
@@ -382,6 +384,7 @@ def main():
                         remote.close(control)
         assert identity == [path_identity(path) for path in references]
         record('the private service and runtime retire while the reference display stays unchanged')
+        target.check_seal(result)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
