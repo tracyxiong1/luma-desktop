@@ -418,6 +418,8 @@ def session_options():
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
+    remote_mode.add_argument("--direct-desktop", action="store_true",
+                             help="start the interactive headless browser desktop, optionally with --session-profile")
     parser.add_argument("--remote-port", type=int,
                         help="keep this loopback port across remote gateway restarts")
     parser.add_argument("--remote-https-origin", type=https_origin,
@@ -478,6 +480,11 @@ def main():
     # killed before its finally block leaves the session reparented.
     parser, args = session_options()
     args.verifier_pid = int(os.environ.pop("LUMA_VERIFIER_PID", "0"))
+    if args.direct_desktop:
+        args.headless = args.with_remote = True
+        # Never reseed an existing profile with preview defaults.
+        if args.session_profile is None:
+            args.desktop_preview = True
     if args.desktop_preview and args.session_profile:
         parser.error("--desktop-preview cannot be combined with --session-profile")
     if args.chromium_executable is not None:
@@ -513,6 +520,7 @@ def main():
 
 
 def launch_generation(parser, args, core_recovery=None):
+    interactive = args.direct_desktop or (args.desktop_preview and args.headless)
     use_xvfb = args.host_wayland is None and not args.headless
     if args.terminal_backend is None:
         try:
@@ -1238,7 +1246,7 @@ def launch_generation(parser, args, core_recovery=None):
                 frame_core, frame_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 frame_fd = peers.enter_context(frame_core).fileno()
                 compositor_env['LUMA_HEADLESS_FRAME_FD'] = str(frame_fd)
-                if args.desktop_preview:
+                if interactive:
                     compositor_env['LUMA_HEADLESS_CURSOR'] = '1'
                 core_fds += (frame_fd,)
             if args.with_portal:
@@ -1387,7 +1395,7 @@ def launch_generation(parser, args, core_recovery=None):
                 qt_env[key] = qt_base_environment[key]
         shell_env = dict(qt_env, LD_LIBRARY_PATH=shell_qt_environment['LD_LIBRARY_PATH'],
                          LUMA_SHELL_INPUT_RECEIPTS='1', LUMA_SHELL_STATE_LOG=str(run / "shell-state.json"))
-        shell_env['LUMA_HEADLESS_PREVIEW'] = '1' if args.desktop_preview and args.headless else '0'
+        shell_env['LUMA_HEADLESS_PREVIEW'] = '1' if interactive else '0'
         shell_env.pop('LUMA_WIDGET_SNAPSHOT', None)
         if widget_host:
             shell_env['LUMA_WIDGET_SNAPSHOT'] = str(widget_host.path)
@@ -1721,7 +1729,7 @@ def launch_generation(parser, args, core_recovery=None):
         # Compile only the pinned Files UI while the preview connects. Qt
         # validates its own per-session cache when the user opens Files.
         files_cache = None
-        if (args.desktop_preview and args.headless and args.with_remote
+        if (interactive and args.with_remote
                 and not qt_env.get('QML_DISABLE_DISK_CACHE')):
             try:
                 files_cache = launch([str(ROOT/'.local/venv/bin/python'), 'scripts/cache-files-qml.py'],
@@ -1831,7 +1839,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--view-only-capture'] if args.remote_stock_capture or args.headless else []),
-                              *(['--interactive-preview'] if args.desktop_preview and args.headless else []),
+                              *(['--interactive-preview'] if interactive else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
@@ -1883,7 +1891,7 @@ def launch_generation(parser, args, core_recovery=None):
                 raise RuntimeError('The retiring remote lease has no terminal boundary')
             link = (run/'remote-url').read_text().strip()
             port = manifest['remote']['port']
-            query = re.escape('?lite=1&hd=1') if args.desktop_preview and args.headless else ''
+            query = re.escape('?lite=1&hd=1') if interactive else ''
             match = re.fullmatch(rf'http://127\.0\.0\.1:{port}/{query}#token=([A-Za-z0-9_-]{{43}})', link)
             if match is None:
                 raise RuntimeError('Cannot preserve the remote browser session')

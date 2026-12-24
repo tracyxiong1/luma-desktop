@@ -548,14 +548,16 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 
 ### 高清与轻量直连
 
-在工作区运行 `scripts/run-session.sh --headless --desktop-preview --with-remote --profile release`。先用 `cargo build --locked --release -p luma-compositor` 构建，并执行 `scripts/bootstrap-remote.sh` 准备远程组件。
+在工作区运行 `scripts/run-session.sh --direct-desktop --profile release`。先用 `cargo build --locked --release -p luma-compositor` 构建，并执行 `scripts/bootstrap-remote.sh` 准备远程组件。
 
 要在直连桌面使用 X11 应用和中文输入法，先按上文准备兼容组件，然后运行以下命令。它会启动独立的 XWayland 和 Fcitx，进入桌面时不会自动打开测试窗口。
 
 ```bash
-scripts/run-session.sh --headless --desktop-preview --with-remote --profile release \
+scripts/run-session.sh --direct-desktop --profile release \
   --with-xwayland --with-ime --with-x11-ime
 ```
+
+想保留 Dock 固定项和外观设置时，在上述任一命令后追加 `--session-profile "$PWD/.local/desktop-profile"`。首次使用请指定一个新目录。退出后重新使用同一个目录，打开新会话生成的链接。已有配置不会被预览初始值覆盖。省略配置目录时，`--direct-desktop` 等同于 `--headless --desktop-preview --with-remote`。直连桌面保留应用启动状态提示，省去 Dock 反复弹跳、窗口切换进度过渡和显示桌面时的边框淡入淡出。本地会话仍按原设置播放动画。
 
 两种命令生成的 `remote-url` 已包含 `?lite=1&hd=1`，直接打开完整链接即可。使用端口转发时只替换主机和端口，保留查询参数与 `#token=…`。旧版链接如果没有查询参数，可在 `#token=…` 前加 `?lite=1&hd=1`。
 

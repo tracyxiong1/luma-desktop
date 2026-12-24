@@ -25,7 +25,13 @@ scripts/run-session.sh --desktop-preview --with-remote
 
 Keep the terminal open. The launcher prints a session directory. Open the full link from the `remote-url` file in that directory in a browser on the same machine. **The link contains credentials.** Keep it out of public logs and version control.
 
-On a Devbox without a GPU, use `scripts/run-session.sh --headless --desktop-preview --with-remote` for the [direct preview](GUIDE.md#高清与轻量直连). Its generated link enables HD, a local pointer, and automatic reconnection. On a slow connection, clear the **高清** (HD) checkbox.
+On a Devbox without a GPU, use `scripts/run-session.sh --direct-desktop` for the [direct preview](GUIDE.md#高清与轻量直连). Its generated link enables HD, a local pointer, and automatic reconnection. On a slow connection, clear the **高清** (HD) checkbox.
+
+To keep your Dock layout and settings between direct sessions, run the same command each time with a private profile directory. Omit the profile for a fresh temporary desktop.
+
+```bash
+scripts/run-session.sh --direct-desktop --session-profile "$PWD/.local/desktop-profile"
+```
 
 To connect from another computer, follow the [SSH port forwarding instructions](GUIDE.md#浏览器连接). Press **Ctrl+C** in the launcher terminal to stop the session.
 
