@@ -180,7 +180,16 @@ def verify(version):
             assert sum(len(split_cache.encode(m)) for m in chunks) < len(data) - 540
             messages.extend(chunks)
     messages.extend(tile(i, i % 400) for i in range(1100))
+    # The transport treats WEBP payloads as opaque, including embedded
+    # JPEG markers. A malformed length or split RIFF must stay lossless.
+    payload = b'WEBPVP8L' + block(9) + rng.randbytes(512)
+    webp = b'RIFF' + len(payload).to_bytes(4, 'little') + payload
+    webp_pair = len(messages)
+    messages.extend([webp, webp, first + webp + second, webp * 3,
+                     webp[:-1] + b'x', webp[:13], webp[13:],
+                     b'RIFF' + bytes([255])*4 + payload + webp, b'RIFF' + webp])
     frames = [cache.encode(m) for m in messages]
+    assert len(frames[webp_pair+1]) == 5 and len(frames[webp_pair+3]) == 13
     wire_frames = frames
     if version == 3:
         import zlib

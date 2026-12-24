@@ -296,39 +296,57 @@ class ImageCache:
     def encode(self, data):
         # Commands carry a literal prefix length and either a new block
         # length or a high-bit reference. The final literal tail is implicit.
-        if b'\xff\xd8\xff' not in data:
+        webp = data.find(b'RIFF') if b'WEBPVP8L' in data else -1
+        if webp < 0 and b'\xff\xd8\xff' not in data:
             self.saved -= 1
             return b'\x00' + data
         commands = bytearray()
         literals = bytearray()
         start = pos = 0
         while len(commands) < 128:
-            left = data.find(b'\xff\xd8\xff', pos)
-            if left < 0:
-                break
-            end = data.find(b'\xff\xd9', left + 3)
-            # A scan can continue into the next transport message. Reuse
-            # the complete header now and pass the partial scan literally.
-            pos = end + 2 if end >= 0 else len(data)
-            if pos - left < 256:
-                continue
-            # Tight JPEGs often share tables even when all scan data changes.
-            # Split only when both blocks fit the existing wire format.
-            scan = data.find(b'\xff\xda', left + 3, pos)
-            if end < 0:
-                if scan < left + 256:
-                    break
-                edges = (scan,)
-            elif len(commands) <= 120 and left + 256 <= scan <= pos - 256:
-                edges = (scan, pos)
-            else:
+            # Lossless WebP tiles can recur after returning to a Dock icon.
+            # Cache only complete blocks in this message. Never buffer a
+            # partial image or interpret JPEG markers inside a matched tile.
+            if 0 <= webp < pos:
+                webp = data.find(b'RIFF', pos)
+            left = data.find(b'\xff\xd8\xff', pos, webp if webp >= 0 else len(data))
+            if webp >= 0 and left < 0:
+                left = webp
+                pos = left + 4
+                if data[left+8:left+16] != b'WEBPVP8L':
+                    continue
+                size = 8 + int.from_bytes(data[left+4:left+8], 'little')
+                if size < 256 or left + size > len(data):
+                    continue
+                pos = left + size
                 edges = (pos,)
-            # Keep dimensions literal so tables survive changing tile sizes.
-            gap = None
-            if self.version >= 2 and len(commands) <= 128 - 3 * 4:
-                gap = _dimension_gap(data, left, scan)
-                if gap is not None:
-                    edges = (gap, scan, pos) if end >= 0 and pos - scan >= 128 else (gap, scan)
+                gap = None
+            else:
+                if left < 0:
+                    break
+                end = data.find(b'\xff\xd9', left + 3)
+                # A scan can continue into the next transport message. Reuse
+                # the complete header now and pass the partial scan literally.
+                pos = end + 2 if end >= 0 else len(data)
+                if pos - left < 256:
+                    continue
+                # Tight JPEGs often share tables even when all scan data changes.
+                # Split only when both blocks fit the existing wire format.
+                scan = data.find(b'\xff\xda', left + 3, pos)
+                if end < 0:
+                    if scan < left + 256:
+                        break
+                    edges = (scan,)
+                elif len(commands) <= 120 and left + 256 <= scan <= pos - 256:
+                    edges = (scan, pos)
+                else:
+                    edges = (pos,)
+                # Keep dimensions literal so tables survive changing tile sizes.
+                gap = None
+                if self.version >= 2 and len(commands) <= 128 - 3 * 4:
+                    gap = _dimension_gap(data, left, scan)
+                    if gap is not None:
+                        edges = (gap, scan, pos) if end >= 0 and pos - scan >= 128 else (gap, scan)
             for edge in edges:
                 if left == gap:
                     left += 4
