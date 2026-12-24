@@ -366,7 +366,8 @@ impl Luma {
                             }
                             return FilterResult::Intercept(());
                         }
-                        if chromium
+                        if event.state == KeyState::Pressed
+                            && event.source == state.remote_input.input_source()
                             && modifiers.ctrl
                             && !modifiers.alt
                             && !modifiers.logo
@@ -376,11 +377,16 @@ impl Luma {
                                 .raw_latin_sym_or_raw_current_sym()
                                 .and_then(|symbol| symbol.key_char())
                                 == Some('v')
-                            && (state.chromium_clipboard_unavailable()
-                                || state.begin_protected_paste(&keyboard, *modifiers, event))
+                            && (state.defer_cross_window_paste(&keyboard, *modifiers, event)
+                                || (chromium
+                                    && (state.chromium_clipboard_unavailable()
+                                        || state
+                                            .begin_protected_paste(&keyboard, *modifiers, event))))
                         {
                             state.ime_gate.blocked_pastes.insert(event.code);
-                            state.ime_gate.counters.chromium_paste_blocked += 1;
+                            if chromium {
+                                state.ime_gate.counters.chromium_paste_blocked += 1;
+                            }
                             return FilterResult::Intercept(());
                         }
                         if event.state == KeyState::Pressed {

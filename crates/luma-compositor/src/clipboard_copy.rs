@@ -111,6 +111,12 @@ impl Luma {
         });
     }
 
+    pub(crate) fn pending_copy_surface(&self) -> Option<WlSurface> {
+        let copy = self.clipboard_copy.as_ref()?;
+        self.allow_delayed_clipboard_copy(&copy.surface.id(), copy.press?)
+            .then(|| copy.surface.clone())
+    }
+
     pub(crate) fn allow_delayed_clipboard_copy(&self, device: &ObjectId, serial: Serial) -> bool {
         !self.session_locked()
             && self.clipboard_copy.as_ref().is_some_and(|copy| {

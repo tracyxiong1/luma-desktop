@@ -92,6 +92,14 @@ impl Luma {
         true
     }
 
+    pub(crate) fn paste_snapshot(&self) -> Option<(SelectionSource, bool)> {
+        let snapshot = self.clipboard_snapshot.as_ref()?;
+        (snapshot.generation == self.clipboard_generation
+            && snapshot.input_source == self.remote_input.input_source()
+            && (snapshot.deferred || !snapshot.text.is_empty()))
+        .then(|| (snapshot.source.clone(), snapshot.deferred))
+    }
+
     pub(crate) fn clipboard_snapshot_queued_for(&self, source: &SelectionSource) -> bool {
         self.clipboard_snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.queued

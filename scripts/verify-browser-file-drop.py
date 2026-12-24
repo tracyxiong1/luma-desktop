@@ -80,7 +80,7 @@ field.addEventListener('change', async event => {
 
 
 @contextmanager
-def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, backend):
+def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, backend, html=HTML):
     if firefox:
         browser_dir.mkdir(mode=0o700)
         env = dict(os.environ)
@@ -99,7 +99,7 @@ def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, 
             env.update(DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
         with playwright.firefox.launch(headless=False, env=env, executable_path=firefox_executable) as browser:
             page = browser.new_context(no_viewport=True).new_page()
-            page.set_content(HTML)
+            page.set_content(html)
             yield page, f'Firefox {browser.version}'
         return
 
@@ -109,7 +109,7 @@ def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, 
     port = int(debug.read_text().splitlines()[0])
     browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
     page = browser.contexts[0].pages[0]
-    page.set_content(HTML)
+    page.set_content(html)
     yield page, f'Chrome {browser.version}'
 
 

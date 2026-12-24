@@ -48,7 +48,15 @@ pub(crate) fn sensitive_plain_clipboard(mimes: &[String]) -> bool {
         })
 }
 
+#[derive(Clone, Copy)]
+enum PasteWait {
+    Sensitive,
+    CopyPublication,
+    TextSnapshot,
+}
+
 pub(crate) struct ProtectedPaste {
+    wait: PasteWait,
     generation: u64,
     source: ObjectId,
     input_source: InputSource,
@@ -98,6 +106,74 @@ impl PasteFormat {
 }
 
 impl Luma {
+    // A switcher's next Ctrl+V can beat the source's set_selection or
+    // publication of a text snapshot. Never paste the previous selection.
+    pub(crate) fn defer_cross_window_paste(
+        &mut self,
+        keyboard: &KeyboardHandle<Self>,
+        modifiers: ModifiersState,
+        event: KeyEvent,
+    ) -> bool {
+        if modifiers.shift || self.session_locked() || keyboard.is_grabbed() {
+            return false;
+        }
+        let (Some(input_source), Some(focus @ KeyboardFocus::Wayland(_))) =
+            (event.source, keyboard.current_focus())
+        else {
+            return false;
+        };
+        let Some(recipient) = focus.surface().client() else {
+            return false;
+        };
+        let (source, wait) = if let Some(surface) = self.pending_copy_surface() {
+            (surface.id(), PasteWait::CopyPublication)
+        } else if let Some((snapshot, true)) = self.paste_snapshot() {
+            (snapshot.id(), PasteWait::TextSnapshot)
+        } else {
+            return false;
+        };
+        if source.same_client_as(&focus.surface().id()) {
+            return false;
+        }
+        self.protected_paste = Some(ProtectedPaste {
+            wait,
+            generation: self.clipboard_generation,
+            source,
+            input_source,
+            focus,
+            focus_epoch: self.ime_gate.focus_epoch(),
+            recipient: recipient.id(),
+            key: event.code,
+            modifiers,
+            time: event.time,
+            started: Instant::now(),
+            replayed: None,
+            formats: Vec::new(),
+        });
+        true
+    }
+
+    pub(crate) fn paste_selection_changed(&mut self, source: Option<&SelectionSource>) {
+        let Some(mut paste) = self.protected_paste.take() else {
+            return;
+        };
+        let Some(source) = source else { return };
+        // Only the original client's authorized, still pending copy can
+        // replace this generation. Any other clipboard change cancels it.
+        if matches!(paste.wait, PasteWait::CopyPublication)
+            && paste.generation == self.clipboard_generation
+            && self
+                .pending_copy_surface()
+                .is_some_and(|surface| surface.id() == paste.source)
+            && paste.source.same_client_as(&source.id())
+        {
+            paste.wait = PasteWait::TextSnapshot;
+            paste.generation += 1;
+            paste.source = source.id();
+            self.protected_paste = Some(paste);
+        }
+    }
+
     pub(crate) fn begin_protected_paste(
         &mut self,
         keyboard: &KeyboardHandle<Self>,
@@ -137,6 +213,7 @@ impl Luma {
             return false;
         }
         self.protected_paste = Some(ProtectedPaste {
+            wait: PasteWait::Sensitive,
             generation: self.clipboard_generation,
             source: source.id(),
             input_source,
@@ -184,10 +261,56 @@ impl Luma {
             return;
         }
         let acquisition_expired = now.duration_since(paste.started) >= PASTE_TIMEOUT;
+        if !matches!(paste.wait, PasteWait::Sensitive) {
+            if acquisition_expired {
+                return;
+            }
+            let waiting = match paste.wait {
+                PasteWait::CopyPublication => {
+                    if !self
+                        .pending_copy_surface()
+                        .is_some_and(|surface| surface.id() == paste.source)
+                    {
+                        return;
+                    }
+                    true
+                }
+                PasteWait::TextSnapshot => {
+                    let Some((snapshot, deferred)) = self.paste_snapshot() else {
+                        return;
+                    };
+                    // Smithay intentionally hides the core offer until
+                    // finish_deferred_clipboard_selection advertises it.
+                    if snapshot.id() != paste.source
+                        || (!deferred
+                            && !current_core_clipboard_source(&self.seat)
+                                .is_some_and(|s| s.id() == paste.source))
+                    {
+                        return;
+                    }
+                    deferred
+                }
+                PasteWait::Sensitive => unreachable!(),
+            };
+            if waiting
+                || self
+                    .seat
+                    .get_keyboard()
+                    .unwrap()
+                    .pressed_keys()
+                    .contains(&paste.key)
+            {
+                self.protected_paste = Some(paste);
+            } else {
+                self.replay_paste(paste, now);
+            }
+            return;
+        }
         // At the deadline, fall back to text captured before it. A stalled
         // representation must not discard the other completed one.
         for (_, format) in &mut paste.formats {
-            *format = std::mem::replace(format, PasteFormat::Unusable).poll(now, acquisition_expired);
+            *format =
+                std::mem::replace(format, PasteFormat::Unusable).poll(now, acquisition_expired);
         }
         if matches!(paste.formats.first(), Some((_, PasteFormat::Stream { .. }))) {
             // A producer can send formats in sequence. Let the preferred
@@ -214,6 +337,11 @@ impl Luma {
             return;
         }
 
+        self.replay_paste(paste, now);
+    }
+
+    fn replay_paste(&mut self, mut paste: ProtectedPaste, now: Instant) {
+        let keyboard = self.seat.get_keyboard().unwrap();
         let focus = paste.focus.clone();
         let seat = self.seat.clone();
         let current_modifiers = keyboard.modifier_state();
@@ -222,8 +350,10 @@ impl Luma {
         let time = paste
             .time
             .wrapping_add(now.duration_since(paste.started).as_millis() as u32);
-        paste.replayed = Some(now);
-        self.protected_paste = Some(paste);
+        if matches!(paste.wait, PasteWait::Sensitive) {
+            paste.replayed = Some(now);
+            self.protected_paste = Some(paste);
+        }
         // Replay the original chord on the same Wayland focus. The physical key and modifier
         // state is left alone, including when those keys were released during acquisition.
         if current_modifiers != modifiers {

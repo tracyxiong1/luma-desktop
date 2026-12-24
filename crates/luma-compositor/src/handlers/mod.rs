@@ -99,8 +99,8 @@ impl SelectionHandler for Luma {
         match target {
             SelectionTarget::Clipboard => {
                 self.clipboard_menu_selection_changed(mimes.as_deref());
+                self.paste_selection_changed(source.as_ref());
                 self.clipboard_copy = None;
-                self.protected_paste = None;
                 self.clipboard_snapshot = None;
                 self.clipboard_retired_generation = None;
                 self.clipboard_generation += 1;
