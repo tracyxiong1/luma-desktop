@@ -115,7 +115,8 @@ def review_assistant_plan(ui, record):
         if not shell().get('catalog_popup_visible'):
             box = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Launcher button')
             desk.click(wait(dock, 'mapped Dock'), box)
-        wait(lambda: shell().get('catalog_popup_visible') and controls().get('search_focused'),
+        wait(lambda: shell().get('catalog_popup_visible') and controls().get('search_focused')
+             and shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
              'Launcher has native search focus')
 
     def click(control):
