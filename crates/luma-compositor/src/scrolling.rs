@@ -130,7 +130,7 @@ impl Scrolling {
         self.finger_axes.0 || self.finger_axes.1
     }
 
-    // Only the first nonzero axis after idle may expedite a client commit.
+    // Only the first nonzero axis after idle can expedite without a missed frame.
     // Wheel releases terminate finger delivery, but not a series of notches.
     pub(crate) fn remote_scroll_started(&mut self, now: Instant) -> bool {
         self.last_remote_axis
@@ -286,7 +286,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_scroll_only_expedites_after_idle() {
+    fn remote_scroll_only_starts_after_idle() {
         let mut scrolling = Scrolling::default();
         let start = Instant::now();
         assert!(scrolling.remote_scroll_started(start));

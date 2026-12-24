@@ -89,6 +89,7 @@ struct RedrawScheduler {
 pub(crate) struct RemoteInputRedraw {
     pub(crate) enabled: bool,
     pending: Option<InputResponse>,
+    empty_frame: bool,
     pub requests: u64,
 }
 
@@ -97,19 +98,32 @@ struct InputResponse {
     source: InputSource,
     expires: Instant,
     committed: bool,
-    scroll: bool,
+    kind: ResponseKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ResponseKind {
+    Press,
+    ScrollStart,
+    ScrollContinuation,
 }
 
 impl RemoteInputRedraw {
     pub fn pressed(&mut self, surface: &WlSurface, origin: Option<InputSource>) {
-        self.arm(surface, origin, false);
+        self.arm(surface, origin, ResponseKind::Press);
     }
 
     pub fn scroll_started(&mut self, surface: &WlSurface, origin: Option<InputSource>) {
-        self.arm(surface, origin, true);
+        self.arm(surface, origin, ResponseKind::ScrollStart);
     }
 
-    fn arm(&mut self, surface: &WlSurface, origin: Option<InputSource>, scroll: bool) {
+    pub fn scroll_continued(&mut self, surface: &WlSurface, origin: Option<InputSource>) {
+        if self.pending.is_none() {
+            self.arm(surface, origin, ResponseKind::ScrollContinuation);
+        }
+    }
+
+    fn arm(&mut self, surface: &WlSurface, origin: Option<InputSource>, kind: ResponseKind) {
         if !self.enabled {
             return;
         }
@@ -119,7 +133,7 @@ impl RemoteInputRedraw {
                 source,
                 expires: Instant::now() + INPUT_REDRAW_VALIDITY,
                 committed: false,
-                scroll,
+                kind,
             });
         }
     }
@@ -127,7 +141,7 @@ impl RemoteInputRedraw {
     pub fn scrolling(&self) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|response| response.scroll)
+            .is_some_and(|response| response.kind != ResponseKind::Press)
     }
 
     pub fn committed(&mut self, surface: &WlSurface) {
@@ -150,7 +164,12 @@ impl RemoteInputRedraw {
             self.pending = None;
             None
         } else if response.committed {
-            self.pending.take().map(|ready| ready.surface)
+            // A periodic redraw with no damage can run just before the
+            // client commits a scroll. Only recover that missed refresh.
+            self.pending
+                .take()
+                .filter(|ready| ready.kind != ResponseKind::ScrollContinuation || self.empty_frame)
+                .map(|ready| ready.surface)
         } else {
             None
         }
@@ -1639,6 +1658,10 @@ pub fn init_output(
                             frame_render,
                         )
                     };
+                    state.remote_pointer_redraw.empty_frame = matches!(
+                        frame_render.headless_skip,
+                        Some(crate::frame_trace::ExportSkip::NoDamage)
+                    );
                     if !canvas.backdrop_available() {
                         state.needs_redraw |= state.background_effects.renderer_failed();
                     }

@@ -105,6 +105,15 @@ def exercise(page, live, run, control, report, link):
         trace = page.evaluate('window.scrollResult')
         trace['early_redraws'] = metrics['remote_pointer_redraw_requests'] - before
         trace['frames'] = metrics['frame_trace']
+        samples = trace['frames']['samples']
+        # Only count the first exported application commit after an empty
+        # redraw. Backpressure skips belong to a different scheduling path.
+        trace['after_empty_wait_us'] = [
+            frame['oldest_commit_wait_us'] for previous, frame in zip(samples, samples[1:])
+            if previous.get('headless_skip') == 'no_damage' and frame.get('headless_export')
+            and frame['surface_commits'].get('application')
+            and frame.get('oldest_commit_wait_us') is not None
+        ]
         inputs, changes = trace['inputs'], trace['changes']
         for key in ('uplink_trace', 'delivery_trace'):
             trace[key] = [[round(t/1000-trace['epoch'], 2), size]
