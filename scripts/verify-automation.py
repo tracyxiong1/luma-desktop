@@ -103,6 +103,8 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
         return wait(accepted, f'actual accepted gesture for {operation}')
 
     def choose_desktop_action(label):
+        wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'],
+             'the compositor has retired the previous Launcher popup')
         top = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'real Desktops button')
         desk.click(wait(lambda: panel('menu_bar'), 'native menu bar'), top)
 
