@@ -56,6 +56,7 @@ def exercise(page, live, run, control, report, link):
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
             const tail = [], inputs = [], changes = [], start = performance.now();
             let last, epoch;
+            if (window.pullTrace) window.pullTrace = [];
             for (;;) {
                 await new Promise(requestAnimationFrame);
                 const t = performance.now()-start;
@@ -83,7 +84,7 @@ def exercise(page, live, run, control, report, link):
                         Math.round(at-inputs.at(-1)),
                         ink.filter(i => pixels[i]<140).length/ink.length
                     ]);
-                    return {epoch,inputs,changes,matches,ink:ink.length};
+                    return {pulls:window.pullTrace,epoch,inputs,changes,matches,ink:ink.length};
                 }
             }
         })(); }""", [x,y,delta])
@@ -114,18 +115,24 @@ def exercise(page, live, run, control, report, link):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fixed-scroll-timer', action='store_true',
+                        help='compare a 16 ms active pixel scroll timer in the isolated viewer')
+    parser.add_argument('--trace-pulls', action='store_true', help='record viewer pull scheduling during input')
     parser.add_argument('--mbps', type=float, default=2)
     parser.add_argument('--probe-after-input', action='store_true',
                         help='make an idle graphics check due just after the first wheel event')
     parser.add_argument('--width', type=int, choices=(700,804), default=804)
     args = parser.parse_args()
+    if args.fixed_scroll_timer:
+        args.trace_pulls = True
     base = Path(tempfile.mkdtemp(prefix='files-scroll-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir()
     for n in range(160):
         (home/f'Project review {n:03d}.txt').touch()
-    report = dict(passed=False, width=args.width, probe_after_input=args.probe_after_input, mbps=args.mbps, runs=[])
+    report = dict(passed=False, width=args.width, trace_pulls=args.trace_pulls,
+                  fixed_scroll_timer=args.fixed_scroll_timer, probe_after_input=args.probe_after_input, mbps=args.mbps, runs=[])
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
                                 extra_args=['--headless','--desktop-preview','--profile','release']) as (_,live),
@@ -135,8 +142,22 @@ def main():
                                     path='/websocket')) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 page = browser.new_page(viewport=dict(width=args.width, height=852))
+                source = (ROOT/'remote/viewer.js').read_text()
+                if args.fixed_scroll_timer:
+                    timer = 'fastScroll ? 16 : 32'
+                    assert source.count(timer) == 1
+                    source = source.replace(timer,
+                        '(fastScroll || carry?.scrolling && now - carry.time < 120) ? 16 : 32')
+                if args.trace_pulls:
+                    marker = 'this.motionTimer = setTimeout(pull, delay);'
+                    assert source.count(marker) == 1
+                    source = 'window.pullTrace = [];\n' + source.replace(marker, '''
+                        window.pullTrace.push({at:Date.now(), delay, draining:!!draining,
+                            pending:!!this._display.pending(), decoding:!!this.frameStart,
+                            slow:now < this.slowFrameUntil});
+                    ''' + marker)
                 if args.probe_after_input:
-                    source = (ROOT/'remote/viewer.js').read_text() + """
+                    source += """
                         window.probeReady = () => rfb.health.framePending === null;
                         window.probeAfterInput = () => {
                             const health = rfb.health;
@@ -145,6 +166,7 @@ def main():
                             health.tick();
                         };
                     """
+                if args.trace_pulls or args.probe_after_input:
                     page.route('**/viewer.js*', lambda route: route.fulfill(
                         content_type='application/javascript', body=source))
                 page.goto(urlsplit(proxy.url(url))._replace(query='lite=1').geturl())
