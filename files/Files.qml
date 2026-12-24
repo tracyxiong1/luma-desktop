@@ -4576,6 +4576,7 @@ ApplicationWindow {
                                             ink: root.sidebarIcon
                                         }
                                         text: openFavorite.text
+                                        font.weight: openFavorite.highlighted ? Font.DemiBold : Font.Normal
                                         textFormat: Text.PlainText
                                         color: openFavorite.highlighted ? root.currentLocationText : theme.tokens.colors.text
                                         elide: Text.ElideRight
@@ -4831,6 +4832,7 @@ ApplicationWindow {
                                     }
                                 }
                                 text: placeRow.text
+                                font.weight: placeRow.highlighted ? Font.DemiBold : Font.Normal
                                 textFormat: Text.PlainText
                                 color: !placeRow.enabled ? theme.tokens.colors.disabled
                                     : placeRow.highlighted ? root.currentLocationText : theme.tokens.colors.text
@@ -6453,6 +6455,7 @@ ApplicationWindow {
             for (let item of favoriteList.contentItem.children) {
                 if (item.visible && item.objectName && item.objectName.indexOf("favorite-row-") === 0)
                     favoriteRows.push({path: item.favoriteEntry.path, label: item.openButton.text, symbol: item.symbol,
+                                       emphasized: item.openButton.contentItem.font.weight === Font.DemiBold,
                                        open: box(item.openButton), handle: box(item.dragHandle),
                                        remove: box(item.removeButton), mode: item.dropMode});
             }
@@ -6460,6 +6463,7 @@ ApplicationWindow {
                 const item = row.button
                 if (item?.visible && item.objectName.indexOf("place-row-") === 0)
                     locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode,
+                                    emphasized: item.contentItem.font.weight === Font.DemiBold,
                                     labelTruncated: item.contentItem.truncated,
                                     volumeHeading: item.y > 0, geometry: box(item)});
             }

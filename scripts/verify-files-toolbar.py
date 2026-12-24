@@ -406,15 +406,16 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     py = round(window['y'] - window['geometry_offset']['y'] + box['y'] + box['height']/2)
                     return image.getpixel((px, py))[:3] == rgb('selection')
 
-                place = next(row['geometry'] for row in wide['visiblePlaces'] if row['path'] == str(home))
-                if selected(place) == expanded:
+                place = next(row for row in wide['visiblePlaces'] if row['path'] == str(home))
+                assert not any(row['emphasized'] for row in wide['visiblePlaces'] if row != place)
+                if place['emphasized'] == expanded or selected(place['geometry']) == expanded:
                     return None
                 if expanded:
                     if not wide['favoriteRows']:
                         return None
                     favorite = wide['favoriteRows'][0]
                     assert favorite['label'] == favorite['symbol'] == 'Home', favorite
-                    if not selected(favorite['open']):
+                    if not favorite['emphasized'] or not selected(favorite['open']):
                         return None
                     # Home occupied this same row before pinning. Only the new
                     # favorite has a remove symbol at its trailing edge.
