@@ -59,6 +59,15 @@ send 45 0 4 310 -1
     assert gaps(dict(epoch_ms=100, inputs=[0, 100]), """
 capture 105 0 0 2000 960 1 0 0 0
 damage 786432 786432 -92
+send 110 1 1 300 -1
+capture 144 0 0 2000 960 1 0 0 0
+damage 786432 1 -92
+send 146 3 2 400 -1
+capture 180
+""", 1) == [34]
+    assert gaps(dict(epoch_ms=100, inputs=[0, 100]), """
+capture 105 0 0 2000 960 1 0 0 0
+damage 786432 786432 -92
 send 110 3 1 300 -1
 send 112 3 2 301 -1
 capture 140 0 0 2000 960 1 0 0 0

@@ -1936,7 +1936,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     for (size_t i = 0; i < sizeof(panes) / sizeof(*panes); ++i) {
         int width = panes[i].width, sidebar = panes[i].sidebar;
         awaiting_pull = panes[i].waiting;
-        const int shifts[] = {-36, 36, -257, 257, -480, 480, -481, 481, -640, 640, -641, 641, -768, 768, -769, 769, -840, 840, -841, 841};
+        const int shifts[] = {-36, 36, -257, 257, -258, 258, -479, 479, -480, 480, -481, 481, -640, 640, -641, 641, -768, 768, -769, 769, -840, 840, -841, 841};
         const size_t count = (width == 2144 || width == 824) ? sizeof(shifts) / sizeof(*shifts) : 2;
         for (size_t j = 0; j < count; ++j) {
             int dy = shifts[j];
@@ -1955,11 +1955,12 @@ static void check_damage(rfbScreenInfoPtr screen) {
                         source < 0 || source >= LARGE ? UINT32_MAX : backing[Y + source][X + col];
             }
             if (width == 2144 && abs(dy) <= 480) {
-                // A fast wheel can outrun the next full pull. Each verified
-                // copy should release exactly one capture after it drains.
+                // Level 1 remains pull-paced for both small and large
+                // repaints. Levels 0 and 3 can prepare a bounded copy.
                 int quality = client->tightQualityLevel;
-                client->tightQualityLevel = abs(dy) == 36 ? 0 : 3;
-                check_probe_pacing(screen, client, shifted, width, LARGE, abs(dy) < 480);
+                int constrained = abs(dy) == 258 || abs(dy) == 479;
+                client->tightQualityLevel = constrained ? 1 : abs(dy) == 36 ? 0 : 3;
+                check_probe_pacing(screen, client, shifted, width, LARGE, !constrained && abs(dy) < 480);
                 client->tightQualityLevel = quality;
                 awaiting_pull = panes[i].waiting;
             } else {
