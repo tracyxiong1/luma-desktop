@@ -984,6 +984,28 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             assert first.stat().st_ino == originals[first.name][0] and not list(folder.iterdir())
             record('a held Shift drag survives an unrelated refresh with the same source identity')
 
+            # Hold the private Files client until the pointer is already at
+            # GTK. The source cannot send start_drag before that final motion.
+            wait(lambda: not gtk_state()['file_drop_active'], 'the old GTK drop has ended')
+            x, y = press_drag()
+            pid = window(files_id)['pid']
+            with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as process:
+                signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+                try:
+                    wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),
+                         'the private Files client pauses before the first motion')
+                    desk.send('mousemove', x + 28, y, 'mousemove', *gtk_point('file_drop_target'))
+                    wait(lambda: control.request('metrics')['pointer_window'] == gtk_id,
+                         'pointer reaches GTK before the Files client resumes')
+                finally:
+                    signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+            wait(lambda: gtk_state().get('file_drop_ready'), 'GTK accepts a drag started after arrival')
+            end_move()
+            wait(lambda: gtk_state()['file_drops'] == 4, 'GTK receives the delayed drag exactly once')
+            assert gtk_state()['file_drop_data'].strip() == first.as_uri()
+            assert first.stat().st_ino == originals[first.name][0] and not list(folder.iterdir())
+            record('GTK accepts a delayed start_drag at a stationary pointer')
+
             batches = {b['id'] for b in files()['batches']}
             x, y = press_drag()
             try:

@@ -5,7 +5,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
-    utils::{Transform, SERIAL_COUNTER},
+    utils::{Logical, Point, Transform, SERIAL_COUNTER},
     wayland::selection::data_device::DnDGrab,
 };
 
@@ -228,19 +228,11 @@ impl Luma {
                     // Smithay sends only enter on a focus change. Native drop
                     // targets such as GTK3 wait for motion before negotiating
                     // the offer, even when the user stops at the entry point.
-                    let entering = self.dock_file_drag_source.as_ref().is_some_and(|source| {
-                        use smithay::reexports::wayland_server::Resource;
-                        source.is_alive()
-                            && self.client_pointer_drag_active()
-                            && under.as_ref().is_some_and(|(focus, _)| {
-                                !source.id().same_client_as(&focus.surface.id())
-                                    && self.window_under(pos).is_some_and(|(window, _)| {
-                                        window.x11_surface().is_none() && !self.is_shell(window)
-                                    })
-                                    && self
-                                        .surface_under(pointer.current_location())
-                                        .is_none_or(|(old, _)| old != *focus)
-                            })
+                    let entering = under.as_ref().is_some_and(|(focus, _)| {
+                        self.foreign_file_target(pos, focus)
+                            && self
+                                .surface_under(pointer.current_location())
+                                .is_none_or(|(old, _)| old != *focus)
                     });
                     if entering {
                         pointer.motion(self, under.clone(), &motion);
@@ -643,6 +635,55 @@ impl Luma {
 }
 
 impl Luma {
+    fn foreign_file_target(
+        &self,
+        pos: Point<f64, Logical>,
+        focus: &crate::pointer_focus::PointerFocus,
+    ) -> bool {
+        use smithay::reexports::wayland_server::Resource;
+        self.dock_file_drag_source.as_ref().is_some_and(|source| {
+            source.is_alive()
+                && !source.id().same_client_as(&focus.surface.id())
+                && self.client_pointer_drag_active()
+                && self.window_under(pos).is_some_and(|(window, _)| {
+                    window.x11_surface().is_none() && !self.is_shell(window)
+                })
+        })
+    }
+
+    // A slow source may start its drag after the last real motion has
+    // already crossed into another client. Give that grab its first focus.
+    pub(crate) fn enter_stationary_file_target(&mut self, origin: crate::shell_input::InputOrigin) {
+        if self.session_locked()
+            || !self.cursor.inside
+            || !self.remote_input.allows_input()
+            || self.system_keys.remote_input_cleanup
+            || self.capture_shell_input_origin() != Some(origin)
+            || !self.pressed_pointer_buttons.contains(&0x110)
+        {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let pos = pointer.current_location();
+        let Some(target) = self.surface_under(pos) else {
+            return;
+        };
+        if !self.foreign_file_target(pos, &target.0) {
+            return;
+        }
+        let motion = MotionEvent {
+            location: pos,
+            serial: SERIAL_COUNTER.next_serial(),
+            time: self.start_time.elapsed().as_millis() as u32,
+        };
+        pointer.motion(self, Some(target.clone()), &motion);
+        self.arm_file_drag_motion(&motion);
+        pointer.motion(self, Some(target), &motion);
+        pointer.frame(self);
+    }
+
     // A browser can consume the entry motion while asynchronously reading
     // the URI offer. Repeat the position once if this drag is still there.
     fn arm_file_drag_motion(&mut self, motion: &MotionEvent) {

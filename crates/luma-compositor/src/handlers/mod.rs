@@ -219,6 +219,10 @@ impl ClientDndGrabHandler for Luma {
         if seat == self.seat {
             self.clear_dock_folder_release();
             self.set_dock_file_drag_source(source);
+            self.file_drag_start = self
+                .dock_file_drag_source
+                .as_ref()
+                .and_then(|_| self.capture_shell_input_origin());
         }
     }
 

@@ -84,6 +84,7 @@ pub struct Luma {
     pub(crate) wallpaper_click: crate::wallpaper_click::WallpaperClick,
     pub(crate) title_bar_double_click: crate::xwayland::TitleBarDoubleClick,
     pub(crate) file_drag_motion_timer: Option<smithay::reexports::calloop::RegistrationToken>,
+    pub(crate) file_drag_start: Option<crate::shell_input::InputOrigin>,
     pub(crate) dock_file_drag_source: Option<Weak<WlDataSource>>,
     pub(crate) dock_folder_drop: crate::dock_folder_drop::FolderDrop,
     pub(crate) dock_thumbnail_cache: Option<crate::winit::DockThumbnailCache>,
@@ -301,6 +302,7 @@ impl Luma {
             wallpaper_click: Default::default(),
             title_bar_double_click: Default::default(),
             file_drag_motion_timer: None,
+            file_drag_start: None,
             dock_file_drag_source: None,
             dock_folder_drop: Default::default(),
             dock_thumbnail_cache: None,
@@ -488,6 +490,10 @@ impl Luma {
         if let Some(mut display) = self.display.take() {
             display.dispatch_clients(self).unwrap();
             self.display = Some(display);
+            // Smithay installs its grab after returning from started().
+            if let Some(origin) = self.file_drag_start.take() {
+                self.enter_stationary_file_target(origin);
+            }
         }
     }
 
