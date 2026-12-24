@@ -204,7 +204,7 @@ def summarize_capture(timeline, log):
                         begin, ready = refresh
                         assert begin <= ready <= encoding <= finished
                         stages = (ready - begin, encoding - ready, finished - encoding)
-                    samples.setdefault(f'q{quality}_{kind}', []).append((sent - capture, total - previous, stages))
+                    samples.setdefault(f'q{quality}_{kind}', []).append((sent - capture, total - previous, stages, copied, changed))
             previous = total
             capture = damage = None
     result = {}
@@ -213,7 +213,9 @@ def summarize_capture(timeline, log):
         n = len(rows)
         result[key] = dict(count=n, mean_ms=round(sum(delays) / n, 1),
                            p95_ms=delays[math.ceil(.95 * n) - 1], max_ms=delays[-1],
-                           encoded_bytes=sum(sizes))
+                           encoded_bytes=sum(sizes),
+                           copied_pixels=sum(row[3] for row in rows),
+                           modified_pixels=sum(row[4] for row in rows))
         if all(row[2] for row in rows):
             for stage, values in zip(('refresh', 'wait', 'encode_send'), zip(*(row[2] for row in rows))):
                 result[key][stage] = dict(mean_ms=round(sum(values) / n, 1),
@@ -733,7 +735,11 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             if (window.sampleFrame) viewer.push(window.sampleFrame());
             ticks.push(t);
             // Pause longer than the gesture timeout but shorter than refinement.
-            const pause = resumeWheel && next >= 60 ? 160 : 0;
+            // When the viewer falls behind, the absolute schedule alone can
+            // consume the entire break. Anchor it to the last actual wheel
+            // event too, shifting the rest of the feed by the same amount.
+            const pause = resumeWheel && next >= 60
+                ? Math.max(160, inputs[59] + 160 - 60*40) : 0;
             if (next < steps && t >= next*40 + pause) {
                 c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
                     clientY:rect.top+y, deltaMode:lineWheel ? WheelEvent.DOM_DELTA_LINE : WheelEvent.DOM_DELTA_PIXEL,

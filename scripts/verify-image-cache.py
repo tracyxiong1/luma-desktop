@@ -19,6 +19,22 @@ def block(i):
 
 def check_motion_timing():
     metrics = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))
+    capture = metrics['summarize_capture'](dict(epoch_ms=0, inputs=[10, 100]), """
+send 0 0 1 200 -1
+capture 20
+damage 0 450 0
+send 25 0 2 250 -1
+capture 30
+damage 0 350 0
+send 35 0 3 290 -1
+capture 40
+damage 900 100 -15
+send 45 0 4 310 -1
+""")
+    assert capture['q0_paint']['modified_pixels'] == 800
+    assert capture['q0_paint']['encoded_bytes'] == 90
+    assert capture['q0_copy']['copied_pixels'] == 900
+    assert capture['q0_copy']['modified_pixels'] == 100
     summarize = metrics['summarize_timeline']
     delivery = metrics['summarize_delivery']
     timeline = dict(inputs=[0, 250, 500, 800], changes=[50, 200, 510, 590, 900],
