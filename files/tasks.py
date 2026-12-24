@@ -921,7 +921,13 @@ class FileTasks(QObject):
     def drop_target_matches(self, hover, kind, index):
         area, tab, target, _ = hover
         current = self.tab_for_drop(kind, index)
-        return tab is current and self.drop_target(area, current, kind, index) == target
+        if tab is not current or self.closing or not self.clipboard:
+            return False
+        if tab.loading and kind == 'row' and target.get('folder_row'):
+            # A rescan keeps the last rendered rows. Only reuse an existing
+            # binding. The queue checks the live folder and link identities.
+            return self.browser.folder_row_target(tab, index, during_refresh=True) == target
+        return self.drop_target(area, current, kind, index) == target
 
     @Slot(QObject, str, int, result=bool)
     def fileDropTargetCurrent(self, area, kind, index):

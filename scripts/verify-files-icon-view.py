@@ -13,7 +13,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import paused_process, wait
 from validation_remote import RemoteInput
 
 
@@ -127,6 +127,8 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     activate_box(tile(archive.name)['geometry'])
     wait(lambda: selection() == {archive.name}, 'the original row is selected')
     activate_box(ui()['changeView'])
+    # The toolbar tooltip would cover the first row's document icons.
+    desk.send('mousemove', 1, 1)
     check_mode(True)
 
     def grid_ready():
@@ -331,6 +333,49 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
         copy_pair(moved, refresh_on_hover=True)
         record('a second copy keeps the same drop target through a background refresh')
 
+        def release_during_scan(*, replace=False):
+            try:
+                start_drag(first)
+                x, y = point(tile(inbox.name)['geometry'])
+                desk.send('mousemove', x, y)
+                wait(lambda: tile(inbox.name)['dropTarget'], 'Inbox accepts the pair')
+                generation = state()['generation']
+                (workspace/'zz-new-arrival.txt').touch()
+                # Stop only this window's new scanner, before it publishes its rows.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    view = state()
+                    if view['generation'] > generation and view['busy'] and view['worker_pid']:
+                        break
+                    time.sleep(.003)
+                else:
+                    raise AssertionError('did not observe an in-flight refresh')
+                reader = view['worker_pid']
+                assert int(Path(f'/proc/{reader}/stat').read_text().rsplit(') ', 1)[1].split()[1]) == window['pid']
+                with paused_process(reader):
+                    assert state()['busy']
+                    assert tile(inbox.name)['dropTarget']
+                    if replace:
+                        inbox.rename(home/'Original Inbox')
+                        inbox.mkdir()
+                    desk.send('mousemove', x + 2, y, 'mouseup', 1)
+                    wait(lambda: not ui()['fileDragActive'], 'the release finishes during the scan')
+                    assert state()['busy']
+            finally:
+                if ui()['fileDragActive']:
+                    desk.send('mouseup', 1)
+            wait(lambda: not state()['busy'] and not state()['task_busy'], 'the scanner and queue settle')
+
+        release_during_scan()
+        wait(lambda: all((inbox/name).is_file() for name in pair), 'the pending scan does not cancel the copy', 4)
+        assert all((inbox/name).read_bytes() == (workspace/name).read_bytes() for name in pair)
+        record('releasing over a bound folder during a scan copies both documents')
+        batches = {batch['id'] for batch in state()['batches']}
+        release_during_scan(replace=True)
+        wait(lambda: 'drop destination folder changed' in state()['task_message'].lower(), 'queue rejects replaced Inbox')
+        assert not list(inbox.iterdir()) and {batch['id'] for batch in state()['batches']} == batches
+        record('a replacement during the pending scan receives no documents')
+
         x, y = point(tile(first)['geometry'])
         try:
             desk.send('mousemove', x, y, 'mousedown', 1)
@@ -440,7 +485,8 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, checks=[])
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
-    paths = ((product, 'files/main.py'), (product, 'files/Files.qml'), (ROOT, 'scripts/verify-files-icon-view.py'))
+    paths = ((product, 'files/main.py'), (product, 'files/Files.qml'), (product, 'files/tasks.py'),
+             (ROOT, 'scripts/verify-files-icon-view.py'))
     result['sources'] = {path: hashlib.sha256((directory/path).read_bytes()).hexdigest()
                          for directory, path in paths}
 

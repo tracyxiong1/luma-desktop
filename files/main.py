@@ -1775,8 +1775,8 @@ class Browser(QAbstractListModel):
     @Slot(int)
     def select(self,index):self.pick(index,0)
 
-    def folder_row_target(self, tab, index, *, writable=True):
-        if tab.loading or not 0 <= index < len(tab.rows):
+    def folder_row_target(self, tab, index, *, writable=True, during_refresh=False):
+        if (tab.loading and not during_refresh) or not 0 <= index < len(tab.rows):
             return None
         row = tab.rows[index]
         if not row['directory'] or not row['readable'] or row['unavailable'] or (writable and row['read_only']):

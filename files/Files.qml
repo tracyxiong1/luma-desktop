@@ -1262,9 +1262,11 @@ ApplicationWindow {
         property var probeSource: null
         property var rowAt: function(event) { return -1; }
         property var rowBounds: function(index) { return null; }
+        readonly property bool refreshingFolder: destinationKind === "row" && browser.busy
+            && !!boundRow && mode.length > 0 && fileTasks.fileDropTargetCurrent(area, "row", boundRow.index)
         readonly property bool showingTarget: containsDrag && mode.length > 0
             && (destinationKind === "place" || destinationKind === "breadcrumb"
-                || destinationKind === "favorite" || generation === browser.generation)
+                || destinationKind === "favorite" || generation === browser.generation || refreshingFolder)
         readonly property bool indexedTarget: destinationKind === "row" || destinationKind === "place"
         function indexAt(event) {
             return indexedTarget ? rowAt(event) : destinationIndex
@@ -1312,7 +1314,8 @@ ApplicationWindow {
                     row = index
                     generation = browser.generation
                 }
-                drag.accept(!loadingRow && mode.length ? Qt.CopyAction : Qt.IgnoreAction)
+                const ready = !loadingRow || (refreshingFolder && index === boundRow.index)
+                drag.accept(ready && mode.length ? Qt.CopyAction : Qt.IgnoreAction)
                 return
             }
             boundRow = null
