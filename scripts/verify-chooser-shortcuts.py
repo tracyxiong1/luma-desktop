@@ -44,6 +44,15 @@ def exercise(app, home, mode):
         window.requestActivate()
         wait(window.isActive, 'active chooser')
         loaded(folder)
+        key(Qt.Key_H, shifted)
+        loaded(home)
+        key(Qt.Key_O, shifted)
+        loaded(home / 'Documents')
+        key(Qt.Key_L, ctrl | Qt.AltModifier)
+        loaded(home / 'Downloads')
+        for previous in (home / 'Documents', home, folder):
+            key(Qt.Key_BracketLeft)
+            loaded(previous)
         if mode == 'save':
             outputs.update_areas([dict(name='small', work_area=dict(x=0, y=0, width=320, height=240))])
             wait(lambda: window.width() == 320 and window.height() == 240, 'compact chooser')
@@ -73,6 +82,7 @@ def exercise(app, home, mode):
             key(Qt.Key_N, shifted)
             wait(lambda: chooser.creatingFolder, 'new folder dialog')
             generation = browser.generation
+            key(Qt.Key_H, shifted)
             key(Qt.Key_BracketLeft)
             key(Qt.Key_Period, shifted)
             key(Qt.Key_R)
@@ -94,6 +104,8 @@ if __name__ == '__main__':
         os.environ.update(HOME=directory, XDG_RUNTIME_DIR=directory, XDG_CONFIG_HOME=directory,
                           LUMA_CHOOSER_STATE_LOG=str(Path(directory) / 'state.json'),
                           QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+        for name in ('Downloads', 'Documents'):
+            (Path(directory) / name).mkdir()
         app = QGuiApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)
         for mode in ('open', 'save'):

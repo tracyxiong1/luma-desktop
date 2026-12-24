@@ -79,6 +79,7 @@ def main():
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
     parser.add_argument('--trace-chooser-protocol', action='store_true',
                         help='record the isolated chooser’s Wayland protocol in the portal backend log')
+    parser.add_argument('--place-shortcuts', action='store_true', help='exercise standard folders during compact save')
     parser.add_argument('--compact', action='store_true', help='exercise narrow chooser layouts and reviews')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -90,6 +91,8 @@ def main():
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='run the document checks through the prepared original Flatpak test installation')
     args=parser.parse_args()
+    if args.place_shortcuts:
+        args.compact = True
     if args.open_editing and not args.flatpak_fixture:
         parser.error('--open-editing requires --flatpak-fixture')
     if args.flatpak_fixture:
@@ -103,6 +106,9 @@ def main():
         enter_namespace(Path(__file__).resolve())
     run=ROOT/'.local/verification'/f'file-chooser-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True,mode=0o700);desktop=run/'desktop';home=run/'home';folder=home/'Source';folder.mkdir(parents=True)
+    if args.place_shortcuts:
+        for name in ('Documents', 'Downloads'):
+            (home / name).mkdir()
     (folder/'01 <b>中文.txt').write_text('original literal filename');(folder/'02-other.txt').write_text('second original');(folder/'03-image.png').write_bytes(b'not an image')
     (folder/'Nested').mkdir();(folder/'existing.txt').write_text('original save target')
     raw=os.fsencode(folder)+b'/04-raw-\xff.txt';fd=os.open(raw,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw original');os.close(fd)
@@ -602,6 +608,15 @@ def main():
                 assert ui()['file_name'] == 'compact draft'
                 ev('type', '--clearmodifiers', '.txt')
                 wait(lambda: ui()['file_name'] == 'compact draft.txt', 'typing resumes in the same save draft')
+                if args.place_shortcuts:
+                    for shortcut, destination in (
+                            ('ctrl+shift+h', home), ('ctrl+shift+o', home / 'Documents'),
+                            ('ctrl+alt+l', home / 'Downloads'), ('ctrl+bracketleft', home / 'Documents'),
+                            ('ctrl+bracketleft', home), ('ctrl+bracketleft', folder)):
+                        ev('key', shortcut)
+                        settled(destination)
+                        assert ui()['file_name'] == 'compact draft.txt' and window()['id'] == original_id
+                    record('standard folder shortcuts and Back preserve the compact Save File draft')
                 click('options')
                 wait(lambda: ui()['ui']['optionsOpen'], 'the save options are open')
                 ev('key', 'ctrl+shift+n', 'space')

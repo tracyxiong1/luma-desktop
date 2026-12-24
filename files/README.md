@@ -281,7 +281,7 @@ python3 scripts/verify-files.py --preview-animation
 
 ## 文件选择门户
 
-打开和保存窗口沿用 Files 的[浏览快捷键](../docs/verification/2026-12-25-chooser-shortcuts.md)。按 `Ctrl+Shift+G` 或 `Ctrl+L` 编辑地址，用 `Ctrl+[` 后退、`Ctrl+]` 前进。`Ctrl+Shift+.` 或 `Ctrl+H` 切换隐藏文件，`Ctrl+R` 或 `F5` 刷新当前目录。
+打开和保存窗口沿用 Files 的[浏览快捷键](../docs/verification/2026-12-25-chooser-shortcuts.md)。按 `Ctrl+Shift+H` 前往主目录，`Ctrl+Shift+O` 前往文稿，`Ctrl+Alt+L` 前往下载。仅可跳转到侧栏中可用的标准目录，切换时保留保存草稿。按 `Ctrl+Shift+G` 或 `Ctrl+L` 编辑地址，用 `Ctrl+[` 后退、`Ctrl+]` 前进。`Ctrl+Shift+.` 或 `Ctrl+H` 切换隐藏文件，`Ctrl+R` 或 `F5` 刷新当前目录。
 
 独立会话可通过 `scripts/run-session.sh --with-portal` 启动标准门户前端及 Luma Qt Quick 文件选择器。使用门户的客户端可请求打开、多选、保存或目录选择。过滤器和附加选择随结果返回。保存已有文件需要覆盖确认，确认对象改变时重新选择。选择器返回文件位置，实际保存由调用应用负责。
 

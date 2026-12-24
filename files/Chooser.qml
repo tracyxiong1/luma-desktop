@@ -73,6 +73,21 @@ ApplicationWindow {
             address.selectAll()
         }
     }
+    component PlaceShortcut: Shortcut {
+        required property string placeName
+        readonly property int placeIndex: browser.places.findIndex(item =>
+            item.standard && item.available && item.label === placeName)
+        enabled: root.active && !root.modalOpen && !chooser.busy && !browser.busy
+                 && !browser.addressPending && placeIndex >= 0
+        autoRepeat: false
+        onActivated: {
+            browser.place(placeIndex)
+            listing.forceActiveFocus(Qt.ShortcutFocusReason)
+        }
+    }
+    PlaceShortcut { sequence: "Ctrl+Shift+H"; placeName: "Home" }
+    PlaceShortcut { sequence: "Ctrl+Shift+O"; placeName: "Documents" }
+    PlaceShortcut { sequence: "Ctrl+Alt+L"; placeName: "Downloads" }
     Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen; onActivated: browser.up() }
     Shortcut {
         id: navigationBack
