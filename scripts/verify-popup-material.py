@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -26,6 +27,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--release', action='store_true')
+    parser.add_argument('--status-gap', action='store_true', help='exercise status panel clearance at fractional scales')
     args = parser.parse_args()
     directory = ROOT/'.local/verification'
     directory.mkdir(parents=True, exist_ok=True)
@@ -37,6 +39,10 @@ def main():
     SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
+    if args.status_gap:
+        preference.parent.mkdir(parents=True, exist_ok=True)
+        write_private_json(preference, dict(version=1, scheme='light', translucent_menu_bar=True,
+                                            translucent_popups=True, translucent_dock=True))
     inputs = ['crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs',
               'crates/luma-compositor/src/winit/render/shadow.rs', 'crates/luma-compositor/src/winit/render/shadow.frag',
@@ -45,7 +51,7 @@ def main():
               'crates/luma-compositor/src/shell_input/popup.rs', 'shell/PopupBackdrop.qml',
               'scripts/appearance.py', 'scripts/appearance_preferences.py', 'settings/Displays.qml',
               'shell/main.py', 'shell/Shell.qml', 'shell/WorkspaceMenu.qml', 'shell/ControlCenter.qml',
-              'shell/NotificationCenter.qml', 'shell/GtkApplicationMenu.qml', 'ui/tokens.json',
+              'shell/TopPanel.qml', 'shell/NotificationCenter.qml', 'shell/GtkApplicationMenu.qml', 'ui/tokens.json',
               'scripts/verify-popup-material.py', 'scripts/verify-menu-bar-material.py']
     tokens = helpers.read(ROOT/'ui/tokens.json')
     normal_panel = tuple(bytes.fromhex(tokens['colors']['light']['panel'][1:]))
@@ -53,7 +59,7 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in reference]
     result = dict(passed=False, release=args.release, remote_input=args.remote_input, checks=[],
-                  source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
+                  status_gap=args.status_gap, source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
 
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
@@ -184,6 +190,83 @@ def main():
                 desk.appearance_click(SETTINGS, control)
             desk.control_click('display-settings.json', SETTINGS, 'close')
             wait(lambda: not desk.window(SETTINGS), 'Settings closes')
+
+        def check_status_gap():
+            inset = desk.state()['dock_bottom_edge_inset']
+            for scale in ((1, 1.25, 1.5) if remote else (1,)):
+                for name in ('control', 'notification'):
+                    model = name + '_center'
+                    observations = []
+                    # The remote output protocol requires multiples of four.
+                    step = 4 if remote else 1
+                    for height in (600-step, 600, 600+step, 600-step):
+                        if remote:
+                            change = remote.configure_output(800, height, scale)
+                            wait(lambda: layout()['presented_configuration_id'] == change['configuration_id'],
+                                 'the remote output presents the requested size')
+                        else:
+                            desk.send('windowsize', '--sync', session['host_window'], 800, height)
+                        wait(lambda: (out := layout())['height'] == height and out['width'] == 800
+                             and out['scale'] == scale, 'the desktop switches to the requested logical size')
+                        dock = wait(lambda: box if (box := panel('dock')) and box['visible']
+                                    and not box['layout_pending'] and box['y'] + box['height'] == height - inset else None,
+                                    'the Dock returns to its bottom margin')
+                        if not observations:
+                            # The Dock and menu bar commit their new sizes independently.
+                            wait(lambda: (top := panel('menu_bar')) and not top['layout_pending']
+                                 and top['width'] == shell()['top_panel']['width'] == 800
+                                 and shell()['top_panel'][name + '_button']['x'] < 800,
+                                 'the new status targets are inside the resized menu bar')
+                            desktop_menu(name + '_button', model)
+                            opening = shell()['top_panel'][model]['opening']
+                            if name == 'notification':
+                                desk.send('key', 'ctrl+f')
+                                wait(lambda: shell()['top_panel'][model]['search_open'], 'expand the notification list')
+                        y = 34 if height >= 600 else 28
+                        def positioned():
+                            box = popup()
+                            top = shell()['top_panel']
+                            if not box or box['y'] != y or not top[model]['native_focused']:
+                                return None
+                            if name == 'notification' and box['height'] != dock['y'] - y - 6:
+                                return None
+                            assert top[model]['opening'] == opening
+                            return box
+
+                        box = wait(positioned, 'the same status panel stays between the bar and Dock')
+                        assert box['x'] < dock['x'] + dock['width'] and dock['x'] < box['x'] + box['width']
+                        gap = dock['y'] - box['y'] - box['height']
+                        assert gap >= 6, (dock, box)
+                        observations.append(dict(height=height, popup=box, dock_y=dock['y'], gap=gap))
+                        if height == 600:
+                            # Native geometry can arrive before the new surface pixels.
+                            # Locate both rims on the straight edge above the dark sea.
+                            def painted():
+                                frame = shot(f'{name}-{scale}')
+                                if frame.size != (800*scale, height*scale):
+                                    return None
+                                x = round(530*scale)
+                                bottom = round((box['y'] + box['height'])*scale)
+                                top = round(dock['y']*scale)
+                                red = [frame.getpixel((x, sy))[0] for sy in range(bottom-4, top+3)]
+                                if max(red[:4]) > 160 and max(red[-3:]) > 100:
+                                    return red[4:-3]
+
+                            column = wait(painted, 'the status panel and Dock rims reach their new positions')
+                            if name == 'notification':
+                                # A fractional rim may occupy the first or last sample.
+                                clear = int(gap * scale)
+                                assert (max(column[:clear]) < 50 or max(column[-clear:]) < 50), column
+                                observations[-1]['gap_red'] = column
+                    if name == 'notification':
+                        desk.send('key', 'Escape')
+                        wait(lambda: not shell()['top_panel'][model]['search_open'], 'leave notification search')
+                    close_popup()
+                    record(name + ' stays above the Dock across 600 logical pixels', scale=scale, samples=observations)
+
+        if args.status_gap:
+            check_status_gap()
+            return
 
         denied = desk.control.request('set_popup_material', radius=tokens['radius']['panel'])
         assert denied['status'] == 'rejected' and denied['reason'] == 'shell_registration_required'
