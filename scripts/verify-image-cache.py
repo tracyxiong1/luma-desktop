@@ -832,19 +832,19 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     if (preview) assert.deepEqual(events.shift(),[6,1200]);
     assert.deepEqual(events,[['Escape',true],['Escape',false]]);
   }
-  for (const [code, own, waiting, bridge] of [
+  for (const [code, own, waiting, bridge, level=6] of [
     ['ArrowRight',true,false,true], ['ArrowLeft',true,false,true],
     ['ArrowDown',true,false,false], ['ArrowRight',false,false,false],
-    ['ArrowRight',true,true,false],
+    ['ArrowRight',true,true,false], ['ArrowLeft',true,false,true,4], ['ArrowRight',true,false,false,3],
   ]) {
     events.length = 0;
     rfb.waitingForOutputBoundary = waiting;
-    rfb.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
+    rfb.scrollPreviewQuality = level;
     rfb.panelPreviewTimer = {};
     rfb.scrollEnd = own ? rfb.panelPreviewTimer : {};
     rfb._handleKeyEvent(0,code,true);
     rfb._handleKeyEvent(0,code,true);
-    if (bridge) assert.deepEqual(events.shift(),[6,480]);
+    if (bridge) assert.deepEqual(events.shift(),[level,480]);
     assert.deepEqual(events,[[code,true],[code,true]]);
   }
   const start = now;
@@ -1589,7 +1589,8 @@ for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefine
   probe.extendLaunchPreview();
   assert.deepEqual(previews.pop(), [expected,1800]);
 }
-for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY] of [
+for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY, sweep] of [
+  [30000,31,true,0,true,1001,0,4], [1500,31,false,0,false,1001,0,4],
   [30000,31,true,0,true,1001,0], [30000,31,true,0,false,1000,0],
   [30000,31,true,0,true,1001,6], [30000,900,true,0,false,1001,0],
   [4000,31,true,0,true,1001], [4000,31,true,0,false,1000],
@@ -1598,11 +1599,11 @@ for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_S
 ]) {
   const probe = Object.assign(new PointerProbe(), menu, {
     launchPreviewUntil:0, losslessBitsPerMs:rate, framebufferScale:1, panelNarrowUntil, hdScrollQuality:quality,
-    health:{limits:{recovery_quality:capable ? 6 : undefined}}, scrollPreviewQuality:current,
+    health:{limits:{recovery_quality:capable ? 6 : undefined, dock_sweep_quality:sweep}}, scrollPreviewQuality:current,
     previewRegions:{}, _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
   });
   probe._handleMouse({type:'mousedown', button:0, clientY:y});
-  if (preview) assert.deepEqual(previews.pop(), [6,480]);
+  if (preview) assert.deepEqual(previews.pop(), [sweep ?? 6,480]);
   assert.equal(previews.length,3);
 }
 for (const [rate, budget, y, enabled] of [

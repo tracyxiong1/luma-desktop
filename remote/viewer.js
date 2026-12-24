@@ -1057,7 +1057,7 @@ class ClearRFB extends RFB {
         // drained. Keep that short burst out of the lossless queue.
         if (!this.scrollPreviewQuality && (this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS ||
             now < this.panelNarrowUntil) && this.health?.limits?.recovery_quality === 6) {
-          this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+          this.previewMotion(this.health.limits.dock_sweep_quality === 4 ? 4 : MEDIUM_SCROLL_QUALITY, 480);
           this.panelPreviewTimer = this.scrollEnd;
         }
       }
@@ -1616,10 +1616,10 @@ class ClearRFB extends RFB {
     // Bridge one horizontal navigation step, never a later gesture.
     if (down && (code === 'ArrowRight' || code === 'ArrowLeft') &&
         this.panelPreviewTimer && this.scrollEnd === this.panelPreviewTimer &&
-        this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && hd.checked &&
+        (this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY || this.scrollPreviewQuality === 4) && hd.checked &&
         this.fullFrameReady && !this.waitingForOutputBoundary && this.inputConnected()) {
       this.panelPreviewTimer = null;
-      this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+      this.previewMotion(this.scrollPreviewQuality, 480);
     }
     if (down && (code === 'Escape' || code === 'F11')) this.restoreStandardText();
     if (down) {
