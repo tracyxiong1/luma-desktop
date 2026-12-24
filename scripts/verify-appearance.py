@@ -334,6 +334,11 @@ def main():
                 wait(lambda:app()['width']<=640 and app()['height']<=state()['outputs'][0]['work_area']['height'],'Settings fits the actual small work area')
                 result['small_output_state']=state()['outputs'][0]
                 record('actual 640 by 480 output retains original Settings inside the work area')
+            # Archived Notes builds used a solid header above a separate window
+            # background. Select the expected design before observing pixels.
+            notes_qml = (product/'shell/Probe.qml').read_text()
+            paper_header = 'contentTintAtTop:' in notes_qml and 'contentFill: meetsPaper' in notes_qml
+            result['notes_paper_header'] = paper_header
             token_file = product/'ui/tokens.json'
             tokens=json.loads(token_file.read_text())
             token_sha=digest(token_file)
@@ -463,8 +468,8 @@ def main():
                     chrome=json.loads((run/'qt-ime.json').read_text()).get('chrome',{}).get('chrome',{})
                     return chrome if chrome.get('active') else None
                 title=wait(active_chrome,'active Notes title after actual Dock activation')
-                points=dict(window=(current['x']+10,current['y']+70,'window' if args.installed_bundle else 'surface'),
-                    header=(current['x']+100,current['y']+20,'header' if args.installed_bundle else 'notes_gradient'),editor=(current['x']+40,current['y']+240,'surface'),
+                points=dict(window=(current['x']+10,current['y']+70,'surface' if paper_header else 'window'),
+                    header=(current['x']+100,current['y']+20,'notes_gradient' if paper_header else 'header'),editor=(current['x']+40,current['y']+240,'surface'),
                     dock=(root['x']+8,root['y']+root['height']/2,'dock'),
                     top_panel=(state()['outputs'][0]['width']-8,14,'header'))
                 for name, token in [('close','chromeClose'),('minimize','chromeMinimize'),('fullscreen','chromeFullscreen')]:

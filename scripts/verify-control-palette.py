@@ -69,11 +69,17 @@ def capture_controls(desk, helpers, base, name):
     for key in ('queueButton', 'newFolderTask', location):
         assert ui[key]['enabled'], key
         samples[key] = sample(image, ui[key], origin=origin, scale=scale)
-    hidden_text = dict(ui['hidden'])
-    if hidden_text['width'] > 32:  # Older toolbars use a labelled checkbox.
-        hidden_text['x'] += 22
-        hidden_text['width'] -= 22
-    samples['hidden'] = sample(image, hidden_text, origin=origin, scale=scale)
+    if ui.get('singleToolbar') and not ui['hidden']:
+        # Packed toolbars put Show Hidden Files in the file actions menu.
+        for key in ('fileActionsButton', 'changeView'):
+            assert ui[key]['enabled'], key
+            samples[key] = sample(image, ui[key], origin=origin, scale=scale)
+    else:
+        hidden_text = dict(ui['hidden'])
+        if hidden_text['width'] > 32:  # Older toolbars use a labelled checkbox.
+            hidden_text['x'] += 22
+            hidden_text['width'] -= 22
+        samples['hidden'] = sample(image, hidden_text, origin=origin, scale=scale)
     return dict(samples=samples, output=output, screenshot_sha256=hashlib.sha256(frame.read_bytes()).hexdigest())
 
 
