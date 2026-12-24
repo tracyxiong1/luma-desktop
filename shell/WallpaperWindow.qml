@@ -41,7 +41,7 @@ Window {
         border.color: "#94030a17"
         opacity: backgroundWindow.bridge.workspaces.desktop_shown ? 1 : 0
         Behavior on opacity {
-            enabled: !theme.reduceMotion
+            enabled: !theme.reduceMotion && !backgroundWindow.bridge.headlessPreview
             NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
         }
         Rectangle {

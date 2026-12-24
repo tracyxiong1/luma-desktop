@@ -777,7 +777,7 @@ ApplicationWindow {
     Luma.MotionValue {
         id: switcherProgress
         duration: theme.tokens.motion.switcher
-        animated: shellWindow.switcherState.active && !theme.reduceMotion
+        animated: shellWindow.switcherState.active && !theme.reduceMotion && !desktop.headlessPreview
         targetValue: shellWindow.selectedIndex >= 0
             ? (shellWindow.selectedIndex + 1) / shellWindow.switcherState.entries.length : 0
     }
@@ -5660,7 +5660,9 @@ ApplicationWindow {
                                         DockLaunchMotion {
                                             id: launchMotion
                                             starting: applicationInfo.launch_state === "starting"
-                                            enabled: (shellWindow.iconStrip || applicationButton.sideArtwork) && !theme.reduceMotion
+                                            // The starting glyph remains visible without repeated remote icon updates.
+                                            enabled: (shellWindow.iconStrip || applicationButton.sideArtwork)
+                                                && !theme.reduceMotion && !desktop.headlessPreview
                                             peak: shellWindow.dockMetric(10)
                                         }
                                         // A side Dock lifts toward the desktop, away from its status mark.
@@ -5727,7 +5729,7 @@ ApplicationWindow {
                                                 targetValue: dockStatus.shortMark && dockStatus.kind === "minimized"
                                                     && !theme.dockSeparateMinimized ? 1 : 0
                                                 duration: theme.tokens.motion.control
-                                                animated: dockStatus.shortMark && !theme.reduceMotion && !theme.highContrast
+                                                animated: dockStatus.shortMark && !theme.reduceMotion && !theme.highContrast && !desktop.headlessPreview
                                                     && !theme.dockSeparateMinimized && !shellWindow.switcherState.active
                                                     && (dockStatus.kind === "running" || dockStatus.kind === "minimized")
                                                 onRunningChanged: if (running) dockStatus.transitions++
