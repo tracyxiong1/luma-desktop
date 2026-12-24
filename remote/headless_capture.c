@@ -713,7 +713,12 @@ static void *encode_text(void *unused) {
     atomic_int next = 0;
     pthread_t helpers[3];
     int count = 0;
-    while (text_job.budget_ms && count < 3 && !pthread_create(&helpers[count], NULL, encode_tiles, &next))
+    // A split pane already has a dense-image worker. Use at most one
+    // extra worker for its independent text tiles, and retain the grid
+    // deadline's existing worker budget.
+    int limit = text_job.budget_ms ? 3 : 1;
+    while (count < limit && count + 1 < text_job.count &&
+           !pthread_create(&helpers[count], NULL, encode_tiles, &next))
         ++count;
     encode_tiles(&next);
     while (count) pthread_join(helpers[--count], NULL);

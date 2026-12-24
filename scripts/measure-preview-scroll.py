@@ -567,9 +567,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 };
                 """
             if feed or trace_images:
-                trigger = "else if (overlap) frame.pulled = this.requestInputFrame();"
+                trigger = "frame.pulled = this.requestInputFrame();"
                 assert source.count(trigger) == 1
-                source = source.replace(trigger, """else if (overlap) {
+                source = source.replace(trigger, """{
                     frame.pulled = this.requestInputFrame();
                     if (frame.pulled) frame.pullBytes = bytes;
                 }""")

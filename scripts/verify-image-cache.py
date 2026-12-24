@@ -411,6 +411,25 @@ for (const [fastWheel, receivedBytes, age, expected, losslessBitsPerMs, scrollTr
   probe._framebufferUpdate();
   assert.equal(requests,expected);
 }
+// A split lossless text frame can overlap one request for the
+// remaining picture. Do not pipeline the final single rectangle.
+for (const [rects, receivedBytes, age, expected, overrides = {}] of [
+  [2,8192,1499,1], [1,8192,0,0], [2,8191,0,0], [2,8192,1500,0],
+  [2,8192,0,0,{continuousUpdatesSupported:true}],
+  [2,8192,0,0,{initialPullDeferred:true}],
+  [2,8192,0,0,{scrollPreviewQuality:MEDIUM_SCROLL_QUALITY}],
+  [2,8192,0,0,{_FBU:{rects:2,encoding:7}}],
+]) {
+  let requests = 0;
+  const probe = Object.assign(new PointerProbe(), {
+    fragment:true, _FBU:{rects,encoding:LUMA_WEBP}, frameStart:{time:now,bytes:0},
+    health:{receivedBytes,limits:{lossless_webp:true},frameFragment(){}}, lastWheelAt:now-age,
+    requestInputFrame(){ requests++; return true; },
+  }, overrides);
+  probe._framebufferUpdate();
+  probe._framebufferUpdate();
+  assert.equal(requests,expected);
+}
 const changes = [];
 const standard = Object.assign(new PointerProbe(), {
   health:{receivedBytes:0, frameDecoded(){}}, initialUpdateReceived:true,

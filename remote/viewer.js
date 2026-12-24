@@ -618,6 +618,12 @@ class ClearRFB extends RFB {
           ? bytes >= (this.fastWheel ? 8 : (midRate || cached) ? 12 : 32) * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
+        // The exporter sends the text tiles before the dense image.
+        // Request its successor while those tiles are still in flight.
+        // The single-rectangle image keeps its normal completion pull.
+        const refiningText = !this.scrollPreviewQuality && now - this.lastWheelAt < 1500 &&
+          this._FBU.encoding === LUMA_WEBP && this._FBU.rects > 1 &&
+          this.health?.limits?.lossless_webp && bytes >= 8192;
         if (overlap && frame.time - this.lastFragmentEnd < 12 && this.lastFragmentMs > 145 &&
             now >= (this.nextDrain || 0) &&
             scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs) === 1) {
@@ -625,7 +631,7 @@ class ClearRFB extends RFB {
           // flight. Let the next frame take over, with a bounded fallback.
           frame.pulled = frame.deferPull = true;
           this.nextDrain = now + 1150;
-        } else if (overlap) frame.pulled = this.requestInputFrame();
+        } else if (overlap || refiningText) frame.pulled = this.requestInputFrame();
       }
       this.health?.frameFragment();
     }
