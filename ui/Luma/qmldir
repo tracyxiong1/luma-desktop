@@ -15,3 +15,4 @@ MenuSurface 1.0 MenuSurface.qml
 ShortcutLabel 1.0 ShortcutLabel.qml
 SubmenuChevron 1.0 SubmenuChevron.qml
 PixelScroll 1.0 PixelScroll.qml
+ActionButton 1.0 ActionButton.qml

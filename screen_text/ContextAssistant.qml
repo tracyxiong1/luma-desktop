@@ -6,6 +6,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
+    component AssistantButton: Luma.ActionButton { appearance: theme }
     title: qsTr("Context Assistant")
     width: 752
     height: 520
@@ -62,7 +63,8 @@ ApplicationWindow {
             }
         }
         footer: DialogButtonBox {
-            Button {
+            AssistantButton {
+                primary: true
                 text: qsTr("Add Source")
                 enabled: !!pasteInput.text.trim()
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
@@ -71,7 +73,7 @@ ApplicationWindow {
                     pasteDialog.close()
                 }
             }
-            Button {
+            AssistantButton {
                 text: qsTr("Cancel")
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
                 onClicked: pasteDialog.close()
@@ -118,22 +120,22 @@ ApplicationWindow {
                     visible: !root.compact
                     Layout.fillWidth: true
                     spacing: theme.tokens.space.xs
-                    Button { text: qsTr("Add File…"); enabled: assistant.canAdd; onClicked: choose.open() }
-                    Button { text: qsTr("Paste Text…"); enabled: assistant.canAdd; onClicked: pasteDialog.open() }
-                    Button {
+                    AssistantButton { text: qsTr("Add File…"); enabled: assistant.canAdd; onClicked: choose.open() }
+                    AssistantButton { text: qsTr("Paste Text…"); enabled: assistant.canAdd; onClicked: pasteDialog.open() }
+                    AssistantButton {
                         text: qsTr("Add Screen…")
                         visible: assistant.captureAvailable
                         enabled: assistant.canCapture
                         onClicked: assistant.capture(false)
                     }
-                    Button {
+                    AssistantButton {
                         text: qsTr("Add Window…")
                         visible: assistant.captureAvailable
                         enabled: assistant.canCapture
                         onClicked: assistant.capture(true)
                     }
                 }
-                Button {
+                AssistantButton {
                     id: addSourceButton
                     visible: root.compact
                     Layout.preferredHeight: root.compact ? 26 : implicitHeight
@@ -206,7 +208,7 @@ ApplicationWindow {
                                             return item.source && item.source.included ? Qt.Checked : Qt.Unchecked
                                         }
                                     }
-                                    Button {
+                                    AssistantButton {
                                         text: qsTr("Remove")
                                         Accessible.name: qsTr("Remove %1").arg(item.source ? item.source.label : "")
                                         onClicked: { if (item.source) assistant.remove(item.source.id) }
@@ -245,13 +247,14 @@ ApplicationWindow {
                     onTextEdited: assistant.invalidateAnswer()
                     onAccepted: assistant.ask(text)
                 }
-                Button {
+                AssistantButton {
+                    primary: true
                     text: root.compact ? qsTr("Find") : qsTr("Find Passages")
                     Accessible.name: qsTr("Find Passages")
                     enabled: !!question.text.trim() && !reader.waiting
                     onClicked: assistant.ask(question.text)
                 }
-                Button {
+                AssistantButton {
                     text: root.compact ? qsTr("Plan") : qsTr("Send Plan")
                     Accessible.name: qsTr("Send plan to Launcher")
                     enabled: !!question.text.trim() && !reader.waiting

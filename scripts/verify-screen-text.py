@@ -55,8 +55,14 @@ def shot(desk, name):
 
 
 def frame_rect(a11y, title):
-    return wait(lambda: next((node['rect'] for node in a11y.snapshot()
-                              if node.get('name') == title and node.get('rect')), None), 'frame bounds '+title)
+    # A title label can share its accessible name with the window. Tree
+    # traversal order changes after a resize. Only use the actual window.
+    def bounds():
+        return next((node['rect'] for node in a11y.snapshot()
+                     if node.get('role') in ('frame', 'dialog', 'window')
+                     and node.get('name') == title and node.get('rect')), None)
+
+    return wait(bounds, 'frame bounds '+title)
 
 
 def click(desk, a11y, target, title, name):

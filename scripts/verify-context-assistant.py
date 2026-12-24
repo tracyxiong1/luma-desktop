@@ -250,7 +250,7 @@ def offline(desk, a11y, path, record):
     record('closing and reopening the app discards the source list and prior passages')
 
 
-def compact_layout(desk, a11y, report, record):
+def compact_layout(desk, a11y, report, record, product):
     ui = Interface(desk, a11y)
     ui.add_pasted(BUDGET, 'Pasted text 1')
     ui.click('Question')
@@ -272,7 +272,6 @@ def compact_layout(desk, a11y, report, record):
                 return output['work_area']
 
         area = wait(presented, f'actual private output {width}×{height}')
-        SHARED['shot'](desk, label)
 
         def fitted():
             current = desk.window(APP)
@@ -289,7 +288,34 @@ def compact_layout(desk, a11y, report, record):
             return current
 
         current = wait(fitted, 'the original app fits the work area at '+label)
-        SHARED['shot'](desk, label)
+        if not (product/'ui/Luma/ActionButton.qml').exists():
+            SHARED['shot'](desk, label)
+            return current
+
+        # Buffer dimensions can settle a frame before the new layout reaches X11.
+        # Match the enabled Find button at its actual accessible bounds.
+        colors = json.loads((product/'ui/tokens.json').read_text())['colors']['light']
+        accent = tuple(bytes.fromhex(colors['accent'][1:]))
+
+        def painted():
+            nonlocal current
+            current = fitted()
+            if not current:
+                return False
+            frame = SHARED['frame_rect'](a11y, TITLE)
+            item = a11y.node('Find Passages')['rect']
+            if frame[2:4] != [current['width'], current['height']] or item[2] <= 10 or item[3] <= 0:
+                return False
+            box = dict(x=item[0]-frame[0], y=item[1]-frame[1], width=item[2], height=item[3])
+            x, y = desk.hit_point(current, box)
+            image = SHARED['shot'](desk, label)
+            report['geometry'][label].update(frame=frame, find=item, center=[x, y])
+            inset = int(box['width']/2) - 5
+            if image.size != (width, height) or not (inset <= x < width - inset and 0 <= y < height):
+                return False
+            return image.getpixel((x - inset, y)) == accent and image.getpixel((x + inset, y)) == accent
+
+        wait(painted, 'Find button rendered at its new position in '+label)
         return current
 
     resize(320, 360, 'compact-find')
@@ -463,7 +489,7 @@ def main():
                 try:
                     desk = HELPERS['Desktop'](run, session, control, remote)
                     if args.compact:
-                        compact_layout(desk, a11y, result, record)
+                        compact_layout(desk, a11y, result, record, target.root)
                     elif args.with_capture:
                         capture_context(desk, a11y, commands, record)
                     else:

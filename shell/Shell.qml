@@ -3823,8 +3823,10 @@ ApplicationWindow {
                             Layout.fillWidth: !applicationDirectory.shortPlanLayout
                             Layout.alignment: applicationDirectory.shortPlanLayout ? Qt.AlignRight | Qt.AlignVCenter : Qt.AlignLeft
                             onYChanged: if (applicationDirectory.opened && visible) Qt.callLater(shellWindow.recordSwitcherUi)
-                            Button {
+                            Luma.ActionButton {
                                 id: reviewPlan
+                                appearance: theme
+                                primary: true
                                 visible: applicationDirectory.automation.status === "draft"
                                 enabled: desktop.ready && applicationDirectory.automation.canReview
                                 text: "Review plan"
@@ -3840,8 +3842,9 @@ ApplicationWindow {
                                 Keys.onTabPressed: directoryClose.forceActiveFocus()
                                 Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
                             }
-                            Button {
+                            Luma.ActionButton {
                                 id: cancelPlan
+                                appearance: theme
                                 visible: applicationDirectory.automation.status === "ready"
                                 text: applicationDirectory.shortPlanLayout ? "Cancel remaining" : "Cancel remaining steps"
                                 Accessible.name: "Cancel remaining steps"
@@ -3856,8 +3859,9 @@ ApplicationWindow {
                                 Keys.onTabPressed: directoryClose.forceActiveFocus()
                                 Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
                             }
-                            Button {
+                            Luma.ActionButton {
                                 id: olderPlan
+                                appearance: theme
                                 visible: applicationDirectory.browsingHistory && applicationDirectory.automation.historyCount > 1
                                 enabled: visible && applicationDirectory.automation.historyIndex + 1 < applicationDirectory.automation.historyCount
                                 text: applicationDirectory.shortPlanLayout ? "‹" : qsTr("Older plan")
@@ -3873,8 +3877,9 @@ ApplicationWindow {
                                 }
                                 Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
                             }
-                            Button {
+                            Luma.ActionButton {
                                 id: newerPlan
+                                appearance: theme
                                 visible: olderPlan.visible
                                 enabled: visible && applicationDirectory.automation.historyIndex > 0
                                 text: applicationDirectory.shortPlanLayout ? "›" : qsTr("Newer plan")
@@ -4743,8 +4748,9 @@ ApplicationWindow {
                                     announcement: catalogFeedback.speechText
                                 }
                             }
-                            Button {
+                            Luma.ActionButton {
                                 id: assistantDraft
+                                appearance: theme
                                 visible: applicationDirectory.searchMode === "app" && !applicationDirectory.showingActions
                                     && desktop.directory.assistantDraftAvailable
                                 text: applicationDirectory.compactLayout ? qsTr("Review draft") : qsTr("Review assistant draft")
