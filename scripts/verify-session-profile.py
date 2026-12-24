@@ -162,6 +162,28 @@ class Desktop:
     def click(self, window, box):
         self.send('mousemove', *self.hit_point(window, box), 'click', 1)
 
+    def click_settled(self, app_id, read_box, description):
+        # A new page can be visible before Qt finishes placing its controls.
+        # Wait for two observations of the same target in output coordinates.
+        previous = None
+
+        def target():
+            nonlocal previous
+            window = self.window(app_id)
+            box = read_box()
+            if not (window and box and box.get('visible', True) and box.get('enabled', True)
+                    and box['width'] > 0 and box['height'] > 0):
+                previous = None
+                return None
+            point = self.hit_point(window, box)
+            sample = (window['id'], point)
+            if previous == sample:
+                return point
+            previous = sample
+            return None
+
+        self.send('mousemove', *wait(target, description), 'click', 1)
+
     def open_app(self, name, app_id, *, desktop_id=None):
         self.request_app(desktop_id or app_id+'.desktop')
         try:

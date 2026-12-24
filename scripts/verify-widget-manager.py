@@ -44,9 +44,7 @@ def page(desk):
 
 
 def click(desk, name):
-    box = wait(lambda: section(desk).get(name), 'Settings control '+name)
-    assert box['enabled']
-    desk.click(desk.window(SETTINGS), box)
+    desk.click_settled(SETTINGS, lambda: section(desk).get(name), 'Settings control '+name)
 
 
 def picker(desk):

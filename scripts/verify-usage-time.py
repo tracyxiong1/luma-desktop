@@ -178,11 +178,11 @@ def settings_page(desk):
 
 def settings_click(desk, key):
     def target():
-        window = desk.window('org.luma.Settings')
-        box = current_usage(desk).get(key, {})
-        return (window, box) if window and box.get('visible') and box.get('enabled', True) else None
+        ui = settings_ui(desk)
+        if ui.get('section') == 'usage':
+            return ui.get('usage', {}).get(key)
 
-    desk.click(*wait(target, f'actual Usage Time {key} control'))
+    desk.click_settled('org.luma.Settings', target, f'actual Usage Time {key} control')
 
 
 def durations(store):
