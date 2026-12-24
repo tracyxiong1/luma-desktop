@@ -62,8 +62,20 @@ class HistoryUI:
                 return center, box, popup, x, y
             return None
 
+        previous = None
+
+        def presented():
+            nonlocal previous
+            current = target()
+            # Service discovery and output resizing can reflow the last tile
+            # between the first native configure and the next panel snapshot.
+            geometry = current[1:3] if current else None
+            stable = geometry == previous
+            previous = geometry
+            return current if not opening or stable else None
+
         try:
-            center, box, popup, x, y = wait(target, 'a presented clipboard '+name+' target')
+            center, box, popup, x, y = wait(presented, 'a presented clipboard '+name+' target')
         except (RuntimeError, AssertionError) as error:
             self.trace(click=name, stage='before', error=str(error), center=self.center(),
                        popup=self.desktop.control.request('metrics').get('shell_popup_geometry'))
