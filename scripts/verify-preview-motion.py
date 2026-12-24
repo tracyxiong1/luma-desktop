@@ -125,7 +125,7 @@ def browser_tasks(raw):
     # Keep timing and event types only. Trace arguments may contain the URL.
     events = json.loads(raw)['traceEvents']
     marker = next(e for e in events if e['name'] == 'luma-motion-start')
-    tasks = []
+    tasks, slow = [], []
     for event in events:
         if (event['pid'], event['tid']) != (marker['pid'], marker['tid']):
             continue
@@ -136,13 +136,17 @@ def browser_tasks(raw):
         if name == 'FunctionCall':
             data = event.get('args', {}).get('data', {})
             path = urlsplit(data.get('url', '')).path
-            if path in ('/viewer.js', '/connection-health.js') or path.endswith('/websock.js'):
+            if path in ('/viewer.js', '/connection-health.js') or path.endswith(('/websock.js', '/display.js')):
                 name += ':' + path.rsplit('/', 1)[-1] + ':' + str(data.get('lineNumber', 0))
         if name == 'EventDispatch':
             name += ':' + event['args']['data']['type']
         tasks.append([start, event['dur'] / 1000, name])
+        if event['dur'] >= 8000:
+            cpu = event.get('tdur')
+            slow.append(dict(start_ms=start, wall_ms=event['dur']/1000, name=name,
+                             thread_ms=None if cpu is None or cpu < 0 else cpu/1000))
     assert any(name == 'FireAnimationFrame' for _, _, name in tasks)
-    return sorted(tasks)
+    return sorted(tasks), slow
 
 
 def task_coverage(tasks, start, end):
@@ -154,6 +158,10 @@ def task_coverage(tasks, start, end):
             break
         if name.startswith('FunctionCall:websock.js:'):
             key = 'websock_ms'
+        elif name.startswith('FunctionCall:display.js:'):
+            key = 'display_ms'
+        elif name == 'EventDispatch:load':
+            key = 'load_ms'
         elif name == 'ThreadControllerImpl::RunTask':
             key = 'main_task_ms'
         elif name == 'FireAnimationFrame':
@@ -390,7 +398,14 @@ def measure(page, proxy, control, base, action, options):
         profiler.detach()
         (base/f'{action}-cpu.json').write_text(json.dumps(counts, indent=2)+'\n')
     if options.trace_browser:
-        tasks = browser_tasks(browser.stop_tracing())
+        tasks, slow = browser_tasks(browser.stop_tracing())
+        flips = page.evaluate('''() => {
+            const origin = performance.getEntriesByName('luma-motion-start').at(-1).startTime;
+            return window.lumaFlips.splice(0).filter(([t]) => t >= origin && t < origin+4000)
+                .map(([t, ...sample]) => [Math.round(t-origin), ...sample]);
+        }''')
+        (base/f'{action}-flips.json').write_text(json.dumps(flips)+'\n')
+        (base/f'{action}-slow-tasks.json').write_text(json.dumps(slow)+'\n')
         result['task_coverage'] = task_coverage(tasks, 0, 4000)
         (base/f'{action}-tasks.json').write_text(json.dumps(tasks)+'\n')
     turns = result.pop('turns')
@@ -462,6 +477,9 @@ def measure(page, proxy, control, base, action, options):
         assert len(timeline['gaps']) == sum(gap >= 50 for gap in visible)
         assert any(0 <= t <= samples[-1][0] for t, _ in timeline['exports'])
         if options.trace_browser:
+            timeline['late_ticks'] = [
+                dict(start_ms=a, end_ms=b, coverage=task_coverage(tasks, a, b))
+                for (a, _), (b, _) in zip(samples, samples[1:]) if b-a >= 50]
             for gap in timeline['gaps']:
                 gap['task_coverage'] = task_coverage(tasks, gap['start_ms'], gap['end_ms'])
         (base/f'{action}-timeline.json').write_text(json.dumps(timeline)+'\n')
@@ -647,6 +665,27 @@ def main():
                                 path='/websocket')) as proxy, sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
+            if args.trace_browser:
+                # Time only Luma's publication path. Queuing a future flip
+                # is not a publication. Keep the upstream display untouched.
+                source = (ROOT/'remote/canvas-damage.js').read_text()
+                marker = '    const bounds = this._damageBounds;\n    const copies ='
+                assert source.count(marker) == 1
+                source = source.replace(marker, '''    const started = performance.now(), tracked = tiles.size;
+    let splitCopies = 0;
+    try {
+''' + marker)
+                source = source.replace('    tiles.clear();\n    useBoundingBox = false;',
+                                        '    splitCopies = copies?.length || 0;\n    tiles.clear();\n    useBoundingBox = false;')
+                end = '  };\n}'
+                assert source.count(end) == 1
+                source = source.replace(end, '''    } finally {
+      window.lumaFlips.push([started, performance.now()-started, tracked, splitCopies]);
+    }
+''' + end)
+                page.add_init_script('window.lumaFlips = []')
+                page.route('**/canvas-damage.js*', lambda route: route.fulfill(
+                    content_type='application/javascript', body=source))
             sockets = []
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -759,6 +798,13 @@ window.motionReady = () => {
       if (slowDock) window.slowDockTicks = (window.slowDockTicks || 0) + 1;
       """)
                 if args.trace_settings:
+                    marker = 'if (!draining && !deferDockPull && !this._display.pending())'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, '''
+      if (draining && carry && !carry.scrolling && !deferDockPull && !this._display.pending())
+          window.settingsTrace?.push([now, 'correction-wait', this.health.receivedBytes,
+              this.scrollPreviewQuality, !!this.frameStart]);
+      ''' + marker)
                     marker = '  _sendEncodings(outputBoundary = false) {'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + """

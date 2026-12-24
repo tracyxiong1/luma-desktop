@@ -83,6 +83,9 @@ const isNarrowDownload = bitsPerSecond =>
 function installImageCache(socket, version = 1) {
   const slots = [];
   const reuse = {until: 0, wireBytes: 0};
+  // The dictionary and dispatched messages own their bytes via slice().
+  // Keep only the two temporary decode buffers for the life of this socket.
+  let output, inflated;
   let saved = 0, since = 0;
   let cursor = 0, decoding = false, failed = false;
   socket.binaryType = 'arraybuffer';
@@ -103,7 +106,8 @@ function installImageCache(socket, version = 1) {
         try {
           stream.input = bytes.subarray(1);
           stream.avail_in = stream.input.length;
-          stream.output = new Uint8Array(cap + 1);
+          inflated ??= new Uint8Array(cap + 1);
+          stream.output = inflated;
           stream.avail_out = stream.output.length;
           if (inflate(stream, 0) !== Z_STREAM_END || stream.avail_in || stream.next_out > cap)
             throw new Error();
@@ -121,7 +125,7 @@ function installImageCache(socket, version = 1) {
         return;
       }
       let pos = 1 + 4 * count;
-      const output = new Uint8Array(16384);
+      output ??= new Uint8Array(16384);
       let offset = 0;
       for (let i = 0; i < count; i++) {
         const prefix = view.getUint16(1 + 4 * i);
@@ -536,6 +540,9 @@ class ClearRFB extends RFB {
       // queue. Leave room for a timer pull when that stream goes quiet.
       if (hd.checked && this.narrowSweep && this.losslessBitsPerMs < 1250 &&
           wireBytes - this.lastWireBytes >= 2048) this.lastDockUpdate = performance.now();
+      if (hd.checked && this.pixelCarry && !this.pixelCarry.scrolling &&
+          !this.scrollPreviewQuality && wireBytes - this.lastWireBytes >= 32 * 1024)
+        this.pixelCarry.lastLargeUpdate = performance.now();
       if (this.standardJPEG && this.pixelCarry?.scrolling) {
         const bytes = wireBytes - this.lastWireBytes;
         if (bytes >= 8192) this.pixelCarry.lastLargeUpdate = performance.now();
@@ -936,11 +943,14 @@ class ClearRFB extends RFB {
       // Standard JPEG menu updates can occupy the link for several
       // timer ticks. Rely on completion pulls while they keep arriving.
       const carry = this.pixelCarry;
-      // During a downlink stall each speculative pull can queue another
-      // obsolete scroll frame. Leave the last request outstanding and
-      // resume on incoming bytes. Input and completion pulls continue.
-      let draining = false;
+      // Small back-and-forth motions can repaint an entire sidebar per
+      // event. Avoid queuing speculative pulls while lossless pixels drain.
+      // Completion pulls continue, and sustained scrolling takes over below.
+      let draining = hd.checked && carry && !carry.scrolling && !this.scrollPreviewQuality &&
+        now - carry.time < 120 && (this.frameStart || now - carry.lastLargeUpdate < 64);
       if (carry?.scrolling && now - carry.time < 220) {
+        // During a downlink stall leave the last request outstanding
+        // and resume speculative pulls on incoming bytes.
         if (carry.pullBytes !== this.health.receivedBytes) {
           carry.pullBytes = this.health.receivedBytes;
           carry.progressAt = now;

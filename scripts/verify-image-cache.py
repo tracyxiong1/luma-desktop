@@ -626,6 +626,30 @@ for (const [rtt, limit] of [[90,160],[200,264]]) {
   rfb = undefined;
   now = start;
 }
+// HD corrections pause timer pulls while a fragmented or large lossless
+// response is fresh. Test both thresholds and handoff to continuous motion.
+for (const [bytes, age, fragment, scrolling, quality, requests] of [
+  [32767,0,false,false,0,1], [32768,63,false,false,0,0],
+  [32768,64,false,false,0,1], [100,0,true,false,0,0],
+  [100,120,true,false,0,1], [32768,0,false,true,0,1],
+  [32768,0,false,false,6,1]
+]) {
+  let count = 0;
+  rfb = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, _display:{pending:()=>false}, initialUpdateReceived:true,
+    health:{receivedBytes:bytes,frameDecoded(){},check:()=>true},
+    lastWireBytes:0, pixelCarry:{time:now, scrolling}, scrollPreviewQuality:quality,
+    requestInputFrame(){ count++; return true; },
+  });
+  rfb._framebufferUpdate();
+  if (fragment) rfb.frameStart = {time:now};
+  now += age;
+  rfb.followPointerMotion();
+  assert.equal(count,requests);
+  clearTimeout(rfb.motionTimer);
+  now -= age;
+  rfb = undefined;
+}
 // Standard pixel scrolling is pull-paced only while sufficiently
 // large updates are arriving. A new gesture must not inherit old debt.
 {
@@ -1270,6 +1294,27 @@ function receive(socket, encoded) {
   socket.dispatchEvent(new MessageEvent('message', {data}));
 }
 const probe = connect();
+// Keep actual buffers across subsequent decodes, including a shorter frame
+// and a dictionary hit after the inflater has overwritten its scratch space.
+{
+  const retained = connect(), frames = [];
+  retained.addEventListener('message', e => frames.push(Buffer.from(e.data)));
+  const send = packet => {
+    if (Number(process.argv[1]) === 3)
+      packet = Buffer.concat([Buffer.from([128]), require('node:zlib').deflateSync(packet)]);
+    receive(retained, packet.toString('base64'));
+  };
+  const a = Buffer.alloc(512, 17), b = Buffer.alloc(256, 29);
+  send(Buffer.concat([Buffer.from([1,0,0,2,0]), a]));
+  send(Buffer.concat([Buffer.from([1,0,0,1,0]), b]));
+  send(Buffer.from([1,0,0,128,0]));
+  assert.deepEqual(frames, [a,b,a]);
+  frames[0][0] = 42;
+  assert.deepEqual(frames[2], a);
+  send(Buffer.from([1,0,3,128,0,1]));
+  assert.equal(retained.closed, 4002);
+  assert.equal(frames.length, 3);
+}
 receive(probe, rows[1][1]);
 for (let i = 0; i < 62; i++) receive(probe, rows[2][1]);
 assert.equal(probe.reuse.until, 0);
