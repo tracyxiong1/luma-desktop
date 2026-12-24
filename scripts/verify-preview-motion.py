@@ -1420,6 +1420,31 @@ window.markSettings = name => {
                 assert not settle['different_pixels'], settle
                 if args.mbps == 4 and args.frame_input and args.grid_travel == 432:
                     assert settle['quality6_intervals'] > 0 or settle['lossless_strip_steps'] > 0, settle
+                if args.long_grid and not args.standard:
+                    # Six coalesced wheel samples can expose 288 device rows.
+                    # Verify travel and the full settled grid in both directions.
+                    origin = catalog()['result_offset']
+                    sign = -1 if origin >= 144 else 1
+                    jumps = results['grid_jumps'] = []
+                    for direction in (sign, -sign):
+                        start = catalog()['result_offset']
+                        cursor = log.stat().st_size
+                        arm_refinement(region)
+                        dispatch_wheel([[0, direction * 24]] * 6)
+                        page.evaluate('''() => {
+                            window.lastMotionInput = performance.now();
+                            window.refinement = window.startRefinement();
+                            delete window.startRefinement;
+                        }''')
+                        settled = check_refinement()
+                        delta = catalog()['result_offset'] - start
+                        with log.open('rb') as stream:
+                            stream.seek(cursor)
+                            damage = [list(map(int, line.split()[1:])) for line in stream
+                                      if line.startswith(b'damage ')]
+                        jumps.append(dict(delta=delta, capture_damage=damage, **settled))
+                        (base/'grid-jumps.json').write_text(json.dumps(jumps)+'\n')
+                        assert abs(delta - direction * 144) <= 1 and not settled['different_pixels'], jumps
             if args.motion_jpeg:
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 results['region'] = region

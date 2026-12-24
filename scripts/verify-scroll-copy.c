@@ -472,6 +472,45 @@ static void check_grid_hover(rfbScreenInfoPtr screen, rfbClientPtr client, int h
     client->tightQualityLevel = quality;
 }
 
+// A delayed frame can combine six or more 48-row steps. Exercise both
+// directions, the limit, and the lossless fallback beyond it.
+static void check_grid_jump(rfbScreenInfoPtr screen, rfbClientPtr client) {
+    enum { WIDTH = 870, HEIGHT = 632 };
+    static uint32_t frame[HEIGHT][WIDTH];
+    const int steps[] = {-385, -384, -288, -257, 257, 288, 384, 385};
+    for (size_t i = 0; i < sizeof(steps)/sizeof(*steps); ++i) {
+        int dy = steps[i];
+        sraRgnMakeEmpty(client->copyRegion);
+        sraRgnMakeEmpty(client->modifiedRegion);
+        for (int y = 0; y < HEIGHT; ++y)
+            for (int x = 0; x < WIDTH; ++x)
+                backing[Y+y][X+x] = y * WIDTH + x;
+        for (int y = 0; y < HEIGHT; ++y) {
+            int src = y - dy;
+            if (src < 0 || src >= HEIGHT) memset(frame[y], 0xff, sizeof(frame[y]));
+            else memcpy(frame[y], &backing[Y+src][X], sizeof(frame[y]));
+        }
+        refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, PARTIAL_FRAME);
+        for (int y = 0; y < HEIGHT; ++y)
+            assert(!memcmp(frame[y], &backing[Y+y][X], sizeof(frame[y])));
+        sraRegion *copy = sraRgnCreate();
+        if (abs(dy) <= 384) {
+            assert(client->copyDY == dy);
+            sraRegion *rows = sraRgnCreateRect(X, Y + (dy > 0 ? dy : 0),
+                                                X + WIDTH, Y + HEIGHT + (dy < 0 ? dy : 0));
+            sraRgnOr(copy, rows);
+            sraRgnDestroy(rows);
+        }
+        check_region(client->copyRegion, copy);
+        sraRegion *damage = sraRgnCreateRect(X, Y, X + WIDTH, Y + HEIGHT);
+        sraRgnSubtract(damage, copy);
+        check_damage_and_clear(client, damage);
+        sraRgnDestroy(damage);
+        sraRgnDestroy(copy);
+    }
+    sraRgnMakeEmpty(client->copyRegion);
+}
+
 static void check_sparse_grid(rfbScreenInfoPtr screen, rfbClientPtr client) {
     static uint32_t frame[832][W];
     frame[7][4] = 1;
@@ -1788,6 +1827,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_grid_hover(screen, client, 0, 72);
     check_grid_hover(screen, client, 1, 72);
     check_grid_hover(screen, client, 1, 60);
+    check_grid_jump(screen, client);
     check_sparse_grid(screen, client);
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);

@@ -1208,9 +1208,13 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
     const int large_pane = width * height > MAX_GRID_PIXELS;
     // Only extend the search where the existing edge probes cover the
     // entire last eighth. Taller windows keep their original probe budget.
-    const int cap = large_pane ? (height <= 1024 ? max_shift : 768) : 256;
+    // Coalesced 2x launcher input can also cross 256 rows. Reuse up to
+    // two thirds of a grid's height as displacement, retaining at least
+    // one third for full-row verification and the usual copy budget.
+    const int grid = !large_pane && width * height > 512 * 1024 && width >= 800 && height >= 576;
+    const int cap = large_pane ? (height <= 1024 ? max_shift : 768) : grid ? 384 : 256;
     const int min_rows = height / (large_pane ? 8 : 3);
-    const int range = large_pane ? height - min_rows : height / 2;
+    const int range = large_pane || grid ? height - min_rows : height / 2;
     const int limit = range < cap ? range : cap;
     // Bound the search even on a large output with no reusable lines.
     const int step = height > 416 ? height / 32 : 13;
