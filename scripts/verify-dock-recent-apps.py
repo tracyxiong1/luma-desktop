@@ -372,7 +372,44 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
            neighbor_scale=scales[next_recent['key']])
 
     if separate_preview:
-        restored_width = dock["width"] - desk.state()["dock_icon_pitch"]
+        pitch = desk.state()['dock_icon_pitch']
+        restored_width = dock['width'] - pitch
+        opened = []
+
+        def preview_layout():
+            count = 1 + len(opened)
+            # Opening a recent app can reveal another, older entry.
+            ui = view()
+            expected = restored_width + pitch * (count + len(ui['dock_buttons']) - 4)
+            cards = [c for c in ui['dock_controls'] if c['key'].startswith('minimized:')]
+            target = recent_target(desk, latest[-1])
+            if not target or len(cards) != count or ui['dock_width'] != expected or target[2]['width'] != expected:
+                return None
+            tools = next(c['geometry'] for c in ui['dock_controls'] if c['key'] == 'apps')
+            last = cards[-1]['geometry']
+            gap = tools['x'] - last['x'] - last['width']
+            return target[2], cards, gap, ui['dock_buttons'][0]['geometry']['width']
+
+        for desktop_id in latest[:2]:
+            app = launch(desktop_id)
+            opened.append((desktop_id, app))
+            activate_window_menu(desk.control, desk.run, app['id'], desk.send, operation='minimize')
+            first_recent_divider(latest[len(opened)])
+            panel, cards, gap, app_width = wait(preview_layout, 'the panel expands to include another preview')
+            record('the last preview leaves less than half a slot before the next tool',
+                   cards=len(cards), gap=gap, app_width=app_width, panel_width=panel['width'])
+            assert all(c['in_view'] for c in cards) and 0 < gap < pitch / 2, (cards, gap)
+
+        while opened:
+            panel, cards, _, _ = wait(preview_layout, 'the remaining cards fit after each restoration')
+            desktop_id, app = opened.pop()
+            card = next(c for c in cards if c['key'] == f"minimized:{app['id']}")
+            desk.click(panel, card['geometry'])
+            quit_app(desktop_id, app)
+
+        wait(lambda: recents() == latest, 'restoring and closing in reverse order preserves recent order')
+        dock = wait(lambda: target[2] if (target := recent_target(desk, latest[0]))
+                    and target[2]['width'] == restored_width + pitch else None, 'the single-preview bounds return')
         preview = wait(preview_control, 'the Settings preview is still visible after the divider clicks')
         desk.click(dock, preview['geometry'])
         wait(lambda: (item := desk.window(SETTINGS)) and item['id'] == settings_id and item['active']

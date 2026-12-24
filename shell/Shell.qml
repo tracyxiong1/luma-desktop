@@ -295,10 +295,11 @@ ApplicationWindow {
     // Five utilities and Trash share the app pitch. Preserve full-size
     // icons at capacity, then let the app viewport handle overflow.
     readonly property int previewWidth: dockMetric(76)
-    readonly property int stripCell: {
-        if (!iconStrip) return 0
-        if (utilitiesOnly) return Math.floor(utilitySpace / 6)
-        if (fittedCell) return fittedCell
+    readonly property int stripCell: stripMetrics.cell
+    readonly property var stripMetrics: {
+        if (!iconStrip) return {cell: 0}
+        if (utilitiesOnly) return {cell: Math.floor(utilitySpace / 6)}
+        if (fittedCell) return {cell: fittedCell}
         // A row can retire one frame before the panel shrinks. Keep the
         // existing pitch until the compositor actually removes the space,
         // otherwise the first recent app expands across the old divider.
@@ -322,7 +323,17 @@ ApplicationWindow {
         // Reserve enough space for 25% growth inside each app hit target.
         const appPitch = dockMetric(60) + stripGap - 2 * stripBleed
         const utilities = Math.floor((available + stripGap - entries * appPitch) / 6) - stripGap
-        return Math.max(stripIconSize, theme.dockMagnification ? Math.min(uniform, utilities) : uniform)
+        const cell = Math.max(stripIconSize, theme.dockMagnification ? Math.min(uniform, utilities) : uniform)
+        // The app grid uses narrower gaps than the utility groups. Give
+        // apps their reserved magnification space before leaving a blank
+        // slot after the last preview. Keep the same pitch during retirement.
+        if (previews && entries && theme.dockMagnification) {
+            const gap = dockMetric(2)
+            const room = available + stripGap - 6 * (cell + stripGap)
+                + (previews + 1) * (stripGap - gap)
+            return {cell: cell, appWidth: Math.min(dockMetric(60), Math.floor(room / entries) - gap)}
+        }
+        return {cell: cell}
     }
     readonly property bool shortSidebar: verticalDock && height < 280
     // Stack the two buttons in each group only if two app rows also fit:
@@ -5061,7 +5072,8 @@ ApplicationWindow {
                     const minimum = shellWindow.iconStrip
                         ? shellWindow.stripCell + shellWindow.stripGap - gap
                         : Math.max(62, shellWindow.dockMetric(76))
-                    if (shellWindow.iconStrip && minimizedRepeater.count) return Math.min(width, minimum)
+                    if (shellWindow.iconStrip && minimizedRepeater.count)
+                        return Math.min(width, Math.max(minimum, shellWindow.stripMetrics.appWidth ?? minimum))
                     const count = Math.max(1, Math.floor((width + gap) / (minimum + gap)))
                     return Math.max(0, Math.floor((width + gap) / count) - gap)
                 }
