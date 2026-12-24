@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import runpy
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -41,6 +42,8 @@ def exercise(page, live, run, control, report, link):
     page.wait_for_timeout(2500)
     if report['probe_after_input']:
         assert page.evaluate("typeof window.probeAfterInput === 'function'")
+    if report["minute_rollover"]:
+        page.wait_for_timeout(round((59 - time.time() % 60) % 60 * 1000))
     start = layout()['contentY']
     for delta in (12, -12):
         if report["probe_after_input"]:
@@ -56,7 +59,7 @@ def exercise(page, live, run, control, report, link):
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
             const tail = [], inputs = [], changes = [], start = performance.now();
             let last, epoch;
-            if (window.pullTrace) window.pullTrace = [];
+            if (window.pullTrace) { window.pullTrace = []; window.decodedTrace = []; }
             for (;;) {
                 await new Promise(requestAnimationFrame);
                 const t = performance.now()-start;
@@ -84,11 +87,11 @@ def exercise(page, live, run, control, report, link):
                         Math.round(at-inputs.at(-1)),
                         ink.filter(i => pixels[i]<140).length/ink.length
                     ]);
-                    return {pulls:window.pullTrace,epoch,inputs,changes,matches,ink:ink.length};
+                    return {decoded:window.decodedTrace,pulls:window.pullTrace,epoch,inputs,changes,matches,ink:ink.length};
                 }
             }
         })(); }""", [x,y,delta])
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(1800 if report["trace_pulls"] else 500)
         metrics = control.request('metrics')
         control.request('trace_frames', enabled=False)
         trace = page.evaluate('window.scrollResult')
@@ -97,7 +100,7 @@ def exercise(page, live, run, control, report, link):
         inputs, changes = trace['inputs'], trace['changes']
         for key in ('uplink_trace', 'delivery_trace'):
             trace[key] = [[round(t/1000-trace['epoch'], 2), size]
-                          for t, size in link.pop(key) if 0 <= t/1000-trace['epoch'] < 400]
+                          for t, size in link.pop(key) if 0 <= t/1000-trace['epoch'] < inputs[-1]-inputs[0]+500]
         active = [t for t in changes if t <= inputs[-1]]
         gaps = sorted(b-a for a,b in zip(active, active[1:]))
         trace.update(delta=delta, offset=layout()['contentY']-start)
@@ -115,6 +118,7 @@ def exercise(page, live, run, control, report, link):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--minute-rollover", action="store_true", help="scroll across a panel clock change")
     parser.add_argument('--fixed-scroll-timer', action='store_true',
                         help='compare a 16 ms active pixel scroll timer in the isolated viewer')
     parser.add_argument('--trace-pulls', action='store_true', help='record viewer pull scheduling during input')
@@ -131,7 +135,7 @@ def main():
     home.mkdir()
     for n in range(160):
         (home/f'Project review {n:03d}.txt').touch()
-    report = dict(passed=False, width=args.width, trace_pulls=args.trace_pulls,
+    report = dict(passed=False, minute_rollover=args.minute_rollover, width=args.width, trace_pulls=args.trace_pulls,
                   fixed_scroll_timer=args.fixed_scroll_timer, probe_after_input=args.probe_after_input, mbps=args.mbps, runs=[])
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
@@ -149,6 +153,12 @@ def main():
                     source = source.replace(timer,
                         '(fastScroll || carry?.scrolling && now - carry.time < 120) ? 16 : 32')
                 if args.trace_pulls:
+                    decoded = 'this.health?.frameDecoded(fullFrame);'
+                    assert source.count(decoded) == 1
+                    source = source.replace(decoded, '''
+                        window.decodedTrace?.push({at:Date.now(), bytes:this.health?.receivedBytes,
+                            fragmentMs:this.lastFragmentMs});
+                    ''' + decoded)
                     marker = 'this.motionTimer = setTimeout(pull, delay);'
                     assert source.count(marker) == 1
                     source = 'window.pullTrace = [];\n' + source.replace(marker, '''
