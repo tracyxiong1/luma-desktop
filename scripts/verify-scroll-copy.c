@@ -163,6 +163,53 @@ static void check_scroll_edges(rfbScreenInfoPtr screen, rfbClientPtr client) {
     if (rounds > 8) printf("mean refresh %.1f us (%d frames)\n", elapsed / (rounds * 1000.), rounds);
 }
 
+// A wide page can change only near its right edge. A fixed side strip
+// with varying rows should instead prevent a full-width match.
+static void check_sparse_pane(rfbScreenInfoPtr screen, rfbClientPtr client, int rounds) {
+    enum { WIDTH = 1905, HEIGHT = 926 };
+    static uint32_t pane[HEIGHT][WIDTH];
+    const char *names[] = {"sparse", "sidebar", "dense", "collision"};
+    for (int mode = 0; mode < 4; mode++) {
+        long long elapsed = 0;
+        for (int pass = 0; pass < rounds; pass++) {
+            const int dy = pass % 2 ? 187 : -187;
+            sraRgnMakeEmpty(client->modifiedRegion);
+            sraRgnMakeEmpty(client->copyRegion);
+            for (int y = 0; y < HEIGHT; y++) {
+                for (int x = 0; x < WIDTH; x++) {
+                    uint32_t value = mode == 2 || x == WIDTH - 33 ||
+                        (mode == 1 && x == 48) ? y + 1 : 0;
+                    if (mode == 3 && x == 1392) value = y % 4;
+                    backing[Y + y][X + x] = value;
+                }
+            }
+            for (int y = 0; y < HEIGHT; y++) {
+                int src = y - dy;
+                if (src >= 0 && src < HEIGHT) memcpy(pane[y], &backing[Y + src][X], sizeof(pane[y]));
+                else memset(pane[y], 0xff, sizeof(pane[y]));
+                if (mode == 1) pane[y][48] = y + 1;
+            }
+            struct copied_area copied = {0};
+            struct timespec start, end;
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start);
+            int found = try_copy_scroll(screen, (const char *)pane, X, Y,
+                                        WIDTH, HEIGHT, 32, 32, &copied);
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &end);
+            elapsed += (end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec;
+            assert(found == (mode != 1));
+            if (!found) {
+                assert(sraRgnEmpty(client->copyRegion));
+                continue;
+            }
+            assert(client->copyDY == dy && copied.bottom - copied.top == HEIGHT - abs(dy));
+            assert(copied.left == 0 && copied.right == WIDTH);
+            for (int y = copied.top; y < copied.bottom; ++y)
+                assert(!memcmp(&backing[Y + y][X], pane[y], sizeof(pane[y])));
+        }
+        if (rounds > 2) printf("%s match %.1f us\n", names[mode], elapsed / (rounds * 1000.));
+    }
+}
+
 // Moving edge controls can make a fixed sidebar look like part of the
 // scroll. Both sides contain damage outside the reusable pane.
 static void check_sidebar_controls(rfbScreenInfoPtr screen, rfbClientPtr client) {
@@ -1741,6 +1788,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_grid_scroll(screen, client);
     check_sidebar_controls(screen, client);
     check_scroll_edges(screen, client);
+    check_sparse_pane(screen, client, 2);
     // A pending copy gets one bounded opportunity to service the viewer
     // before the next frame. The poll must leave all bytes for LibVNC.
     assert(!copy_request_ready(client, -1, POLLIN));
@@ -1829,6 +1877,19 @@ int main(int argc, char **argv) {
     rfbScreenInfoPtr screen = rfbGetScreen(&argc, argv, PITCH, ROWS, 8, 3, 4);
     assert(screen);
     screen->frameBuffer = (char *)backing;
+    if (argc == 2 && !strcmp(argv[1], "--bench-pane")) {
+        int sockets[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+        rfbClientPtr client = rfbNewClient(screen, sockets[0]);
+        assert(client);
+        client->useCopyRect = TRUE;
+        check_sparse_pane(screen, client, 40);
+        rfbCloseClient(client);
+        rfbClientConnectionGone(client);
+        close(sockets[1]);
+        rfbScreenCleanup(screen);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--bench-art")) {
         // Feed a 2x launcher crop as raw RGBA. Model an exact translation
         // and a translucent redraw with no identical shifted pixels.

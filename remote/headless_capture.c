@@ -1220,9 +1220,19 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         int match = 0;
         for (int probe = 0; probe < 2; ++probe) {
             int ambiguous = 0;
+            // In a wide pane the usual probe can land on a blank gutter.
+            // Prefer a changed span, still verifying every candidate in full.
+            size_t anchor = bytes / 3;
+            const char *previous = old + row * pitch;
+            if (large_pane && !memcmp(line + anchor, previous + anchor, 32)) {
+                anchor = 0;
+                while (anchor + 32 < bytes && !memcmp(line + anchor, previous + anchor, 32))
+                    anchor += 32;
+                if (anchor + 32 > bytes) anchor = bytes - 32;
+            }
             for (int src = row > limit ? row - limit : 0; src <= row + limit && src < height; ++src) {
                 const char *candidate = old + src * pitch;
-                if (!memcmp(line + bytes / 3, candidate + bytes / 3, 32) &&
+                if (!memcmp(line + anchor, candidate + anchor, 32) &&
                     !memcmp(line, candidate, bytes)) {
                     if (match) { match = 0; ambiguous = 1; break; }
                     match = row - src;
