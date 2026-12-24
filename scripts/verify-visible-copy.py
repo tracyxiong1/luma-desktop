@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Compare overlapping HD scroll copies with an independent canvas in Chromium."""
+import base64
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+source = Path(__file__).resolve().parents[1] / 'remote/canvas-damage.js'
+module = 'data:text/javascript;base64,' + base64.b64encode(source.read_bytes()).decode()
+
+with sync_playwright() as driver:
+    browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+    try:
+        page = browser.new_page()
+        result = page.evaluate("""async url => {
+            const {copyVisibleStrip} = await import(url);
+            const w = 2240, h = 1408;
+            function surface() {
+                const c = document.createElement('canvas');
+                c.width = w;
+                c.height = h;
+                return c.getContext('2d', {alpha:false});
+            }
+            const front = surface(), back = surface(), expected = surface();
+            const image = front.createImageData(w,h);
+            const values = new Uint32Array(image.data.buffer);
+            for (let i=0; i<values.length; i++) values[i] = 0xff000000 | Math.imul(i, 7919);
+            front.putImageData(image,0,0);
+            const display = {
+                _viewportLoc:{x:0,y:0,w,h}, pending:()=>false,
+                blitImage(x,y,width,height,data) {
+                    back.putImageData(new ImageData(data,width,height),x,y);
+                }
+            };
+            let checked = 0;
+            for (const dy of [-24,-5,5,24]) {
+                back.putImageData(image,0,0);
+                expected.putImageData(image,0,0);
+                display._damageBounds = {left:w,top:h,right:0,bottom:0};
+                for (const [x,y,width,height,leading] of [[311,286,1905,435,true],[311,760,273,68,false]]) {
+                    const sy = y-dy;
+                    const packet = Uint8Array.of(x>>8,x,sy>>8,sy,0,0,0,0,0,0,0,0,0,0,0,1);
+                    const socket = {rQlen:packet.length, rQslice:(a,b)=>packet.subarray(a,b),
+                        rQskipBytes(n) { this.rQlen -= n; }};
+                    if (!copyVisibleStrip(display,front.canvas,socket,{x,y,width,height,rects:2},leading)
+                        || socket.rQlen !== 12) throw Error('copy did not consume one source position');
+                    expected.drawImage(expected.canvas,x,sy,width,height,x,y,width,height);
+                    const pixels = ctx => new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);
+                    const reference = pixels(expected);
+                    if (!pixels(back).every((pixel,i)=>pixel===reference[i])) throw Error('copy mismatch');
+                    display._damageBounds = {left:x,top:y,right:x+width,bottom:y+height};
+                    checked++;
+                }
+            }
+            return checked;
+        }""", module)
+        print(f'{result} intermediate HD canvases matched')
+    finally:
+        browser.close()

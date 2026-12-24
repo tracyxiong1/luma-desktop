@@ -96,3 +96,38 @@ test('a small disjoint copy uses the last flip and consumes exactly its coordina
   assert.equal(copyVisibleStrip(display, canvas, socket, rect), false);
   assert.equal(socket.rQlen, 4);
 });
+
+test('a leading HD strip requires a buffered second CopyRect in the same update', () => {
+  const display = new Display();
+  const rect = {x:0, y:0, width:1024, height:384, rects:2};
+  const packet = Uint8Array.of(0,0,0,5, 0,0,1,128, 4,0,1,128, 0,0,0,1);
+  const socket = {rQlen:15, rQslice: (a,b) => packet.subarray(a,b),
+    rQskipBytes(n) { this.rQlen -= n; }};
+  const data = new Uint8ClampedArray(rect.width * rect.height * 4);
+  const canvas = {width:2560, height:1600, getContext: () => ({
+    getImageData(...args) {
+      assert.deepEqual(args, [0,5,1024,384]);
+      return {data};
+    }
+  })};
+  const copy = overrides => copyVisibleStrip(display, canvas, socket, {...rect,...overrides}, true);
+  let writes = 0;
+  display.blitImage = (x,y,w,h,pixels,offset) => {
+    assert.deepEqual([x,y,w,h,offset], [0,0,1024,384,0]);
+    assert.equal(pixels, data);
+    writes++;
+  };
+  assert.equal(copy(), false);
+  socket.rQlen = packet.length;
+  assert.equal(copy({rects:1}), false);
+  assert.equal(copy({height:383}), false);
+  assert.equal(copy({height:1025}), false);
+  packet[15] = 7;
+  assert.equal(copy(), false);
+  packet[15] = 1;
+  assert.equal(writes, 0);
+  assert.equal(socket.rQlen, 16);
+  assert.equal(copy(), true);
+  assert.equal(writes, 1);
+  assert.equal(socket.rQlen, 12);
+});

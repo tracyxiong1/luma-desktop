@@ -764,10 +764,10 @@ class ClearRFB extends RFB {
     }, 600);
   }
   _handleDataRect() {
-    const strip = this.frameCopied && this._FBU.encoding === encodings.encodingCopyRect &&
+    const strip = this._FBU.encoding === encodings.encodingCopyRect &&
       this.fullFrameReady && !this.waitingForOutputBoundary && this._fbWidth * this._fbHeight > 2 * 1024 * 1024 &&
       this._canvas.width === this._fbWidth && this._canvas.height === this._fbHeight &&
-      copyVisibleStrip(this._display, this._canvas, this._sock, this._FBU);
+      copyVisibleStrip(this._display, this._canvas, this._sock, this._FBU, !this.frameCopied);
     const complete = strip || super._handleDataRect();
     if (complete && this.standardJPEG && !this.health?.limits?.recovery_quality &&
         this._FBU.encoding !== encodings.encodingCopyRect) {

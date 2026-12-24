@@ -538,7 +538,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             if trace_images:
                 # Observe completed rectangles in Luma's handler, without
                 # consuming socket bytes or altering the upstream decoder.
-                hook = 'const complete = strip || super._handleDataRect();'
+                # Time both the visible-canvas fast path and the decoder fallback.
+                start_hook = 'const strip = this._FBU.encoding === encodings.encodingCopyRect'
+                end_hook = 'const complete = strip || super._handleDataRect();'
+                hook = source[source.index(start_hook):source.index(end_hook) + len(end_hook)]
                 assert source.count(hook) == 1
                 source = source.replace(hook, """
                     const traceCopy = window.copyTrace && this._FBU.encoding === encodings.encodingCopyRect;
