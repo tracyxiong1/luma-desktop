@@ -88,7 +88,7 @@ struct FilterShape {
 
 struct FilteredBackdrop {
     texture: GlesTexture,
-    ready: Option<TextureBuffer<GlesTexture>>,
+    ready: Option<TextureRenderBuffer<GlesTexture>>,
 }
 
 // The output tracker only advances its commit history when it draws. A
@@ -469,7 +469,7 @@ impl Backdrop {
                 .iter()
                 .filter_map(|clip| {
                     let clip = clip.intersection(sample)?;
-                    let layer = TextureRenderElement::from_texture_buffer(
+                    let layer = TextureRenderElement::from_texture_render_buffer(
                         sample.loc.to_f64(),
                         texture,
                         None,
@@ -581,14 +581,23 @@ impl FilteredBackdrop {
         layer.draw(&mut frame, layer.src(), filter.bounds, &[damage], &[])?;
         let _ = frame.finish()?;
         drop(target);
-        // A new element ID invalidates downstream retained output pixels.
-        self.ready = Some(TextureBuffer::from_texture(
-            renderer,
-            self.texture.clone(),
-            1,
-            Transform::Normal,
-            None,
-        ));
+        // The retained output can keep the rest of the glass when only
+        // part of this texture changed. The cache is unrotated at scale 1.
+        let buffer = self.ready.get_or_insert_with(|| {
+            TextureRenderBuffer::from_texture(
+                renderer,
+                self.texture.clone(),
+                1,
+                Transform::Normal,
+                None,
+            )
+        });
+        buffer.render().draw(|_| {
+            Ok::<_, GlesError>(vec![Rectangle::new(
+                (area.loc.x, area.loc.y).into(),
+                (area.size.w, area.size.h).into(),
+            )])
+        })?;
         Ok(())
     }
 }

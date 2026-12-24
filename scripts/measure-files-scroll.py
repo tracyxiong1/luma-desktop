@@ -42,8 +42,15 @@ def exercise(page, live, run, control, report, link):
     page.wait_for_timeout(2500)
     if report['probe_after_input']:
         assert page.evaluate("typeof window.probeAfterInput === 'function'")
+
+    def clock_pixels():
+        # Sample the minute digits on the settled 1x canvas, outside Files.
+        return canvas.evaluate("""c => Array.from(c.getContext('2d')
+            .getImageData(c.width-48, 8, 40, 24).data)""")
+
     if report["minute_rollover"]:
         page.wait_for_timeout(round((59 - time.time() % 60) % 60 * 1000))
+        before_clock = clock_pixels()
     start = layout()['contentY']
     for delta in (12, -12):
         if report["probe_after_input"]:
@@ -105,6 +112,11 @@ def exercise(page, live, run, control, report, link):
         gaps = sorted(b-a for a,b in zip(active, active[1:]))
         trace.update(delta=delta, offset=layout()['contentY']-start)
         report['runs'].append(trace)
+        if report['minute_rollover'] and delta > 0:
+            after_clock = clock_pixels()
+            trace['clock_changed_pixels'] = sum(
+                abs(a - b) > 32 for a, b in zip(before_clock[::4], after_clock[::4]))
+            assert trace['clock_changed_pixels'] >= 5, 'minute digits did not visibly update'
         assert trace['ink'] > 100, 'sample missed the list text'
         matches = trace['matches']
         settled = next(at for i,(at,_) in enumerate(matches)
