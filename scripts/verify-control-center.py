@@ -534,6 +534,19 @@ def verify_appearance_picker(desk, a11y, record, preference, initial):
     for mode in ('dark' if start == 'light' else 'light', 'auto', start):
         choose(mode)
     record('Control Center saves appearance without closing or changing schedule and contrast')
+    original = json.loads(preference.read_text())
+    motion = 'Reduce motion'
+    x, y, width, height = a11y.node(motion, 'check box')['rect']
+    desk.send('mousemove', round(x + width/2), round(y + height/2), 'click', 1)
+    for reduced in (True, False):
+        if not reduced:
+            desk.send('key', 'space')
+        wait(lambda: (node := a11y.find(motion, 'check box', focused=True))
+             and ('checked' in node['states']) == reduced,
+             'Control Center reports the motion preference')
+        saved = json.loads(preference.read_text())
+        assert saved == dict(original, reduce_motion=reduced), saved
+    record('pointer and Space toggle reduced motion without changing other appearance preferences')
     def material_radius():
         return helpers.read(desk.run/'shell-state.json').get('popup_material_radius', -1)
     contrast = initial.endswith('contrast')
@@ -954,7 +967,10 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
     focused('Decrease volume', direction='shift+Tab')
     visible('Decrease volume')
     desk.send('key', 'Escape')
-    wait(lambda: not center().get('visible'), 'the actual scrolled popup closes')
+    def panel_returned():
+        panel = helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+        return not panel.get('control_center', {}).get('visible') and panel.get('native_focused')
+    wait(panel_returned, 'the scrolled popup returns focus to the menu bar')
     desk.send('key', 'Escape')
     wait(lambda: (current := desk.window('org.luma.Probe')) and current['id'] == note['id'] and current['active'],
          'the same Notes window receives focus again')

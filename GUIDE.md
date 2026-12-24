@@ -418,6 +418,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 顶栏和 Dock 打开的桌面与窗口菜单会随主屏调整宽度和高度。菜单与 Dock 横向重叠时，底边停在 Dock 上方。按 Tab 可将底部操作滚入视野。[窄屏桌面与窗口菜单验证](docs/verification/2026-11-16-m1-top-menu.md#窄屏桌面与窗口菜单)
 
+需要减少动画时，打开菜单栏的控制中心，点击 **减少动态效果**（Reduce motion），或用 Tab 聚焦后按空格。它和系统设置共用同一项偏好，切换时保留主题、定时时间和对比度。[控制中心验证](docs/verification/2026-12-25-control-motion.md)
+
 点击菜单栏 **Controls** 可查看实际显示尺寸、缩放、UPower 电池状态、NetworkManager 网络状态和 BlueZ 蓝牙连接，用滑块调整音量或切换静音。展开 **Show output devices** 可选择默认音频输出。启动会话时用 `--audio-socket PATH` 选择本地 PulseAudio 兼容服务。[控制中心验证](docs/verification/2026-11-20-m3-control-center.md) · [音频控制验证](docs/verification/2026-11-20-m3-audio-controls.md) · [电源状态验证](docs/verification/2026-11-20-m3-power-status.md) · [网络状态验证](docs/verification/2026-11-20-m3-network-status.md) · [蓝牙状态验证](docs/verification/2026-11-20-m3-bluetooth-status.md)
 
 控制中心内容超出可用高度时，可以用滚轮浏览。按 Tab 会把当前控件滚入视野。调整单屏尺寸时，已打开的控制中心跟随顶栏按钮，聚焦的音频输出仍可用。当弹窗和 Dock 横向重叠时，弹窗底边停在 Dock 上方。[缩放与位置验证](docs/verification/2026-11-20-m3-control-center.md#缩放时跟随顶栏入口) · [窄屏控制中心验证](docs/verification/2026-11-20-m3-control-center.md#窄屏滚动与-dock-避让)

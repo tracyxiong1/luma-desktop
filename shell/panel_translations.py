@@ -172,6 +172,7 @@ class PanelTranslator(QTranslator):
             '%1 %2% · Critical · %3': '%1 %2% · 电量严重不足 · %3',
         },
         'ControlCenter': {
+            'Reduce motion': '减少动态效果',
             'Light appearance': '浅色外观', 'Dark appearance': '深色外观', 'Automatic appearance': '自动外观',
             'Couldn’t save appearance. Try again.': '无法保存外观，请重试。',
             'Control Center': '控制中心', 'Back to Control Center': '返回控制中心',

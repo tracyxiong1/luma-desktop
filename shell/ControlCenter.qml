@@ -2336,6 +2336,17 @@ Popup {
                 }
             }
         }
+        RadioAction {
+            Layout.columnSpan: controlPage.columns
+            text: qsTr("Reduce motion")
+            radioSwitch: true
+            checked: theme.reduceMotion
+            targetRevision: checked ? "reduced" : "standard"
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: checked
+            onSubmit: appearanceError.visible = !theme.chooseReducedMotion(!checked)
+        }
         Label {
             id: appearanceError
             Layout.columnSpan: controlPage.columns
