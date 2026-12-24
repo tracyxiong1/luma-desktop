@@ -99,6 +99,9 @@ def desktop_command(args):
         flags.append('--restore-apps')
     if args.restore_documents:
         flags.append('--restore-documents')
+    for feature in ('widgets', 'screen_keyboard', 'usage_time'):
+        if getattr(args, feature):
+            flags.append('--with-' + feature.replace('_', '-'))
     for feature in ('clipboard', 'files', 'audio'):
         if getattr(args, feature):
             flags.append('--with-remote-' + feature)
@@ -123,6 +126,9 @@ def main(argv=None):
                          help='remember and reopen supported local documents opened through Files')
     desktop.add_argument('--output-dir', type=Path, help='new directory for this run and its private remote-url')
     desktop.add_argument('--low-bandwidth', action='store_true', help='start with HD off and allow switching it on in the viewer')
+    desktop.add_argument('--widgets', action='store_true', help='show the built-in clock and uptime widgets')
+    desktop.add_argument('--screen-keyboard', action='store_true', help='show the on-screen keyboard button')
+    desktop.add_argument('--usage-time', action='store_true', help='offer local app usage controls in Settings')
     desktop.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfer')
     desktop.add_argument('--files', action='store_true', help='enable file uploads and downloads')
     desktop.add_argument('--audio', action='store_true', help='offer audio playback in the browser')

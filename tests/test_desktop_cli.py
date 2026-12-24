@@ -60,3 +60,10 @@ class DesktopCommand(unittest.TestCase):
                     argv = execute.call_args.args[1]
                     self.assertEqual([arg for arg in argv if arg in flags], selected)
                     self.assertNotIn('--with-remote-files', argv)
+
+    def test_desktop_extras_are_independent(self):
+        for option in ('widgets', 'screen-keyboard', 'usage-time'):
+            with self.subTest(option=option), patch.object(cli.os, 'execv') as execute:
+                cli.main(['desktop', '--' + option])
+                argv = execute.call_args.args[1]
+                self.assertEqual(argv[argv.index('--with-x11-ime') + 1:], ['--with-' + option])

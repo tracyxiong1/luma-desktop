@@ -44,6 +44,8 @@ scripts/bootstrap-compat.sh
 
 To reopen supported apps and local documents on your next login, run `./luma desktop --session-profile .local/desktop-profile --restore-apps --restore-documents` each time. Either option works independently.
 
+Add `--screen-keyboard` for an on-screen keyboard, `--widgets` for the clock and uptime, or `--usage-time` for local usage controls. Tracking starts off in a fresh profile.
+
 On a slower connection, start with `./luma desktop --low-bandwidth`. Turn on **高清** (HD) in the viewer when you need sharper text.
 
 Add `--session-profile .local/desktop-profile` to keep your settings. Use `--clipboard`, `--files` or `--audio` to enable individual browser tools. See the [desktop guide](GUIDE.md#高清与轻量直连) to launch a named bundle.
