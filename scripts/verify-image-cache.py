@@ -387,6 +387,7 @@ const performance = {now: () => now};
 let animationFrame = fn => fn();
 function requestAnimationFrame(fn) { animationFrame(fn); }
 const NARROW_PULL_BITS_PER_MS = 2500;
+const HD_SAMPLE = {bytes:32*1024};
 const hd = {checked:true}, SLOW_SCROLL_QUALITY = 3, MEDIUM_SCROLL_QUALITY = 6;
 const rows = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 assert.equal(fastStandardLink(50_000_000, 80), true);
@@ -1425,6 +1426,29 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   }
   dock._sendMouse(310,950,0);
   assert.equal(changes, Number(expected));
+}
+// A stale fast estimate must not hide a slowdown carried by small icons.
+for (const [delay, size, elapsed, leave, expected] of [
+  [90,12000,70,false,true], [350,12000,70,false,false],
+  [90,4095,70,false,false], [90,12000,15,false,false], [90,12000,70,true,false]
+]) {
+  const start = now;
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:{dock_sweep_quality:4}}, lastPointer:[100,950],
+    losslessBitsPerMs:30000, hdScrollQuality:0, scrollPreviewQuality:0, preview:null,
+  });
+  dock._sendMouse(110,950,0);
+  dock.observeDockTransfer(12000,70,now);
+  assert.equal(dock.dockProbeUntil,undefined);
+  if (leave) dock._sendMouse(120,500,0);
+  now += delay;
+  dock._sendMouse(130,950,0);
+  dock.observeDockTransfer(size,elapsed,now);
+  assert.equal(dock.dockProbeUntil,expected ? now+1000 : undefined);
+  for (const x of [140,156,172]) dock._sendMouse(x,950,0);
+  assert.equal(!!dock.preview,expected);
+  assert.equal(dock.losslessBitsPerMs,30000);
+  now = start;
 }
 // Adapt within one sweep without changing the next scroll's baseline.
 {

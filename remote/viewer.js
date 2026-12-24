@@ -438,6 +438,17 @@ class ClearRFB extends RFB {
   }
 
   observeDockTransfer(bytes, elapsed, now) {
+    // A link can slow down mid-session while lossless icons remain
+    // smaller than HD_SAMPLE. Allow two slow fragments from separate
+    // updates during horizontal travel to arm a short entry probe.
+    if (hd.checked && !this.scrollPreviewQuality && now - this.dockCandidateAt < 120 &&
+        bytes >= 4096 && bytes < HD_SAMPLE.bytes && elapsed > 0) {
+      if (bytes * 8 < elapsed * NARROW_PULL_BITS_PER_MS) {
+        if (now - this.slowIconAt < 350)
+          this.dockProbeUntil = Math.max(this.dockProbeUntil || 0, now + 1000);
+        this.slowIconAt = now;
+      } else this.slowIconAt = undefined;
+    }
     // Icon transfers are much smaller than a lossless bandwidth sample.
     // Keep their estimate local to this sweep and reject isolated stalls.
     if (!hd.checked || this.scrollPreviewQuality !== MEDIUM_SCROLL_QUALITY ||
@@ -1476,8 +1487,15 @@ class ClearRFB extends RFB {
       const entryHold = turning ? turnHold : entryPending ? 120 : 90;
       const recent = now - this.bottomMoveAt < (activeSweep ? sweepHold : entryHold);
       const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
-      if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
-          !this.waitingForOutputBoundary && point[1] >= bottom &&
+      const atDock = !mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
+        !this.waitingForOutputBoundary && point[1] >= bottom;
+      if (atDock && !this.scrollPreviewQuality && this.lastPointer?.[1] >= bottom &&
+          Math.abs(point[0] - this.lastPointer[0]) > Math.abs(point[1] - this.lastPointer[1])) {
+        this.dockCandidateAt = now;
+      } else if (!atDock || this.scrollPreviewQuality) {
+        this.dockCandidateAt = this.slowIconAt = undefined;
+      }
+      if (atDock &&
           (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || probeDock || sweeping)) {
         // Accumulate net displacement from the last accepted sample.
         // Fine pointer steps can cross an entire icon at high refresh rates.
