@@ -78,7 +78,9 @@ def launch(run, home, profile, *, remote=False, restore_apps=False, restore_docu
         args.append('--restore-documents')
     environment = dict(os.environ, HOME=str(home), LUMA_FILES_STATE_LOG=str(run/'files-state.json'))
     environment.update(extra_env or {})
-    if launcher is None:
+    # Both the direct script and releasectl exec the session in place.
+    # Arbitrary launcher prefixes may fork, changing the session's parent.
+    if launcher is None or (len(launcher) > 1 and launcher[1] == str(ROOT/'scripts/releasectl.py')):
         environment["LUMA_VERIFIER_PID"] = str(os.getpid())
     launch_command = launcher or [str(session_root/'scripts/run-session.sh')]
     process = subprocess.Popen([*launch_command, *args, *extra_args],
