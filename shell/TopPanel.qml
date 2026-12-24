@@ -585,11 +585,11 @@ Window {
         // Give pointer exit a short release, but never trail the active menu
         // or delay feedback for a new hover, press or keyboard selection.
         readonly property bool pointerOver: color.a > 0 && color === panel.hoverTint
-        // On a remote HD display a fading header can force both edges of
+        // On a remote display a fading header can force both edges of
         // the desktop to be exported throughout a Dock sweep. Keep easing
         // between headers, but clear the tint when leaving the whole bar.
         readonly property bool directExit: panel.bridge.headlessPreview
-            && panel.bridge.panelDisplays[0]?.scale === 2 && !panelPointer.hovered
+            && !panelPointer.hovered
         onDirectExitChanged: if (directExit && release.running) {
             release.stop()
             hoverLevel = 0

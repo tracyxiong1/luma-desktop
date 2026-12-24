@@ -225,7 +225,7 @@ def measure(page, proxy, control, base, action, options):
     browser = page.context.browser
     # The 128-frame ring wraps before a four-second sweep finishes.
     # Read once after onset, without draining or restarting the trace.
-    capture_startup = action == 'dock' and options.check_dock_refinement
+    capture_startup = action == 'dock' and (options.check_dock_refinement or options.check_dock_startup)
     startup = {}
     if capture_startup:
         def capture_dock_startup():
@@ -452,19 +452,18 @@ def measure(page, proxy, control, base, action, options):
             joint = joint + 1 if commits.get('dock') and commits.get('menu_bar') else 0
             peak = max(peak, joint)
         result['joint_panel_dock_run'] = peak
-        if not options.standard:
-            assert peak <= 2, f'menu bar and Dock committed together for {peak} consecutive frames'
+        assert peak <= 2, f'menu bar and Dock committed together for {peak} consecutive frames'
         first = next((f for f in startup['samples'] if f['surface_commits'].get('dock')), None)
-        if first:
-            render = offset + first['start_us'] / 1000
-            result['dock_render_ms'] = round(render, 2)
-            if first['pending_commits'] == 1 and first['oldest_commit_wait_us'] is not None:
-                result['dock_commit_ms'] = round(render - first['oldest_commit_wait_us'] / 1000, 2)
-            exported = next((f for f in startup['samples'] if f['index'] >= first['index']
-                             and 'headless_export' in f), None)
-            if exported:
-                result['export_after_dock_ms'] = round(offset + (
-                    exported['start_us'] + exported['total_us']) / 1000, 2)
+        assert first is not None, 'no Dock startup frames'
+        render = offset + first['start_us'] / 1000
+        result['dock_render_ms'] = round(render, 2)
+        if first['pending_commits'] == 1 and first['oldest_commit_wait_us'] is not None:
+            result['dock_commit_ms'] = round(render - first['oldest_commit_wait_us'] / 1000, 2)
+        exported = next((f for f in startup['samples'] if f['index'] >= first['index']
+                         and 'headless_export' in f), None)
+        if exported:
+            result['export_after_dock_ms'] = round(offset + (
+                exported['start_us'] + exported['total_us']) / 1000, 2)
     if 'session_epoch_us' in trace:
         assert len(costs) == len(samples) and deliveries
         timeline = motion_timeline(samples, costs, epoch, trace, deliveries)
@@ -589,6 +588,8 @@ def main():
     parser.add_argument("--opaque-popups", action="store_true", help="disable popup translucency in the test session")
     parser.add_argument('--profile-cpu', action='store_true', help='sample browser JavaScript leaf frames')
     parser.add_argument('--standard', action='store_true', help='use the default 1x preview on the same HiDPI client')
+    parser.add_argument('--check-dock-startup', action='store_true',
+                        help='check menu bar and Dock frame overlap without requiring lossless HD')
     parser.add_argument('--check-dock-refinement', action='store_true',
                         help='verify temporary quality 6 and exact settled Dock pixels on slow HD links')
     parser.add_argument("--dock-only", action="store_true", help="stop after the Dock sweep and settled hint checks")
