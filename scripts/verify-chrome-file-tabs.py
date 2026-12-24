@@ -1678,7 +1678,7 @@ def main():
                         help='exercise Show in folder in the Chrome 151 download history via the system portal')
     parser.add_argument('--video', action='store_true', help='test HTML video fullscreen with FFmpeg and xwd')
     parser.add_argument("--mouse-exit", action="store_true", help="click fullscreen video to exit")
-    parser.add_argument('--viewer', action='store_true', help='sample video motion in the browser viewer')
+    parser.add_argument('--viewer', action='store_true', help='test video or window switching through the browser viewer')
     parser.add_argument('--standard', action='store_true',
                         help='probe standard viewer mode against the same lossless restoration requirement')
     parser.add_argument('--mbps', type=float, help='limit viewer WebSocket bandwidth with 90 ms round-trip delay')
@@ -1721,8 +1721,8 @@ def main():
         parser.error('--mbps requires --viewer and a rate from 0.01 to 1000')
     if args.standard and not args.viewer:
         parser.error('--standard requires --viewer')
-    if args.viewer and (not args.video or args.remote_input):
-        parser.error('--viewer requires --video and owns the remote connection')
+    if args.viewer and (not (args.video or args.cycle_windows) or args.remote_input):
+        parser.error('--viewer requires --video or --cycle-windows and owns the remote connection')
     base = Path(tempfile.mkdtemp(prefix='chrome-file-tabs-', dir=fixture['ROOT']/'.local/verification'))
     print(base, flush=True)
     home, profile, run = base/'home', base/'profile', base/'session'

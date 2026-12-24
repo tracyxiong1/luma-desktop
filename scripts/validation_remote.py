@@ -226,7 +226,7 @@ class ViewerInput:
 
     def input(self, *args):
         keys = {'ctrl': 'Control', 'shift': 'Shift', 'alt': 'Alt', 'Super_L': 'Meta',
-                'Return': 'Enter', 'space': 'Space', 'BackSpace': 'Backspace',
+                'grave': 'Backquote', 'Return': 'Enter', 'space': 'Space', 'BackSpace': 'Backspace',
                 'Down': 'ArrowDown', 'Right': 'ArrowRight', 'Left': 'ArrowLeft', 'Up': 'ArrowUp'}
         keyboard = self.page.keyboard
         commands = iter(args)
