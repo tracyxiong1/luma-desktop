@@ -64,14 +64,20 @@ def stop_core(process, session):
 
 def choose_desktop(desk, name):
     workspace.open_menu(desk)
-    for _ in range(32):
+
+    def focused():
         menu = workspace.ui(desk)['workspace_menu']
-        if menu.get('focused_action') == name:
+        return menu.get('focused_action') if menu.get('focused_visible') else None
+
+    action = wait(focused, 'initial desktop menu focus')
+    for _ in range(32):
+        if action == name:
             desk.send('key', 'space')
             wait(lambda: not workspace.ui(desk)['workspace_menu']['visible'], 'desktop choice closes menu')
             return
         desk.send('key', 'Tab')
-        time.sleep(.06)
+        action = wait(lambda: current if (current := focused()) and current != action else None,
+                      'visible desktop menu focus advances towards ' + name)
     raise AssertionError('Workspace keyboard action unavailable: '+name)
 
 
