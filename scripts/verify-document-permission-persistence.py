@@ -75,7 +75,8 @@ def stock_store_child(bridge_pid, binary):
 
 
 def first_session(desk, actors, home, database, product, portal_bin, record, *, stock_worker_recovery,
-                  store_recovery_only, stock_write_recovery, stock_batch_recovery, stock_restriction_recovery, strict_batch):
+                  store_recovery_only, stock_write_recovery, stock_batch_recovery, stock_restriction_recovery,
+                  strict_batch, exit_before_recovery):
     session = desk.session
     a, b = actors.a, actors.b
     source, deleted, transient, extra_a, extra_b = [home/name for name in (
@@ -211,7 +212,7 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
                 (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
     if stock_restriction_recovery:
         verify_failed_restrictions(actors, database, session, store_binary, new_one, extra_a, new_two, extra_b,
-                                   persisted_permissions, record)
+                                   persisted_permissions, record, exit_before_recovery)
         expected[-1] = (new_two, extra_b, False, False)
     elif stock_batch_recovery:
         batch = []
@@ -345,7 +346,7 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
 
 
 def verify_failed_restrictions(actors, database, session, binary, first, first_path, second, second_path,
-                               persisted, record):
+                               persisted, record, exit_before_recovery):
     a, b = actors.a, actors.b
     shared, deleted = exported(session, first, first_path), exported(session, second, second_path)
     actors.call('GrantPermissions', 'ssas', [first, a.app_id, ['read']])
@@ -362,6 +363,7 @@ def verify_failed_restrictions(actors, database, session, binary, first, first_p
     assert worker is not None
     evidence = actors.result['restrictions'] = dict(shared=first, deleted=second)
     with observe_document_changes(session) as (changes, lookup):
+        leave_offline = False
         directory.rename(saved)
         try:
             directory.touch()
@@ -376,9 +378,15 @@ def verify_failed_restrictions(actors, database, session, binary, first, first_p
             assert not actors.access(b, 'digest', deleted)['allowed']
             assert (saved/database.name).read_bytes() == before
             record('live write downgrade, read revocation and deletion hold throughout the storage outage')
+            if exit_before_recovery:
+                assert not changes, changes
+                evidence['original_database'] = hashlib.sha256(before).hexdigest()
+                leave_offline = True
+                return
         finally:
-            directory.unlink(missing_ok=True)
-            saved.rename(directory)
+            if not leave_offline:
+                directory.unlink(missing_ok=True)
+                saved.rename(directory)
 
         def committed():
             evidence.update(permissions=persisted(first), removed=persisted(second) is None)
@@ -490,11 +498,15 @@ def main():
                           help='check failed persistent AddFull exports on the original mount and after reopening')
     recovery.add_argument('--stock-restriction-recovery', action='store_true',
                           help='check that a failed revocation and deletion survive reopening after storage recovers')
+    parser.add_argument('--exit-before-recovery', action='store_true',
+                        help='keep the database inaccessible until the original session has stopped')
     parser.add_argument('--require-live-write-rollback', action='store_true',
                         help='also require the failed grant to stay denied in the existing mount')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared original Flatpak installation for the sandbox clients')
     args = parser.parse_args()
+    if args.exit_before_recovery and not args.stock_restriction_recovery:
+        parser.error('--exit-before-recovery requires --stock-restriction-recovery')
     if args.profile and args.installed_bundle:
         parser.error('--profile selects a workspace build')
     if args.require_live_write_rollback and not args.stock_write_recovery:
@@ -544,13 +556,14 @@ def main():
     before = [path_identity(path) for path in reference]
     sources = ['scripts/run-session.py', 'scripts/portal_documents.py']
     if portal_version:
-        sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py'))
+        sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py',
+                        'scripts/document_restrictions.py'))
         if (product/'scripts/portal_document_receipts.py').exists():
             sources.append('scripts/portal_document_receipts.py')
     else:
         sources.extend(('dependencies/portal/frontend-source.json',
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
-    result = dict(passed=False, remote=args.remote_input, checks=[],
+    result = dict(passed=False, remote=args.remote_input, checks=[], exit_before_recovery=args.exit_before_recovery,
                   require_live_write_rollback=args.require_live_write_rollback,
                   fault='stock worker exit' if args.stock_worker_recovery else 'public name owner exit',
                   scope='strict AddFull' if args.strict_batch else
@@ -597,13 +610,22 @@ def main():
                                                  stock_write_recovery=args.stock_write_recovery,
                                                  stock_batch_recovery=args.stock_batch_recovery,
                                                  stock_restriction_recovery=args.stock_restriction_recovery,
-                                                 strict_batch=args.strict_batch)
+                                                 strict_batch=args.strict_batch,
+                                                 exit_before_recovery=args.exit_before_recovery)
                     finally:
                         actors.close()
                 finally:
                     if remote:
                         remote.close(control)
         reap_adopted()
+        if args.exit_before_recovery:
+            directory = database.parent
+            saved = directory.with_name(directory.name+'.saved')
+            assert directory.is_file() and directory.stat().st_size == 0
+            directory.unlink()
+            saved.rename(directory)
+            assert hashlib.sha256(database.read_bytes()).hexdigest() == first['restrictions']['original_database']
+            record('the original session stopped before storage returned with its old grants intact')
         with SESSION['launch'](base/'second'/'session', home, profile, demo=False,
                                extra_args=flags, launcher=launcher, session_root=product) as (_, session):
             second = result['second_session'] = {}
@@ -635,10 +657,15 @@ def main():
                     assert info[1] == {actors.b.app_id: ['read']}, info
                     assert fault['deleted'] not in actors.call('List', 's', [''])[0]
                     record('the reopened mount exposes the original bytes and only the surviving read grant')
-                    assert fault['committed'] and fault['database_changed']
-                    assert fault['stored'] == {actors.b.app_id: ['read']}
-                    assert fault['changes'].count(fault['shared']) == 2 and fault['changes'].count(fault['deleted']) == 1
-                    record('only committed restrictions publish changes and reopening restores no removed access')
+                    if args.exit_before_recovery:
+                        assert store(session, 'Lookup', 'ss', ['documents', fault['shared']])[0] == {actors.b.app_id: ['read']}
+                        expect_error(NOT_FOUND, store, session, 'Lookup', 'ss', ['documents', fault['deleted']])
+                        record('restrictions survive logout before storage recovery and are durable on reopen')
+                    else:
+                        assert fault['committed'] and fault['database_changed']
+                        assert fault['stored'] == {actors.b.app_id: ['read']}
+                        assert fault['changes'].count(fault['shared']) == 2 and fault['changes'].count(fault['deleted']) == 1
+                        record('only committed restrictions publish changes and reopening restores no removed access')
                 for document, path, a_read, b_read in expected:
                     uri = exported(session, document, path)
                     assert actors.access(actors.a, 'digest', uri)['allowed'] == a_read

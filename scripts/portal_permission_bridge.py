@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from portal_runtime import verify
+from document_restrictions import Restrictions, export_identity, grant_identity
 from desktop_catalog import scan_catalog
 from mime_associations import Associations
 
@@ -59,7 +60,7 @@ async def name_owner(bus, name):
 
 
 class Bridge:
-    def __init__(self, session, private, worker, worker_owner, documents_program, supervisor):
+    def __init__(self, session, private, worker, worker_owner, documents_program, supervisor, journal=None):
         self.session = session
         self.private = private
         self.worker = worker
@@ -69,6 +70,7 @@ class Bridge:
         self.supervisor = supervisor
         self.pending = set()
         self.restrictions = {}
+        self.journal = journal
         self.retry_ready = asyncio.Event()
         self.writes = asyncio.Lock()
         self.document_change = None
@@ -153,13 +155,52 @@ class Bridge:
         for key in list(self.restrictions):
             if key[0] == document and (app is None or key[1] in (None, app)):
                 del self.restrictions[key]
-        return await self.upstream(message, document_write=True, recovery_key=(document, app))
+        reply = await self.upstream(message, document_write=True, recovery_key=(document, app))
+        if self.journal and reply.message_type == MessageType.METHOD_RETURN:
+            self.update_record(self.journal.committed, document, app)
+        return reply
+
+    @staticmethod
+    def update_record(operation, *args):
+        try:
+            operation(*args)
+        except (OSError, ValueError):
+            # A second storage fault must not disable live compensation.
+            print("Document recovery record unavailable", file=sys.stderr, flush=True)
 
     def queue_restriction(self, key, message):
         member, body = message.member, message.body
         if member in ('Delete', 'DeletePermission') or (member == 'SetPermission' and not body[1]):
             self.restrictions[key] = message
             self.retry_ready.set()
+            if self.journal:
+                self.update_record(self.journal.restrict, *key, body[4] if member == 'SetPermission' else [])
+
+    async def restore_restrictions(self):
+        # Run before publishing the public name or starting a new Documents mount.
+        owner = self.worker_owner
+        for (document, app), (expected, target) in list(self.journal.pending.items()):
+            stored = await self.stored_document(owner, document)
+            if stored.sender != owner:
+                raise RuntimeError('The permission worker changed during recovery')
+            if stored.message_type == MessageType.METHOD_RETURN and stored.signature == 'a{sas}v':
+                grants, value = stored.body
+                if expected == grant_identity(export_identity(value), grants, app):
+                    if app is None:
+                        member, body = 'Delete', ['documents', document]
+                    elif set(target) < set(grants.get(app, ())):
+                        member = 'SetPermission' if target else 'DeletePermission'
+                        body = (['documents', False, document, app, target] if target else
+                                ['documents', document, app])
+                    else:
+                        raise ValueError('Recovery cannot add document permissions')
+                    reply = await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
+                        member=member, signature=WRITE[member], body=body))
+                    if reply.sender != owner or reply.message_type != MessageType.METHOD_RETURN:
+                        raise RuntimeError('The document restriction is not durable')
+            elif stored.error_name != ERROR+'NotFound':
+                raise RuntimeError('Could not verify the stored document')
+            self.journal.committed(document, app)
 
     async def retry_restriction(self, document, app, message):
         owner = self.worker_owner
@@ -174,7 +215,7 @@ class Bridge:
         if app is not None and not target < set(stored.body[0].get(app, ())):
             return True
         if not await self.document_writer(message.sender):
-            return True
+            return False
         deleting = app is None
         info = await self.session.call(Message(destination=message.sender, path=DOCUMENTS_PATH,
             interface=DOCUMENTS, member='List' if deleting else 'Info', signature='s',
@@ -189,7 +230,7 @@ class Bridge:
         if self.worker_owner != owner or not await self.document_writer(message.sender):
             return False
         reply = await self.upstream(message, document_write=True)
-        return reply.error_name != ERROR+'Failed'
+        return reply.message_type == MessageType.METHOD_RETURN or reply.error_name == ERROR+'NotFound'
 
     async def recover_restrictions(self):
         delay = 0.1
@@ -206,6 +247,8 @@ class Bridge:
                         async with asyncio.timeout(2):
                             if await self.retry_restriction(*key, message):
                                 del self.restrictions[key]
+                                if self.journal:
+                                    self.update_record(self.journal.committed, *key)
             if self.restrictions:
                 self.retry_ready.set()
                 delay = min(delay * 2, 1)
@@ -215,6 +258,12 @@ class Bridge:
     async def stored_document(self, owner, document):
         return await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
             member='Lookup', signature='ss', body=['documents', document]))
+
+    async def cache_document(self, owner, document):
+        stored = await self.stored_document(owner, document)
+        if (stored.sender == owner and stored.message_type == MessageType.METHOD_RETURN
+                and stored.signature == 'a{sas}v'):
+            self.journal.observe(document, *stored.body)
 
     async def remember_documents(self, owner, sender, affected):
         # A replacement worker may be unable to load the database at all
@@ -228,6 +277,11 @@ class Bridge:
             if (reply.sender == owner and reply.message_type == MessageType.METHOD_RETURN
                     and reply.signature == 'as'):
                 self.recovery_documents = sender, frozenset(reply.body[0]) | {affected}
+                if self.journal:
+                    async with asyncio.timeout(0.5):
+                        for document in reply.body[0]:
+                            if document != affected and document not in self.journal.known:
+                                await self.cache_document(owner, document)
 
     async def is_new_export(self, owner, message):
         # Set(create=True) can also replace an existing entry. A lookup
@@ -285,11 +339,15 @@ class Bridge:
                 owner = self.worker_owner
             before = None
             new_export = document_write and message.member == 'Set' and await self.is_new_export(owner, message)
+            if self.journal and document_write and message.member in ('Delete', 'DeletePermission'):
+                await self.cache_document(owner, message.body[1])
             if document_write and message.member == 'SetPermission' and not message.body[1]:
                 stored = await self.stored_document(owner, message.body[2])
                 if (stored.sender == owner and stored.message_type == MessageType.METHOD_RETURN
                         and stored.signature == 'a{sas}v'):
                     before = set(stored.body[0].get(message.body[3], ()))
+                    if self.journal:
+                        self.journal.observe(message.body[2], *stored.body)
                 # RevokePermissions queues a SetPermission of its own. If it
                 # restores exactly the durable state, there is nothing to save
                 # or signal, even if the filesystem is still unavailable.
@@ -307,6 +365,8 @@ class Bridge:
             if (reply.sender == owner and message.interface == STORE and message.body[0] == 'documents'
                     and reply.message_type == MessageType.METHOD_RETURN):
                 self.recovery_documents = None
+                if self.journal and message.member == 'Lookup' and reply.signature == 'a{sas}v':
+                    self.journal.observe(message.body[1], *reply.body)
             failed_write = (document_write and reply.sender == owner and reply.message_type == MessageType.ERROR
                             and reply.error_name == ERROR+'Failed')
             if failed_write and recovery_key is not None:
@@ -314,6 +374,11 @@ class Bridge:
             if document_write and self.document_change is not None:
                 changed, self.document_change = self.document_change, None
                 if reply.message_type == MessageType.METHOD_RETURN:
+                    if self.journal:
+                        if changed[2]:
+                            self.journal.known.pop(changed[1], None)
+                        else:
+                            self.journal.observe(changed[1], changed[4], changed[3])
                     self.publish_change(changed)
                 else:
                     try:
@@ -418,7 +483,9 @@ async def run(program, runtime):
                     raise RuntimeError('Could not subscribe to Permission Store changes')
                 session = await MessageBus().connect()
                 connections.append(session)
-                bridge = Bridge(session, private, worker, owner, program.with_name('xdg-document-portal'), supervisor)
+                journal = Restrictions(Path(os.environ['XDG_STATE_HOME'])/'document-restrictions.json')
+                bridge = Bridge(session, private, worker, owner, program.with_name('xdg-document-portal'), supervisor, journal)
+                await bridge.restore_restrictions()
                 session.add_message_handler(bridge.call)
                 private.add_message_handler(bridge.signal)
                 if await session.request_name(STORE, NameFlag.DO_NOT_QUEUE) != RequestNameReply.PRIMARY_OWNER:

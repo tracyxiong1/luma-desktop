@@ -1,10 +1,12 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sys
 import unittest
 from unittest.mock import AsyncMock, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+from document_restrictions import Restrictions
 from portal_permission_bridge import Bridge, DOCUMENTS, ERROR, Message, MessageType, PATH, STORE, Variant, WRITE
 
 
@@ -135,3 +137,51 @@ class RestrictionRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         signature=WRITE['SetPermission'], body=['documents', False, 'doc', 'app', ['read', 'write']])
         await self.bridge.write_document(grant)
         self.assertEqual(list(self.bridge.restrictions), [('doc', 'other')])
+
+
+class LogoutRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)/'record'
+        journal = Restrictions(self.path)
+        self.grants = {'app': ['write', 'read']}
+        self.value = Variant('s', 'private-path')
+        journal.observe('doc', self.grants, self.value)
+        journal.restrict('doc', 'app', ['read'])
+        self.assertNotIn('private-path', self.path.read_text())
+        self.store = SimpleNamespace(call=AsyncMock())
+        self.bridge = Bridge(None, self.store, Mock(), OWNER, None, None, Restrictions(self.path))
+
+    async def test_other_app_keeps_new_grant(self):
+        grants = dict(self.grants, other=['read'])
+        self.store.call.side_effect = [success('a{sas}v', [grants, self.value]), success()]
+        await self.bridge.restore_restrictions()
+        self.assertEqual(self.store.call.call_args.args[0].body, ['documents', False, 'doc', 'app', ['read']])
+        self.assertFalse(self.path.exists())
+
+    async def test_replaced_export_or_changed_rights_skip_write(self):
+        record = self.path.read_bytes()
+        for grants, value in [(self.grants, Variant('s', 'new')),
+                              ({'app': ['read', 'write', 'delete']}, self.value)]:
+            self.store.call.return_value = success('a{sas}v', [grants, value])
+            await self.bridge.restore_restrictions()
+            self.store.call.assert_awaited_once()
+            self.assertFalse(self.path.exists())
+            self.store.call.reset_mock()
+            self.path.touch(mode=0o600)
+            self.path.write_bytes(record)
+            self.bridge.journal = Restrictions(self.path)
+
+    async def test_failure_preserves_record_for_retry(self):
+        self.store.call.side_effect = [success('a{sas}v', [self.grants, self.value]), error('Failed')]
+        with self.assertRaises(RuntimeError):
+            await self.bridge.restore_restrictions()
+        self.assertTrue(Restrictions(self.path).pending)
+
+    async def test_invalid_target_cannot_add_rights(self):
+        self.bridge.journal.pending['doc', 'app'][1].append('delete')
+        self.store.call.return_value = success('a{sas}v', [self.grants, self.value])
+        with self.assertRaises(ValueError):
+            await self.bridge.restore_restrictions()
+        self.store.call.assert_awaited_once()
