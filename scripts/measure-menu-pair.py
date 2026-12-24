@@ -111,7 +111,7 @@ def wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y):
     label = menu()['entries'][1]['children'][selection]['label']
     assert label.startswith('Command ')
     adapter.input('click', 1)
-    wait(lambda: (w := window()) and w['id'] == original['id'] and
+    wait(lambda: not menu()['opened'] and (w := window()) and w['id'] == original['id'] and
          w['title'] == 'GTK 4 command ' + label.split()[-1], 'parked click executes selected command')
     # Commands 02 onward are consecutive 32 px rows. The highlighted
     # row's shift on the screen accounts for partial travel between rows.
@@ -148,8 +148,9 @@ def dock_pair(page, run, proxy, control):
         const ctx = c.getContext('2d'), start = performance.now();
         const rect = c.getBoundingClientRect();
         window.trace = {changes:[],moves:[],labels:[]};
-        c.addEventListener('mousemove', e => trace.moves.push([performance.now()-start,
-            Math.round((e.clientX-rect.x)*c.width/rect.width)]),true);
+        const move = e => trace.moves.push([performance.now()-start,
+            Math.round((e.clientX-rect.x)*c.width/rect.width)]);
+        c.addEventListener('mousemove',move,true);
         function hash(top,height) {
             const data = ctx.getImageData(left-40,top,right-left+80,height).data;
             let value=0;
@@ -162,6 +163,8 @@ def dock_pair(page, run, proxy, control):
         const patches = [];
         const patch = () => ctx.getImageData(right-52,y-77,104,20).data;
         window.finishDock = () => {
+            c.removeEventListener('mousemove',move,true);
+            delete window.finishDock;
             cancelAnimationFrame(requestId);
             const ref = patch();
             let ink=0, paper=0;
@@ -224,7 +227,67 @@ def dock_pair(page, run, proxy, control):
                 hint_tail=round(trace['labels'][-1]-end))
 
 
-def measure(base, browser, name, wheel, dock):
+def mixed_session(page, run, proxy, control, cycles):
+    recovery = runpy.run_path(str(ROOT/'scripts/verify-preview-recovery.py'))
+    first = proxy.latest()
+    started = time.monotonic()
+    report = dict(cycles=[], idle_s=30, passed=False)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+
+    def checkpoint(phase):
+        recovery['sample_preview'](run, report, phase)
+        report['seconds'] = round(time.monotonic()-started, 2)
+        report['sockets'] = sum(c['websocket'] for c in proxy.connections)
+        assert report['sockets'] == 1 and proxy.latest() is first
+        assert page.locator('body[data-state=connected]').is_visible() and not errors, errors
+
+    try:
+        checkpoint('connected')
+        for i in range(cycles):
+            recovery['vary_link'](first, i)
+            row = dict(bps=first['bits_per_second'])
+            report['cycles'].append(row)
+            for action in ('dock','wheel'):
+                folder = run/f'{i+1}-{action}'
+                folder.mkdir()
+                if action == 'dock':
+                    row[action] = dock_pair(page, run, proxy, control)
+                else:
+                    before = first['sent_down']
+                    target = menus['open_menu'](page, run, control)
+                    # The Shell can select Command 02 before the viewer catches up.
+                    # Report any additional wait after the normal 900 ms separately.
+                    started_open = time.monotonic()
+                    page.wait_for_function("""b => {
+                        const c = document.querySelector('#desktop canvas');
+                        const column = c.getContext('2d').getImageData(
+                            b.x+b.width-42,b.y+50,1,b.height-57).data;
+                        let n=0, sum=0;
+                        for (let i=0;i<column.length;i+=4) {
+                            if (column[i+2]-column[i]>100 && column[i+2]>140) {
+                                sum+=50+i/4; n++;
+                            }
+                        }
+                        return n>=22 && n<=32 && Math.abs(sum/n-186)<2;
+                    }""", arg=target[4], timeout=5000)
+                    row['extra_open_ms'] = round((time.monotonic()-started_open)*1000)
+                    row['open_bytes'] = first['sent_down']-before
+                    row[action] = wheel_pair(page, run, proxy, *target)
+                for file in ('motion.json', 'after.png'):
+                    (run/file).rename(folder/file)
+                checkpoint(folder.name)
+                if action == 'dock' and i == cycles-1:
+                    page.wait_for_timeout(report['idle_s']*1000)
+                    checkpoint('after_idle')
+            print(i+1, row, flush=True)
+        report['passed'] = True
+        return report
+    finally:
+        (run/'mixed.json').write_text(json.dumps(report, indent=2)+'\n')
+
+
+def measure(base, browser, name, wheel, dock, cycles):
     tiger = name == 'tiger'
     home, run = base/(name+'-home'), base/name
     home.mkdir()
@@ -235,6 +298,8 @@ def measure(base, browser, name, wheel, dock):
         page = browser.new_page(viewport=dict(width=1280,height=896))
         stack.callback(page.close)
         proxy = connect(stack, page, live, run, tiger)
+        if cycles:
+            return mixed_session(page, run, proxy, control, cycles)
         if dock:
             return dock_pair(page, run, proxy, control)
         adapter, menu, window, original, box, x, y = menus['open_menu'](page, run, control)
@@ -319,17 +384,22 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dock', action='store_true', help='sweep from Files to Settings and back')
     mode.add_argument('--wheel', action='store_true', help='send identical four-pixel wheel steps')
+    mode.add_argument('--mixed-cycles', type=int, default=0, help='repeat Dock and menu gestures on one direct connection')
     args = parser.parse_args()
+    if args.mixed_cycles < 0:
+        parser.error('expected a positive cycle count')
     base = Path(tempfile.mkdtemp(prefix='menu-pair-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         results = {}
-        for name in ('tiger','luma'):
-            results[name] = measure(base, browser, name, args.wheel, args.dock)
-            print(name, results[name], flush=True)
+        for name in (('luma',) if args.mixed_cycles else ('tiger','luma')):
+            results[name] = measure(base, browser, name, args.wheel, args.dock, args.mixed_cycles)
+            if not args.mixed_cycles:
+                print(name, results[name], flush=True)
         browser.close()
         if args.dock:
             assert results['luma']['path'] == results['tiger']['path']
-        assert abs(results['luma']['duration'] - results['tiger']['duration']) <= .05 * results['tiger']['duration']
+        if not args.mixed_cycles:
+            assert abs(results['luma']['duration'] - results['tiger']['duration']) <= .05 * results['tiger']['duration']
         (base/'result.json').write_text(json.dumps(results,indent=2)+'\n')

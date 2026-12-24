@@ -1421,6 +1421,7 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   });
   const observe = ms => dock.observeDockTransfer(10000,ms,now);
   observe(55);
+  assert.ok(!(dock.panelNarrowUntil > now));
   dock._sendMouse(215,950,0);
   assert.deepEqual(levels, []);
   observe(22); // cancel isolated stall
@@ -1432,12 +1433,14 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   assert.deepEqual(levels, []);
   observe(55);
   assert.deepEqual(levels,[true]); // do not wait for the next pointer event
+  assert.equal(dock.panelNarrowUntil,now+5000);
   dock._sendMouse(235,950,0);
   observe(22);
   observe(22);
   dock._sendMouse(245,950,0);
   assert.deepEqual(levels, [true]);
   observe(22);
+  assert.equal(dock.panelNarrowUntil,0);
   assert.deepEqual(levels,[true,false]);
   dock._sendMouse(255,950,0);
   assert.deepEqual(levels, [true,false]);
@@ -1570,6 +1573,20 @@ for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefine
   const probe = {...menu, losslessBitsPerMs:rate, health:{limits:{dock_sweep_quality:capability}}};
   probe.extendLaunchPreview();
   assert.deepEqual(previews.pop(), [expected,1800]);
+}
+for (const [rate, y, capable, current, preview, panelNarrowUntil] of [
+  [4000,31,true,0,true,1001], [4000,31,true,0,false,1000],
+  [1500,31,true,0,true], [2500,31,true,0,false], [1500,32,true,0,false],
+  [1500,31,false,0,false], [1500,31,true,4,false],
+]) {
+  const probe = Object.assign(new PointerProbe(), menu, {
+    launchPreviewUntil:0, losslessBitsPerMs:rate, framebufferScale:1, panelNarrowUntil,
+    health:{limits:{recovery_quality:capable ? 6 : undefined}}, scrollPreviewQuality:current,
+    previewRegions:{}, _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
+  });
+  probe._handleMouse({type:'mousedown', button:0, clientY:y});
+  if (preview) assert.deepEqual(previews.pop(), [6,480]);
+  assert.equal(previews.length,3);
 }
 for (const [rate, budget, y, enabled] of [
   [4000, true, 900, true], [5000, true, 900, false],

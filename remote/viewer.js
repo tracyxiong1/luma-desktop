@@ -449,6 +449,10 @@ class ClearRFB extends RFB {
     this.dockSamples = direction * this.dockSamples > 0 ? this.dockSamples + direction : direction;
     if (this.dockSamples <= -2) this.dockConstrained = true;
     if (this.dockSamples >= 3) this.dockConstrained = false;
+    // A cached Dock restoration can be too small to update the 96 KiB
+    // lossless estimate. Retain only recent, confirmed evidence for panels.
+    if (this.dockSamples <= -2) this.panelNarrowUntil = now + 5000;
+    if (this.dockSamples >= 3) this.panelNarrowUntil = 0;
     // Negotiate before the completion pull, not a pointer interval later.
     // Only the current sweep may change quality between input events.
     if (this.sweepTimer && this.sweepTimer === this.scrollEnd &&
@@ -1048,6 +1052,11 @@ class ClearRFB extends RFB {
       // Keep their opening frames off the one-pull-per-RTT path.
       if (!this.previewRegions[this.previewView] && this._display.absY(pos.y) < 32 * this.framebufferScale) {
         this.panelPullUntil = now + 720;
+        // A panel click can open a submenu before the first popup has
+        // drained. Keep that short burst out of the lossless queue.
+        if (!this.scrollPreviewQuality && (this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS ||
+            now < this.panelNarrowUntil) && this.health?.limits?.recovery_quality === 6)
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
       }
       // The bottom edge is a hint, not confirmation that an app opened.
       const bottom = !this.previewRegions[this.previewView] &&
