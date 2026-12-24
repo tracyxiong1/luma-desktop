@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import tempfile
 
@@ -204,7 +205,7 @@ def exercise_chooser(desk, page, sources, record, backend, expected_id):
     record('canceling a replacement keeps the previous selection')
 
 
-def exercise(desk, page, sources, record, *, backend, label, single_motion):
+def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start):
     files = desk.open_app('Files', FILES)
 
     def browser_window():
@@ -272,12 +273,28 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion):
         before = page_state()
         desk.send('mousemove', *origin)
         wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
-        desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
-        wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts a real drag')
-        if single_motion:
-            desk.send('mousemove', *destination)
+        if delayed_start:
+            # Freeze only the isolated source. Chrome must discover the offer
+            # without any motion after Files sends start_drag.
+            desk.send('mousedown', 1)
+            pid = files['pid']
+            with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as process:
+                signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+                try:
+                    wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),
+                         'the private Files client pauses')
+                    desk.send('mousemove', origin[0]+25, origin[1], 'mousemove', *destination)
+                    wait(lambda: metrics()['pointer_window'] == receiver['id'],
+                         f'pointer reaches {label} before Files starts the drag')
+                finally:
+                    signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
         else:
-            desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
+            desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
+            wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts a real drag')
+            if single_motion:
+                desk.send('mousemove', *destination)
+            else:
+                desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
         entered = wait(lambda: state if ((state := page_state())['enters'] > before['enters']
                                          and state['overs'] > before['overs']) else None,
                        f'{label} sees trusted dragenter and dragover')
@@ -431,7 +448,11 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--single-motion', action='store_true',
                         help='enter the receiving window once without nudging the pointer over the file input')
+    parser.add_argument('--delayed-start', action='store_true',
+                        help='pause Files until the pointer reaches the receiver, implying --single-motion')
     args = parser.parse_args()
+    if args.delayed_start:
+        args.single_motion = True
     if args.single_motion and (args.download or args.chooser):
         parser.error('--single-motion requires file drag and drop')
     if args.download and (args.chooser or args.browser != 'chrome'):
@@ -451,7 +472,8 @@ def main():
     base = Path(tempfile.mkdtemp(prefix=f'{args.browser}-file-drop-', dir=output))
     print(base, flush=True)
     label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
-    result = dict(passed=False, checks=[], single_motion=args.single_motion, chooser=args.chooser,
+    result = dict(passed=False, checks=[], single_motion=args.single_motion, delayed_start=args.delayed_start,
+                  chooser=args.chooser,
                   download=args.download, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if args.browser == 'chrome':
@@ -515,7 +537,7 @@ def main():
                                     failures = []
                                 else:
                                     failures = exercise(desk, page, sources, record, backend=args.backend, label=label,
-                                                        single_motion=args.single_motion)
+                                                        single_motion=args.single_motion, delayed_start=args.delayed_start)
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:
