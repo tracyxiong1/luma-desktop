@@ -1,5 +1,5 @@
 """Check desktop presets without starting a session or changing the release."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import shlex
@@ -41,3 +41,22 @@ class DesktopCommand(unittest.TestCase):
                 self.assertEqual(argv.count('--low-bandwidth'), 1)
                 self.assertGreater(argv.index('--low-bandwidth'), argv.index('--direct-desktop'))
                 self.assertNotIn('--with-remote-files', argv)
+
+    def test_recovery_requires_explicit_profile(self):
+        for flag in ('--restore-apps', '--restore-documents'):
+            with self.subTest(flag=flag), redirect_stderr(StringIO()) as errors, patch.object(cli.os, 'execv') as execute:
+                with self.assertRaises(SystemExit) as error:
+                    cli.main(['desktop', flag])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(flag + ' requires --session-profile', errors.getvalue())
+                execute.assert_not_called()
+
+    def test_recovery_options_are_independent(self):
+        flags = ['--restore-apps', '--restore-documents']
+        for selected in ([], flags[:1], flags[1:], flags):
+            for bundle in ([], ['--installed-bundle', 'store', 'test']):
+                with self.subTest(selected=selected, bundle=bundle), patch.object(cli.os, 'execv') as execute:
+                    cli.main(['desktop', *bundle, '--session-profile', 'private', *selected])
+                    argv = execute.call_args.args[1]
+                    self.assertEqual([arg for arg in argv if arg in flags], selected)
+                    self.assertNotIn('--with-remote-files', argv)

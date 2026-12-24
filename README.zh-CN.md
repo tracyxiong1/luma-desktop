@@ -42,6 +42,8 @@ scripts/bootstrap-compat.sh
 ./luma desktop
 ```
 
+希望重登后继续上次的工作，可每次运行 `./luma desktop --session-profile .local/desktop-profile --restore-apps --restore-documents`。应用和文档恢复可以分别开启。
+
 带宽有限时用 `./luma desktop --low-bandwidth` 启动。需要看清小字时，可在浏览器工具栏勾选 **高清**。
 
 追加 `--session-profile .local/desktop-profile` 可保留设置。剪贴板、文件传输和声音分别用 `--clipboard`、`--files`、`--audio` 按需开启。也可以[启动指定安装包](GUIDE.md#高清与轻量直连)。

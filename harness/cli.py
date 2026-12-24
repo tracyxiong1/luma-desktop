@@ -95,6 +95,10 @@ def desktop_command(args):
         path = getattr(args, name)
         if path is not None:
             flags.extend(['--' + name.replace('_', '-'), str(path.expanduser().absolute())])
+    if args.restore_apps:
+        flags.append('--restore-apps')
+    if args.restore_documents:
+        flags.append('--restore-documents')
     for feature in ('clipboard', 'files', 'audio'):
         if getattr(args, feature):
             flags.append('--with-remote-' + feature)
@@ -113,6 +117,10 @@ def main(argv=None):
     desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                          help='launch one named bundle without changing the active version')
     desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
+    desktop.add_argument('--restore-apps', action='store_true',
+                         help='reopen supported apps in a saved session profile')
+    desktop.add_argument('--restore-documents', action='store_true',
+                         help='remember and reopen supported local documents opened through Files')
     desktop.add_argument('--output-dir', type=Path, help='new directory for this run and its private remote-url')
     desktop.add_argument('--low-bandwidth', action='store_true', help='start with HD off and allow switching it on in the viewer')
     desktop.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfer')
@@ -126,6 +134,10 @@ def main(argv=None):
     bench.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
     if args.action == 'desktop':
+        if args.session_profile is None:
+            for option in ('restore_apps', 'restore_documents'):
+                if getattr(args, option):
+                    desktop.error('--' + option.replace('_', '-') + ' requires --session-profile')
         command = desktop_command(args)
         if args.dry_run:
             print(shlex.join(command))
