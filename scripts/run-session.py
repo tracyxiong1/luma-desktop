@@ -1811,7 +1811,7 @@ def launch_generation(parser, args, core_recovery=None):
                     # The compositor receives input separately, so the capture
                     # process cannot use x11vnc's recent-input timing reduction.
                     capture_options = ['-viewonly', '-rfbversion', '3.8', '-nocursorpos',
-                                       '-wait', '8', '-defer', '2']
+                                       '-wait', '8', '-defer', '0']
                 else:
                     remote_environment.update(LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
                     # Send updates immediately during recent input and retain the
