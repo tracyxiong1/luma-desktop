@@ -961,6 +961,29 @@ pointer._sendMouse(150,950,0);
 assert.deepEqual(pointer.preview, [MEDIUM_SCROLL_QUALITY,90]);
 pointer.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
 const entry = pointer.scrollEnd;
+// A delayed fine step can precede the entry timeout callback or land
+// during its one-shot wait for pixels. Neither case should reset travel.
+for (const [age, phase, renew] of [[91,'entry',true],[119,'wait',true],
+                                  [120,'wait',false],[91,'other',false]]) {
+  const slow = Object.assign(new PointerProbe(), pointer);
+  if (phase !== 'entry') slow.scrollEnd = {};
+  if (phase === 'wait') slow.dockWaitTimer = slow.scrollEnd;
+  const previous = slow.scrollEnd;
+  now = pointer.bottomMoveAt + age;
+  slow._sendMouse(158,950,0);
+  assert.equal(slow.bottomTravel, renew ? 8 : 0);
+  assert.equal(slow.scrollEnd !== previous, renew);
+  if (renew) {
+    assert.equal(slow.scrollEnd,slow.dockEntryTimer);
+    for (const x of [166,174,182]) {
+      now += 60;
+      slow._sendMouse(x,950,0);
+    }
+    assert.equal(slow.bottomTravel,32);
+    assert.deepEqual(slow.preview,[MEDIUM_SCROLL_QUALITY]);
+  }
+}
+now = pointer.bottomMoveAt;
 // Four small steps spaced 60 ms apart reach the sweep threshold after
 // the first extension would have expired. Never shorten another gesture.
 for (const interrupted of [false, true]) {

@@ -1359,7 +1359,11 @@ class ClearRFB extends RFB {
       // Keep the stricter entry threshold, but tolerate a late pointer
       // sample during a sweep before the 240 ms lossless timer expires.
       const activeSweep = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.bottomTravel >= 32;
-      const recent = now - this.bottomMoveAt < (activeSweep ? 240 : 90);
+      // A late fine step can arrive while waiting for the first icon.
+      // Preserve travel only while this entry still owns the timer.
+      const entryPending = this.awaitingDockPixels && this.scrollEnd &&
+        (this.scrollEnd === this.dockEntryTimer || this.scrollEnd === this.dockWaitTimer);
+      const recent = now - this.bottomMoveAt < (activeSweep ? 240 : entryPending ? 120 : 90);
       const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
@@ -1412,7 +1416,7 @@ class ClearRFB extends RFB {
           this.dockEntryTimer = this.scrollEnd;
           this.awaitingDockPixels = true;
         } else if (sweeping && advanced && this.bottomTravel > 0 &&
-                   this.dockEntryTimer === this.scrollEnd) {
+                   (entryPending || this.dockEntryTimer === this.scrollEnd)) {
           // Steps as small as 8px can take several intervals to reach
           // the sweep threshold. Only renew our own short entry timer.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 90);
