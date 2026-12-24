@@ -20,10 +20,63 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from network_fault import FaultProxy
+from validation import wait
 from profile_record import read_private_json, write_private_json
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
+
+
+def check_dock_input(page, run, box, control):
+    def ui():
+        return json.loads((run/'shell-state.json').read_text())['switcher_ui']
+
+    def pins():
+        return [b['pin_id'] for b in ui()['dock_buttons'] if b['pin_id']]
+
+    def point(app, key='geometry', fraction=.5):
+        state = json.loads((run/'shell-state.json').read_text())
+        panel = next(w for w in state['state']['windows'] if w['shell_panel'] == 'dock')
+        target = next(b[key] for b in state['switcher_ui']['dock_buttons'] if b['pin_id'] == app)
+        assert target['visible'] and target['enabled']
+        return tuple(box[k] + panel[k] - panel['geometry_offset'][k] + target[k] + target[size]*ratio
+                     for k, size, ratio in [('x', 'width', fraction), ('y', 'height', .5)])
+
+    before = pins()
+    files, terminal, next_pin = before[:3]
+    assert files == 'org.luma.Files.desktop' and terminal == 'org.luma.Terminal.desktop'
+    page.keyboard.press('Meta+F6')
+    wait(lambda: ui()['dock_keyboard']['active'], 'keyboard enters the Dock')
+    page.keyboard.press('Escape')
+    wait(lambda: not ui()['dock_keyboard']['active'], 'Escape returns pointer control')
+    for cancel in (True, False):
+        page.mouse.move(*point(files, 'pin_grip'))
+        page.mouse.down()
+        try:
+            page.mouse.move(*point(terminal, fraction=.75), steps=6)
+            # The insertion marker is anchored to the next pin's leading edge.
+            wait(lambda: (drag := ui()['dock_pin_drag'])['active'] and drag['source'] == files
+                 and drag['anchor'] == next_pin and not drag['after'], 'Files insertion after Terminal')
+            if cancel:
+                page.keyboard.press('Escape')
+                wait(lambda: not ui()['dock_pin_drag']['active']
+                     and control.request('metrics')['pointer_buttons_pressed'] == 1,
+                     'Escape cancels before release')
+        finally:
+            page.mouse.up()
+        wait(lambda: control.request('metrics')['pointer_buttons_pressed'] == 0, 'drag button released')
+        if cancel:
+            assert pins() == before
+    wait(lambda: pins() == [terminal, files, *before[2:]], 'only the dragged pin moves')
+    assert not ui()['dock_pin_drag']['active']
+
+    def files_visible():
+        return any(w['app_id'] == 'org.luma.Files' and w['visible'] for w in control.state()['state']['windows'])
+
+    assert not files_visible()
+    page.mouse.click(*point(files))
+    wait(files_visible, 'click on the moved pin opens Files')
+    return dict(before=before, after=pins(), opened=files)
 
 
 def check_grid_tile(png, x, y, scale):
@@ -615,7 +668,11 @@ def main():
                         help='experiment with JPEG for a sustained HD launcher gesture in the isolated viewer')
     parser.add_argument('--check-dock-cache', action='store_true',
                         help='require a verified cache restore on Dock exit, including refinement checks')
+    parser.add_argument('--check-dock-input', action='store_true',
+                        help='exercise keyboard focus, pin reordering and launch after a sweep')
     args = parser.parse_args()
+    if args.check_dock_input and not args.dock_only:
+        parser.error('--check-dock-input requires --dock-only')
     if args.check_dock_cache:
         args.check_dock_refinement = True
     if args.resume_scroll and not args.trace_settings:
@@ -1232,6 +1289,8 @@ window.markSettings = name => {
                 assert label['text'] == 'Applications', label
                 results['dock']['resumed_hint'] = label['text']
             if args.dock_only:
+                if args.check_dock_input:
+                    results['dock']['input'] = check_dock_input(page, run, box, control)
                 assert not errors, errors
                 assert len(sockets) == 1 and not sockets[0].is_closed()
                 browser.close()
