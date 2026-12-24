@@ -62,6 +62,11 @@ static int scroll_quality(rfbClientPtr client) {
 }
 
 // A toolbar can push a partial scroll above the normal pacing budget.
+// A compact list can still cost a full round trip for each uncopied half.
+static int compact_scroll_pane(int area) {
+    return area > 256 * 1024 && area <= 512 * 1024;
+}
+
 // Protect pending copies for exactly the oversized panes we still search.
 static int oversized_scroll(rfbClientPtr client, int area) {
     return area > MAX_SCROLL_PIXELS && area <= MAX_SCROLL_PIXELS * 4 / 3 &&
@@ -1453,14 +1458,15 @@ static int try_copy_scroll(rfbScreenInfoPtr screen, const char *pixels, int x, i
         width * height > 512 * 1024 && width * height <= 576 * 1024 &&
         copy_split_rows(screen, pixels - inset * 4, old - inset * 4, x, y, width, height, best, stride, copied))
         return 1;
-    // A hover change can interrupt an otherwise reusable HD pane.
+    // A hover change can split a compact list or HD pane into two reusable bands.
     // Exclude stationary margins and recheck both bands at the original stride.
     // An off-center change can leave one band longer than two thirds.
     // Only rescan if a second band can fit on either side of this run.
     const int above = top - (best > 0 ? best : 0);
     const int below = height + (best < 0 ? best : 0) - top - length;
     const int paired = long_runs >= 2 && abs(best) <= height / 4;
-    if (large_pane && (paired || length >= height / 3) && (above >= height / 5 || below >= height / 5)) {
+    if ((large_pane || compact_scroll_pane(width * height)) &&
+        (paired || length >= height / 3) && (above >= height / 5 || below >= height / 5)) {
         // Bound the width traded for a second band. Always keep the
         // longest run's full width for the single-copy fallback.
         const int common = shared_right - shared_left;
@@ -1899,8 +1905,10 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     // A second scroll can invalidate an unsent CopyRect. If no
     // request beyond a one-pixel health probe is available, wait until
     // the pending copy drains before reading back another frame.
+    const int compact_pane = partial && compact_scroll_pane(width * height) &&
+        screen->clientHead && (screen->clientHead->tightQualityLevel == 3 || screen->clientHead->tightQualityLevel == 7);
     int defer = *waiting < 0 && !awaiting_pull &&
-        (paced_area || (partial && oversized_scroll(screen->clientHead, width * height))) &&
+        (paced_area || compact_pane || (partial && oversized_scroll(screen->clientHead, width * height))) &&
         screen->clientHead && region_pixels(screen->clientHead->requestedRegion) <= 1;
     if (*waiting < 0 && !awaiting_pull && !defer && send(channel, "N", 1, MSG_NOSIGNAL) != 1) {
         munmap(pixels, bytes);

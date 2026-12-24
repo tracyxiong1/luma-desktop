@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Sample Files list movement in the browser over a rate-limited desktop socket."""
+import argparse
+from contextlib import closing
+import json
+from pathlib import Path
+import runpy
+import tempfile
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright
+
+from control_client import ControlClient
+from network_fault import FaultProxy
+from validation import wait
+from validation_remote import ViewerInput
+
+ROOT = Path(__file__).resolve().parents[1]
+session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+
+
+def exercise(page, live, run, control, report):
+    adapter = ViewerInput(page)
+    canvas = adapter.canvas
+    page.wait_for_function("""() => {
+        const c = document.querySelector('#desktop canvas');
+        return c?.width === 804 && c.height === 712;
+    }""")
+    desk = session['Desktop'](run, live, control, adapter)
+    dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['visible'])
+    buttons = session['read'](run/'shell-state.json')['switcher_ui']['dock_buttons']
+    desk.click(dock, next(b['geometry'] for b in buttons if b['desktop_id'] == 'org.luma.Files.desktop'))
+    window = wait(lambda: desk.window('org.luma.Files'), 'Files opens from Dock')
+
+    def layout():
+        return session['read'](run/'files-state.json')['ui']
+
+    box = wait(lambda: (ui := layout()).get('visibleRows') and ui['listing'], 'Files listing')
+    x, y = desk.hit_point(window, box)
+    desk.send('mousemove', x, y)
+    page.wait_for_timeout(2500)
+    start = layout()['contentY']
+    for delta in (12, -12):
+        trace = canvas.evaluate("""async (c,[x,y,delta]) => {
+            const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
+            const inputs = [], changes = [], start = performance.now();
+            let last;
+            for (;;) {
+                await new Promise(requestAnimationFrame);
+                const t = performance.now()-start;
+                if (inputs.length < 120 && t >= inputs.length*17) {
+                    c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:delta,
+                        clientX:rect.left+x*rect.width/c.width,clientY:rect.top+y*rect.height/c.height}));
+                    inputs.push(t);
+                }
+                const data = ctx.getImageData(x-145,y-80,290,160).data;
+                let hash = 0;
+                for (let i=0;i<data.length;i+=16) hash = Math.imul(31,hash)+data[i]|0;
+                if (last !== undefined && hash !== last) changes.push(t);
+                last = hash;
+                if (inputs.length===120 && t-inputs.at(-1)>1500) return {inputs,changes};
+            }
+        }""", [x,y,delta])
+        inputs, changes = trace['inputs'], trace['changes']
+        active = [t for t in changes if t <= inputs[-1]]
+        gaps = sorted(b-a for a,b in zip(active, active[1:]))
+        trace.update(delta=delta, offset=layout()['contentY']-start)
+        report['runs'].append(trace)
+        assert gaps, 'no visible scrolling'
+        trace['ms'] = dict(first=round(active[0]-inputs[0]), p95=round(gaps[int(.95*len(gaps))]),
+                           longest=round(gaps[-1]), tail=round(changes[-1]-inputs[-1]))
+        print(delta, trace['offset'], trace['ms'], flush=True)
+        assert abs(trace['offset'] - (1440 if delta > 0 else 0)) <= 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--mbps', type=float, default=2)
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-scroll-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'session'
+    home.mkdir()
+    for n in range(160):
+        (home/f'Project review {n:03d}.txt').touch()
+    report = dict(passed=False, mbps=args.mbps, runs=[])
+    try:
+        with (session['launch'](run, home, None, demo=False, remote=True,
+                                extra_args=['--headless','--desktop-preview','--profile','release']) as (_,live),
+              ControlClient(live['runtime']) as control):
+            url = (run/'remote-url').read_text().strip()
+            with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=round(args.mbps*1e6),
+                                    path='/websocket')) as proxy, sync_playwright() as driver:
+                browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+                page = browser.new_page(viewport=dict(width=804, height=852))
+                page.goto(urlsplit(proxy.url(url))._replace(query='lite=1').geturl())
+                page.locator('body[data-state=connected]').wait_for(timeout=25000)
+                exercise(page, live, run, control, report)
+                assert sum(c['websocket'] for c in proxy.connections) == 1
+                browser.close()
+        report['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(report, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
