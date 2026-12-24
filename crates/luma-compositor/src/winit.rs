@@ -1375,7 +1375,6 @@ pub fn init_output(
             .is_some_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
         let mut host_scale = backend.borrow().window().map_or(1.0, |w| w.scale_factor());
         move |event, data| {
-            let mut display = data.display_handle.clone();
             let state = data;
 
             match event {
@@ -1619,7 +1618,7 @@ pub fn init_output(
                             {
                                 send_window_frames(state, state.start_time.elapsed());
                                 sent_window_frames = true;
-                                let _ = display.flush_clients();
+                                state.flush_desktop_clients();
                             }
                             match exporter.present(
                                 renderer,
@@ -1784,7 +1783,7 @@ pub fn init_output(
 
                     state.space.refresh();
                     state.popups.cleanup();
-                    let _ = display.flush_clients();
+                    state.flush_desktop_clients();
                     if let Some(trace) = trace {
                         state.frame_trace.finish(
                             trace,

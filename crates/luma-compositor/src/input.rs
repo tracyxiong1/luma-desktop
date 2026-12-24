@@ -636,6 +636,53 @@ impl Luma {
 }
 
 impl Luma {
+    // Smithay has already validated and queued the drop. Give the source
+    // a chance to service the URI pipe before the receiver sees drop/leave.
+    // Never hold the grab, dispatch new accept requests or sleep here.
+    pub(crate) fn schedule_file_drop_flush(
+        &mut self,
+        client: smithay::reexports::wayland_server::backend::ClientId,
+        entered: std::time::Instant,
+    ) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let deadline = entered + std::time::Duration::from_millis(4);
+        if deadline <= std::time::Instant::now() || self.file_drop_flush.is_some() {
+            return;
+        }
+        // Wake the normal end-of-dispatch flush even on an idle desktop.
+        if self
+            .loop_handle
+            .insert_source(Timer::from_deadline(deadline), |_, _, _| {
+                TimeoutAction::Drop
+            })
+            .is_ok()
+        {
+            self.file_drop_flush = Some((client, deadline));
+        }
+    }
+
+    pub(crate) fn flush_desktop_clients(&mut self) {
+        if let Some((receiver, deadline)) = &self.file_drop_flush {
+            if std::time::Instant::now() < *deadline && !self.session_locked() {
+                let mut backend = self.display_handle.backend_handle();
+                let mut others = Vec::new();
+                backend.with_all_clients(|id| {
+                    if id != *receiver {
+                        others.push(id);
+                    }
+                });
+                for id in others {
+                    let _ = backend.flush(Some(id));
+                }
+                return;
+            }
+            self.file_drop_flush = None;
+        }
+        if let Err(error) = self.display_handle.flush_clients() {
+            tracing::warn!(%error, "Wayland client flush failed");
+        }
+    }
+
     // A release can be queued in the same input batch as entry. Send the
     // offer and any requested source writes without waiting for redraw.
     pub(crate) fn flush_file_drag(&mut self) {

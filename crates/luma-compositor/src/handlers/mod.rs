@@ -235,6 +235,14 @@ impl ClientDndGrabHandler for Luma {
             if self.dock_file_drag_source.is_some() {
                 // Smithay reports protocol validation, not consumption by the app.
                 let sequence = self.file_drag_outcome.map_or(1, |v| v.0.wrapping_add(1));
+                if validated {
+                    if let (Some(entered), Some(client)) = (
+                        self.file_drag_entered,
+                        target.as_ref().and_then(|surface| surface.client()),
+                    ) {
+                        self.schedule_file_drop_flush(client.id(), entered);
+                    }
+                }
                 let elapsed = self
                     .file_drag_entered
                     .take()
