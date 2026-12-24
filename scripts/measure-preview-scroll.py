@@ -708,7 +708,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             Timer(.55, blocked.discard, args=('up',)).start()
         page.expose_function('delayTail', hold_uplink)
     recording = True
-    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid,stallWheel]) => new Promise(resolve => {
+    result, trace = record_scroll(canvas, control, """(c,[x,y,sidebar,fromDock,feed,lineWheel,resumeWheel,steps,grid,stallWheel,cards]) => new Promise(resolve => {
         const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
         const scale = c.width / 1120;
         const pixelsAt = (left, width, height) =>
@@ -723,12 +723,43 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         // The grid ends at its starting offset. Compare the visible band
         // with four rows of the initial image to distinguish a late move
         // from a quality-only repaint. Keep all errors, including ties.
+        // Compare horizontal bands of the thumbnail column with the
+        // starting layout. Keep the raw error too: a lossless repaint
+        // can change colors without moving any card boundaries.
+        const cardTail = [];
+        function cardBands() {
+            const width = 80 * scale;
+            const pixels = pixelsAt(x-80,80,260);
+            const bands = [];
+            for (let i=0; i<pixels.length; i+=4*width) {
+                let sum = 0;
+                for (let j=i; j<i+4*width; j+=4) sum += pixels[j];
+                bands.push(Math.round(sum/width));
+            }
+            return bands;
+        }
+        const baseline = cards && !feed ? cardBands() : null;
+        let lastBands;
         const gridTail = [];
         const reference = grid ? pixelsAt(x-110,240,212) : null;
         function sampleHash(t) {
             const pixels = pixelsAt(x-110,240,68);
             let hash = 0;
             for (let i=0;i<pixels.length;i+=4) hash=(31*hash+pixels[i])|0;
+            if (baseline && next === steps) {
+                const bands = cardBands();
+                const edges = [];
+                let error = 0;
+                for (let i=0; i<bands.length; ++i) {
+                    error += Math.abs(bands[i]-baseline[i]);
+                    if (i && (bands[i]<220) !== (bands[i-1]<220)) edges.push(i);
+                }
+                if (!lastBands || bands.some((value,i) => value !== lastBands[i])) {
+                    cardTail.push({ms:Math.round(t-inputs.at(-1)), edges,
+                                   error:Math.round(100*error/bands.length)/100});
+                    lastBands = bands;
+                }
+            }
             if (grid && next === steps && (!gridTail.length || hash !== previous)) {
                 const errors = [0,48,96,144].map(offset => {
                     let total = 0;
@@ -812,6 +843,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     }
                     const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed},inputs:next,gaps,changed,railChanges,epoch};
                     if (paintBeforeStall !== undefined) report.paint_before_stall_ms = paintBeforeStall;
+                    if (baseline) report.timeline.card_tail = cardTail;
                     if (grid) report.grid_tail = gridTail;
                     // Keep the original RGB deadline. A slow link can still
                     // be painting then, even if an intermediate frame happened
@@ -832,7 +864,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             }
         }
         tick();
-    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid, stall_wheel])
+    })""", [*point, sidebar, from_dock, feed, line_wheel, resume_wheel, steps, grid, stall_wheel, cards])
     if resume_wheel:
         inputs = result['timeline']['inputs']
         if stall_wheel:

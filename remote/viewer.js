@@ -605,11 +605,17 @@ class ClearRFB extends RFB {
         // Fast scroll updates often finish below 32 KiB. Overlap the next
         // pull while the remaining image strips are still arriving.
         // At 4 Mbps a 32 KiB wait costs 66 ms before the next request
-        // even leaves the viewer. Keep the narrow-link drain policy intact.
+        // even leaves the viewer.
         const midRate = this.losslessBitsPerMs >= NARROW_PULL_BITS_PER_MS &&
           this.losslessBitsPerMs <= 6000 && this.scrollTravel >= 180;
+        // At 2 Mbps an image cache hit can shrink an update
+        // below the normal threshold. Overlap only while hits continue
+        // and the previous transfer drained within a round trip.
+        const cached = this.losslessBitsPerMs >= 1600 && this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS &&
+          this.scrollTravel >= 180 && now < this.imageReuse?.until &&
+          this.lastFragmentMs < Math.min(120, this.initRoundTripMs || 90);
         const overlap = this.scrollPreviewQuality === SLOW_SCROLL_QUALITY
-          ? bytes >= (this.fastWheel ? 8 : midRate ? 12 : 32) * 1024 && now - this.lastWheelAt < 120
+          ? bytes >= (this.fastWheel ? 8 : (midRate || cached) ? 12 : 32) * 1024 && now - this.lastWheelAt < 120
           : this.pixelCarry?.largeFrame && this.pixelCarry.scrolling && bytes >= 64 * 1024 &&
             now < this.slowFrameUntil && now - this.pixelCarry.time < 120;
         if (overlap && frame.time - this.lastFragmentEnd < 12 && this.lastFragmentMs > 145 &&

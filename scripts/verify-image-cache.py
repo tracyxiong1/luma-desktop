@@ -7,6 +7,7 @@ import random
 import runpy
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'remote'), str(ROOT/'.local/remote/usr/lib/python3/dist-packages')]
@@ -387,12 +388,15 @@ stock.frameStart = null;
 assert.equal(stock.requestInputFrame(), true);
 hd.checked = true;
 assert.equal(pullCount, 6);
-for (const [fastWheel, receivedBytes, age, expected, losslessBitsPerMs, scrollTravel] of [
+for (const [fastWheel, receivedBytes, age, expected, losslessBitsPerMs, scrollTravel, hit, lastFragmentMs] of [
   [true,8191,0,0], [true,8192,119,1], [true,8192,120,0],
   [false,8192,0,0], [false,32768,0,1],
   [false,12287,0,0,4000,180], [false,12288,119,1,4000,180],
   [false,12288,120,0,4000,180], [false,12288,0,0,4000,179],
   [false,12288,0,0,2499,180], [false,12288,0,1,2500,180],
+  [false,12288,0,1,1600,180,true,89], [false,12288,0,0,1599,180,true,89],
+  [false,12287,0,0,2000,180,true,89], [false,12288,0,0,2000,180,false,89],
+  [false,12288,0,0,2000,180,true,90], [false,12288,0,0,2000,179,true,89],
   [false,12288,0,1,6000,180], [false,12288,0,0,6001,180],
 ]) {
   let requests = 0;
@@ -400,6 +404,7 @@ for (const [fastWheel, receivedBytes, age, expected, losslessBitsPerMs, scrollTr
     fragment:true, _FBU:{rects:1}, frameStart:{time:now,bytes:0},
     health:{receivedBytes,frameFragment(){}}, lastWheelAt:now-age,
     fastWheel, losslessBitsPerMs, scrollTravel, scrollPreviewQuality:SLOW_SCROLL_QUALITY,
+    imageReuse:{until:now+(hit ? 1 : 0)}, lastFragmentMs, initRoundTripMs:90,
     requestInputFrame(){ requests++; return true; },
   });
   probe._framebufferUpdate();
@@ -1283,7 +1288,7 @@ now = 1000;
 function connect() {
   const socket = new EventTarget();
   socket.close = code => socket.closed = code;
-  socket.reuse = installImageCache(socket, Number(process.argv[1]));
+  socket.reuse = installImageCache(socket, Number(process.argv[2]));
   socket.received = [];
   socket.addEventListener('message', e => socket.received.push(
     typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('base64')));
@@ -1300,7 +1305,7 @@ const probe = connect();
   const retained = connect(), frames = [];
   retained.addEventListener('message', e => frames.push(Buffer.from(e.data)));
   const send = packet => {
-    if (Number(process.argv[1]) === 3)
+    if (Number(process.argv[2]) === 3)
       packet = Buffer.concat([Buffer.from([128]), require('node:zlib').deflateSync(packet)]);
     receive(retained, packet.toString('base64'));
   };
@@ -1770,10 +1775,10 @@ assert.equal(socket.reuse.wireBytes, wireTotal);
 socket.dispatchEvent(new MessageEvent('message', {data:'probe'}));
 assert.deepEqual(socket.received, ['probe']);
 assert.equal(socket.reuse.wireBytes, wireTotal);
-const short = Number(process.argv[1]) >= 2 ? 127 : 255;
+const short = Number(process.argv[2]) >= 2 ? 127 : 255;
 const undersize = Buffer.concat([Buffer.from([1,0,0,0,short]), Buffer.alloc(short)]);
 const bad = [rows[2][1], '', 'AQ==', 'IQ==', undersize.toString('base64')];
-if (Number(process.argv[1]) === 3) {
+if (Number(process.argv[2]) === 3) {
   const packed = Buffer.from(rows.find(([,b]) => Buffer.from(b,'base64')[0] === 128)[1], 'base64');
   const oversized = require('node:zlib').deflateSync(Buffer.alloc(16514));
   const corrupt = Buffer.from(packed);
@@ -1795,7 +1800,11 @@ for (const invalid of bad) {
         decoder = (f"const ZStream = require({json.dumps(str(pako/'zstream.js'))}).default;\n"
                    f"const {{inflateInit, inflate, inflateEnd, Z_OK, Z_STREAM_END}} = require({json.dumps(str(pako/'inflate.js'))});\n"
                    + decoder)
-    subprocess.run(['node', '-e', decoder + test, str(version)], input=json.dumps(rows).encode(), check=True)
+    # The viewer and probes together can exceed Linux's per-argument limit.
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.cjs') as script:
+        script.write(decoder + test)
+        script.flush()
+        subprocess.run(['node', script.name, str(version)], input=json.dumps(rows).encode(), check=True)
     print(f'{len(rows)} image cache v{version} frames passed')
 
 
