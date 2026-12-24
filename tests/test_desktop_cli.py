@@ -32,3 +32,12 @@ class DesktopCommand(unittest.TestCase):
         self.assertEqual(argv[argv.index('--output-dir') + 1], str(Path.cwd()/'new run'))
         self.assertEqual(argv[-3:], ['--with-remote-clipboard', '--with-remote-files', '--with-remote-audio'])
         self.assertNotIn('--with-remote-microphone', argv)
+
+    def test_low_bandwidth_is_optional_for_source_and_bundle(self):
+        for options in ([], ['--installed-bundle', 'store', 'example']):
+            with self.subTest(options=options), patch.object(cli.os, 'execv') as execute:
+                cli.main(['desktop', *options, '--low-bandwidth'])
+                argv = execute.call_args.args[1]
+                self.assertEqual(argv.count('--low-bandwidth'), 1)
+                self.assertGreater(argv.index('--low-bandwidth'), argv.index('--direct-desktop'))
+                self.assertNotIn('--with-remote-files', argv)

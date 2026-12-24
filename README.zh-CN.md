@@ -42,6 +42,8 @@ scripts/bootstrap-compat.sh
 ./luma desktop
 ```
 
+带宽有限时用 `./luma desktop --low-bandwidth` 启动。需要看清小字时，可在浏览器工具栏勾选 **高清**。
+
 追加 `--session-profile .local/desktop-profile` 可保留设置。剪贴板、文件传输和声音分别用 `--clipboard`、`--files`、`--audio` 按需开启。也可以[启动指定安装包](GUIDE.md#高清与轻量直连)。
 
 从另一台电脑访问时，按[浏览器连接说明](GUIDE.md#浏览器连接)建立 SSH 端口转发。结束体验时，在启动终端按 **Ctrl+C**。

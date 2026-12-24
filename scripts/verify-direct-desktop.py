@@ -66,6 +66,7 @@ def main():
     parser.add_argument('--store', type=Path)
     parser.add_argument('--bundle')
     parser.add_argument('--with-tools', action='store_true', help='also check optional audio and IME controls')
+    parser.add_argument('--low-bandwidth', action='store_true')
     parser.add_argument('--file-drop', action='store_true', help='exercise native browser drops onto the canvas')
     args = parser.parse_args()
     if bool(args.store) != bool(args.bundle):
@@ -76,6 +77,8 @@ def main():
         _, manifest, launch = session['installed_launch'](args.store, args.bundle)
         flags = ('--direct-desktop',)
 
+    if args.low_bandwidth:
+        flags += ('--low-bandwidth',)
     base = Path(tempfile.mkdtemp(prefix='direct-desktop-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home = base/'home'
@@ -93,10 +96,30 @@ def main():
             with launch(run, home, saved, demo=False, extra_args=flags + transfer + tools) as (_, state):
                 assert state['session_profile'] == (str(saved) if saved else None)
                 url = (run/'remote-url').read_text().strip()
-                assert urlsplit(url).query == 'lite=1&hd=1'
-                page = browser.new_page(viewport=dict(width=1024, height=768))
+                assert urlsplit(url).query == f'lite=1&hd={int(not args.low_bandwidth)}'
+                page = browser.new_page(viewport=dict(width=1024, height=768),
+                                        device_scale_factor=2 if args.low_bandwidth else 1)
                 page.goto(url)
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
+                hd = page.locator('#preview-hd')
+                assert hd.is_checked() == (not args.low_bandwidth)
+                if args.low_bandwidth:
+                    def canvas_width(scale):
+                        return page.wait_for_function("""scale => {
+                            const desktop = document.querySelector('#desktop');
+                            const width = desktop.querySelector('canvas')?.width;
+                            return document.body.dataset.state === 'connected' &&
+                                width === Math.floor(desktop.getBoundingClientRect().width / 4) * 4 * scale && width;
+                        }""", arg=scale, timeout=15000).json_value()
+
+                    widths = [canvas_width(1)]
+                    hd.check(timeout=5000)
+                    assert urlsplit(page.url).query == 'lite=1&hd=1'
+                    widths.append(canvas_width(2))
+                    hd.uncheck(timeout=5000)
+                    assert urlsplit(page.url).query == 'lite=1&hd=0'
+                    widths.append(canvas_width(1))
+                    report[name + '_canvas_widths'] = widths
                 caps = page.evaluate("async () => (await (await fetch('/session')).json()).transport.browser")
                 assert caps['named_cursor'] and caps['recovery_quality'] == 6
                 assert not page.locator('#reconnect').is_visible()

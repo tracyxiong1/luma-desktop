@@ -42,6 +42,8 @@ scripts/bootstrap-compat.sh
 ./luma desktop
 ```
 
+On a slower connection, start with `./luma desktop --low-bandwidth`. Turn on **高清** (HD) in the viewer when you need sharper text.
+
 Add `--session-profile .local/desktop-profile` to keep your settings. Use `--clipboard`, `--files` or `--audio` to enable individual browser tools. See the [desktop guide](GUIDE.md#高清与轻量直连) to launch a named bundle.
 
 To connect from another computer, follow the [SSH port forwarding instructions](GUIDE.md#浏览器连接). Press **Ctrl+C** in the launcher terminal to stop the session.

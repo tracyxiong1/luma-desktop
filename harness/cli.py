@@ -89,6 +89,8 @@ def render(reports):
 
 def desktop_command(args):
     flags = ['--direct-desktop', '--with-xwayland', '--with-ime', '--with-x11-ime']
+    if args.low_bandwidth:
+        flags.append('--low-bandwidth')
     for name in ('session_profile', 'output_dir'):
         path = getattr(args, name)
         if path is not None:
@@ -112,6 +114,7 @@ def main(argv=None):
                          help='launch one named bundle without changing the active version')
     desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
     desktop.add_argument('--output-dir', type=Path, help='new directory for this run and its private remote-url')
+    desktop.add_argument('--low-bandwidth', action='store_true', help='start with HD off and allow switching it on in the viewer')
     desktop.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfer')
     desktop.add_argument('--files', action='store_true', help='enable file uploads and downloads')
     desktop.add_argument('--audio', action='store_true', help='offer audio playback in the browser')

@@ -418,6 +418,8 @@ def session_options():
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
+    parser.add_argument("--low-bandwidth", action="store_true",
+                        help="start --direct-desktop with HD off")
     remote_mode.add_argument("--direct-desktop", action="store_true",
                              help="start the interactive headless browser desktop, optionally with --session-profile")
     parser.add_argument("--remote-port", type=int,
@@ -480,6 +482,8 @@ def main():
     # killed before its finally block leaves the session reparented.
     parser, args = session_options()
     args.verifier_pid = int(os.environ.pop("LUMA_VERIFIER_PID", "0"))
+    if args.low_bandwidth and not args.direct_desktop:
+        parser.error("--low-bandwidth requires --direct-desktop")
     if args.direct_desktop:
         args.headless = args.with_remote = True
         # Never reseed an existing profile with preview defaults.
@@ -1840,6 +1844,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--view-only-capture'] if args.remote_stock_capture or args.headless else []),
                               *(['--interactive-preview'] if interactive else []),
+                              *(['--low-bandwidth'] if args.low_bandwidth else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
@@ -1891,7 +1896,7 @@ def launch_generation(parser, args, core_recovery=None):
                 raise RuntimeError('The retiring remote lease has no terminal boundary')
             link = (run/'remote-url').read_text().strip()
             port = manifest['remote']['port']
-            query = re.escape('?lite=1&hd=1') if interactive else ''
+            query = re.escape(f'?lite=1&hd={int(not args.low_bandwidth)}') if interactive else ''
             match = re.fullmatch(rf'http://127\.0\.0\.1:{port}/{query}#token=([A-Za-z0-9_-]{{43}})', link)
             if match is None:
                 raise RuntimeError('Cannot preserve the remote browser session')

@@ -558,6 +558,8 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 ./luma desktop --installed-bundle STORE NAME --audio
 ```
 
+带宽有限或高分屏滚动不流畅时，用 `./luma desktop --low-bandwidth` 启动。首次连接按最低可用缩放显示，文字可能稍模糊。随时勾选「高清」可恢复高清显示，无需重启。已有安装包需支持该参数，旧版本可在连接后手动取消勾选。
+
 将 `STORE` 和 `NAME` 替换为版本库目录和版本名。启动指定版本不会切换默认版本。加 `--dry-run` 只打印启动命令。以下为可单独选择各组件的底层命令。
 
 在工作区运行 `scripts/run-session.sh --direct-desktop --profile release`。先用 `cargo build --locked --release -p luma-compositor` 构建，并执行 `scripts/bootstrap-remote.sh` 准备远程组件。
