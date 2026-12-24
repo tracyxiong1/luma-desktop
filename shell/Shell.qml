@@ -6539,18 +6539,33 @@ ApplicationWindow {
                                     minimizedAnchor = anchor
                                     // Pointer scrolling may have moved the keyboard opener out of view.
                                     if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
-                                    // Size before anchoring. Keep the chosen width until dismissal,
-                                    // even if opening the recent app changes its running state.
-                                    const simpleRecent = applicationInfo.recent && !applicationEntry.desktopActions.length
-                                        && !applicationInfo.window_count && applicationInfo.launch_state === "stopped"
-                                    // The launch identity is bound onOpened. Reserve both commands
-                                    // before mapping so the first buffer is not just the padding.
-                                    initialRowsHeight = simpleRecent ? dockOpen.implicitHeight + (applicationInfo.can_pin
-                                        ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0) : 0
-                                    preferredMenuWidth = simpleRecent
-                                        ? Math.min(280, Math.max(168, Math.ceil(Math.max(dockPinButton.implicitWidth,
-                                            dockOpen.implicitWidth) + 2 * (padding + theme.tokens.space.panel))))
-                                        : 280
+                                    // Size before anchoring and keep the width until dismissal.
+                                    // Stopped pins and recents without app actions have no preview.
+                                    const simple = (applicationInfo.recent || applicationInfo.pinned)
+                                        && !applicationEntry.desktopActions.length && !applicationInfo.window_count
+                                        && applicationInfo.launch_state === "stopped" && applicationInfo.entry_fingerprint
+                                    initialRowsHeight = 0
+                                    preferredMenuWidth = 280
+                                    if (simple) {
+                                        // The launch identity is bound onOpened. Measure the actual
+                                        // label and reserve the rows before the first buffer maps.
+                                        dockPinWasPinned = applicationInfo.pinned
+                                        const rows = [dockOpen]
+                                        if (applicationInfo.can_pin) rows.push(dockPinButton)
+                                        if (applicationInfo.pin_start) rows.push(dockPinStartButton)
+                                        if (applicationInfo.pin_end) rows.push(dockPinEndButton)
+                                        const left = applicationInfo.pin_left
+                                        const right = applicationInfo.pin_right
+                                        // Both adjacent moves share a single horizontal row.
+                                        if (left || right) rows.push(left ? dockPinLeftButton : dockPinRightButton)
+                                        const movesWidth = left && right ? dockPinLeftButton.implicitWidth
+                                            + dockPinMoves.spacing + dockPinRightButton.implicitWidth : 0
+                                        const widest = Math.max(movesWidth, ...rows.map(row => row.implicitWidth))
+                                        preferredMenuWidth = Math.min(280, Math.max(168,
+                                            Math.ceil(widest + 2 * (padding + theme.tokens.space.panel))))
+                                        initialRowsHeight = rows.reduce((sum, row) => sum + row.implicitHeight, 0)
+                                            + (rows.length - 1) * windowMenuContent.spacing
+                                    }
                                     const target = anchor || applicationEntry
                                     if (shellWindow.verticalDock) {
                                         openingPosition = target.mapToItem(shellWindow.contentItem, 0, target.height / 2)

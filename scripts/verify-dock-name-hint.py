@@ -630,6 +630,14 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         time.sleep(.45)
         assert current_menu().get('native_focused') and not hint(), hint()
         frame(report/'dock-menu-after-crossing.png')
+        menu = current_menu()
+        commands = [menu[k] for k in ('pin_action', 'pin_move_left', 'open_action')]
+        bounds = desk.control.request('metrics')['shell_popup_geometry']
+        record('a stopped pin only needs space for its three complete commands', rows=commands, bounds=bounds)
+        assert all(row['visible'] and row['in_view'] and not row['truncated'] for row in commands), commands
+        assert len({row['width'] for row in commands}) == 1 and 168 <= bounds['width'] < 220, bounds
+        axis, extent, aim = ('x', 'width', original_point[0]) if position == 'bottom' else ('y', 'height', original_point[1])
+        assert abs(bounds[axis] + bounds[extent]/2 - aim) <= 1, (bounds, original_point)
     desk.send('key', 'Escape')
     wait(lambda: not current_menu().get('visible') and not desk.control.request('metrics')['pointer_grabbed'],
          'Escape closes the actual menu and releases its pointer grab')
