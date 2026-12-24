@@ -1789,6 +1789,24 @@ static void check_flat_strips(rfbClientPtr client) {
         finish_delivery(client, 1);
         assert(client->turboQualityLevel == 79);
         clear_refinement();
+        if (popup_level == 4) {
+            sraRegion *half = sraRgnCreateRect(8, 28, 219, 394);
+            sraRegion *rest = sraRgnCreateRect(219, 28, 430, 394);
+            sraRgnOr(client->requestedRegion, half);
+            track_scroll_damage(client);
+            finish_delivery(client, 0);
+            check_region(refine, popup);
+            track_scroll_damage(client);
+            finish_delivery(client, 1);
+            check_region(refine, rest);
+            sraRgnOr(client->requestedRegion, rest);
+            track_scroll_damage(client);
+            finish_delivery(client, 1);
+            assert(!refine);
+            sraRgnMakeEmpty(client->requestedRegion);
+            sraRgnDestroy(half);
+            sraRgnDestroy(rest);
+        }
         sraRegion *far = sraRgnCreateRect(620, 28, 640, 48);
         sraRgnOr(client->modifiedRegion, far);
         assert(!flat_scroll_strips(client));

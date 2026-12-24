@@ -111,6 +111,7 @@ static void clear_refinement(void) {
 // The exporter serves one viewer synchronously. A Tight copy can expose
 // several small strips. Avoid asynchronous JPEG decodes for flat UI pixels,
 // keeping the negotiated quality for photographs and the following update.
+static sraRegion *lossless_popup;
 static int trace_enabled, saved_jpeg_quality = -1, saved_tight_compression;
 static int flat_scroll_strips(rfbClientPtr client) {
     int level = client->tightQualityLevel;
@@ -166,6 +167,16 @@ static int flat_scroll_strips(rfbClientPtr client) {
 }
 
 static void finish_delivery(rfbClientPtr client, int result) {
+    if (lossless_popup) {
+        // The encoder consumes requestedRegion before this callback.
+        // Keep failed deliveries and any unrequested pixels in the repaint.
+        if (result && refine) {
+            sraRgnSubtract(refine, lossless_popup);
+            if (sraRgnEmpty(refine)) clear_refinement();
+        }
+        sraRgnDestroy(lossless_popup);
+        lossless_popup = NULL;
+    }
     if (saved_jpeg_quality >= 0) {
         client->turboQualityLevel = saved_jpeg_quality;
         client->tightCompressLevel = saved_tight_compression;
@@ -430,6 +441,12 @@ static void track_scroll_damage(rfbClientPtr client) {
     }
     restore_sweep_edge(client);
     if (client->preferredEncoding == rfbEncodingTight && flat_scroll_strips(client)) {
+        // Only the flat popup path has no CopyRect that could propagate
+        // earlier JPEG pixels. Snapshot the requested intersection.
+        if (client->tightQualityLevel == 4 && sraRgnEmpty(client->copyRegion)) {
+            lossless_popup = sraRgnCreateRgn(client->modifiedRegion);
+            sraRgnAnd(lossless_popup, client->requestedRegion);
+        }
         saved_jpeg_quality = client->turboQualityLevel;
         // Lossless Tight can clamp the compression level on the client.
         saved_tight_compression = client->tightCompressLevel;
