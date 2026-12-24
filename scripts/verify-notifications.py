@@ -1406,12 +1406,16 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         assert delta <= 3, (opened_pixels, closed_pixels)
         record('opening Notification Center leaves the menu bar background unchanged', maximum_channel_delta=delta)
 
+    def mapped_popup():
+        box = desk.control.request('metrics')['shell_popup_geometry']
+        return box if box and box['width'] > 0 and box['height'] > 0 else None
+
     clock = panel()['clock_geometry']
     scale = state()['outputs'][0]['scale']
     send('mousemove', round((clock['x'] + clock['width']/2)*scale),
          round((clock['y'] + clock['height']/2)*scale), 'click', 1)
     wait_mouse_opening()
-    popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'clock popup geometry')
+    popup = wait(mapped_popup, 'clock popup geometry')
     assert 0 < popup['height'] <= 204, popup
     if check_symbols:
         assert keyboard_popup == popup, (keyboard_popup, popup)
@@ -1457,7 +1461,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
 
     send('mousemove', round(panel()['width'] * scale) - 1, 0, 'click', 1)
     wait_mouse_opening()
-    corner = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'corner popup geometry')
+    corner = wait(mapped_popup, 'corner popup geometry')
     assert corner == popup, (corner, popup)
     leave_center()
     record('the top-right screen pixel opens the same inset panel as the clock')
