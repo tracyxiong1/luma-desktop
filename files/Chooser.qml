@@ -65,7 +65,7 @@ ApplicationWindow {
         onActivated: root.openNameFilter()
     }
     Shortcut {
-        sequence: "Ctrl+L"
+        sequences: ["Ctrl+L", "Ctrl+Shift+G"]
         enabled: !root.modalOpen
         onActivated: {
             if (root.compact && root.nameFilterOpen) root.closeNameFilter()
@@ -76,7 +76,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen; onActivated: browser.up() }
     Shortcut {
         id: navigationBack
-        sequence: "Back"
+        sequences: ["Back", "Ctrl+["]
         enabled: root.active && back.enabled
         autoRepeat: false
         onActivated: back.click()
@@ -89,7 +89,7 @@ ApplicationWindow {
     }
     Shortcut {
         id: navigationForward
-        sequence: "Forward"
+        sequences: ["Forward", "Ctrl+]"]
         enabled: root.active && forward.enabled
         autoRepeat: false
         onActivated: forward.click()
@@ -102,7 +102,18 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Alt+Left"; enabled: back.enabled; onActivated: back.click() }
     Shortcut { sequence: "Alt+Right"; enabled: forward.enabled; onActivated: forward.click() }
-    Shortcut { sequence: "Ctrl+H"; enabled: !root.modalOpen; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut {
+        sequences: ["Ctrl+H", "Ctrl+Shift+."]
+        enabled: !root.modalOpen && !chooser.busy
+        autoRepeat: false
+        onActivated: browser.setHidden(!browser.showHidden)
+    }
+    Shortcut {
+        sequences: ["Ctrl+R", "F5"]
+        enabled: !root.modalOpen && !chooser.busy
+        autoRepeat: false
+        onActivated: browser.refresh()
+    }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: !root.modalOpen && chooser.canCreateFolder; onActivated: chooser.prepareFolder() }
     Shortcut {
         sequence: "Ctrl+Space"
