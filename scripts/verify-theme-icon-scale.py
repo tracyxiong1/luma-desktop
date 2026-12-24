@@ -131,6 +131,32 @@ def check(scale):
         else:
             assert plain == light == dark, (shape, scale)
         assert file.read_bytes() == original
+    # A rectangular logo exported with or without an unused alpha channel
+    # must occupy the same area inside a Dock or launcher tile.
+    for w, h in ((edge, edge//2), (edge//2, edge)):
+        tiles = {}
+        for mode in ('RGB', 'RGBA'):
+            file = path.with_name(f'logo-{w}-{h}-{mode}.png')
+            Image.new(mode, (w, h), 'red').save(file)
+            original = file.read_bytes()
+            key = icon_url(str(file)).rsplit('/', 1)[1]
+            plain = provider.requestImage(key, QSize(), QSize(edge, edge))
+            assert plain.size() == QSize(w, h)
+            for style in ('tile-light/', 'tile-dark/'):
+                tile = provider.requestImage(style + key, QSize(), QSize(edge, edge))
+                assert tile.size() == QSize(edge, edge), (mode, w, h, tile.size())
+                assert tile.pixelColor(0, 0).alpha() == 0
+                assert tile.pixelColor(edge//2, edge//2).name() == '#ff0000'
+                def red(x, y):
+                    return tile.pixelColor(x, y).name() == '#ff0000'
+                width = sum(red(i, edge//2) for i in range(edge))
+                height = sum(red(edge//2, i) for i in range(edge))
+                assert abs(width-w*50/64) <= 2 and abs(height-h*50/64) <= 2, (width, height)
+                if mode == 'RGB':
+                    tiles[style] = tile
+                else:
+                    assert tile == tiles[style]
+            assert file.read_bytes() == original
     view.close()
 
 

@@ -53,13 +53,17 @@ def image_file(path, requested):
 
 
 def application_tile(image, edge, dark):
-    """Frame transparent artwork once at decode time, never during hover."""
-    if edge < 24 or not image.hasAlphaChannel():
+    """Frame standalone artwork once at decode time, never during hover."""
+    if edge < 24:
         return image
     # A supplied rounded square already fills the inner diagonals. Ignore
     # low-alpha shadows and leave opaque custom tiles at their native size.
     w, h = image.width(), image.height()
     if min(w, h) >= .9 * max(w, h):
+        # A rectangular logo needs the same plate whether or not its
+        # file format carries an alpha channel. Only skip opaque squares.
+        if not image.hasAlphaChannel():
+            return image
         # Measure the existing padding at the four edge midpoints before
         # probing corners. A padded square should not get a second frame.
         # Ignore one protruding detail such as a badge on the right edge.
@@ -84,19 +88,20 @@ def application_tile(image, edge, dark):
     # Some theme canvases already reserve a margin. Remove only common
     # fully transparent rings, keeping off-centre badges and faint shadows.
     # Cap the adjustment so intentionally small symbols stay small.
-    alpha = image.convertToFormat(QImage.Format_Alpha8)
-    stride = alpha.bytesPerLine()
-    data = alpha.constBits()
-    margin = 0
-    for i in range(min(w, h) // 10):
-        bottom = (h-1-i)*stride
-        if (any(data[i*stride:i*stride+w]) or any(data[bottom:bottom+w])
-                or any(data[i::stride]) or any(data[w-1-i::stride])):
-            break
-        margin += 1
-    if margin:
-        w, h = w-2*margin, h-2*margin
-        image = image.copy(margin, margin, w, h)
+    if image.hasAlphaChannel():
+        alpha = image.convertToFormat(QImage.Format_Alpha8)
+        stride = alpha.bytesPerLine()
+        data = alpha.constBits()
+        margin = 0
+        for i in range(min(w, h) // 10):
+            bottom = (h-1-i)*stride
+            if (any(data[i*stride:i*stride+w]) or any(data[bottom:bottom+w])
+                    or any(data[i::stride]) or any(data[w-1-i::stride])):
+                break
+            margin += 1
+        if margin:
+            w, h = w-2*margin, h-2*margin
+            image = image.copy(margin, margin, w, h)
 
     tile = QImage(edge, edge, QImage.Format_ARGB32_Premultiplied)
     tile.fill(Qt.transparent)
