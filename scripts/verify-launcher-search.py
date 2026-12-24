@@ -1050,7 +1050,8 @@ def exercise_panel_placement(desk, record):
     record('the second result starts only the matching process')
 
 
-def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=False, right_dock=False):
+def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=False, right_dock=False,
+                     check_retry_hint=False):
     run = desk.run
     output_count = 2 if dual_output else 1
     wide = (1600, 800) if dual_output else (1280, 800)
@@ -1114,7 +1115,8 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
             opener = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Dock Launcher')
             desk.click(wait(dock, 'the Dock is visible'), opener)
         wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'the actual launcher receives focus')
-        return wait(popup, 'the actual launcher popup geometry')
+        return wait(lambda: box if (box := popup()) and box['width'] > 0 and box['height'] > 0 else None,
+                    'the actual launcher popup has a nonempty geometry')
 
     def search():
         desk.send('key', 'ctrl+a')
@@ -1269,6 +1271,9 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         first = bounds('right_dock_wide', wide[0]//output_count)
     assert first['width'] == 480, first
     search()
+    # The retained Notes query can open a single-row popup. Compare the
+    # twelve-result layout before and after resizing, not two different queries.
+    first = bounds('wide_results', wide[0]//output_count, size=(480, 484))
     desk.send('key', 'Down')
     first_result = focused_result(0)
     opening = first_result['opening']
@@ -1311,6 +1316,10 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     if right_dock:
         visible_heading('Applications', compact['width'])
     record('shrinking keeps the result and query and retires its held Return')
+    if check_retry_hint:
+        wait(lambda: shell()['switcher_ui']['catalog_actions']['search_status'] == 'Press Enter again to open',
+             'a cancelled confirmation explains how to retry')
+        record('the resized Launcher asks for fresh confirmation without launching')
 
     def last_result():
         view = shell()['switcher_ui']['catalog_actions']
@@ -1382,12 +1391,18 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     desk.send('key', 'Tab')
     row = wait(last_result, 'the original result still fits after narrowing again')
     recovered = shell()
-    outcome = dict(feedback=recovered['switcher_ui']['catalog_actions']['error'],
+    actions = recovered['switcher_ui']['catalog_actions']
+    outcome = dict(feedback=actions['error'], stage=actions.get('confirmation_stage'),
                    launch=recovered['launch_actions']['last'])
     evidence['release_before_shell']['outcome'] = outcome
-    assert not outcome['feedback'], outcome
+    # A queued release can reach Qt before its resize. In that order Core
+    # has already revoked the receipt, so Shell must explain the expiry.
+    if outcome['stage'] == 'release_unavailable':
+        assert outcome['feedback'] == 'Confirmation expired. Select the result again.', outcome
+    else:
+        assert not outcome['feedback'], outcome
     assert outcome['launch'] == evidence['release_before_shell']['last_launch_before'], outcome
-    record('the queued keypad release silently cancels and the resumed Shell keeps the original selection')
+    record('the queued keypad release cannot launch and the resumed Shell keeps the original selection')
     if not desk.remote:
         shot = run/'compact-launcher.png'
         if right_dock:
@@ -1560,7 +1575,8 @@ def main():
                         exercise_panel_placement(desk, record)
                     elif args.compact or live_resize:
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
-                                         short_output=args.short_output, right_dock=args.right_dock)
+                                         short_output=args.short_output, right_dock=args.right_dock,
+                                         check_retry_hint=not bundle)
                     else:
                         exercise(desk, record, args.menu_bar, installed=bool(bundle), contrast=args.contrast, dark=args.dark)
                 finally:

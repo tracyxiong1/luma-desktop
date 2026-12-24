@@ -2989,7 +2989,10 @@ ApplicationWindow {
                     onCatalogGeometryChanged: {
                         if (!opened || workspacePage) return
                         cancelKeyboard("layout_changed")
-                        applicationList.currentItem?.cancelActivation()
+                        const row = applicationList.currentItem
+                        if (row?.activationHandle.length && row.activationKey)
+                            confirmationStage = "layout_changed"
+                        row?.cancelActivation()
                         catalogPinButton.cancelPin()
                     }
                     readonly property bool compactLayout: width < 360
@@ -3694,6 +3697,8 @@ ApplicationWindow {
                                     if (applicationDirectory.opened) applicationDirectory.identifyLauncher()
                                     applicationDirectory.cancelAttempt()
                                     applicationDirectory.actionError = ""
+                                    if (applicationDirectory.confirmationStage === "layout_changed")
+                                        applicationDirectory.confirmationStage = "idle"
                                     applicationDirectory.unavailableTarget = ""
                                     desktop.directory.search(text)
                                     if (applicationDirectory.shortPlanLayout && planPreview.visible)
@@ -4004,7 +4009,11 @@ ApplicationWindow {
                             clip: true
                             spacing: applicationDirectory.systemMenu ? 0 : theme.tokens.space.xs
                             currentIndex: -1
-                            onCurrentIndexChanged: applicationDirectory.unavailableTarget = ""
+                            onCurrentIndexChanged: {
+                                applicationDirectory.unavailableTarget = ""
+                                if (applicationDirectory.confirmationStage === "layout_changed")
+                                    applicationDirectory.confirmationStage = "idle"
+                            }
                             onCountChanged: {
                                 // Header changes explicitly focus the first result
                                 // once the entire menu has been published.
@@ -4313,6 +4322,7 @@ ApplicationWindow {
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
                                     cancelActivation()
                                     if (!applicationDirectory.allowLaunch(applicationResult)) return
+                                    applicationDirectory.confirmationStage = "idle"
                                     activationKey = key
                                     activationHandle = desktop.beginCatalogActivation(applicationDirectory,
                                         applicationResult, launchTarget, desktop.captureInput())
@@ -4703,7 +4713,10 @@ ApplicationWindow {
                                         : applicationDirectory.automationMode ? applicationDirectory.automation.summary
                                         : desktop.directory.fileMode ? desktop.directory.fileFeedback
                                         : desktop.directory.systemMode ? desktop.directory.systemFeedback
-                                        : desktop.directory.message || (applicationDirectory.showingActions
+                                        : desktop.directory.message || (applicationDirectory.confirmationStage === "layout_changed"
+                                        && desktop.directory.count > 0 && !applicationDirectory.showingActions
+                                        ? qsTr("Press Enter again to open")
+                                        : applicationDirectory.showingActions
                                         ? (desktop.directory.count || catalogPinButton.visible ? "" : qsTr("No actions available")) : desktop.directory.count === 0
                                         ? applicationDirectory.emptyMessage : (desktop.directory.count === 1 ? qsTr("%1 application") : qsTr("%1 applications")).arg(desktop.directory.count))
                                     wrapMode: applicationDirectory.shortPlanLayout && applicationDirectory.browsingHistory
