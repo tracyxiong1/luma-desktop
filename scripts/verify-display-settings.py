@@ -386,7 +386,8 @@ def main():
             if args.compact_controls:
                 ev('windowsize', '--sync', session['host_window'], 320, 480)
                 wait(lambda: settings()['model']['output']['width'] == 320 and app()['width'] <= 320
-                     and settings()['ui']['compact_width'] and not settings()['ui']['scrolling'],
+                     and (view := settings()['ui'])['compact_width'] and not view['scrolling']
+                     and view['viewport']['width'] == 320,
                      'single display fits a narrow host')
                 ui = settings()['ui']
                 group = ui['display_controls']

@@ -12,6 +12,12 @@ ComboBox {
     implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
     leftPadding: 10
     rightPadding: 30
+    readonly property int optionLeft: 23
+    readonly property int optionRight: 8
+    FontMetrics {
+        id: labelMetrics
+        font: choice.font
+    }
     delegate: ItemDelegate {
         id: option
         required property int index
@@ -19,12 +25,13 @@ ComboBox {
         text: choice.textAt(index)
         highlighted: choice.highlightedIndex === index
         hoverEnabled: true
-        leftPadding: 23
-        rightPadding: 8
+        leftPadding: choice.optionLeft
+        rightPadding: choice.optionRight
         verticalPadding: 5
         contentItem: Label {
             text: option.text
-            elide: Text.ElideRight
+            font: choice.font
+            wrapMode: Text.Wrap
             color: option.highlighted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
             Accessible.ignored: true
         }
@@ -43,7 +50,15 @@ ComboBox {
     }
     popup: Popup {
         y: choice.height + 2
-        width: choice.width
+        // Measure only while open. A short saved value can hide much longer alternatives.
+        width: {
+            if (!visible) return choice.width
+            let widest = 0
+            for (let i = 0; i < choice.count; ++i)
+                widest = Math.max(widest, labelMetrics.advanceWidth(choice.textAt(i)))
+            const rowWidth = Math.ceil(widest) + choice.optionLeft + choice.optionRight + 2 * padding
+            return Math.min(Math.max(choice.width, rowWidth), choice.Window.width - 2 * margins)
+        }
         margins: 6
         padding: 4
         implicitHeight: Math.min(contentItem.implicitHeight + 2 * padding,

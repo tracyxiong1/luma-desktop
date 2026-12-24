@@ -37,6 +37,8 @@ ScrollView {
                 visible_click: wallpaperClick.currentValue, visible_order: itemOrder.currentValue,
                 wallpaper_click: theme.wallpaperClick, wallpaper_click_control: settingsWindow.box(wallpaperClick),
                 wallpaper_click_popup: wallpaperClick.popup.visible, wallpaper_click_highlighted: wallpaperClick.highlightedIndex,
+                click_elided: wallpaperClick.popup.visible && wallpaperClick.popup.contentItem.currentItem
+                    ? wallpaperClick.popup.contentItem.currentItem.contentItem.truncated : null,
                 preview: settingsWindow.box(previewFrame),
                 chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
                 desktop_item_order: theme.desktopItemOrder, desktop_item_order_control: settingsWindow.box(itemOrder),

@@ -268,6 +268,11 @@ def exercise(desk, preference, phase, record):
             desk.send('key', 'Down' if previous < target else 'Up')
             wait(lambda: wallpaper()['wallpaper_click_highlighted'] != previous, 'the keyboard advances the selection')
         assert wallpaper()['wallpaper_click_highlighted'] == target
+        if mode == 'grouped_work' and 'click_elided' in wallpaper():
+            time.sleep(.2)
+            session = desk.session
+            capture(session['display'], session['xauthority'], desk.run / 'grouped-menu.png', session['host_window'])
+            assert wallpaper()['click_elided'] is False, 'longest policy label is clipped'
         desk.send('key', 'Return')
         wait(lambda: wallpaper()['wallpaper_click'] == mode and state()['wallpaper_click'] == mode,
              'Settings and compositor apply the same saved mode')
