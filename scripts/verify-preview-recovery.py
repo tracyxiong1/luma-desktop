@@ -773,6 +773,13 @@ window.dockDelivery = () => ({
             with exporter.open('rb') as log:
                 log.seek(log_start)
                 negotiations = log.read()
+                if results['trace_dock']:
+                    # Count only outstanding damaged pixels, excluding any
+                    # clean gaps covered by a cached rectangle.
+                    areas = [list(map(int, line.split()[1:])) for line in negotiations.splitlines()
+                             if line.startswith(b'hover_area ')]
+                    results['hd_hover_areas'] = [
+                        dict(pending_px=pending, restored_px=restored) for pending, restored in areas]
                 for level in (3, 4, 5, 6):
                     results[f'hd_quality{level}_requests'] = negotiations.count(
                         f'Using image quality level {level} '.encode())
@@ -1320,6 +1327,7 @@ def main():
                    grid_seconds=args.grid_seconds, rtt_ms=90, bits_per_second=4000000)
     try:
         with launch(run, home, None, demo=False, remote=True,
+                    extra_env={'LUMA_TRACE_DELIVERY': '1'} if args.trace_dock else None,
                     extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session):
             results['core'] = session['compositor_build']['sha256']
             port = urlsplit((run/'remote-url').read_text().strip()).port

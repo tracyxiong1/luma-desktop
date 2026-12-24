@@ -857,6 +857,7 @@ static int restore_hover(rfbClientPtr client) {
     sraRgnDestroy(box);
     sraRgnDestroy(area);
     if (!found) return 1;
+    size_t restored = 0;
     int sent = 0;
     for (int x = r.x1; x < r.x2 && sent < 4; ++x) {
         int start = x;
@@ -864,17 +865,20 @@ static int restore_hover(rfbClientPtr client) {
         if (x - start < 64) continue;
         sraRegion *run = sraRgnCreateRect(start, r.y1, x, r.y2);
         sraRgnAnd(run, refine);
-        if (region_pixels(run) >= 8192) {
+        size_t matched = region_pixels(run);
+        if (matched >= 8192) {
             strip.rect = (sraRect){start, r.y1, x, r.y2};
             if (!strip_message(client, 1)) {
                 sraRgnDestroy(run);
                 break;
             }
+            restored += matched;
             sraRgnSubtract(refine, run);
             ++sent;
         }
         sraRgnDestroy(run);
     }
+    if (trace_enabled) fprintf(stderr, "hover_area %zu %zu\n", pixels, restored);
     if (sent && trace_enabled) fprintf(stderr, "hover %d %zu\n", sent, region_pixels(refine));
     if (sent && sraRgnEmpty(refine) && sraRgnEmpty(client->modifiedRegion))
         sraRgnMakeEmpty(client->requestedRegion);
