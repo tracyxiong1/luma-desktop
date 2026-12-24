@@ -18,6 +18,7 @@ from capture import capture
 from control_client import ControlClient
 from preview_fixtures import create
 from validation import path_identity, wait
+from validation_compact import fills_compact_primary
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -271,7 +272,8 @@ def exercise_compact_toolbar(desk, record, report):
             left = desk.state()['outputs'][0]
             window = configured_window()
             if ((left['width'], left['height']) == (width, height) and window
-                    and window['width'] == min(original['width'], width)):
+                    and window['width'] == min(original['width'], width)
+                    and (width != 320 or fills_compact_primary(left, window))):
                 return window
 
         return wait(fitted, 'the same Files fits the resized primary output')
@@ -311,7 +313,7 @@ def exercise_compact_toolbar(desk, record, report):
     wide = toolbar('initial', initial)
     assert original['width'] == report['toolbar_geometry']['initial']['window_width']
     narrow = resize(320, 480)
-    assert (narrow['id'], narrow['pid'], narrow['width'], narrow['height']) == (original['id'], original['pid'], 320, 332)
+    assert (narrow['id'], narrow['pid']) == (original['id'], original['pid'])
     toolbar('narrow-before-render', files())
     compact = toolbar('compact', settled_page())
     assert compact['previewPageNext']['y'] > compact['previewPrevious']['y']
@@ -391,9 +393,15 @@ def main():
     before = tuple(path_identity(p) for p in references)
     inputs = {str(Path(__file__).relative_to(ROOT)), 'scripts/preview_fixtures.py', 'scripts/capture.py',
               'scripts/verify-session-profile.py', 'scripts/verify-application-recovery.py', 'scripts/verify-release-bundle.py',
-              'scripts/output_observer.py', 'scripts/validation_remote.py', 'files/preview.py', 'files/preview_worker.py',
+              'scripts/output_observer.py', 'scripts/validation_remote.py', 'scripts/validation_compact.py',
+              'files/preview.py', 'files/preview_worker.py',
               'files/main.py', 'files/Files.qml', 'Cargo.lock'}
-    hashes = {p:sha256((product/p).read_bytes()).hexdigest() for p in sorted(inputs)}
+    # The verifier and its helpers run from the checkout even for sealed bundles.
+    def fingerprints():
+        return {p: sha256(((ROOT if p.startswith('scripts/') else product) / p).read_bytes()).hexdigest()
+                for p in sorted(inputs)}
+
+    hashes = fingerprints()
     report = dict(passed=False, checks=[], input='rfb' if args.remote_input else 'native', compact_toolbar=args.compact_toolbar,
                   sources=hashes, gpu_validation=False, bundle=bundle and bundle['commit'])
 
@@ -424,7 +432,7 @@ def main():
                         remote.close(control)
         assert process.returncode == 0
         assert tuple(path_identity(p) for p in references) == before
-        assert all(sha256((product/p).read_bytes()).hexdigest() == h for p,h in hashes.items())
+        assert fingerprints() == hashes
         if bundle:
             assert releases.validate(name) == (product, bundle)
             report['sealed_after_run'] = True

@@ -17,6 +17,7 @@ from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import focus_control_center, path_identity, wait
 from validation_dock import activate_window_menu
+from validation_compact import fills_compact_primary
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -701,13 +702,16 @@ def exercise_compact_settings(desk, a11y, audio, record, result):
         return wait(visible, 'the focused Sound control is visible after ' + stage, 5)
 
     def tab_to(name, direction='Tab'):
-        for _ in range(20):
+        for _ in range(48):
             if target(name)['focused']:
                 return
+            previous = ui()['focus_item']
             desk.send('key', direction)
-            time.sleep(.08)
+            wait(lambda: ui()['focus_item'] != previous, 'keyboard focus moves towards ' + name)
         raise AssertionError(f'Settings did not focus {name}')
 
+    wait(lambda: (window := desk.window(app)) and window['active'] and not window['layout_pending']
+         and ui().get('native_focused') and ui().get('finder', {}).get('field', {}).get('enabled'), 'Settings is ready for search')
     desk.send('key', 'ctrl+f')
     a11y.node('Find a setting', 'text', focused=True)
     desk.send('type', '--clearmodifiers', '--', 'volume')
@@ -723,7 +727,7 @@ def exercise_compact_settings(desk, a11y, audio, record, result):
 
     def narrowed():
         window = desk.window(app)
-        if (window and not window['layout_pending'] and (window['width'], window['height']) == (320, 332)
+        if (fills_compact_primary(desk.state()['outputs'][0], window)
                 and ui()['compact_width'] and ui()['viewport']['width'] == 320):
             return window
 
@@ -996,7 +1000,7 @@ def main():
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
-                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
+                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_compact.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if settings_mode:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]

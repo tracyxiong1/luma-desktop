@@ -13,6 +13,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
+from validation_compact import fills_compact_primary
 from validation_remote import RemoteInput
 from widget_registry import WidgetRegistry
 
@@ -204,6 +205,7 @@ def compact(desk, registry, result, record):
             output = desk.state()['outputs'][0]
             window = desk.window(SETTINGS)
             if ((output['width'], output['height']) == (width, height) and window and not window['layout_pending']
+                    and (not compact_width or fills_compact_primary(output, window))
                     and ui(desk).get('compact_width') is compact_width
                     and ui(desk)['viewport']['width'] <= window['width']):
                 return window
@@ -220,24 +222,28 @@ def compact(desk, registry, result, record):
         return boxes
 
     def reveal(name):
-        def focused():
+        def focused(visible=True):
             state = ui(desk)
             view, widgets = state['viewport'], state['widgets']
             box = widgets['reviews'][0] if name == 'manage' else widgets[name]
+            if not visible:
+                return box['focused']
             if (box['focused'] and box['enabled'] and not state['scrolling'] and view['y'] <= box['y']
                     and box['y'] + box['height'] <= view['y'] + view['height']
                     and view['x'] <= box['x'] and box['x'] + box['width'] <= view['x'] + view['width']):
                 return box
 
-        for _ in range(25):
-            if box := focused():
+        for _ in range(48):
+            if focused(visible=False):
+                box = wait(focused, name + ' scrolls fully into view while focused')
                 # Focus arrives before its scheduled scroll settles.
                 time.sleep(.12)
                 if focused() == box:
                     return box
                 continue
+            previous = ui(desk)['focus_item']
             desk.send('key', 'Tab')
-            time.sleep(.07)
+            wait(lambda: ui(desk)['focus_item'] != previous, 'keyboard focus moves towards ' + name)
         raise AssertionError(f'{name} did not receive visible keyboard focus')
 
     def activate(name):
@@ -257,7 +263,7 @@ def compact(desk, registry, result, record):
     first = running(desk, 'Original no grants')
     manage()
     narrow = resize(320, 480, True)
-    assert (narrow['id'], narrow['pid'], narrow['width'], narrow['height']) == (original['id'], original['pid'], 320, 332)
+    assert (narrow['id'], narrow['pid']) == (original['id'], original['pid'])
     assert ui(desk)['section'] == 'widgets' and section(desk)['draft'] == 'reviewed'
     actions('compact')
     record('compact Settings keeps all widget management actions inside the same page')
@@ -322,7 +328,7 @@ def main():
     registry = WidgetRegistry(profile/'config')
     sources = [Path(__file__), *(ROOT/'scripts'/name for name in (
         'run-session.py', 'widget_host.py', 'widget_registry.py', 'widget_sandbox.py',
-        'widget_extension_runner.py', 'verify-widget-host.py')),
+        'widget_extension_runner.py', 'validation_compact.py', 'verify-widget-host.py')),
         *(ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Widgets.qml', 'widget_extensions.py'))]
     result = dict(passed=False, checks=[], compact=args.compact, remote_input=args.remote_input, source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
