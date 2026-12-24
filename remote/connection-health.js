@@ -25,6 +25,8 @@ export class ConnectionHealth {
     this.extraSent = false;
     this.inputProbeDue = false;
     this.nextFrameProbe = 0;
+    this.lastScrollPull = -Infinity;
+    this.scrollProbeDeferred = false;
     this.connectStarted = performance.now();
     this.lastCheck = this.connectStarted;
     this.timer = setInterval(() => this.tick(), CHECK_INTERVAL_MS);
@@ -93,6 +95,7 @@ export class ConnectionHealth {
     this.frameProgressAt = null;
     // A decoded update proves graphics progress. A forced one-pixel
     // request during motion can invalidate the exporter's pending CopyRect.
+    this.scrollProbeDeferred = false;
     this.nextFrameProbe = performance.now() + this.limits.probe_interval_s * 1000;
     if (fullFrame) this.layoutFrameDeadline = null;
   }
@@ -201,6 +204,10 @@ export class ConnectionHealth {
     return false;
   }
 
+  noteScrollPull() {
+    this.lastScrollPull = performance.now();
+  }
+
   noteInput() {
     if (!this.pending && !this.stopped) this.inputProbeDue = true;
   }
@@ -212,9 +219,15 @@ export class ConnectionHealth {
     const now = performance.now();
     if (this.socket.readyState !== WebSocket.OPEN) return;
     if (this.framePending === null && now >= this.nextFrameProbe) {
-      this.framePending = now;
-      this.frameProgressBytes = this.receivedBytes;
-      this.requestFrame();
+      // A forced pixel can consume the incremental request before the
+      // first scroll frame arrives. Yield once, even under continuous input.
+      if (!this.scrollProbeDeferred && now - this.lastScrollPull < 32) {
+        this.scrollProbeDeferred = true;
+      } else {
+        this.framePending = now;
+        this.frameProgressBytes = this.receivedBytes;
+        this.requestFrame();
+      }
     }
     if (this.stopped || this.pending) return;
     // While interacting, check the input path halfway between periodic

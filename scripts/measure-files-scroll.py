@@ -39,8 +39,15 @@ def exercise(page, live, run, control, report, link):
     x, y = desk.hit_point(window, box)
     desk.send('mousemove', x, y)
     page.wait_for_timeout(2500)
+    if report['probe_after_input']:
+        assert page.evaluate("typeof window.probeAfterInput === 'function'")
     start = layout()['contentY']
     for delta in (12, -12):
+        if report["probe_after_input"]:
+            for _ in range(100):
+                if page.evaluate("window.probeReady()"):
+                    break
+                page.wait_for_timeout(50)
         link['uplink_trace'] = []
         link['delivery_trace'] = []
         before = control.request('metrics')['remote_pointer_redraw_requests']
@@ -56,6 +63,7 @@ def exercise(page, live, run, control, report, link):
                     if (!inputs.length) epoch = Date.now();
                     c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:delta,
                         clientX:rect.left+x*rect.width/c.width,clientY:rect.top+y*rect.height/c.height}));
+                    if (!inputs.length && window.probeAfterInput) window.probeAfterInput();
                     inputs.push(t);
                 }
                 const data = ctx.getImageData(x-145,y-80,290,160).data;
@@ -107,6 +115,8 @@ def exercise(page, live, run, control, report, link):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mbps', type=float, default=2)
+    parser.add_argument('--probe-after-input', action='store_true',
+                        help='make an idle graphics check due just after the first wheel event')
     parser.add_argument('--width', type=int, choices=(700,804), default=804)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-scroll-', dir=ROOT/'.local/verification'))
@@ -115,7 +125,7 @@ def main():
     home.mkdir()
     for n in range(160):
         (home/f'Project review {n:03d}.txt').touch()
-    report = dict(passed=False, width=args.width, mbps=args.mbps, runs=[])
+    report = dict(passed=False, width=args.width, probe_after_input=args.probe_after_input, mbps=args.mbps, runs=[])
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
                                 extra_args=['--headless','--desktop-preview','--profile','release']) as (_,live),
@@ -125,6 +135,18 @@ def main():
                                     path='/websocket')) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 page = browser.new_page(viewport=dict(width=args.width, height=852))
+                if args.probe_after_input:
+                    source = (ROOT/'remote/viewer.js').read_text() + """
+                        window.probeReady = () => rfb.health.framePending === null;
+                        window.probeAfterInput = () => {
+                            const health = rfb.health;
+                            if (health.framePending !== null) throw Error('probe already pending');
+                            health.nextFrameProbe = performance.now();
+                            health.tick();
+                        };
+                    """
+                    page.route('**/viewer.js*', lambda route: route.fulfill(
+                        content_type='application/javascript', body=source))
                 page.goto(urlsplit(proxy.url(url))._replace(query='lite=1').geturl())
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 exercise(page, live, run, control, report, proxy.latest())

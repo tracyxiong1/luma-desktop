@@ -502,3 +502,44 @@ test('input cannot restart an unanswered mid-interval echo or shorten its timeou
     assert.deepEqual(lost, ['probe_timeout']);
   });
 });
+
+test('a scroll pull can skip one idle pixel probe without postponing transport checks', () => {
+  withSocket(({socket, health, at}) => {
+    let frames = 0;
+    health.start(() => frames++);
+    socket.bufferedAmount = 0;
+    socket.receive(health.pending.nonce);
+    health.frameDecoded();
+    at(990);
+    health.noteScrollPull();
+    at(1000);
+    health.tick();
+    assert.equal(frames, 1);
+    assert.equal(health.pending.started, 1000);
+    at(1099);
+    health.noteScrollPull();
+    at(1100);
+    health.tick();
+    assert.equal(frames, 2);
+    assert.equal(health.framePending, 1100);
+    at(1200);
+    health.noteScrollPull();
+    health.tick();
+    assert.equal(health.framePending, 1100);
+  });
+});
+
+test('an old scroll pull does not defer an idle graphics check', () => {
+  withSocket(({socket, health, at}) => {
+    let frames = 0;
+    health.start(() => frames++);
+    socket.bufferedAmount = 0;
+    socket.receive(health.pending.nonce);
+    health.frameDecoded();
+    at(968);
+    health.noteScrollPull();
+    at(1000);
+    health.tick();
+    assert.equal(frames, 2);
+  });
+});

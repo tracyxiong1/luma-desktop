@@ -1022,7 +1022,10 @@ class ClearRFB extends RFB {
       // frames ahead of the submenu. Keep key and completion pulls immediate.
       const narrowPanel = hd.checked && this.scrollPreviewQuality === 4 && now < this.panelPullUntil;
       if (narrowPanel && this.frameStart) draining = true;
-      if (!draining && !deferDockPull && !this._display.pending()) this.requestInputFrame();
+      if (!draining && !deferDockPull && !this._display.pending()) {
+        const sent = this.requestInputFrame();
+        if (sent && carry?.scrolling && now - carry.time < 120) this.health.noteScrollPull?.();
+      }
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.
       const wheelCopy = !hd.checked && now - this.wheelAxes?.y?.time < 120 &&
