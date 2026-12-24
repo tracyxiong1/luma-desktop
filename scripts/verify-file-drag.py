@@ -859,7 +859,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                        f'visible Files row {name}')
             return point(window_id, row['geometry'], .4)
 
-        def move_drag(target, ready, keep_selection=False, release_shift=False, shift_after_press=False, single=False):
+        def press_drag(keep_selection=False, shift_after_press=False):
             if not keep_selection:
                 desk.send('mousemove', *row_point(folder.name), 'click', 1, 'key', 'End', 'key', 'Up')
                 wait(lambda: len(files()['selected_rows']) == 1, 'only the drag source row is selected')
@@ -871,6 +871,21 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                 desk.send('mousedown', 1, 'keydown', 'Shift_L')
             else:
                 desk.send('keydown', 'Shift_L', 'mousedown', 1)
+            return x, y
+
+        def refresh_while_held(path):
+            prior = files()['generation']
+            os.utime(path)
+            modified = path.stat().st_mtime_ns
+            wait(lambda: files()['generation'] > prior and layout_ready() and
+                 any(r['name'] == path.name and r['modified'] == modified for r in files()['rows']),
+                 'background refresh completes while the original Shift press is held')
+
+        def move_drag(target, ready, keep_selection=False, release_shift=False, shift_after_press=False, single=False,
+                      refresh=False):
+            x, y = press_drag(keep_selection, shift_after_press)
+            if refresh:
+                refresh_while_held(folder)
             desk.send('sleep', .07, 'mousemove', x + 25, y)
             desk.send('sleep', .12, 'mousemove', x + 48, y)
             if release_shift:
@@ -942,10 +957,10 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         record('a drag started with Shift still offers a copy to a foreign toolkit and retains the original file')
 
         if not xwayland:
-            def enter_once():
+            def enter_once(refresh=False):
                 wait(lambda: not gtk_state()['file_drop_active'], 'the old GTK drop has ended')
                 move_drag(gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_ready'),
-                          release_shift=True, single=True)
+                          release_shift=True, single=True, refresh=refresh)
 
             enter_once()
             desk.send('mousemove', *gtk_point('dialog_button'))
@@ -961,6 +976,25 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             assert gtk_state()['file_drop_data'].strip() == first.as_uri()
             assert first.stat().st_ino == originals[first.name][0] and not list(folder.iterdir())
             record('a single cross-window motion negotiates a GTK copy without a pointer nudge')
+
+            enter_once(refresh=True)
+            end_move()
+            wait(lambda: gtk_state()['file_drops'] == 3, 'GTK accepts after an unrelated folder rescan')
+            assert gtk_state()['file_drop_data'].strip() == first.as_uri()
+            assert first.stat().st_ino == originals[first.name][0] and not list(folder.iterdir())
+            record('a held Shift drag survives an unrelated refresh with the same source identity')
+
+            batches = {b['id'] for b in files()['batches']}
+            x, y = press_drag()
+            try:
+                refresh_while_held(first)
+                desk.send('mousemove', x + 28, y, 'sleep', .15)
+                assert files()['selected_rows'] == [1] and not files()['ui']['fileDragActive']
+            finally:
+                end_move()
+            assert {b['id'] for b in files()['batches']} == batches
+            assert first.read_bytes() == originals[first.name][1] and not list(folder.iterdir())
+            record('changing a selected file in place prevents a stale Shift drag after refresh')
 
         other = source.parent/'other-window'
         other.mkdir()

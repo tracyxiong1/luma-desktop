@@ -859,7 +859,7 @@ class Browser(QAbstractListModel):
         return None
 
     @Slot(int, result=str)
-    def copyDragKey(self, index):
+    def dragSourceKey(self, index):
         tab = self.current
         if (not tab.directory_identity or not 0 <= index < len(tab.rows)
                 or len(tab.selection) > MAX_FILES):

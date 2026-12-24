@@ -5616,14 +5616,16 @@ ApplicationWindow {
                             property bool dragAttempted: false
                             property string sourceKey: ""
                             property bool awaitingRefresh: false
+                            property bool pendingMove: false
                             property bool pressedDuringRefresh: false
                             readonly property bool resumeReady: awaitingRefresh && !browser.busy
                             onResumeReadyChanged: if (resumeReady) Qt.callLater(resumeDrag)
                             function resumeDrag() {
                                 if (!resumeReady) return
                                 awaitingRefresh = false
-                                if (pressed && root.active && sourceKey && sourceKey === browser.copyDragKey(index))
-                                    listing.startFileDrag(false)
+                                if (pressed && root.active && sourceKey && sourceKey === browser.dragSourceKey(index)
+                                        && (!pendingMove || fileTasks.moveModifierHeld()))
+                                    listing.startFileDrag(pendingMove)
                             }
                             property point pressPoint
                             property int pressGeneration
@@ -5643,7 +5645,8 @@ ApplicationWindow {
                                 if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
                                     browser.pick(index,mouse.modifiers)
                                 listing.forceActiveFocus()
-                                sourceKey = mouse.modifiers === Qt.NoModifier ? browser.copyDragKey(index) : ""
+                                sourceKey = mouse.modifiers === Qt.NoModifier || mouse.modifiers === Qt.ShiftModifier
+                                    ? browser.dragSourceKey(index) : ""
                                 activationHandle = fileOpener.beginDefault(index,fileOpener.inputReceipt())
                             }
                             onPositionChanged: mouse => {
@@ -5658,8 +5661,11 @@ ApplicationWindow {
                                 doubleActivation = false
                                 fileOpener.cancelDefault()
                                 if (pressedDuringRefresh || browser.busy || pressGeneration !== browser.generation) {
-                                    // Never transfer a move or a changed selection across a rescan.
-                                    if (sourceKey && !moving) awaitingRefresh = true
+                                    // Reuse a Shift drag only for the original selection, with
+                                    // the same modifier at press, threshold and resumption.
+                                    if (!sourceKey || pressModifiers !== mouse.modifiers) return
+                                    pendingMove = moving
+                                    awaitingRefresh = true
                                     return
                                 }
                                 if (!row.entryInfo.selected) browser.pick(index, Qt.NoModifier)

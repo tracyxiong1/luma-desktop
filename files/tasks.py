@@ -6,7 +6,7 @@ import stat
 import sys
 import uuid
 
-from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Signal, Slot
+from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
 from file_clipboard_formats import bind_desktop_item, desktop_binding
@@ -829,6 +829,10 @@ class FileTasks(QObject):
     @Property(int, constant=True)
     def dragDistance(self):
         return QGuiApplication.styleHints().startDragDistance()
+
+    @Slot(result=bool)
+    def moveModifierHeld(self):
+        return QGuiApplication.keyboardModifiers() == Qt.KeyboardModifier.ShiftModifier
 
     @Slot(QObject, bool, result='QVariantMap')
     def beginFileDrag(self, origin, moving):
