@@ -110,6 +110,15 @@ def exercise(page, live, run, control, report, link):
                           for t, size in link.pop(key) if 0 <= t/1000-trace['epoch'] < inputs[-1]-inputs[0]+500]
         active = [t for t in changes if t <= inputs[-1]]
         gaps = sorted(b-a for a,b in zip(active, active[1:]))
+        # Count downstream bytes after the gateway's image cache. Include
+        # the last input's response but exclude the later idle refinement.
+        cutoff = inputs[-1] - inputs[0] + 300
+        trace['delivery'] = dict(
+            window_ms=round(cutoff, 2),
+            bytes=sum(size for at, size in trace['delivery_trace'] if at < cutoff),
+            active_changes=len(active),
+            gaps_over_50ms=sum(gap > 50 for gap in gaps),
+        )
         trace.update(delta=delta, offset=layout()['contentY']-start)
         report['runs'].append(trace)
         if report['minute_rollover'] and delta > 0:
@@ -124,7 +133,7 @@ def exercise(page, live, run, control, report, link):
         assert gaps, 'no visible scrolling'
         trace['ms'] = dict(ink_settle=settled, first=round(active[0]-inputs[0]), p95=round(gaps[int(.95*len(gaps))]),
                            longest=round(gaps[-1]), tail=round(changes[-1]-inputs[-1]))
-        print(delta, trace['offset'], trace['ms'], flush=True)
+        print(delta, trace['offset'], trace['ms'], trace['delivery'], flush=True)
         assert abs(trace['offset'] - (1440 if delta > 0 else 0)) <= 1
 
 
