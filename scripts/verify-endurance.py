@@ -256,6 +256,44 @@ class Workload:
         return completed
 
 
+def component_memory(tree, roots):
+    """Charge each process once to its nearest monitored ancestor."""
+    owners = {pid: role for role, pid in roots.items()}
+    groups = {role: [] for role in roots}
+    for pid, row in tree.items():
+        current = pid
+        visited = set()
+        while current not in owners:
+            if current in visited or current not in tree:
+                raise ValueError('Process does not lead to a monitored session root')
+            visited.add(current)
+            current = tree[current]['parent_pid']
+        groups[owners[current]].append(row)
+
+    def total(rows, field):
+        values = [row.get(field) for row in rows]
+        return sum(values) if None not in values else None
+
+    return {role: dict(processes=len(rows), pss_kib=total(rows, 'pss_kib'),
+                       pss_anon_kib=total(rows, 'pss_anon_kib'))
+            for role, rows in groups.items()}
+
+
+def component_growth(samples):
+    """Use the same median windows as the budget. Older logs have only root PIDs."""
+    if len(samples) < 2 or not all('components' in sample for sample in samples):
+        return None
+    width = min(5, len(samples) // 2)
+    growth = {}
+    for role in samples[0]['roots']:
+        growth[role] = {}
+        for field in ('pss_kib', 'pss_anon_kib'):
+            values = [sample['components'][role][field] for sample in samples]
+            growth[role][field] = (None if None in values else
+                                   statistics.median(values[-width:]) - statistics.median(values[:width]))
+    return growth
+
+
 def sample_resources(start, session, roots):
     groups, _ = RESOURCE['snapshot_process_groups']({'session': session['session_pid']})
     tree = groups['session']
@@ -264,6 +302,7 @@ def sample_resources(start, session, roots):
     return dict(elapsed_seconds=round(time.monotonic() - start, 3), process_count=len(tree),
                 pss_kib=sum(values) if all(value is not None for value in values) else None,
                 pss_unreadable_pids=[pid for pid, row in tree.items() if row['pss_kib'] is None],
+                components=component_memory(tree, roots),
                 roots={name: dict(tree[pid], fds=len(os.listdir(f'/proc/{pid}/fd')),
                                   threads=len(os.listdir(f'/proc/{pid}/task'))) for name, pid in roots.items()})
 
@@ -368,6 +407,22 @@ def audit_samples(data, *, input_mode, warmup_cycles, running):
         if (not isinstance(unreadable, list) or (total is None) != bool(unreadable)
                 or (total is not None and (type(total) is not int or total <= 0))):
             raise ValueError(f'Sample {cycle} has inconsistent total PSS')
+        if 'components' in sample:
+            components = sample['components']
+            if not isinstance(components, dict) or components.keys() != expected_roots:
+                raise ValueError(f'Sample {cycle} has inconsistent component roles')
+            for component in components.values():
+                count = component['processes']
+                if type(count) is not int or count < 1:
+                    raise ValueError(f'Sample {cycle} has an invalid component size')
+                for field in ('pss_kib', 'pss_anon_kib'):
+                    value = component[field]
+                    if value is not None and (type(value) is not int or value < 0):
+                        raise ValueError(f'Sample {cycle} has invalid component memory')
+            sizes = [component['pss_kib'] for component in components.values()]
+            if (sum(component['processes'] for component in components.values()) != sample['process_count']
+                    or (None if None in sizes else sum(sizes)) != total):
+                raise ValueError(f'Sample {cycle} has inconsistent component totals')
         steady.append(sample)
     return steady, partial
 
@@ -437,6 +492,7 @@ def audit_report(directory):
                  requested_seconds=requested, steady_cycles=len(steady),
                  first_sampled_seconds=times[0] if times else None,
                  sampled_seconds=times[-1] if times else None, memory=memory, memory_trends=memory_trends(steady),
+                 component_growth=component_growth(steady),
                  max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
                  trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
                  samples_sha256=hashlib.sha256(sample_data).hexdigest())
@@ -613,6 +669,7 @@ def exercise(args, run, home, result, product, launch_options):
                 raise
             finally:
                 result['memory'] = memory_summary(samples)
+                result['component_growth'] = component_growth(samples)
     assert process.returncode == 0, process.returncode
 
 

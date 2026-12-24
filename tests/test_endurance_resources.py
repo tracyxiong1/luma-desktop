@@ -23,6 +23,32 @@ def samples(*totals):
 
 
 class EnduranceMemoryTests(unittest.TestCase):
+    def test_component_totals_charge_browser_children_once_and_keep_missing_values(self):
+        tree = {
+            10: dict(parent_pid=1, pss_kib=12, pss_anon_kib=4),
+            11: dict(parent_pid=10, pss_kib=20, pss_anon_kib=12),
+            12: dict(parent_pid=11, pss_kib=30, pss_anon_kib=16),
+            13: dict(parent_pid=12, pss_kib=50, pss_anon_kib=20),
+            14: dict(parent_pid=10, pss_kib=7),
+        }
+        roots = dict(session=10, chromium=11)
+        totals = ENDURANCE['component_memory'](tree, roots)
+        self.assertEqual(totals['chromium'], dict(processes=3, pss_kib=100, pss_anon_kib=48))
+        self.assertEqual(totals['session'], dict(processes=2, pss_kib=19, pss_anon_kib=None))
+        tree[13]['pss_kib'] = None
+        self.assertIsNone(ENDURANCE['component_memory'](tree, roots)['chromium']['pss_kib'])
+        tree[12]['parent_pid'] = 13
+        with self.assertRaises(ValueError):
+            ENDURANCE['component_memory'](tree, roots)
+
+    def test_component_growth_uses_complete_series_and_ignores_single_peaks(self):
+        rows = [dict(roots={'shell': {}}, components={'shell': dict(pss_kib=value, pss_anon_kib=anon)})
+                for value, anon in [(10, 2), (10, 2), (100, 2), (20, None), (20, 5), (200, 5)]]
+        self.assertEqual(ENDURANCE['component_growth'](rows), {'shell': dict(pss_kib=10, pss_anon_kib=None)})
+        self.assertIsNone(ENDURANCE['component_growth'](rows[:1]))
+        del rows[0]['components']
+        self.assertIsNone(ENDURANCE['component_growth'](rows))
+
     def test_budget_floor_allows_the_exact_limit(self):
         limit = 128 * 1024
         result = memory_summary(samples(500_000, 500_000 + limit))
@@ -90,6 +116,7 @@ class EnduranceAuditTests(unittest.TestCase):
         self.write_report(elapsed=elapsed, totals=(650_000,) * (elapsed // 60))
         audit = self.audit()
         self.assertEqual(audit['status'], 'duration_met')
+        self.assertIsNone(audit['component_growth'])
         self.assertEqual(audit['first_sampled_seconds'], 60)
         self.assertEqual(audit['sampled_seconds'], elapsed)
         self.assertEqual(audit['max_sample_interval_seconds'], 60)
@@ -98,6 +125,17 @@ class EnduranceAuditTests(unittest.TestCase):
         self.assertEqual(audit['memory_trends']['rising_anon_roles'], [])
         self.assertIsNone(audit['memory_trends']['windows'][0]['root_anon_medians_kib']['x11'])
         self.assertTrue(all(audit['checks'].values()))
+
+    def test_audit_checks_component_rollup_against_whole_session(self):
+        self.write_report(mode='native')
+        for row in self.records[1:]:
+            row['process_count'] = len(row['roots'])
+            row['components'] = {role: dict(processes=1, pss_kib=row['pss_kib'] // len(row['roots']),
+                                             pss_anon_kib=100) for role in row['roots']}
+        self.assertEqual(self.audit()['component_growth']['chromium'], dict(pss_kib=100, pss_anon_kib=0))
+        self.records[-1]['components']['chromium']['pss_kib'] += 1
+        with self.assertRaisesRegex(ValueError, 'inconsistent component totals'):
+            self.audit()
 
     def test_audit_exposes_a_rising_root_under_a_flat_session_total(self):
         window = 6 * 3600
