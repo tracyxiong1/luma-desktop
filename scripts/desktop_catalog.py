@@ -131,7 +131,7 @@ def chinese_names(values, name):
     return tuple(names)
 
 
-def tokenize_exec(value):
+def _tokenize_exec(value):
     """Desktop Exec double-quote rules differ from POSIX shlex single quotes."""
     value = unescape(value)
     result, index = [], 0
@@ -170,7 +170,15 @@ def tokenize_exec(value):
         result.append((''.join(argument), quoted))
     if not result:
         raise EntryError('No application command is configured')
-    return result
+    return tuple(result)
+
+
+# Cache only the syntax. Field values and launch permissions can change on every request.
+_cached_exec_tokens = lru_cache(maxsize=128)(_tokenize_exec)
+
+
+def tokenize_exec(value):
+    return _cached_exec_tokens(value) if len(value) <= 1024 else _tokenize_exec(value)
 
 
 def normalize_uri(uri, *, reveal_local_file=False):
@@ -223,6 +231,9 @@ def expand_exec(value, name, icon, path, uris=()):
     if sum(len(uri.encode())for uri,_ in targets)>65536:raise EntryError('URI arguments exceed 64 KiB')
     arguments, file_codes = [], 0
     for token_index,(token, quoted) in enumerate(tokenize_exec(value)):
+        if "%" not in token:
+            arguments.append(token)
+            continue
         expanded, index = [], 0
         while index < len(token):
             if token[index] != '%':

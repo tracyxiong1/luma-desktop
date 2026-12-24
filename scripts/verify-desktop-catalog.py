@@ -118,6 +118,14 @@ Name[fr]=Plan
                 assert expand_exec('/bin/echo before %'+code+' after', 'Name', '', '/tmp/test.desktop') == ['/bin/echo', 'before', 'after']
             assert expand_exec('/bin/echo %c %k %i %% %d %D %n %N %v %m', 'A %k name', 'icon with space', '/tmp/file name.desktop') == ['/bin/echo', 'A %k name', '/tmp/file name.desktop', '--icon', 'icon with space', '%']
             record('file-free launches remove one file or URL placeholder; names, locations, icons and literal percent expand once into intact arguments')
+            for literal in ('中文', 'x' * 1025):
+                command = '/bin/echo "" ' + literal + ' %c %k %i %U'
+                for name in ('first', 'second'):
+                    path, uri = '/tmp/' + name + '.desktop', 'https://example.org/' + name
+                    argv = expand_exec(command, name, name, path, [uri])
+                    assert argv == ['/bin/echo', '', literal, name, path, '--icon', name, uri], argv
+                    argv.clear()
+            record('repeated Exec syntax keeps empty arguments and expands current metadata and URIs independently')
             for command in ['/bin/echo %Z', '/bin/echo %', '/bin/echo %F %u', '/bin/echo pre%F', '/bin/echo "%c"', '/bin/echo unquoted;command', "/bin/echo 'single quote'", 'VAR=bad arg', '/bin/echo "partial"suffix', '/bin/echo "unclosed']:
                 try:
                     expand_exec(command, 'name', '', '/tmp/test.desktop')
