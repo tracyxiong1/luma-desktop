@@ -78,15 +78,8 @@ def open_menu(page, run, control):
     return adapter, menu, window, original, box, x, y
 
 
-def exercise(page, run, control, result, proxy):
-    adapter, menu, window, original, box, x, y = open_menu(page, run, control)
-    canvas = adapter.canvas
-    assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
-    socket = proxy.latest()
-    socket['packet_times'] = []
-    socket['delivery_trace'] = []
-    result['popup'] = box
-    canvas.evaluate("""(c, [box,x,y,stall]) => { window.menuMotion = (async () => {
+def start_motion(canvas, box, x, y, stall, fixed=False):
+    canvas.evaluate("""(c, [box,x,y,stall,fixed]) => { window.menuMotion = (async () => {
         const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
         window.openingText = ctx.getImageData(box.x+24,box.y+50,122,box.height-57).data;
         const frames = [], inputs = [], samples = [];
@@ -98,11 +91,14 @@ def exercise(page, run, control, result, proxy):
             // Two full round trips followed by a 96 px move to Command 05.
             const target = t < 3200 ? Math.round((800-Math.abs(t%1600-800))*.24)
                                     : Math.min(96,Math.round((t-3200)*.24));
-            if (target !== prior) {
-                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, deltaY:target-prior,
+            // Fixed mode preserves identical deltas across different render cadences.
+            const dy = fixed ? (inputs.length >= 216 ? 0 : Math.floor(inputs.length/48)%2 ? -4 : 4)
+                             : target-prior;
+            if (dy) {
+                c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, deltaY:dy,
                     clientX:rect.x+x*rect.width/c.width, clientY:rect.y+y*rect.height/c.height}));
-                inputs.push([t,target-prior]);
-                prior = target;
+                inputs.push([t,dy]);
+                prior += dy;
             }
             const column = ctx.getImageData(box.x+box.width-42,box.y+50,1,box.height-57).data;
             let sum=0, n=0;
@@ -122,10 +118,21 @@ def exercise(page, run, control, result, proxy):
             // Observe the backlog beyond the last input. A fixed 4600 ms
             // cutoff can truncate a queue that takes over a second to drain.
             // Before a stall test, also observe a late launch repaint.
-            if (t >= (stall ? 6200 : 4600) && (t - frames.at(-1)[0] >= 350 || t >= 8000))
+            if ((!fixed || inputs.length === 216) && t >= (stall ? 6200 : 4600) && (t - frames.at(-1)[0] >= 350 || t >= 8000))
                 return {inputs,frames,samples,epoch,observed:t};
         }
-    })(); }""", [box, x, y, result["stall"]])
+    })(); }""", [box, x, y, stall, fixed])
+
+
+def exercise(page, run, control, result, proxy):
+    adapter, menu, window, original, box, x, y = open_menu(page, run, control)
+    canvas = adapter.canvas
+    assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+    socket = proxy.latest()
+    socket['packet_times'] = []
+    socket['delivery_trace'] = []
+    result['popup'] = box
+    start_motion(canvas, box, x, y, result['stall'])
     # Drain the 128-frame ring throughout the sweep, including reversals.
     samples = {}
     for _ in range(5):

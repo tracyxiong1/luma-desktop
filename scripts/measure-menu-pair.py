@@ -1,4 +1,5 @@
 """Exercise the same GTK menu through X0tigervnc and direct Luma."""
+import argparse
 from contextlib import ExitStack, closing
 import json
 import os
@@ -90,7 +91,39 @@ def visible_commands(trace, refs):
     return visible
 
 
-def measure(base, browser, name):
+def wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y):
+    socket = proxy.latest()
+    sent = socket['sent_down']
+    menus['start_motion'](adapter.canvas, box, x, y, False, fixed=True)
+    motion = page.evaluate('window.menuMotion')
+    inputs = motion['inputs']
+    assert [dy for _,dy in inputs] == ([4]*48 + [-4]*48)*2 + [4]*24
+    first, end = inputs[0][0], inputs[-1][0]
+    times = [t for t, *_ in motion['frames'][1:] if first <= t <= end]
+    gaps = sorted(b-a for a,b in zip(times,times[1:]))
+    selection = menu()['selection']
+    motion.update(box=box, selection=selection, received=socket['sent_down']-sent)
+    (run/'motion.json').write_text(json.dumps(motion)+'\n')
+    adapter.canvas.screenshot(path=run/'after.png')
+    assert proxy.latest() is socket and gaps
+    label = menu()['entries'][1]['children'][selection]['label']
+    assert label.startswith('Command ')
+    adapter.input('click', 1)
+    wait(lambda: (w := window()) and w['id'] == original['id'] and
+         w['title'] == 'GTK 4 command ' + label.split()[-1], 'parked click executes selected command')
+    # Commands 02 onward are consecutive 32 px rows. The highlighted
+    # row's shift on the screen accounts for partial travel between rows.
+    initial, final = motion['frames'][0], motion['frames'][-1]
+    assert selection >= 4 and all(22 <= f[2] <= 32 for f in (initial, final))
+    travel = (selection-4)*32 + initial[1] - final[1]
+    if run.name == 'luma':
+        assert selection == 7 and abs(travel-96) <= 1, (selection, travel)
+    return dict(command=label, travel_px=travel, first=times[0]-first, changes=len(times), longest=max(gaps),
+                p95=gaps[int(.95*len(gaps))], duration=end-first, bytes=motion['received'],
+                last_pixels=motion['frames'][-1][0]-end)
+
+
+def measure(base, browser, name, wheel):
     tiger = name == 'tiger'
     home, run = base/(name+'-home'), base/name
     home.mkdir()
@@ -101,7 +134,9 @@ def measure(base, browser, name):
         page = browser.new_page(viewport=dict(width=1280,height=896))
         stack.callback(page.close)
         proxy = connect(stack, page, live, run, tiger)
-        adapter, menu, window, original, box, _, _ = menus['open_menu'](page, run, control)
+        adapter, menu, window, original, box, x, y = menus['open_menu'](page, run, control)
+        if wheel:
+            return wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y)
         page.keyboard.press('Home')
         wait(lambda: menu()['selection'] == 2, 'first command')
         page.wait_for_timeout(900)
@@ -177,13 +212,16 @@ def measure(base, browser, name):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--wheel', action='store_true', help='send identical four-pixel wheel steps')
+    args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='menu-pair-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         results = {}
         for name in ('tiger','luma'):
-            results[name] = measure(base, browser, name)
+            results[name] = measure(base, browser, name, args.wheel)
             print(name, results[name], flush=True)
         browser.close()
         assert abs(results['luma']['duration'] - results['tiger']['duration']) <= .05 * results['tiger']['duration']
