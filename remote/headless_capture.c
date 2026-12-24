@@ -835,6 +835,30 @@ static int send_text(rfbClientPtr client) {
     return 1;
 }
 
+// Bound each remaining group separately so a merged rectangle never
+// spans an icon that just came from the viewer's cache.
+static sraRegion *hover_bounds(rfbScreenInfoPtr s, const sraRect *runs, int count) {
+    int top = s->height - STRIP_ROWS;
+    sraRegion *bounds = sraRgnCreateRect(0, 0, s->width, top);
+    sraRgnAnd(bounds, refine);
+    int left = 0;
+    for (int i = 0; i <= count; ++i) {
+        int right = i < count ? runs[i].x1 : s->width;
+        if (left < right) {
+            sraRegion *part = sraRgnCreateRect(left, top, right, s->height);
+            sraRgnAnd(part, refine);
+            if (!sraRgnEmpty(part)) {
+                sraRegion *box = sraRgnBBox(part);
+                sraRgnOr(bounds, box);
+                sraRgnDestroy(box);
+            }
+            sraRgnDestroy(part);
+        }
+        if (i < count) left = runs[i].x2;
+    }
+    return bounds;
+}
+
 // After a sweep most icons are back at rest. The magnified icon
 // prevents restoring the whole strip. Verify every row, even gaps in
 // the damage, before drawing a column from the viewer's clean snapshot.
@@ -862,6 +886,7 @@ static int restore_hover(rfbClientPtr client) {
     sraRgnDestroy(area);
     if (!found) return 1;
     size_t restored = 0;
+    sraRect runs[4];
     int sent = 0;
     for (int x = r.x1; x < r.x2 && sent < 4; ++x) {
         int start = x;
@@ -878,7 +903,7 @@ static int restore_hover(rfbClientPtr client) {
             }
             restored += matched;
             sraRgnSubtract(refine, run);
-            ++sent;
+            runs[sent++] = strip.rect;
         }
         sraRgnDestroy(run);
     }
@@ -888,10 +913,16 @@ static int restore_hover(rfbClientPtr client) {
     // Limit the largest icon tiles so workers can share the refinement.
     // A new input can interrupt the job before it reaches the socket.
     if (remaining >= 32 * 1024 && remaining <= 128 * 1024 &&
-        sraRgnEmpty(client->modifiedRegion) && start_tiles(s, refine, 60)) {
-        text_pending = sraRgnCreateRgn(refine);
-        background_due = monotonic_ms() + 10;
-        return 0;
+        webp_enabled && sraRgnEmpty(client->modifiedRegion)) {
+        sraRegion *tiles = sraRgnCountRects(refine) > 32 ? hover_bounds(s, runs, sent) : sraRgnCreateRgn(refine);
+        size_t expanded = region_pixels(tiles);
+        if (trace_enabled) fprintf(stderr, "hover_tiles %zu %zu\n", remaining, expanded);
+        if (expanded <= 128 * 1024 && expanded <= remaining * 5 / 4 && start_tiles(s, tiles, 60)) {
+            text_pending = tiles;
+            background_due = monotonic_ms() + 10;
+            return 0;
+        }
+        sraRgnDestroy(tiles);
     }
     if (sent && sraRgnEmpty(refine) && sraRgnEmpty(client->modifiedRegion))
         sraRgnMakeEmpty(client->requestedRegion);
