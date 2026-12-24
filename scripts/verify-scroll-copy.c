@@ -1400,6 +1400,18 @@ static void check_strip(rfbClientPtr client, int level) {
     refine_after_scroll(client);
     assert(!refine && !sraRgnEmpty(client->requestedRegion));
     check_damage_and_clear(client, header);
+    // A short reversal leaves one small unchanged icon and one changed.
+    refine = sraRgnCreateRect(400, ROWS-128, 656, ROWS);
+    for (int x = 528; x < 656; ++x) backing[ROWS-1][x] ^= 1;
+    sraRegion *changed_icon = sraRgnCreateRect(528, ROWS-128, 656, ROWS);
+    assert(restore_hover(client));
+    check_region(refine, changed_icon);
+    assert(!sraRgnEmpty(client->requestedRegion));
+    for (int x = 528; x < 656; ++x) backing[ROWS-1][x] ^= 1;
+    refine_after_scroll(client);
+    assert(!refine && sraRgnEmpty(client->requestedRegion) && sraRgnEmpty(client->modifiedRegion));
+    sraRgnDestroy(changed_icon);
+    sraRgnOr(client->requestedRegion, full);
     sraRgnDestroy(middle);
     sraRgnDestroy(original);
     sraRgnDestroy(header);

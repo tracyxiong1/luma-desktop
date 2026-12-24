@@ -844,12 +844,12 @@ static int restore_hover(rfbClientPtr client) {
     // Leave every pending modification and its pull intact.
     sraRegion *area = sraRgnCreateRect(0, s->height - STRIP_ROWS, s->width, s->height);
     sraRgnAnd(area, refine);
-    // SetEncodings can arrive immediately before the next pull. Small
-    // updates and partial requests keep the normal lossless path.
-    int eligible = region_pixels(area) >= 64 * 1024;
-    if (!eligible || !full_strip_requested(client)) {
+    // With a full pull, even a single icon can meet the restore minimum.
+    // Only large sweeps should wait for a pull after SetEncodings.
+    size_t pixels = region_pixels(area);
+    if (pixels < 8192 || !full_strip_requested(client)) {
         sraRgnDestroy(area);
-        return !eligible || !sraRgnEmpty(client->requestedRegion);
+        return pixels < 64 * 1024 || !sraRgnEmpty(client->requestedRegion);
     }
     sraRegion *box = sraRgnBBox(area);
     sraRect r;
