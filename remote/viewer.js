@@ -1140,7 +1140,7 @@ class ClearRFB extends RFB {
     this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
     // On very narrow links a sustained series of large pixel deltas can
     // expose as much content as wheel notches. Never change input units.
-    const notch = discrete ? magnitude >= 50 : magnitude >= 60 && this.losslessBitsPerMs < 1800;
+    const notch = discrete ? magnitude >= 50 : magnitude >= 60 && this.losslessBitsPerMs < 2200;
     const rapid = notch && this.lastNotch && now - this.lastWheelAt < 100;
     // A single late wheel event can still belong to the same gesture.
     // Only retain an existing fast preview, never start one on a slow step.

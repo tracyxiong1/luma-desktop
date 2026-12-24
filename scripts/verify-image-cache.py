@@ -1892,8 +1892,8 @@ for (const [rate, webp, discrete, step, hold] of [
 // preview. One isolated step and fine adjustments retain their quality.
 for (const [interval,step,rate,fast,expected,busy=false,constrained=1] of [
   [40,60,1000,0,true], [40,60,1000,0,true,true],
-  [40,60,1000,0,false,false,null], [99,60,1799,0,true], [100,60,1000,0,false],
-  [40,59,1000,0,false], [40,60,1800,0,false], [40,60,1000,undefined,false],
+  [40,60,1000,0,false,false,null], [99,60,1799,0,true], [99,60,2199,0,true], [100,60,1000,0,false],
+  [40,59,1000,0,false], [40,60,1800,0,true], [40,60,2200,0,false], [40,59,2000,0,false], [40,60,1000,undefined,false],
 ]) {
   const probe = {...narrow, losslessBitsPerMs:rate, fastWheel:false, scrollPreviewQuality:0,
     pulls:0, requestInputFrame() { this.pulls++; return true; },
@@ -1914,7 +1914,7 @@ for (const [interval,step,rate,fast,expected,busy=false,constrained=1] of [
 }
 // Without the isolated-step preview a stream must cross the sustained travel
 // threshold before reducing quality. Fine motion immediately restores it.
-for (const [rate, step, expected] of [[1500,60,true],[1799,60,true],[1800,60,false],[1500,59,false]]) {
+for (const [rate, step, expected] of [[1500,60,true],[1799,60,true],[1800,60,true],[2199,60,true],[2200,60,false],[1500,59,false]]) {
   const probe = {...narrow, losslessBitsPerMs:rate, fastWheel:false,
     health:{limits:{...limits,fast_scroll_quality:0}},
     previewMotion(q) { this.scrollPreviewQuality = q; }, _sendEncodings() {}};
