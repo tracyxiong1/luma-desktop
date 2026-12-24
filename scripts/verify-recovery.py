@@ -439,16 +439,23 @@ def main():
                 last_generation = shell_generation
                 dock, menu = roots['dock'], roots['menu_bar']
                 launcher = ui['switcher_ui']['buttons']['launcher']
-                points = {
-                    'Dock': (dock['x'] + launcher['x'] + 9, dock['y'] + launcher['y'] + launcher['height']/2, 'accent'),
-                    'menu bar': (menu['x'] + menu['width'] - 8, menu['y'] + 14, 'header'),
-                }
+                # The launcher grid changes column count as the Dock narrows.
+                # Look for warm and cool cells in separate rows, not the margin.
+                cx = round(dock['x'] + launcher['x'] + launcher['width']/2)
+                cy = round(dock['y'] + launcher['y'] + launcher['height']/2)
                 def painted():
                     image = capture(session['display'], session['xauthority'], None, session['host_window'])
-                    actual = {name: image.getpixel((round(x), round(y)))[:3] for name, (x,y,_) in points.items()}
-                    if all(actual[name] == tuple(bytes.fromhex(palette[token][1:]))
-                           for name, (_,_,token) in points.items()):
-                        return actual, image
+                    header = image.getpixel((menu['x'] + menu['width'] - 8, menu['y'] + 14))[:3]
+                    if header != tuple(bytes.fromhex(palette['header'][1:])):
+                        return None
+                    def row(offset):
+                        return [image.getpixel((x, cy + offset))[:3] for x in range(cx - 13, cx + 14)]
+                    warm = [p for p in row(-12) if p[0] > max(p[1:]) + 60]
+                    cool = [p for p in row(0) if p[2] > p[0] + 80]
+                    violet = [p for p in row(12) if min(p[0], p[2]) > p[1] + 25]
+                    if min(len(warm), len(cool), len(violet)) >= 2:
+                        return {'Dock': cool[0], 'Dock top': warm[0], 'Dock bottom': violet[0],
+                                'menu bar': header}, image
 
                 pixels, image = wait(painted, 'both replacement panels paint their expected colors', 3)
                 painted_ns = time.monotonic_ns()
