@@ -29,6 +29,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--headless', action='store_true', help='change the live keymap without an X11 host')
+    parser.add_argument('--rapid-navigation', action='store_true',
+                        help='check default-speed native XTEST navigation in the layout popup')
     parser.add_argument('--live', action='store_true', help='exercise changing the active layout')
     remote_faults = parser.add_mutually_exclusive_group()
     remote_faults.add_argument('--missing-terminal', action='store_true',
@@ -37,6 +39,8 @@ def main():
                                help='make the test layout installation helper fail to start')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.rapid_navigation and (args.remote_input or args.live):
+        parser.error('--rapid-navigation runs in its own native session')
     if args.headless and (not args.live or not args.remote_input or args.restore_layout or args.missing_terminal):
         parser.error('--headless requires --live --remote-input without X11 fault injection')
     if (args.missing_terminal or args.restore_layout) and not (args.live and args.remote_input):
@@ -133,6 +137,29 @@ def main():
         desk.send('key', 'Return')
         return wait(lambda: current if (current := view(desk))['selection'] == list(selection) else None,
                     f'{control} selects {selection}')
+
+    def exercise_navigation(desk):
+        initial = open_keyboard(desk)['selection']
+        result['navigation'] = []
+        for count in (1, 3, 1, 5, 1):
+            click(desk, 'layout')
+            wait(lambda: view(desk)['layout_popup'], 'layout opens')
+            desk.send('mousemove', 8, 30)
+            desk.send('key', 'Home')
+            wait(lambda: view(desk)['layout_highlight'] == 0, 'layout at start')
+            for _ in range(count):
+                desk.send('key', 'Down')
+            try:
+                wait(lambda: view(desk)['layout_highlight'] == count, f'layout advances {count} rows', 3)
+            finally:
+                current = view(desk)
+                result['navigation'].append(dict(keys=count, highlighted=current['layout_highlight'],
+                                                 popup=current['layout_popup'],
+                                                 host=desk.control.request('metrics').get('native_host_keys')))
+            desk.send('key', 'Escape')
+            wait(lambda: not view(desk)['layout_popup'], 'layout dismissed')
+            assert view(desk)['selection'] == initial
+        check('rapid native navigation advances once per key and Escape preserves the selection')
 
     def exercise_live(desk, layouts):
         session, run = desk.session, desk.run
@@ -456,6 +483,13 @@ def main():
             product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         layouts = catalog()
+        if args.rapid_navigation:
+            with desktop('navigation', '--with-x11', '--with-ime', '--with-screen-keyboard',
+                         '--keyboard-layout', 'us', '--keyboard-variant', 'dvorak') as desk:
+                exercise_navigation(desk)
+            assert tuple(map(path_identity, reference)) == reference_before
+            result['passed'] = True
+            return 0
         if args.live:
             flags = () if args.remote_input else ('--keyboard-layout', 'us', '--keyboard-variant', 'dvorak')
             with desktop('live', '--with-x11', '--with-ime', '--with-screen-keyboard', *flags) as desk:
