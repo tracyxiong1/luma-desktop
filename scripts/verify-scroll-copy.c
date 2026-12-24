@@ -1174,7 +1174,7 @@ static void check_grid_snapshot(rfbClientPtr client) {
     client->tightQualityLevel = quality;
 }
 
-static void check_dense_snapshot(rfbClientPtr client) {
+static void check_dense_snapshot(rfbClientPtr client, int peer) {
     register_webp();
     if (!encode_rgb || !free_webp) return; // Optional system library.
     sraRgnMakeEmpty(client->modifiedRegion);
@@ -1201,8 +1201,22 @@ static void check_dense_snapshot(rfbClientPtr client) {
     sraRgnMakeEmpty(client->requestedRegion);
     assert(!send_dense(client));
     sraRgnOr(client->requestedRegion, refine);
-    assert(send_dense(client) > 0 && sraRgnEmpty(client->requestedRegion));
-    sraRgnOr(client->requestedRegion, refine);
+    uint8_t packet[4096];
+    while (recv(peer, packet, sizeof(packet), MSG_DONTWAIT) > 0) {}
+    assert(dense.length + 20 < sizeof(packet));
+    for (int pass = 0; pass < 4; ++pass) {
+        // Legacy, cache fill, identical reference, changed cached bytes.
+        if (pass == 1) assert(enable_webp(client, NULL, LUMA_DENSE));
+        if (pass == 3) last_dense[24] ^= 1;
+        assert(send_dense(client) > 0 && sraRgnEmpty(client->requestedRegion));
+        size_t len = pass == 2 ? 0 : dense.length;
+        assert(recv(peer, packet, sizeof(packet), MSG_DONTWAIT) == (ssize_t)(20 + len));
+        uint32_t fields[2];
+        memcpy(fields, packet + 12, sizeof(fields));
+        assert(ntohl(fields[0]) == (pass ? LUMA_DENSE : LUMA_WEBP));
+        assert(ntohl(fields[1]) == len && !memcmp(packet + 20, dense.data, len));
+        sraRgnOr(client->requestedRegion, refine);
+    }
     int quality = client->tightQualityLevel;
     client->tightQualityLevel = -1;
     backing[8][32] ^= 1;
@@ -1243,7 +1257,7 @@ static void check_dense_snapshot(rfbClientPtr client) {
     discard_dense();
     assert(!dense_pending && !dense.pixels);
     disconnected(client);
-    assert(!webp_enabled);
+    assert(!webp_enabled && !dense_cache_enabled && !last_dense && !last_dense_length);
 }
 
 static void check_strip(rfbClientPtr client, int level) {
@@ -1911,7 +1925,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     close(channel[1]);
     check_strip(client, 4);
     check_strip(client, 6);
-    check_dense_snapshot(client);
+    check_dense_snapshot(client, sockets[1]);
     rfbCloseClient(client);
     rfbClientConnectionGone(client);
     close(sockets[1]);

@@ -283,8 +283,40 @@ class PointerProbe extends class {
         viewer.index('  _sendEncodings(', release):viewer.index('\n}', release)] + '}\n'
     test = """
 const assert = require('node:assert/strict');
-const LUMA_STRIP = 0x4c535452, LUMA_CURSOR = 0x4c435552, LUMA_WEBP = 0x4c574250;
+const LUMA_STRIP = 0x4c535452, LUMA_CURSOR = 0x4c435552, LUMA_WEBP = 0x4c574250, LUMA_DENSE = 0x4c444e53;
 const SUPPORTED_MESSAGES = -131071;
+{
+  const bytes = new Uint8Array(25);
+  const header = new DataView(bytes.buffer);
+  header.setUint32(0,0x52494646);
+  header.setUint32(4,17,true);
+  header.setUint32(8,0x57454250);
+  header.setUint32(12,0x5650384c);
+  bytes[20] = 0x2f;
+  const paint = [];
+  let size = 0;
+  const probe = Object.assign(new PointerProbe(), {
+    _fbWidth:2, _fbHeight:2, health:{limits:{lossless_webp:true}},
+    _FBU:{encoding:LUMA_DENSE,x:0,y:0,width:1,height:1},
+    _sock:{rQwait:()=>false,rQshift32:()=>size,rQshiftBytes:()=>bytes},
+    _display:{imageRect(x,y,w,h,type,data){paint.push([...data]);}},
+    _fail(reason){throw Error(reason);}
+  });
+  assert.throws(()=>probe._handleRect(),/Missing dense/);
+  size = bytes.length;
+  assert.ok(probe._handleRect());
+  probe._FBU.encoding = LUMA_WEBP;
+  bytes[16] = 9;
+  assert.ok(probe._handleRect());
+  size = 0;
+  assert.throws(()=>probe._handleRect(),/Invalid WebP/);
+  probe._FBU.encoding = LUMA_DENSE;
+  assert.ok(probe._handleRect());
+  assert.deepEqual(paint[2],paint[0]);
+  assert.notDeepEqual(paint[2],paint[1]);
+  probe._FBU.width = 2;
+  assert.throws(()=>probe._handleRect(),/Invalid lossless/);
+}
 {
   const paint = [];
   let op = 2;

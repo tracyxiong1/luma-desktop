@@ -559,22 +559,30 @@ static sraRegion *sparse_columns(rfbScreenInfoPtr screen, sraRegion *damage) {
 
 // Negotiated only on the private single-viewer socket. Keep Tight available
 // when the optional system encoder is absent or the damage is fragmented.
-enum { LUMA_WEBP = 0x4c574250 };
+enum { LUMA_WEBP = 0x4c574250, LUMA_DENSE = 0x4c444e53 };
 static size_t (*encode_rgb)(const uint8_t *, int, int, int, uint8_t **);
 static void (*free_webp)(void *);
-static int webp_enabled;
+static int webp_enabled, dense_cache_enabled;
+// The private socket has one viewer. Only LUMA_DENSE writes this slot.
+// SetEncodings changes during each gesture, but the connection survives.
+static uint8_t *last_dense;
+static size_t last_dense_length;
 
 static rfbBool enable_webp(rfbClientPtr client, void **data, int encoding) {
     (void)client;
     (void)data;
-    if (!encoding) webp_enabled = 0;
+    if (!encoding) webp_enabled = dense_cache_enabled = 0;
+    if (encoding == LUMA_DENSE) {
+        dense_cache_enabled = 1;
+        return TRUE;
+    }
     if (encoding != LUMA_WEBP) return FALSE;
     webp_enabled = 1;
     return TRUE;
 }
 
 static void register_webp(void) {
-    static int encodings[] = { LUMA_WEBP, 0 };
+    static int encodings[] = { LUMA_WEBP, LUMA_DENSE, 0 };
     static rfbProtocolExtension extension = {
         .pseudoEncodings = encodings, .enablePseudoEncoding = enable_webp
     };
@@ -671,13 +679,26 @@ static int send_dense(rfbClientPtr client) {
                    screen->frameBuffer + (r.y1+y)*screen->paddedWidthInBytes + 4*r.x1, 4*w)) return -1;
     size_t len = dense.length;
     if (!len || len > 1024*1024) return 0;
+    // A zero length references the last complete dense WebP. Compare
+    // after checking every live row; equal geometry alone proves nothing.
+    int reuse = dense_cache_enabled && last_dense_length == len && !memcmp(last_dense, dense.data, len);
+    size_t payload = reuse ? 0 : len;
+    unsigned encoding = dense_cache_enabled ? LUMA_DENSE : LUMA_WEBP;
     uint16_t header[] = {0, htons(1), htons(r.x1), htons(r.y1), htons(w), htons(h),
-        htons(LUMA_WEBP >> 16), htons(LUMA_WEBP & 65535), htons(len >> 16), htons(len & 65535)};
+        htons(encoding >> 16), htons(encoding & 65535), htons(payload >> 16), htons(payload & 65535)};
     int ok = rfbWriteExact(client, (char *)header, sizeof(header)) > 0 &&
-        rfbWriteExact(client, (char *)dense.data, len) > 0;
-    if (trace_enabled) fprintf(stderr, "dense %d %d %zu %d\n", w, h, len, ok);
+        (reuse || rfbWriteExact(client, (char *)dense.data, len) > 0);
+    if (trace_enabled) fprintf(stderr, "dense %d %d %zu %d\n", w, h, payload, ok);
     if (!ok) rfbCloseClient(client);
-    else sraRgnMakeEmpty(client->requestedRegion);
+    else {
+        if (dense_cache_enabled && !reuse) {
+            free(last_dense);
+            last_dense = malloc(len);
+            last_dense_length = last_dense ? len : 0;
+            if (last_dense) memcpy(last_dense, dense.data, len);
+        }
+        sraRgnMakeEmpty(client->requestedRegion);
+    }
     return 1;
 }
 
@@ -1062,7 +1083,10 @@ static void disconnected(rfbClientPtr client) {
     saved_jpeg_quality = -1;
     clear_refinement();
     clear_strip();
-    webp_enabled = 0;
+    webp_enabled = dense_cache_enabled = 0;
+    free(last_dense);
+    last_dense = NULL;
+    last_dense_length = 0;
     viewer = -1;
     awaiting_copy = 0;
     awaiting_pull = 0;

@@ -1408,6 +1408,7 @@ def main():
     parser.add_argument('--from-dock', action='store_true', help='start scrolling immediately after sweeping the bottom edge')
     parser.add_argument('--disable-smooth-scrolling', action='store_true',
                         help='diagnose Chrome return offsets without native smooth scrolling on both endpoints')
+    parser.add_argument('--check-dense-reuse', action='store_true', help='repeat a Chrome card round trip and verify lossless image reuse')
     parser.add_argument('--trace-reversals', action='store_true', help='trace five extra Chrome wheel round trips')
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
@@ -1436,6 +1437,8 @@ def main():
         args.trace_pointer = args.trace_frames = True
     if args.disable_smooth_scrolling and not (args.chrome and args.trace_reversals):
         parser.error('--disable-smooth-scrolling requires --chrome --trace-reversals')
+    if args.check_dense_reuse and not (args.chrome and args.cards and args.hd and args.trace_frames and not args.feed):
+        parser.error('--check-dense-reuse requires --chrome --cards --hd --trace-frames without --feed')
     if args.trace_reversals:
         args.trace_pointer = True
     if not math.isfinite(args.mbps * 1_000_000) or args.mbps <= 0:
@@ -1609,6 +1612,47 @@ def main():
                         canvas, point, base/f'{name}-scroll.txt', positions[-1], connection, control)
                     assert proxy.latest() is connection
                 if use_browser and name == 'luma':
+                    if args.check_dense_reuse:
+                        log = run/'remote-exporter-1.log'
+                        cursor = log.stat().st_size
+                        repeat = canvas.evaluate("""async (c,[x,y]) => {
+                            const rect = c.getBoundingClientRect(), ctx = c.getContext('2d');
+                            const read = () => new Uint32Array(ctx.getImageData(
+                                (x-100)*2,(y-110)*2,1040,520).data.buffer);
+                            const initial = read();
+                            const same = () => read().every((value,i) => value === initial[i]);
+                            const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+                            // The Dock sweep can extend the first snapshot
+                            // below the page. Repeat twice inside Chrome.
+                            const rounds = [];
+                            for (let round=0; round<2; round++) {
+                                let moved = false, release;
+                                for (let i=0; i<40; i++) {
+                                    if (i === 39) release = performance.now();
+                                    c.dispatchEvent(new WheelEvent('wheel', {bubbles:true, clientX:rect.left+x,
+                                        clientY:rect.top+y, deltaY:i<20 ? 60 : -60}));
+                                    if (i === 20) moved = !same();
+                                    await wait(40);
+                                }
+                                let firstExact = null;
+                                while (performance.now() - release < 2500) {
+                                    if (same()) {
+                                        firstExact = Math.round(performance.now() - release);
+                                        break;
+                                    }
+                                    await wait(40);
+                                }
+                                await wait(Math.max(0, release+2500-performance.now()));
+                                rounds.push({moved, firstExact, exact:same()});
+                            }
+                            return {rounds};
+                        }""", point)
+                        repeat['dense'] = [line for line in log.read_bytes()[cursor:].decode().splitlines()
+                                           if line.startswith('dense ')]
+                        (base/'dense-reuse.json').write_text(json.dumps(repeat)+'\n')
+                        assert all(row['moved'] and row['exact'] for row in repeat['rounds']), repeat
+                        assert any(line.endswith(' 0 1') for line in repeat['dense']), repeat
+                        results[name]['dense_reuse'] = repeat
                     # A single sub-notch movement must reach an unmodified
                     # Wayland browser without accumulating a full wheel step.
                     # CDP injects physical wheel pixels. Verify the viewer's
