@@ -1098,6 +1098,29 @@ for (const [age, other, bridge] of [[119,false,false],[174,false,true],
   }
 }
 now = pointer.bottomMoveAt;
+// Only a sustained sweep on a refinable, constrained link spans a pause.
+for (const [rate, capable, distance, extended] of [
+  [4000,true,192,true], [6000,true,192,false], [4000,false,192,false], [4000,true,191,false]
+]) {
+  const turn = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:capable ? {dock_sweep_quality:4} : {}}, losslessBitsPerMs:rate,
+    bottomStartX:205
+  });
+  now = pointer.bottomMoveAt + 10;
+  turn._sendMouse(205+distance,950,0);
+  assert.deepEqual(turn.preview,extended ? [MEDIUM_SCROLL_QUALITY,430] : [MEDIUM_SCROLL_QUALITY]);
+  if (extended) {
+    const timer = turn.scrollEnd;
+    now += 320;
+    turn._sendMouse(205+distance,950,0);
+    assert.equal(turn.scrollEnd,timer);
+    now += 70;
+    turn._sendMouse(185+distance,950,0);
+    assert.deepEqual(turn.preview,[MEDIUM_SCROLL_QUALITY,430]);
+    assert.notEqual(turn.scrollEnd,timer);
+  }
+}
+now = pointer.bottomMoveAt;
 // Tiny tremors can continue after the preview expires. A small correction
 // must not inherit the preceding sweep and renegotiate JPEG.
 const rest = Object.assign(new PointerProbe(), pointer);

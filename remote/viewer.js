@@ -1396,13 +1396,15 @@ class ClearRFB extends RFB {
           this.lastPointer?.[1] >= bottom && point[1] < bottom)
         this.launchEntryAt = now;
       // Keep the stricter entry threshold, but tolerate a late pointer
-      // sample during a sweep before the 240 ms lossless timer expires.
+      // sample during a sweep until its lossless timer expires.
       const activeSweep = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.bottomTravel >= 32;
       // A late fine step can arrive while waiting for the first icon.
       // Preserve travel only while this entry still owns the timer.
       const entryPending = this.awaitingDockPixels && this.scrollEnd &&
         (this.scrollEnd === this.dockEntryTimer || this.scrollEnd === this.dockWaitTimer);
-      const recent = now - this.bottomMoveAt < (activeSweep ? 240 : entryPending ? 120 : 90);
+      const longSweepHold = 430;
+      const sweepHold = this.scrollEnd && this.scrollEnd === this.longSweepTimer ? longSweepHold : 240;
+      const recent = now - this.bottomMoveAt < (activeSweep ? sweepHold : entryPending ? 120 : 90);
       const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
@@ -1437,10 +1439,20 @@ class ClearRFB extends RFB {
             this.narrowSweep = narrow;
             if (this.scrollPreviewQuality) this._sendEncodings();
           }
-          this.previewMotion(MEDIUM_SCROLL_QUALITY);
+          // A full strip refinement already in flight cannot be overtaken
+          // on reversal. Allow a brief pause after crossing two icons. Only
+          // real motion can renew this longer timer, never a repeated point.
+          if ((Math.abs(point[0] - this.bottomStartX) >= 192 || (recent && activeSweep && sweepHold === longSweepHold)) &&
+              this.health?.limits?.dock_sweep_quality === 4 &&
+              this.losslessBitsPerMs < 6000) {
+            this.previewMotion(MEDIUM_SCROLL_QUALITY, longSweepHold);
+            this.longSweepTimer = this.scrollEnd;
+          } else {
+            this.previewMotion(MEDIUM_SCROLL_QUALITY);
+          }
           this.sweepTimer = this.scrollEnd;
         } else if (activeSweep && recent && !dx && !dy && now - this.bottomMoveAt >= 120 &&
-                   this.sweepTimer === this.scrollEnd) {
+                   sweepHold === 240 && this.sweepTimer === this.scrollEnd) {
           // A delayed endpoint can precede a reversal by one input sample.
           // Bridge it once, without letting stationary repeats hold JPEG.
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 140);

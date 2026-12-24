@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a constrained direct preview and force connection loss on loopback."""
 import argparse
+from bisect import bisect_left
 from contextlib import closing
 from functools import cache
 import json
@@ -51,7 +52,7 @@ def sample_preview(run, results, phase):
 
 
 def dock_intervals(probe):
-    """Measure completed change intervals wholly inside each bandwidth step."""
+    """Report canvas gaps and the portion after motion, without inferring frame causality."""
     frames, moves = probe['frames'], probe['moves']
     changes = [b[0] for a, b in zip(frames, frames[1:]) if a[1] != b[1]]
     motion = [b[0] for a, b in zip(moves, moves[1:]) if a[1:] != b[1:]]
@@ -61,13 +62,24 @@ def dock_intervals(probe):
         inside = [t for t in changes if start <= t < end]
         edges = [start, *inside, end]
         longest = round(max(b-a for a, b in zip(edges, edges[1:])))
+        # Ignore stationary endpoint samples. Each distinct move belongs to
+        # one half-open gap. The last gap ends at a cutoff, not a repaint.
+        waits = []
+        for i, (a, b) in enumerate(zip(edges, edges[1:])):
+            first, stop = bisect_left(motion, a), bisect_left(motion, b)
+            if first < stop:
+                waits.append((b-motion[first], motion[first]-start, stop-first, i == len(inside)))
+        wait = None
+        if waits:
+            duration, offset, count, truncated = max(waits)
+            wait = dict(ms=round(duration), start_ms=round(offset), moves=count, truncated=truncated)
         gaps = [(b-a, a, b) for a, b in zip(changes, changes[1:]) if start <= a < b < end]
         if not gaps:
-            yield dict(max_ms=None, including_edges_ms=longest)
+            yield dict(max_ms=None, including_edges_ms=longest, motion_wait=wait)
             continue
         duration, left, right = max(gaps)
         yield dict(max_ms=round(duration), including_edges_ms=longest, start_ms=round(left-start),
-                   moves=sum(left < t <= right for t in motion),
+                   motion_wait=wait, moves=sum(left < t <= right for t in motion),
                    after_300_ms=max((round(d) for d, a, _ in gaps if a-start >= 300), default=None))
 
 
