@@ -1549,6 +1549,23 @@ strips.trackHDScroll(379, 8);
 assert.equal(strips.copyScrollUntil, 0);
 assert.equal(previews.length, 3);
 const menu = {...compact, ...launch, launchPreviewUntil:1001, inputConnected:() => true};
+// Carry the existing menu preview across launch expiry only for a live
+// sequence. A pause, new gesture, or finished transition must stay sharp.
+for (const [change, code, hold] of [
+  [{},'ArrowUp',6], [{scrollPreviewQuality:4},'ArrowDown',4],
+  [{lastLaunchArrow:820},'ArrowUp',0], [{},'KeyA',0],
+  [{transitionUntil:1000},'ArrowUp',0], [{launchPreviewUntil:0},'ArrowUp',0],
+  [{scrollPreviewQuality:0},'ArrowUp',0], [{waitingForOutputBoundary:true},'ArrowUp',0],
+]) {
+  const probe = {...menu, lastLaunchArrow:910, transitionUntil:1100,
+                 launchPreviewUntil:990, scrollPreviewQuality:6, ...change};
+  probe.extendLaunchPreview(code);
+  if (hold) {
+    assert.deepEqual(previews.pop(),[hold,240]);
+    assert.equal(probe.transitionUntil,1240);
+  }
+  assert.equal(previews.length,3);
+}
 for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefined,6]]) {
   const probe = {...menu, losslessBitsPerMs:rate, health:{limits:{dock_sweep_quality:capability}}};
   probe.extendLaunchPreview();

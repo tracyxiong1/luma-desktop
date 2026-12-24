@@ -1550,9 +1550,21 @@ class ClearRFB extends RFB {
   }
   // On constrained links a menu opened from the Dock can change again
   // before its first lossless update arrives. Keep navigation in the same
-  // preview, but stop extending it on scroll, idle, or after six seconds.
-  extendLaunchPreview() {
+  // preview. After six seconds only an ongoing arrow sequence can extend it.
+  extendLaunchPreview(code) {
     const now = performance.now();
+    // A menu traversal can outlast the launch window. Keep its existing
+    // preview through consecutive arrow presses without reopening it.
+    const arrow = code === 'ArrowDown' || code === 'ArrowUp';
+    const continuing = arrow && now - this.lastLaunchArrow < 180;
+    this.lastLaunchArrow = arrow ? now : undefined;
+    if (continuing && this.launchPreviewUntil && now >= this.launchPreviewUntil &&
+        now < this.transitionUntil && this.scrollPreviewQuality && hd.checked &&
+        this.fullFrameReady && !this.waitingForOutputBoundary && this.inputConnected()) {
+      this.transitionUntil = Math.max(this.transitionUntil, now + 240);
+      this.previewMotion(this.scrollPreviewQuality, 240);
+      return;
+    }
     if (now < this.launchPreviewUntil && hd.checked && this.inputConnected() &&
         !this.waitingForOutputBoundary && this.fullFrameReady) {
       // A busy launch can still be delivering the first window at 2 s.
@@ -1588,7 +1600,7 @@ class ClearRFB extends RFB {
     if (down) {
       clearTimeout(this.copyRepaint);
       this.sceneChanges = 0;
-      this.extendLaunchPreview();
+      this.extendLaunchPreview(code);
     }
     super._handleKeyEvent(keysym, code, down);
     if (down) {

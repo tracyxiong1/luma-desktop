@@ -66,6 +66,30 @@ def connect(stack, page, live, run, tiger):
     return proxy
 
 
+def visible_commands(trace, refs):
+    """Match selected numbers against this session's stationary rows."""
+    assert len(refs) == 16 and all(refs)
+    # Edge rows can shift relative to the highlight. Search +/- five
+    # vertical pixels, padding with the blue background's red value.
+    def distance(glyph, ref):
+        return min(sum(abs(a-b) for a,b in zip(glyph, ([0]*110+ref+[0]*110)[i:i+440]))
+                   for i in range(0, 221, 22))
+
+    visible = []
+    for t, glyph in zip(trace['changes'], trace['glyphs'], strict=True):
+        if not glyph:
+            continue
+        scores = sorted((distance(glyph, ref), i) for i,ref in enumerate(refs,1))
+        error, command = scores[0]
+        # Reject poor matches and ambiguous digits. This is a diagnostic,
+        # not a proof of the compositor or viewer dropping a command.
+        if error > 5000 or error >= .88 * scores[1][0]:
+            continue
+        if not visible or visible[-1][1] != command:
+            visible.append([round(t), command, error])
+    return visible
+
+
 def measure(base, browser, name):
     tiger = name == 'tiger'
     home, run = base/(name+'-home'), base/name
@@ -83,17 +107,32 @@ def measure(base, browser, name):
         page.wait_for_timeout(900)
         adapter.canvas.screenshot(path=run/'before.png')
         socket = proxy.latest()
+        socket["delivery_trace"] = []
         sent = socket['sent_down']
         adapter.canvas.evaluate("""(c,b) => {
             const ctx = c.getContext('2d'), start = performance.now();
             let last;
-            window.trace = {changes:[],keys:[]};
+            window.trace = {changes:[],keys:[],glyphs:[],epoch:Date.now()};
+            // Sample the white command number inside the blue selection.
+            window.commandGlyph = () => {
+                const col = ctx.getImageData(b.x+b.width-42,b.y+50,1,b.height-57).data;
+                const rows = [];
+                for (let i=0;i<col.length;i+=4)
+                    if (col[i+2]-col[i]>100 && col[i+2]>140) rows.push(i/4);
+                if (rows.length<22 || rows.length>32 || rows.at(-1)-rows[0]>31) return null;
+                const y = b.y+50+Math.round((rows[0]+rows.at(-1))/2);
+                const data = ctx.getImageData(b.x+76,y-10,22,20).data;
+                return Array.from(data.filter((v,i) => i%4===0));
+            };
             addEventListener('keydown', e => trace.keys.push([performance.now()-start,e.key]), true);
             function sample() {
                 const pixels = ctx.getImageData(b.x+24,b.y+50,122,b.height-57).data;
                 let hash = 0;
                 for (let i=0;i<pixels.length;i+=16) hash = (31*hash+pixels[i])|0;
-                if (last !== undefined && hash !== last) trace.changes.push(performance.now()-start);
+                if (last !== undefined && hash !== last) {
+                    trace.changes.push(performance.now()-start);
+                    trace.glyphs.push(commandGlyph());
+                }
                 last = hash;
                 window.requestId = requestAnimationFrame(sample);
             }
@@ -107,6 +146,8 @@ def measure(base, browser, name):
                 selections.append(menu()['selection'])
         page.wait_for_timeout(2500)
         trace = page.evaluate('() => {cancelAnimationFrame(requestId);return trace}')
+        trace['delivery'] = [[round(us/1000-trace['epoch']), size]
+                             for us,size in socket.pop('delivery_trace')]
         trace.update(selections=selections, box=box, received=socket['sent_down']-sent)
         (run/'motion.json').write_text(json.dumps(trace)+'\n')
         adapter.canvas.screenshot(path=run/'after.png')
@@ -114,12 +155,24 @@ def measure(base, browser, name):
         expected = [*range(4,19), *range(17,3,-1), 2] * 2
         assert selections == expected, selections
         assert menu()['selection'] == 2, selections
+        refs = [page.evaluate('commandGlyph()')]
+        for selection in range(4,19):
+            page.keyboard.press('ArrowDown')
+            wait(lambda: menu()['selection'] == selection, 'reference selection')
+            page.wait_for_timeout(320)
+            refs.append(page.evaluate('commandGlyph()'))
+        (run/'refs.json').write_text(json.dumps(refs)+'\n')
+        visible = visible_commands(trace, refs)
+        (run/'visible.json').write_text(json.dumps(visible)+'\n')
+        page.keyboard.press('Home')
+        wait(lambda: menu()['selection'] == 2, 'return to first command')
         page.keyboard.press('Enter')
         wait(lambda: (w := window()) and w['id'] == original['id'] and w['title'] == 'GTK 4 command 01', 'command')
         first, end = trace['keys'][0][0], trace['keys'][-1][0]
         active = [t for t in trace['changes'] if first <= t <= end]
         gaps = sorted(b-a for a,b in zip(active,active[1:]))
-        return dict(first=round(active[0]-first), changes=len(active), longest=round(max(gaps)),
+        ordered = [n for _, n, _ in visible] == [*range(2,17), *range(15,0,-1)] * 2
+        return dict(recognized=len(visible), ordered=ordered, first=round(active[0]-first), changes=len(active), longest=round(max(gaps)),
                     p95=round(gaps[int(.95*len(gaps))]), duration=round(end-first), bytes=trace['received'])
 
 
