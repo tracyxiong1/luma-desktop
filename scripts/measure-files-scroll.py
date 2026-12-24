@@ -22,10 +22,10 @@ session = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 def exercise(page, live, run, control, report):
     adapter = ViewerInput(page)
     canvas = adapter.canvas
-    page.wait_for_function("""() => {
+    page.wait_for_function("""width => {
         const c = document.querySelector('#desktop canvas');
-        return c?.width === 804 && c.height === 712;
-    }""")
+        return c?.width === width && c.height === 712;
+    }""", arg=report['width'])
     desk = session['Desktop'](run, live, control, adapter)
     dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['visible'])
     buttons = session['read'](run/'shell-state.json')['switcher_ui']['dock_buttons']
@@ -43,7 +43,7 @@ def exercise(page, live, run, control, report):
     for delta in (12, -12):
         trace = canvas.evaluate("""async (c,[x,y,delta]) => {
             const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
-            const inputs = [], changes = [], start = performance.now();
+            const tail = [], inputs = [], changes = [], start = performance.now();
             let last;
             for (;;) {
                 await new Promise(requestAnimationFrame);
@@ -56,9 +56,22 @@ def exercise(page, live, run, control, report):
                 const data = ctx.getImageData(x-145,y-80,290,160).data;
                 let hash = 0;
                 for (let i=0;i<data.length;i+=16) hash = Math.imul(31,hash)+data[i]|0;
-                if (last !== undefined && hash !== last) changes.push(t);
+                if (last !== undefined && hash !== last) {
+                    changes.push(t);
+                    if (inputs.length===120) tail.push([t, data]);
+                }
                 last = hash;
-                if (inputs.length===120 && t-inputs.at(-1)>1500) return {inputs,changes};
+                if (inputs.length===120 && t-inputs.at(-1)>1500) {
+                    // The light fixture has dark glyphs on light rows. Compare
+                    // ink independently of changes to hover fill or JPEG noise.
+                    const ink = [];
+                    for (let i=0;i<data.length;i+=4) if (data[i]<100) ink.push(i);
+                    const matches = tail.map(([at, pixels]) => [
+                        Math.round(at-inputs.at(-1)),
+                        ink.filter(i => pixels[i]<140).length/ink.length
+                    ]);
+                    return {inputs,changes,matches,ink:ink.length};
+                }
             }
         }""", [x,y,delta])
         inputs, changes = trace['inputs'], trace['changes']
@@ -66,8 +79,12 @@ def exercise(page, live, run, control, report):
         gaps = sorted(b-a for a,b in zip(active, active[1:]))
         trace.update(delta=delta, offset=layout()['contentY']-start)
         report['runs'].append(trace)
+        assert trace['ink'] > 100, 'sample missed the list text'
+        matches = trace['matches']
+        settled = next(at for i,(at,_) in enumerate(matches)
+                       if all(score >= .95 for _,score in matches[i:]))
         assert gaps, 'no visible scrolling'
-        trace['ms'] = dict(first=round(active[0]-inputs[0]), p95=round(gaps[int(.95*len(gaps))]),
+        trace['ms'] = dict(ink_settle=settled, first=round(active[0]-inputs[0]), p95=round(gaps[int(.95*len(gaps))]),
                            longest=round(gaps[-1]), tail=round(changes[-1]-inputs[-1]))
         print(delta, trace['offset'], trace['ms'], flush=True)
         assert abs(trace['offset'] - (1440 if delta > 0 else 0)) <= 1
@@ -76,6 +93,7 @@ def exercise(page, live, run, control, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mbps', type=float, default=2)
+    parser.add_argument('--width', type=int, choices=(700,804), default=804)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-scroll-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -83,7 +101,7 @@ def main():
     home.mkdir()
     for n in range(160):
         (home/f'Project review {n:03d}.txt').touch()
-    report = dict(passed=False, mbps=args.mbps, runs=[])
+    report = dict(passed=False, width=args.width, mbps=args.mbps, runs=[])
     try:
         with (session['launch'](run, home, None, demo=False, remote=True,
                                 extra_args=['--headless','--desktop-preview','--profile','release']) as (_,live),
@@ -92,7 +110,7 @@ def main():
             with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=round(args.mbps*1e6),
                                     path='/websocket')) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
-                page = browser.new_page(viewport=dict(width=804, height=852))
+                page = browser.new_page(viewport=dict(width=args.width, height=852))
                 page.goto(urlsplit(proxy.url(url))._replace(query='lite=1').geturl())
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 exercise(page, live, run, control, report)

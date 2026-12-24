@@ -64,7 +64,7 @@ static int scroll_quality(rfbClientPtr client) {
 // A toolbar can push a partial scroll above the normal pacing budget.
 // A compact list can still cost a full round trip for each uncopied half.
 static int compact_scroll_pane(int area) {
-    return area > 256 * 1024 && area <= 512 * 1024;
+    return area > 128 * 1024 && area <= 512 * 1024;
 }
 
 // Protect pending copies for exactly the oversized panes we still search.
