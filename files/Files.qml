@@ -615,40 +615,13 @@ ApplicationWindow {
         }
         contentItem: Label {
             text: picker.symbolOnly ? "" : picker.displayText
-            Row {
+            ToolbarGlyph {
                 visible: picker.symbolOnly
                 anchors.centerIn: parent
-                spacing: 2
-                Column {
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 2
-                    Repeater {
-                        model: !picker.sizePicker ? 3 : 1
-                        Rectangle {
-                            required property int index
-                            width: !picker.sizePicker ? 11 - 3 * index : 7 + picker.currentIndex * 2
-                            height: !picker.sizePicker ? 1.5 : width
-                            radius: !picker.sizePicker ? 0.75 : 2
-                            color: !picker.sizePicker ? picker.palette.buttonText : "transparent"
-                            border.color: picker.palette.buttonText
-                            border.width: !picker.sizePicker ? 0 : 1.5
-                        }
-                    }
-                }
-                Item {
-                    width: 8; height: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    Repeater {
-                        model: 2
-                        Rectangle {
-                            required property int index
-                            x: index * 3; y: 2
-                            width: 5; height: 1.5; radius: 0.75
-                            rotation: index ? -45 : 45
-                            color: picker.palette.buttonText
-                        }
-                    }
-                }
+                ink: picker.palette.buttonText
+                cutout: theme.tokens.colors.panel
+                symbol: !picker.sizePicker ? "sortPicker" : picker.currentIndex === 0 ? "sizeSmall"
+                    : picker.currentIndex === 2 ? "sizeLarge" : "sizeMedium"
             }
             color: picker.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
             verticalAlignment: Text.AlignVCenter

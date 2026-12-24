@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 FILES = Path(__file__).resolve().parents[1]/'files'
 SYMBOLS = """
 tabs restoreTab sidebar sidebarClosed back forward location parent refresh
-ascending descending visible hidden addTab inlineCloseTab closeTab window folder
+sortPicker sizeSmall sizeMedium sizeLarge ascending descending visible hidden addTab inlineCloseTab closeTab window folder
 more undo queue history search clearText clear grid list
 """.split()
 
@@ -43,6 +43,7 @@ def check(component, size, **properties):
     QTest.qWait(30)
     assert view.grabWindow() == first, (symbol, scale)
     view.close()
+    return first
 
 
 def check_surface(scheme, width):
@@ -71,8 +72,22 @@ if __name__ == '__main__':
         for width in (32, 96):
             check_surface(scheme, width)
     print('Light and dark toolbar surfaces match their first frame')
-    for symbol in SYMBOLS:
-        check('ToolbarGlyph.qml', 20, symbol=symbol, cutout=QColor('white'))
+    glyphs = {symbol: check('ToolbarGlyph.qml', 20, symbol=symbol, cutout=QColor('white'))
+              for symbol in SYMBOLS}
+    # Size changes must grow the square without shifting the dropdown arrow.
+    sizes = [glyphs['size'+name] for name in ('Small', 'Medium', 'Large')]
+    split = round(sizes[0].width() * .6)
+    arrows = [frame.copy(split, 0, frame.width()-split, frame.height())
+              for frame in [*sizes, glyphs['sortPicker']]]
+    assert all(arrow == arrows[0] for arrow in arrows)
+    assert any(arrows[0].pixelColor(x, y).red() < 160
+               for x in range(arrows[0].width()) for y in range(arrows[0].height()))
+    widths = []
+    for frame in sizes:
+        columns = [x for x in range(split) if any(frame.pixelColor(x, y).red() < 160
+                   for y in range(frame.height()))]
+        widths.append(max(columns) - min(columns) + 1)
+    assert widths[0] < widths[1] < widths[2], widths
     for place in PLACES:
         check('PlaceSymbol.qml', 17, location=place)
     print(len(SYMBOLS), 'toolbar and', len(PLACES), 'place symbols match their first frame')

@@ -18,6 +18,7 @@ Shape {
     }
 
     readonly property string outline: {
+        const picker = "M13 8.5L16 11.5L19 8.5"
         const folder = "M2 16V4H8L10 6H18V16Z"
         const sidebar = "M4.25 3.5H15.75Q18.25 3.5 18.25 6V14Q18.25 16.5 15.75 16.5H4.25Q1.75 16.5 1.75 14V6Q1.75 3.5 4.25 3.5ZM8 4V16"
         const eye = "M1 10C6 2 14 2 19 10C14 18 6 18 1 10Z"
@@ -31,6 +32,10 @@ Shape {
         case "location": return folder + "M5 11H14M11 8L14 11L11 14"
         case "parent": return "M4 10L10 4L16 10M10 4V17"
         case "refresh": return "M16.21 8.08A6.5 6.5 0 1 1 14.6 5.4M14.6 1.8V5.4H11"
+        case "sortPicker": return "M1 5.5H10M1 10H7M1 14.5H4" + picker
+        case "sizeSmall": return "M4 7H7Q8.5 7 8.5 8.5V11.5Q8.5 13 7 13H4Q2.5 13 2.5 11.5V8.5Q2.5 7 4 7Z" + picker
+        case "sizeMedium": return "M3.5 6H7.5Q9.5 6 9.5 8V12Q9.5 14 7.5 14H3.5Q1.5 14 1.5 12V8Q1.5 6 3.5 6Z" + picker
+        case "sizeLarge": return "M3 5H9Q11 5 11 7V13Q11 15 9 15H3Q1 15 1 13V7Q1 5 3 5Z" + picker
         case "ascending": return "M2 5H5M2 10H8M2 15H11M15 4V16M12 7L15 4L18 7"
         case "descending": return "M2 5H11M2 10H8M2 15H5M15 4V16M12 13L15 16L18 13"
         case "visible": return eye + circle(10, 10, 2.6)
