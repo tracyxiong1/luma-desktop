@@ -803,7 +803,6 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 }
                 pending = requestAnimationFrame(observe);
                 setTimeout(() => {
-                    cancelAnimationFrame(pending);
                     const end = snapshot();
                     let changed = 0, rgbDiff = 0;
                     for (let i=0;i<end.length;i+=4) {
@@ -814,15 +813,21 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed},inputs:next,gaps,changed,railChanges,epoch};
                     if (paintBeforeStall !== undefined) report.paint_before_stall_ms = paintBeforeStall;
                     if (grid) report.grid_tail = gridTail;
-                    if (feed || !fromDock || !rgbDiff) return resolve(report);
-                    const check = () => {
-                        const current = snapshot();
-                        report.elapsedAfterInput = Math.round(performance.now()-start-inputs.at(-1));
-                        report.exact = current.every((v,i) => v === initial[i]);
-                        if (report.exact || report.elapsedAfterInput >= 4000) resolve(report);
-                        else setTimeout(check, 100);
-                    };
-                    check();
+                    // Keep the original RGB deadline. A slow link can still
+                    // be painting then, even if an intermediate frame happened
+                    // to match the starting image. Observe both peers equally.
+                    function finish() {
+                        cancelAnimationFrame(pending);
+                        report.timeline.observed = observed;
+                        if (fromDock && !feed) {
+                            const current = snapshot();
+                            report.elapsedAfterInput = Math.round(performance.now()-start-inputs.at(-1));
+                            report.exact = current.every((v,i) => v === initial[i]);
+                        }
+                        resolve(report);
+                    }
+                    if (!fromDock || feed) return finish();
+                    setTimeout(finish, Math.max(0, start + inputs.at(-1) + 4000 - performance.now()));
                 }, 1400);
             }
         }
@@ -1737,6 +1742,8 @@ def main():
                 assert not results['luma']['feed_repaint_diff'], results['luma']
                 return
             assert not results['luma']['rgbDiff'], 'HD preview retained changed pixels after returning'
+            if args.from_dock:
+                assert results['luma']['exact'], 'HD preview changed again after returning'
         assert all(row['changed'] < 520*260*scale*scale*.01 for row in results.values()), 'return pixels differ'
 
 
