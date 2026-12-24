@@ -502,6 +502,7 @@ class ClearRFB extends RFB {
           if (hd.checked && bytes >= 96 * 1024 && !this.scrollPreviewQuality) {
             // Keep the selected level stable for the gesture. Compressed
             // frames are poor predictors of lossless repaint time.
+            this.panelNarrowUntil = 0;
             this.losslessBitsPerMs = bytes * 8 / elapsed;
             this.hdScrollQuality = slow ? SLOW_SCROLL_QUALITY
               : bytes * 8 < elapsed * HD_SCROLL_BITS_PER_MS ? MEDIUM_SCROLL_QUALITY : 0;
@@ -1045,7 +1046,7 @@ class ClearRFB extends RFB {
     // window before the previous state reaches a slow HD viewer.
     if (event.type === 'mousedown' && event.button === 0 && this.inputConnected() &&
         hd.checked && this.fullFrameReady && !this.waitingForOutputBoundary &&
-        this.hdScrollQuality === SLOW_SCROLL_QUALITY) {
+        (this.hdScrollQuality === SLOW_SCROLL_QUALITY || performance.now() < this.panelNarrowUntil)) {
       const now = performance.now();
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       // Cold panel popups can appear after the pointer timer expires.
@@ -1055,25 +1056,31 @@ class ClearRFB extends RFB {
         // A panel click can open a submenu before the first popup has
         // drained. Keep that short burst out of the lossless queue.
         if (!this.scrollPreviewQuality && (this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS ||
-            now < this.panelNarrowUntil) && this.health?.limits?.recovery_quality === 6)
+            now < this.panelNarrowUntil) && this.health?.limits?.recovery_quality === 6) {
           this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+          this.panelPreviewTimer = this.scrollEnd;
+        }
       }
-      // The bottom edge is a hint, not confirmation that an app opened.
-      const bottom = !this.previewRegions[this.previewView] &&
-        this._display.absY(pos.y) >= this._fbHeight - 160;
-      const afterLaunch = !bottom && now < this.launchUntil;
-      this.launchEntryAt = -Infinity;
-      this.launchUntil = bottom ? now + 3000 : 0;
-      const large = this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024;
-      // A small lossless scroll strip can fit while a window-sized update
-      // still takes over a second. Keep the launch preview through the
-      // first section change on those links.
-      if (bottom && (!this.losslessStripBudget || this.losslessBitsPerMs < 5000)) {
-        this.launchPreviewUntil = now + 6000;
-      } else if (!this.scrollPreviewQuality && (afterLaunch || large)) {
-        this.transitionFrameAt = now;
-        this.transitionUntil = now + 2000;
-        this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+      // A recent Dock sample only informs panel clicks. Keep launch and
+      // window transitions tied to the full-frame estimate.
+      if (this.hdScrollQuality === SLOW_SCROLL_QUALITY) {
+        // The bottom edge is a hint, not confirmation that an app opened.
+        const bottom = !this.previewRegions[this.previewView] &&
+          this._display.absY(pos.y) >= this._fbHeight - 160;
+        const afterLaunch = !bottom && now < this.launchUntil;
+        this.launchEntryAt = -Infinity;
+        this.launchUntil = bottom ? now + 3000 : 0;
+        const large = this.frameStart && this.health.receivedBytes - this.frameStart.bytes >= 512 * 1024;
+        // A small lossless scroll strip can fit while a window-sized update
+        // still takes over a second. Keep the launch preview through the
+        // first section change on those links.
+        if (bottom && (!this.losslessStripBudget || this.losslessBitsPerMs < 5000)) {
+          this.launchPreviewUntil = now + 6000;
+        } else if (!this.scrollPreviewQuality && (afterLaunch || large)) {
+          this.transitionFrameAt = now;
+          this.transitionUntil = now + 2000;
+          this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
+        }
       }
     }
     if (event.type === 'mousedown') {
@@ -1604,6 +1611,15 @@ class ClearRFB extends RFB {
         this.health?.limits?.recovery_quality === 6 && this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS &&
         !this.waitingForOutputBoundary && this.inputConnected()) {
       this.previewMotion(MEDIUM_SCROLL_QUALITY, 1200);
+    }
+    // Opening a submenu can take most of the original panel preview.
+    // Bridge one horizontal navigation step, never a later gesture.
+    if (down && (code === 'ArrowRight' || code === 'ArrowLeft') &&
+        this.panelPreviewTimer && this.scrollEnd === this.panelPreviewTimer &&
+        this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && hd.checked &&
+        this.fullFrameReady && !this.waitingForOutputBoundary && this.inputConnected()) {
+      this.panelPreviewTimer = null;
+      this.previewMotion(MEDIUM_SCROLL_QUALITY, 480);
     }
     if (down && (code === 'Escape' || code === 'F11')) this.restoreStandardText();
     if (down) {

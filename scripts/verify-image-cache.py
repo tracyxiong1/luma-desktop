@@ -832,6 +832,21 @@ const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
     if (preview) assert.deepEqual(events.shift(),[6,1200]);
     assert.deepEqual(events,[['Escape',true],['Escape',false]]);
   }
+  for (const [code, own, waiting, bridge] of [
+    ['ArrowRight',true,false,true], ['ArrowLeft',true,false,true],
+    ['ArrowDown',true,false,false], ['ArrowRight',false,false,false],
+    ['ArrowRight',true,true,false],
+  ]) {
+    events.length = 0;
+    rfb.waitingForOutputBoundary = waiting;
+    rfb.scrollPreviewQuality = MEDIUM_SCROLL_QUALITY;
+    rfb.panelPreviewTimer = {};
+    rfb.scrollEnd = own ? rfb.panelPreviewTimer : {};
+    rfb._handleKeyEvent(0,code,true);
+    rfb._handleKeyEvent(0,code,true);
+    if (bridge) assert.deepEqual(events.shift(),[6,480]);
+    assert.deepEqual(events,[[code,true],[code,true]]);
+  }
   const start = now;
   for (const recovery of [6,0]) {
     const pulls = [];
@@ -1574,13 +1589,15 @@ for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefine
   probe.extendLaunchPreview();
   assert.deepEqual(previews.pop(), [expected,1800]);
 }
-for (const [rate, y, capable, current, preview, panelNarrowUntil] of [
+for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY] of [
+  [30000,31,true,0,true,1001,0], [30000,31,true,0,false,1000,0],
+  [30000,31,true,0,true,1001,6], [30000,900,true,0,false,1001,0],
   [4000,31,true,0,true,1001], [4000,31,true,0,false,1000],
   [1500,31,true,0,true], [2500,31,true,0,false], [1500,32,true,0,false],
   [1500,31,false,0,false], [1500,31,true,4,false],
 ]) {
   const probe = Object.assign(new PointerProbe(), menu, {
-    launchPreviewUntil:0, losslessBitsPerMs:rate, framebufferScale:1, panelNarrowUntil,
+    launchPreviewUntil:0, losslessBitsPerMs:rate, framebufferScale:1, panelNarrowUntil, hdScrollQuality:quality,
     health:{limits:{recovery_quality:capable ? 6 : undefined}}, scrollPreviewQuality:current,
     previewRegions:{}, _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
   });

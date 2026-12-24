@@ -255,23 +255,7 @@ def mixed_session(page, run, proxy, control, cycles):
                     row[action] = dock_pair(page, run, proxy, control)
                 else:
                     before = first['sent_down']
-                    target = menus['open_menu'](page, run, control)
-                    # The Shell can select Command 02 before the viewer catches up.
-                    # Report any additional wait after the normal 900 ms separately.
-                    started_open = time.monotonic()
-                    page.wait_for_function("""b => {
-                        const c = document.querySelector('#desktop canvas');
-                        const column = c.getContext('2d').getImageData(
-                            b.x+b.width-42,b.y+50,1,b.height-57).data;
-                        let n=0, sum=0;
-                        for (let i=0;i<column.length;i+=4) {
-                            if (column[i+2]-column[i]>100 && column[i+2]>140) {
-                                sum+=50+i/4; n++;
-                            }
-                        }
-                        return n>=22 && n<=32 && Math.abs(sum/n-186)<2;
-                    }""", arg=target[4], timeout=5000)
-                    row['extra_open_ms'] = round((time.monotonic()-started_open)*1000)
+                    target = menus['open_menu'](page, run, control, timing=row)
                     row['open_bytes'] = first['sent_down']-before
                     row[action] = wheel_pair(page, run, proxy, *target)
                 for file in ('motion.json', 'after.png'):

@@ -43,7 +43,7 @@ def motion_gaps(motion, timeline):
     return sorted(gaps, key=lambda gap: gap['duration_ms'], reverse=True)[:5]
 
 
-def open_menu(page, run, control):
+def open_menu(page, run, control, timing=None):
     def menu():
         return session['read'](run/'shell-state.json')['top_panel']['application_menu']
 
@@ -63,6 +63,12 @@ def open_menu(page, run, control):
         activate_window(control, run, target['id'], adapter.input)
     original = wait(window, 'active GTK 4 menu probe')
     button = wait(lambda: menu()['visible'] and menu()['button'], 'exported menu button')
+    if timing is not None:
+        canvas.evaluate("""c => {
+            window.menuOpen = {};
+            c.addEventListener('mousedown', () => menuOpen.click = performance.now(),
+                               {once:true, capture:true});
+        }""")
     adapter.input('mousemove', button['x'] + button['width']/2, button['y'] + button['height']/2, 'click', 1)
     wait(lambda: menu()['opened'] and menu()['focused'], 'menu receives focus')
     page.keyboard.press('ArrowDown')
@@ -72,9 +78,41 @@ def open_menu(page, run, control):
     box = wait(lambda: (b if (b := control.request('metrics').get('shell_popup_geometry'))
                         and b['height'] == 330 else None), 'scrollable popup')
     x, y = box['x'] + box['width']//2, box['y'] + 189
+    if timing is not None:
+        canvas.evaluate("""(c,b) => {
+            const ctx = c.getContext('2d');
+            const selected = () => {
+                const column = ctx.getImageData(b.x+b.width-42,b.y+50,1,b.height-57).data;
+                let n=0, sum=0;
+                for (let i=0;i<column.length;i+=4) {
+                    if (column[i+2]-column[i]>100 && column[i+2]>140) {
+                        sum+=50+i/4; n++;
+                    }
+                }
+                return n>=22 && n<=32 && Math.abs(sum/n-186)<2;
+            };
+            c.addEventListener('mousemove', () => {
+                menuOpen.move = performance.now();
+                menuOpen.preselected = selected();
+                function sample() {
+                    const now = performance.now();
+                    if (selected()) menuOpen.shown = now;
+                    else if (now-menuOpen.move < 6000) requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+            }, {once:true, capture:true});
+        }""", box)
     adapter.input('mousemove', x, y)
     wait(lambda: menu()['selection'] == 4, 'Command 02 selected')
     page.wait_for_timeout(900)
+    if timing is not None:
+        started = time.monotonic()
+        page.wait_for_function('() => Number.isFinite(menuOpen.shown)', timeout=5000)
+        timing['extra_open_ms'] = round((time.monotonic()-started)*1000)
+        events = page.evaluate('menuOpen')
+        assert not events['preselected'] and events['click'] < events['move'] <= events['shown'], events
+        timing['click_to_highlight_ms'] = round(events['shown']-events['click'])
+        timing['move_to_highlight_ms'] = round(events['shown']-events['move'])
     return adapter, menu, window, original, box, x, y
 
 
