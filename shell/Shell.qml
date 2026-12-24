@@ -5127,7 +5127,15 @@ ApplicationWindow {
                     }
                     if (nearest) scrollTo(Math.round(nearest.y + (nearest.height - viewportExtent) / 2))
                 }
-                onContentExtentChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                onContentExtentChanged: {
+                    // A restored preview shortens the grid before Flickable
+                    // corrects its offset. Keep the next card under the pointer
+                    // instead of presenting an empty slot for a frame.
+                    if (shellWindow.verticalDock && minimizedRepeater.count && !moving && !pinDragActive
+                            && contentY > Math.max(0, contentHeight - height))
+                        contentY = Math.max(0, contentHeight - height)
+                    Qt.callLater(shellWindow.revealFocusedDockEntry)
+                }
                 property string pinDragHandle: ""
                 property string pinDragSource: ""
                 property Item pinDragGrip: null

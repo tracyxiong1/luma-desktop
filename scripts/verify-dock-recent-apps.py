@@ -462,6 +462,21 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
             record('shrinking the desktop keeps the preview strip at its trailing edge',
                    axis=extent, lengths=[start_height, 480] if side else [start_width, 640], positions=[start, end])
 
+        points = []
+
+        def click_preview(panel, card):
+            if not side:
+                desk.click(panel, card['geometry'])
+                return
+            # A retired row changes the model before the next layout pass.
+            # Confirm the new last button really moves under the pointer.
+            point = desk.hit_point(panel, card['geometry'])
+            if not points:
+                desk.send('mousemove', *point)
+            assert point == desk.remote.position, (points, point, desk.remote.position)
+            points.append(dict(key=card['key'], point=point))
+            desk.send('click', 1)
+
         while opened:
             if desk.remote:
                 _, cards = wait(trailing_card, 'the remaining preview stays reachable after restoring a window')
@@ -469,7 +484,7 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
                 panel, cards, _, _ = wait(preview_layout, 'the remaining cards fit after each restoration')
             desktop_id, app = opened.pop()
             card = next(c for c in cards if c['key'] == f"minimized:{app['id']}")
-            desk.click(panel, card['geometry'])
+            click_preview(panel, card)
             quit_app(desktop_id, app)
 
         wait(lambda: recents() == latest, 'restoring and closing in reverse order preserves recent order')
@@ -480,9 +495,11 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
             dock = wait(lambda: target[2] if (target := recent_target(desk, latest[0]))
                         and target[2]['width'] == restored_width + pitch else None, 'the single-preview bounds return')
         preview = wait(preview_control, 'the Settings preview is still visible after the divider clicks')
-        desk.click(dock, preview['geometry'])
+        click_preview(dock, preview)
         wait(lambda: (item := desk.window(SETTINGS)) and item['id'] == settings_id and item['active']
              and not preview_control(), 'the actual thumbnail restores Settings')
+        if side:
+            record('three distinct previews restore in turn without moving the pointer', targets=points)
         if desk.remote:
             resize(original_output['width'], original_output['height'], original_output['scale'])
         record('the separate minimized thumbnail remains clickable after a row retires')
