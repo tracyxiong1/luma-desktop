@@ -3954,7 +3954,7 @@ ApplicationWindow {
                             Binding on cacheBuffer {
                                 when: !applicationDirectory.fromPanel && applicationDirectory.searchMode === "app"
                                     && !applicationDirectory.showingActions && applicationSearch.length > 0
-                                    && !listScroll.active && !resultList.moving
+                                    && !listScroll.scrolling && !resultList.moving
                                 value: 0
                             }
                             Luma.PixelScroll {
@@ -4184,8 +4184,8 @@ ApplicationWindow {
                                 // Keep the hover fill and optional action label in sync.
                                 // Showing the label changes the space available for the title.
                                 readonly property bool showHover: hovered && (tile
-                                    ? !gridScroll.active && !appGrid.moving && !gridHoverDelay.running
-                                    : !applicationDirectory.wideSearch || (!listScroll.active && !resultList.moving))
+                                    ? !gridScroll.scrolling && !appGrid.moving && !gridHoverDelay.running
+                                    : !applicationDirectory.wideSearch || (!listScroll.scrolling && !resultList.moving))
                                 readonly property bool currentResult: tile ? GridView.isCurrentItem : ListView.isCurrentItem
                                 width: tile ? appGrid.cellWidth - appGrid.tileGap : applicationDirectory.cascading
                                     ? applicationDirectory.columnWidth - 12 : resultList.width

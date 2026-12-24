@@ -2834,7 +2834,7 @@ ApplicationWindow {
         lineLimit: Math.max(3, Math.min(10, Math.floor(root.height / 40)))
         visible: !!target && target.parent !== dismissedCell && target.hovered && target.enabled
             && root.active && root.menuAvailable
-            && !goPanel.visible && !fileMenu.visible && !listing.moving && !listingScroll.active
+            && !goPanel.visible && !fileMenu.visible && !listing.moving && !listingScroll.scrolling
     }
     component SortColumnButton: ToolButton {
         id: columnButton
@@ -4841,7 +4841,7 @@ ApplicationWindow {
                             background: Rectangle {
                                 radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
                                 color: placeRow.highlighted ? root.sidebarSelection
-                                    : placeRow.hovered && !placesScroll.active && !places.moving
+                                    : placeRow.hovered && !placesScroll.scrolling && !places.moving
                                         ? theme.tokens.colors.panel : theme.tokens.colors.transparent
                                 border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
                                 border.color: theme.tokens.colors.focus
@@ -5668,7 +5668,7 @@ ApplicationWindow {
                             anchors.rightMargin: anchors.leftMargin
                             color: row.iconSelection ? "transparent"
                                 : row.accented ? theme.tokens.colors.accent : row.highlighted ? root.passiveSelection
-                                : row.hovered && !listingScroll.active && !listing.moving ? theme.tokens.colors.sidebar
+                                : row.hovered && !listingScroll.scrolling && !listing.moving ? theme.tokens.colors.sidebar
                                 : !listing.bandedRows ? "transparent"
                                 : row.index % 2 ? listing.alternateRow : listing.listBase
                             border.width: row.dropTarget || (!row.accented && (row.visualFocus

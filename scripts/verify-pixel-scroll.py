@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the shared vertical scroll handler with Qt wheel events."""
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,7 +20,8 @@ Flickable {
     id: list
     width: 320; height: 240; contentHeight: 640
     property bool reduced: false
-    Luma.PixelScroll { view: list; reduceMotion: list.reduced }
+    readonly property bool scrolling: handler.scrolling
+    Luma.PixelScroll { id: handler; view: list; reduceMotion: list.reduced }
 }''')
     window = QQuickView()
     window.setSource(QUrl.fromLocalFile(str(path)))
@@ -76,6 +78,44 @@ Flickable {
         wheel(direction * 9)
         QTest.qWait(700)
         assert position() == edge, position()
+    # Record the visible, pixel-aligned return, including the idle wait.
+    # Check both edges, since the bottom also depends on content height.
+    for edge, direction in ((0, 1), (400, -1)):
+        view.setProperty('contentY', edge)
+        for _ in range(6):
+            wheel(40 * direction)
+        start = time.monotonic()
+        samples = []
+        while time.monotonic() - start < .5:
+            offset = (edge - position()) * direction
+            if not samples or samples[-1][1] != offset:
+                samples.append((round(1000 * (time.monotonic() - start)), offset))
+            if not offset:
+                break
+            QTest.qWait(4)
+        print('edge', edge, samples)
+        assert len(samples) >= 8 and samples[1][0] < 115, samples
+        assert samples[-1][1] == 0 and samples[-1][0] < 340, samples
+        assert all(a[1] > b[1] >= 0 for a, b in zip(samples, samples[1:])), samples
+        for interruption in ('reverse', 'jump', 'reduce'):
+            view.setProperty('contentY', edge)
+            wheel(50 * direction)
+            QTest.qWait(110)
+            assert view.property("scrolling")
+            assert 0 < (edge - position()) * direction < 20, position()
+            if interruption == 'reverse':
+                expected = edge + 12 * direction
+                assert wheel(-12 * direction) == expected
+            elif interruption == 'jump':
+                expected = 160
+                view.setProperty('contentY', expected)
+            else:
+                expected = edge
+                view.setProperty('reduced', True)
+            QTest.qWait(240)
+            assert position() == expected, (interruption, edge, position())
+            assert not view.property("scrolling")
+            view.setProperty('reduced', False)
     # Splitting a wheel notch must preserve its total travel.
     for count in (8, 10, 12, 24, 120):
         view.setProperty('contentY', 100)

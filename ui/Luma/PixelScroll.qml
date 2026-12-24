@@ -18,12 +18,42 @@ WheelHandler {
     // Carry only rounding error, never travel blocked by an edge.
     property real wheelRemainder: 0
     onActiveChanged: if (!active) wheelRemainder = 0
+    // Keep one 40 ms wheel interval for the next sample. A touchpad
+    // supplies its own momentum, so start easing out as soon as it stops.
     property Timer settle: Timer {
-        interval: 90
-        onTriggered: scroll.view.returnToBounds()
+        interval: 52
+        onTriggered: {
+            if (scroll.reduceMotion || scroll.view.contentY !== scroll.lastPosition
+                    || scroll.boundedY !== scroll.lastEdge) return
+            const offset = scroll.view.contentY - scroll.boundedY
+            if (!offset) return
+            rebound.from = offset
+            rebound.duration = 160 + Math.round(Math.abs(offset) * 2)
+            rebound.start()
+        }
+    }
+    // The wheel gesture can end before the last animation frame.
+    // Keep row highlights suppressed while the content is still moving.
+    readonly property bool scrolling: active || settle.running || rebound.running
+    property real returningOffset: 0
+    property NumberAnimation rebound: NumberAnimation {
+        target: scroll
+        property: "returningOffset"
+        to: 0
+        easing.type: Easing.OutQuad
+    }
+    onReturningOffsetChanged: {
+        // A new model or keyboard navigation can move the view mid-return.
+        if (view.contentY !== lastPosition || boundedY !== lastEdge) {
+            rebound.stop()
+            return
+        }
+        view.contentY = lastEdge + returningOffset
+        lastPosition = view.contentY
     }
     onReduceMotionChanged: {
         if (!reduceMotion || !view) return
+        rebound.stop()
         settle.stop()
         if (view.contentY !== boundedY) {
             view.cancelFlick()
@@ -44,6 +74,7 @@ WheelHandler {
         const carry = view.pixelAligned && view.contentY === lastPosition ? wheelRemainder : 0
         const distance = pixels ? delta.y : delta.y * (48 / 120) + carry
         const continuing = settle.running && view.contentY === lastPosition && boundedY === lastEdge
+        rebound.stop()
         settle.stop()
         view.cancelFlick()
         const edge = Math.max(view.originY, Math.min(bottom, boundedY - distance))

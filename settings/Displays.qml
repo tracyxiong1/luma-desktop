@@ -749,7 +749,7 @@ ApplicationWindow {
         required property string sectionKey
         required property color tint
         required property string symbol
-        readonly property bool showHover: hovered && !sidebarScroll.active && !sidebar.moving
+        readonly property bool showHover: hovered && !sidebarScroll.scrolling && !sidebar.moving
         readonly property bool current: window.sidebarSection === sectionKey
         readonly property bool accented: current && (chrome.emphasis >= 0.5 || theme.highContrast)
         Layout.fillWidth: true
