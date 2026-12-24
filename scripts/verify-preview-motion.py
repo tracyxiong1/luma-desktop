@@ -229,10 +229,11 @@ def measure(page, proxy, control, base, action, options):
         if (traceScroll && action === 'appearance') window.markSettings('scroll');
         performance.mark('luma-motion-start');
         const start = performance.now();
+        if (dock) window.dockStartup = {start, rects:[]};
         let previous, last = 0, next = 0, inputs = 0;
         const gaps = [], samples = [], costs = [];
         const epoch = Date.now() - (performance.now() - start);
-        let priorColumns, priorTarget = 0, firstInput;
+        let priorColumns, priorTarget = 0, firstInput, dockBaseline, firstDockPixel;
         if (traceScroll) window.scrollProbes = [];
         function tick() {
             const elapsed = performance.now() - start;
@@ -249,7 +250,11 @@ def measure(page, proxy, control, base, action, options):
                 const tail_ms = Math.round(elapsed - last);
                 gaps.push(tail_ms);
                 gaps.sort((a,b) => a-b);
-                resolve({samples, costs, epoch, inputs, changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
+                const startup = dock ? window.dockStartup : null;
+                if (dock) delete window.dockStartup;
+                resolve({samples, costs, epoch, inputs,
+                         ...(dock ? {first_dock_pixel:firstDockPixel, startup_rects:startup.rects} : {}),
+                         changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
                          max_ms:gaps.at(-1), first_ms, tail_ms, first_input_ms:firstInput,
                          input_to_change_ms:first_ms === null || firstInput == null || first_ms < firstInput
                              ? null : Math.round(first_ms - firstInput),
@@ -284,6 +289,26 @@ def measure(page, proxy, control, base, action, options):
                              : ctx.getImageData(300*scale,150*scale,1,325*scale);
             let hash = 0;
             for (let i=0; i<row.data.length; i+=4) hash = (31*hash + row.data[i]) | 0;
+            // The first lift may only affect an icon edge. Sample RGB across
+            // the starting icons until the first change, without adding any
+            // events to the historical center-row timing series.
+            if (dock && !firstDockPixel && elapsed < 1000) {
+                const x = Math.floor(300*scale), w = Math.floor(290*scale);
+                const h = Math.floor(80*scale);
+                const pixels = ctx.getImageData(x,canvas.height-h,w,h).data;
+                if (!dockBaseline) dockBaseline = pixels;
+                else {
+                    for (let i=0; i<pixels.length; i+=4) {
+                        if (pixels[i] === dockBaseline[i] && pixels[i+1] === dockBaseline[i+1] &&
+                            pixels[i+2] === dockBaseline[i+2]) continue;
+                        firstDockPixel = {ms:Math.round(elapsed-firstInput),
+                            x:Math.floor((x+(i/4)%w)/scale),
+                            bottom:Math.ceil((h-Math.floor(i/4/w))/scale)};
+                        window.dockStartup.done = true;
+                        break;
+                    }
+                }
+            }
             // Keep the historical probe and independently check nearby content.
             // A single column may be blank between icons throughout a scroll.
             const columns = [hash];
@@ -619,6 +644,17 @@ window.motionReady = () => {
       return;
     }""")
                 if args.check_dock_refinement:
+                    marker = 'const complete = super._handleDataRect();'
+                    assert modified.count(marker) == 1
+                    modified = modified.replace(marker, marker + '''
+    const startup = window.dockStartup;
+    if (startup && !startup.done && startup.rects.length < 64) {
+      const {x, y, width, height, encoding} = this._FBU;
+      if (width * height > 256 && y + height > this._fbHeight - 160)
+        startup.rects.push({ms:Math.round(performance.now()-startup.start),
+                            x, y, width, height, encoding, complete, pending:this._display.pending()});
+    }
+    ''')
                     marker = 'else this._display.blitImage(x, y, width, height, pixels, 0);'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + '\n        window.stripRestores = (window.stripRestores || 0) + 1;')
