@@ -7,7 +7,7 @@ import sys
 def compile_qml(root, compiler):
     # Keep the sources for Qt's fallback. Relative paths allow the finished
     # tree to move from the build directory into the installation store.
-    for directory in ('shell', 'files', 'settings', 'ui/Luma'):
+    for directory in ('shell', 'files', 'settings', 'ui/Luma', 'screen_text', 'portal', 'continuity'):
         for source in sorted((root / directory).glob('*.qml')):
             relative = source.relative_to(root)
             output = relative.with_suffix('.qmlc')

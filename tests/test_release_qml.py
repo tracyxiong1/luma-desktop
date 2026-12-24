@@ -15,9 +15,11 @@ class ReleaseQmlTests(unittest.TestCase):
         compiler = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.LibraryExecutablesPath)) / 'qmlcachegen'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'build'
-            (root / 'shell').mkdir(parents=True)
-            source = root / 'shell/Test.qml'
-            source.write_text('import QtQml\nQtObject { property int answer: 42 }\n')
+            directories = ('shell', 'files', 'settings', 'ui/Luma', 'screen_text', 'portal', 'continuity')
+            for index, directory in enumerate(directories):
+                source = root / directory / 'Test.qml'
+                source.parent.mkdir(parents=True)
+                source.write_text('import QtQml\nQtObject { property int answer: %d }\n' % index)
             compile_qml(root, compiler)
             installed = root.rename(Path(tmp) / 'installed')
             subprocess.run([sys.executable, '-IB', '-c', """
@@ -26,13 +28,15 @@ from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 app = QCoreApplication([])
 engine = QQmlEngine()
-source = Path('shell/Test.qml').resolve()
-component = QQmlComponent(engine, QUrl.fromLocalFile(str(source)))
-assert component.isReady(), component.errorString()
-obj = component.create()
-assert obj.property('answer') == 42
-assert str(source.with_suffix('.qmlc')) in Path('/proc/self/maps').read_text()
-"""], cwd=installed, check=True, env=dict(os.environ, XDG_CACHE_HOME=str(Path(tmp) / 'cache')))
+import sys
+for index, directory in enumerate(sys.argv[1:]):
+    source = Path(directory, 'Test.qml').resolve()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(source)))
+    assert component.isReady(), component.errorString()
+    obj = component.create()
+    assert obj.property('answer') == index
+    assert str(source.with_suffix('.qmlc')) in Path('/proc/self/maps').read_text()
+""", *directories], cwd=installed, check=True, env=dict(os.environ, XDG_CACHE_HOME=str(Path(tmp) / 'cache')))
 
     def test_symlink_output_is_not_followed(self):
         with tempfile.TemporaryDirectory() as tmp:
