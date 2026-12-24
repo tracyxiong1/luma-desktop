@@ -273,7 +273,7 @@ def check_menu_stall(page, canvas, run, result, menu, proxy, socket, box, x, y):
     # The highlight has the same height after three rows. Check the text
     # as well as the selection, before and after the link resumes.
     result['opening_diff'] = page.evaluate('distance(openingText,menuStart)')
-    if result['mbps'] <= 2:
+    if result['mbps'] <= 2 or (not result['standard'] and result['mbps'] <= 4):
         assert result['opening_diff'] == 0, 'panel text still differs after 900 ms'
     result['text_distance'] = page.evaluate('separation')
     assert result['text_distance'] > 0

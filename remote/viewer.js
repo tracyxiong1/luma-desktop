@@ -1060,9 +1060,18 @@ class ClearRFB extends RFB {
         this.panelPullUntil = now + 720;
         // A panel click can open a submenu before the first popup has
         // drained. Keep that short burst out of the lossless queue.
-        if (!this.scrollPreviewQuality && (this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS ||
-            now < this.panelNarrowUntil) && this.health?.limits?.recovery_quality === 6) {
-          this.previewMotion(this.health.limits.dock_sweep_quality === 4 ? 4 : MEDIUM_SCROLL_QUALITY, 480);
+        // Even at 4 Mbps a 300 KiB popup burst occupies over half a second.
+        // Keep more detail here than on a confirmed narrow connection.
+        const narrow = this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS || now < this.panelNarrowUntil;
+        const fromLaunch = now < this.launchPreviewUntil && now < this.transitionUntil &&
+          this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY;
+        if ((!this.scrollPreviewQuality || fromLaunch) && (narrow || this.losslessBitsPerMs < 6000) &&
+            this.health?.limits?.recovery_quality === 6) {
+          // A panel click following Dock activation ends the launch gesture.
+          // Otherwise each submenu key prolongs its 1.8 s preview.
+          if (fromLaunch) this.launchPreviewUntil = this.transitionUntil = 0;
+          const level = narrow && this.health.limits.dock_sweep_quality === 4 ? 4 : MEDIUM_SCROLL_QUALITY;
+          this.previewMotion(level, 480);
           this.panelPreviewTimer = this.scrollEnd;
         }
       }

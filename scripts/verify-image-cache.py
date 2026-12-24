@@ -1606,12 +1606,15 @@ for (const [rate, capability, expected] of [[1500,4,4],[2200,4,6],[1500,undefine
   probe.extendLaunchPreview();
   assert.deepEqual(previews.pop(), [expected,1800]);
 }
-for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY, sweep] of [
+for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_SCROLL_QUALITY, sweep, level=sweep ?? 6] of [
   [30000,31,true,0,true,1001,0,4], [1500,31,false,0,false,1001,0,4],
   [30000,31,true,0,true,1001,0], [30000,31,true,0,false,1000,0],
   [30000,31,true,0,true,1001,6], [30000,900,true,0,false,1001,0],
-  [4000,31,true,0,true,1001], [4000,31,true,0,false,1000],
-  [1500,31,true,0,true], [2500,31,true,0,false], [1500,32,true,0,false],
+  [4000,31,true,0,true,1001], [4000,31,true,0,true,1000],
+  [4000,31,true,0,true,1000,3,4,6], [4000,31,true,0,true,1001,3,4,4],
+  [5999,31,true,0,true], [6000,31,true,0,false], [4000,31,false,0,false],
+  [4000,32,true,0,false], [4000,31,true,6,false],
+  [1500,31,true,0,true], [2500,31,true,0,true,1000,3,4,6], [1500,32,true,0,false],
   [1500,31,false,0,false], [1500,31,true,4,false],
 ]) {
   const probe = Object.assign(new PointerProbe(), menu, {
@@ -1620,7 +1623,22 @@ for (const [rate, y, capable, current, preview, panelNarrowUntil, quality=SLOW_S
     previewRegions:{}, _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
   });
   probe._handleMouse({type:'mousedown', button:0, clientY:y});
-  if (preview) assert.deepEqual(previews.pop(), [sweep ?? 6,480]);
+  if (preview) assert.deepEqual(previews.pop(), [level,480]);
+  assert.equal(previews.length,3);
+}
+// A top-panel click must stop the longer Dock launch timer before
+// extendLaunchPreview runs again on the same mouse event.
+{
+  const probe = Object.assign(new PointerProbe(), menu, {
+    transitionUntil:3000, losslessBitsPerMs:4000, framebufferScale:1,
+    hdScrollQuality:SLOW_SCROLL_QUALITY, scrollPreviewQuality:MEDIUM_SCROLL_QUALITY,
+    health:{limits:{recovery_quality:6}}, previewRegions:{},
+    _display:{absY:y => y}, _fbHeight:1000, requestInputFrame() {},
+  });
+  probe._handleMouse({type:'mousedown', button:0, clientY:12});
+  assert.equal(probe.launchPreviewUntil,0);
+  assert.equal(probe.transitionUntil,0);
+  assert.deepEqual(previews.pop(),[6,480]);
   assert.equal(previews.length,3);
 }
 for (const [rate, budget, y, enabled] of [
