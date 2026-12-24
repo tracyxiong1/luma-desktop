@@ -755,7 +755,7 @@ window.motionReady = () => {
       return;
     }""")
                 if args.check_dock_refinement:
-                    marker = 'const complete = super._handleDataRect();'
+                    marker = 'const complete = strip || super._handleDataRect();'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + '''
     const startup = window.dockStartup;
@@ -812,7 +812,7 @@ window.motionReady = () => {
         this.scrollPreviewQuality, document.body.dataset.state,
         new Error().stack.split('\\n').slice(2,5).map(line => line.trim().split(' (')[0])]);
 """)
-                    marker = 'const complete = super._handleDataRect();'
+                    marker = 'const complete = strip || super._handleDataRect();'
                     assert modified.count(marker) == 1
                     modified = modified.replace(marker, marker + """
     if (complete && window.settingsTrace) {

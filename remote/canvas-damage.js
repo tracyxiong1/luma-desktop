@@ -83,3 +83,24 @@ export function installCanvasDamage(display) {
     }
   };
 }
+
+// A second canvas self-copy can force a snapshot of the entire HD buffer.
+// Read only a small strip from the last flip if it is still identical.
+export function copyVisibleStrip(display, canvas, socket, rect) {
+  const {x, y, width, height} = rect;
+  const view = display._viewportLoc;
+  const dirty = display._damageBounds;
+  if (!width || !height || width * height > 96 * 1024 ||
+      view.x || view.y || view.w !== canvas.width || view.h !== canvas.height ||
+      x + width > view.w || y + height > view.h || display.pending() || socket.rQlen < 4)
+    return false;
+  const coords = socket.rQslice(0, 4);
+  const sx = coords[0] * 256 + coords[1], sy = coords[2] * 256 + coords[3];
+  if (sx + width > view.w || sy + height > view.h ||
+      (sx < dirty.right && sx + width > dirty.left && sy < dirty.bottom && sy + height > dirty.top))
+    return false;
+  const pixels = canvas.getContext('2d').getImageData(sx, sy, width, height);
+  display.blitImage(x, y, width, height, pixels.data, 0);
+  socket.rQskipBytes(4);
+  return true;
+}

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/canvas-damage.js', import.meta.url));
-const { installCanvasDamage } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+const { installCanvasDamage, copyVisibleStrip } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
 class Display {
   constructor() {
@@ -66,4 +66,33 @@ test('damage from before installation and full-viewport changes use the normal f
   display._damage(32, 64, 16, 16);
   display.flip();
   assert.deepEqual(display.copies, [[16, 16, 2080, 800], [0, 0, 2560, 1600]]);
+});
+
+test('a small disjoint copy uses the last flip and consumes exactly its coordinates', () => {
+  const display = new Display();
+  const data = new Uint8ClampedArray(80 * 24 * 4);
+  const canvas = {width:2560, height:1600, getContext: () => ({
+    getImageData(...args) {
+      assert.deepEqual(args, [300, 512, 80, 24]);
+      return {data};
+    }
+  })};
+  const socket = {rQlen: 6, rQslice: () => [1,44,2,0], rQskipBytes(n) { this.rQlen -= n; }};
+  const rect = {x:300, y:508, width:80, height:24};
+  display._damageBounds = {left:300, right:380, top:0, bottom:512};
+  display.blitImage = (...args) => assert.deepEqual(args, [300,508,80,24,data,0]);
+  assert.equal(copyVisibleStrip(display, canvas, socket, rect), true);
+  assert.equal(socket.rQlen, 2);
+  assert.equal(copyVisibleStrip(display, canvas, socket, rect), false);
+  socket.rQlen = 4;
+  display._damageBounds.bottom++;
+  assert.equal(copyVisibleStrip(display, canvas, socket, rect), false);
+  display._damageBounds.bottom--;
+  display.waiting = true;
+  assert.equal(copyVisibleStrip(display, canvas, socket, rect), false);
+  display.waiting = false;
+  assert.equal(copyVisibleStrip(display, canvas, socket, {...rect, width:2000, height:100}), false);
+  display._viewportLoc.x = 1;
+  assert.equal(copyVisibleStrip(display, canvas, socket, rect), false);
+  assert.equal(socket.rQlen, 4);
 });

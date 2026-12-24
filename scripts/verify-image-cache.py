@@ -1665,6 +1665,7 @@ for (const [rate, webp, discrete, step, hold] of [
     previewMotion(q,ms) { this.hold = ms; }, _sendEncodings() {}};
   probe.trackHDScroll(1000,step,discrete);
   assert.equal(probe.hold,hold);
+  assert.equal(!!probe.scrollTailPull, hold > 240);
   clearTimeout(probe.scrollTailPull);
 }
 // Only shorten the lead-in for a rapid pair on a refinable, large HD

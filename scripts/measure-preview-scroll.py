@@ -538,9 +538,13 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             if trace_images:
                 # Observe completed rectangles in Luma's handler, without
                 # consuming socket bytes or altering the upstream decoder.
-                hook = 'const complete = super._handleDataRect();'
+                hook = 'const complete = strip || super._handleDataRect();'
                 assert source.count(hook) == 1
-                source = source.replace(hook, hook + """
+                source = source.replace(hook, """
+                    const traceCopy = window.copyTrace && this._FBU.encoding === encodings.encodingCopyRect;
+                    const queued = traceCopy && this._display.pending();
+                    const callAt = traceCopy && performance.now();
+                """ + hook + """
                     if (complete && window.feedFrames && this.frameStart) {
                         const {x, y, width, height, encoding} = this._FBU;
                         (this.frameStart.rectangles ??= []).push({
@@ -548,9 +552,10 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                             pending: this._display.pending()
                         });
                     }
-                    if (complete && window.copyTrace && this._FBU.encoding === encodings.encodingCopyRect) {
+                    if (complete && traceCopy) {
                         const {x, y, width, height} = this._FBU;
-                        window.copyTrace.push([x, y, width, height]);
+                        window.copyTrace.push({rect:[x, y, width, height], queued, strip,
+                            at:callAt, duration:performance.now()-callAt});
                     }
                 """)
             if grid or check_cards:
@@ -802,7 +807,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
             window.feedStart = start;
             window.feedFrames = [];
         }
-        const viewer = [];
+        const viewer = [], sampleCosts = [];
         let paintBeforeStall;
         function tick() {
             // Reproduce one busy viewer callback after a normal paint.
@@ -830,7 +835,9 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 inputs.push(t);
                 next++;
             }
+            const readStart = performance.now();
             const hash = sampleHash(t);
+            sampleCosts.push(performance.now() - readStart);
             if (previous !== undefined && hash !== previous) {
                 if (fixed) {
                     const current = rail();
@@ -865,7 +872,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                         if (initial[i] !== end[i] || initial[i+1] !== end[i+1] ||
                             initial[i+2] !== end[i+2]) rgbDiff++;
                     }
-                    const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed},inputs:next,gaps,changed,railChanges,epoch};
+                    const report = {rgbDiff,timeline:{ticks, changes, inputs, viewer, late, observed, sampleCosts},inputs:next,gaps,changed,railChanges,epoch};
                     if (paintBeforeStall !== undefined) report.paint_before_stall_ms = paintBeforeStall;
                     if (baseline) report.timeline.card_tail = cardTail;
                     if (grid) report.grid_tail = gridTail;
@@ -938,7 +945,16 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         timeline['input_break'] = timeline['inputs'][59:61]
     if control:
         if trace_images:
-            copies = page.evaluate('() => { const rects = window.copyTrace; delete window.copyTrace; return rects; }')
+            # CopyRect can finish before the first incomplete fragment creates
+            # frameStart. Keep the complete call trace independent of delivery.
+            calls = page.evaluate('''() => {
+                const calls = window.copyTrace;
+                delete window.copyTrace;
+                for (const call of calls) call.at -= window.feedStart;
+                return calls;
+            }''')
+            timeline['copy_calls'] = calls
+            copies = [call['rect'] for call in calls]
             timeline['copy_rects'] = copies
             result['copy_pixels'] = sum(w * h for _, _, w, h in copies)
         assert len(timeline['viewer']) == len(timeline['ticks'])

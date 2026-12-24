@@ -5,7 +5,7 @@ import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
-import { installCanvasDamage } from '/canvas-damage.js';
+import { installCanvasDamage, copyVisibleStrip } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
@@ -764,7 +764,11 @@ class ClearRFB extends RFB {
     }, 600);
   }
   _handleDataRect() {
-    const complete = super._handleDataRect();
+    const strip = this.frameCopied && this._FBU.encoding === encodings.encodingCopyRect &&
+      this.fullFrameReady && !this.waitingForOutputBoundary && this._fbWidth * this._fbHeight > 2 * 1024 * 1024 &&
+      this._canvas.width === this._fbWidth && this._canvas.height === this._fbHeight &&
+      copyVisibleStrip(this._display, this._canvas, this._sock, this._FBU);
+    const complete = strip || super._handleDataRect();
     if (complete && this.standardJPEG && !this.health?.limits?.recovery_quality &&
         this._FBU.encoding !== encodings.encodingCopyRect) {
       this.changedPixels = (this.changedPixels || 0) + this._FBU.width * this._FBU.height;
@@ -1186,7 +1190,7 @@ class ClearRFB extends RFB {
     // Let the last smooth-scroll commit drain before switching back to
     // lossless updates, even if a large frame is still in flight.
     clearTimeout(this.scrollTailPull);
-    if (constrained && magnitude >= 50) {
+    if ((constrained || settling) && magnitude >= 50) {
       this.scrollTailPull = setTimeout(() => {
         if (rfb === this && this.scrollPreviewQuality === SLOW_SCROLL_QUALITY)
           this.requestInputFrame();
