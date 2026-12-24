@@ -203,6 +203,16 @@ def visible_shifts(probes):
     return shifts
 
 
+def grid_reversals(turns, shifts):
+    """First visible movement in the requested direction before the next turn."""
+    for i, (start, direction) in enumerate(turns):
+        end = turns[i+1][0] if i+1 < len(turns) else 4000
+        match = next((s for s in shifts if start < s['end_ms'] < end
+                      and direction * s['up_device_px'] > 0), None)
+        yield dict(input_ms=start, direction=direction,
+                   wait_ms=match['end_ms']-start if match else None)
+
+
 def measure(page, proxy, control, base, action, options):
     browser = page.context.browser
     # The 128-frame ring wraps before a four-second sweep finishes.
@@ -240,7 +250,8 @@ def measure(page, proxy, control, base, action, options):
         if (dock) window.dockStartup = {start, rects:[]};
         if (dock && window.captureDockStartup) setTimeout(() => window.captureDockStartup(), 800);
         let previous, last = 0, next = 0, inputs = 0;
-        const gaps = [], samples = [], costs = [];
+        const gaps = [], samples = [], costs = [], turns = [];
+        let lastDirection = 0;
         const epoch = Date.now() - (performance.now() - start);
         let priorColumns, priorTarget = 0, firstInput, dockBaseline, firstDockPixel;
         if (traceScroll) window.scrollProbes = [];
@@ -261,7 +272,7 @@ def measure(page, proxy, control, base, action, options):
                 gaps.sort((a,b) => a-b);
                 const startup = dock ? window.dockStartup : null;
                 if (dock) delete window.dockStartup;
-                resolve({samples, costs, epoch, inputs,
+                resolve({samples, costs, epoch, inputs, turns,
                          ...(dock ? {first_dock_pixel:firstDockPixel, startup_rects:startup.rects} : {}),
                          changes:gaps.length-1, p95_ms:gaps[Math.floor(gaps.length*.95)],
                          max_ms:gaps.at(-1), first_ms, tail_ms, first_input_ms:firstInput,
@@ -290,6 +301,12 @@ def measure(page, proxy, control, base, action, options):
                     options.deltaY = frameInput ? Math.round(target) - priorTarget
                                                 : (elapsed%1600 < 800 ? 18 : -18);
                     priorTarget = Math.round(target);
+                    if (traceScroll && action === 'launcher' && options.deltaY) {
+                        const direction = Math.sign(options.deltaY);
+                        if (lastDirection && direction !== lastDirection)
+                            turns.push([Math.round(performance.now()-start), direction]);
+                        lastDirection = direction;
+                    }
                     if (options.deltaY) firstInput ??= performance.now() - start;
                     canvas.dispatchEvent(new WheelEvent('wheel', options));
                 }
@@ -321,7 +338,7 @@ def measure(page, proxy, control, base, action, options):
             // Keep the historical probe and independently check nearby content.
             // A single column may be blank between icons throughout a scroll.
             const columns = [hash];
-            const probes = traceScroll && elapsed < 1000 ? [row.data] : null;
+            const probes = traceScroll && (action === 'launcher' || elapsed < 1000) ? [row.data] : null;
             if (!dock) {
                 for (const x of [257.5, 365, 435]) {
                     const pixels = ctx.getImageData(Math.floor(x*scale),150*scale,1,325*scale).data;
@@ -376,11 +393,14 @@ def measure(page, proxy, control, base, action, options):
         tasks = browser_tasks(browser.stop_tracing())
         result['task_coverage'] = task_coverage(tasks, 0, 4000)
         (base/f'{action}-tasks.json').write_text(json.dumps(tasks)+'\n')
+    turns = result.pop('turns')
     if options.trace_settings and action in ('launcher', 'appearance'):
         # Serialize after motion so extraction cannot interrupt animation.
         probes = page.evaluate('''() => window.scrollProbes.map(([t, cols]) =>
             [t, cols.map(c => Array.from(c.filter((v, i) => i % 4 === 0)))])''')
         shifts = visible_shifts(probes)
+        if action == 'launcher':
+            result['reversals'] = list(grid_reversals(turns, shifts))
         (base/f'{action}-shifts.json').write_text(json.dumps(shifts)+'\n')
         result['first_upward_ms'] = next((s['end_ms'] for s in shifts if s['up_device_px'] > 0), None)
     samples = result.pop('samples')
@@ -556,6 +576,8 @@ def main():
     parser.add_argument("--dock-only", action="store_true", help="stop after the Dock sweep and settled hint checks")
     parser.add_argument('--frame-input', action='store_true', help='drive motion on every browser animation frame')
     parser.add_argument('--trace-browser', action='store_true', help='record Chromium main thread task timings')
+    parser.add_argument('--long-grid', action='store_true',
+                        help='extend the isolated catalog and require room for a full scroll leg')
     parser.add_argument('--grid-travel', type=int, default=432,
                         help='logical pixels per 800 ms launcher leg with --frame-input')
     parser.add_argument('--sidebar-delay-ms', type=int, default=1600,
@@ -589,6 +611,8 @@ def main():
         parser.error('motion JPEG experiment requires HD')
     if args.grid_travel <= 0 or (args.grid_travel != 432 and not args.frame_input):
         parser.error('custom grid travel requires --frame-input and a positive distance')
+    if args.long_grid and (args.dock_only or not args.frame_input):
+        parser.error('--long-grid requires --frame-input and a launcher run')
     if not math.isfinite(args.mbps * 1_000_000):
         parser.error('link cap must be finite')
     if min(args.rtt_ms, args.mbps, args.settings_delay_ms, args.section_delay_ms, args.sidebar_delay_ms) < 0:
@@ -600,6 +624,19 @@ def main():
     with launch(run, home, None, demo=False, remote=True,
                 extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_, session), \
             ControlClient(session['runtime']) as control:
+        if args.long_grid:
+            # Keep the same speed and reversal times as the short catalog.
+            # Late-sorting test entries live only in this disposable profile.
+            directory = run/'data/applications'
+            # Avoid measuring cache hits on a grid of identical artwork.
+            theme = Path('/usr/share/icons/Adwaita/48x48')
+            icons = sorted(icon for icon in theme.glob('*/*.png')
+                           if 'symbolic' not in icon.name and not icon.is_symlink())
+            assert len(icons) >= 48, 'long grid needs 48 installed Adwaita icons'
+            for i, icon in enumerate(icons[:48]):
+                entry = directory/f'org.luma.MotionSample{i:02d}.desktop'
+                entry.write_text(f'[Desktop Entry]\nType=Application\nName=Zoom {i:02d}\n'
+                                 f'Icon={icon}\nExec=/usr/bin/true\n')
         if args.opaque_popups:
             preference = run/"config/luma/appearance.json"
             appearance = read_private_json(preference, 4096)
@@ -1248,7 +1285,14 @@ window.markSettings = name => {
                     }
                     await new Promise(resolve => setTimeout(resolve, 800));
                     window.markSettings?.('after');
-                    return {baseline, before, samples, resumed, after:green()};
+                    const after = green(), late = [];
+                    // Preserve the 800 ms check. On a miss, distinguish a
+                    // delayed repaint from a highlight that stays absent.
+                    for (let i = 0; i < 20 && Math.abs((late.at(-1) ?? after)-before) > 3; ++i) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        late.push(green());
+                    }
+                    return {baseline, before, samples, resumed, after, late};
                 }""", [x, y, delta, name == "grid" and args.mbps == 4 and args.frame_input])
                 if args.trace_settings:
                     trace = page.evaluate('window.settingsTrace.splice(0)')
@@ -1294,6 +1338,13 @@ window.markSettings = name => {
             results['grid_contrast'] = check_grid_tile(png, popup['x'] + grid['x'] + grid['width']/2,
                                                        popup['y'] + grid['y'], 2)
             results['grid_hover'] = check_scroll_hover('grid', 310, 370, 6)
+            listing = catalog()
+            room = listing['result_scroll_limit'] - listing['result_offset']
+            results['grid_range'] = dict(start=listing['result_offset'], limit=listing['result_scroll_limit'],
+                                         fits=args.grid_travel <= room)
+            if args.long_grid:
+                assert room >= args.grid_travel, results['grid_range']
+            (base/'grid-range.json').write_text(json.dumps(results['grid_range'])+'\n')
             state = json.loads((run/"shell-state.json").read_text())
             results['popup_grid'] = control.request('metrics')['popup_grid']
             assert results['popup_grid'] == (not args.opaque_popups)
