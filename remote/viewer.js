@@ -956,6 +956,11 @@ class ClearRFB extends RFB {
     if (interactive && this.inputConnected() && !this.continuousUpdatesEnabled &&
         !this.waitingForOutputBoundary && !this.suspendDesktopPulls) {
       RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+      // A panel input arriving mid-frame already requested its successor.
+      // Avoid an additional completion pull for the same transition.
+      if (this.frameStart && hd.checked && this.scrollPreviewQuality === 4 &&
+          performance.now() < this.panelPullUntil && !this.continuousUpdatesSupported)
+        this.frameStart.pulled = true;
       return true;
     }
     return false;

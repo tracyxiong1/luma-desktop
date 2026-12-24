@@ -622,6 +622,26 @@ for (const [rate, hidden, fragmented, requests] of [
   probe._normalMsg();
   assert.equal(probe.requests,requests+1);
 }
+// An explicit pull during a fragmented narrow menu update replaces
+// only that update's automatic pull. The next frame resumes normal pacing.
+for (const [level,remaining,continuous,hidden,skip] of [
+  [4,1,false,false,true], [4,0,false,false,false], [6,1,false,false,false],
+  [4,1,true,false,false], [4,1,false,true,false],
+]) {
+  const probe = Object.assign(new PointerProbe(), {
+    requests:0, inputConnected:()=>true, health:{limits:{recovery_quality:6}},
+    frameStart:{}, _FBU:{rects:1}, continuousUpdatesSupported:continuous,
+    suspendDesktopPulls:hidden, scrollPreviewQuality:level, panelPullUntil:now+remaining,
+    _framebufferUpdate(){ this.frameStart = null; return true; },
+  });
+  assert.equal(probe.requestInputFrame(),!hidden);
+  assert.equal(!!probe.frameStart.pulled,skip);
+  probe.suspendDesktopPulls = false;
+  assert.ok(probe._normalMsg());
+  assert.equal(probe.requests,skip ? 0 : 1);
+  assert.ok(probe._normalMsg());
+  assert.equal(probe.requests,skip ? 1 : 2);
+}
 // Only a recently delivered icon should suppress the narrow sweep timer.
 // Use wire bytes rather than the larger decoded cache payload.
 for (const [rate,bytes,age,sweeping,expected] of [
