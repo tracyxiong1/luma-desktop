@@ -1414,6 +1414,13 @@ static void check_strip(rfbClientPtr client, int level) {
         assert(enable_webp(client, NULL, LUMA_WEBP));
         sraRgnOr(client->requestedRegion, full);
         refine = sraRgnCreateRect(0, ROWS-160, 640, ROWS);
+        // A narrow hint above a fragmented icon must not fill both
+        // corners of a 320 x 240 bounding box.
+        if (level == 6) {
+            sraRegion *hint = sraRgnCreateRect(400, ROWS-240, 560, ROWS-200);
+            sraRgnOr(refine, hint);
+            sraRgnDestroy(hint);
+        }
         // Level 6 also leaves 40 single-pixel holes. The WebP snapshot
         // may fill them, but a stale fallback must retain exact damage.
         if (level == 6) {
@@ -1426,12 +1433,22 @@ static void check_strip(rfbClientPtr client, int level) {
         }
         for (int x = 320; x < 640; ++x) backing[ROWS-1][x] ^= 1;
         refine_after_scroll(client);
-        assert(text_pending && text_job.running && text_job.count == 5);
-        assert(region_pixels(text_pending) == 320 * 160);
+        size_t icon_pixels = 320 * 160 + (level == 6 ? 160 * 40 : 0);
+        assert(text_pending && text_job.running);
+        if (level == 4) assert(text_job.count == 5);
+        sraRegion *snapshot = sraRgnCreateRect(320, ROWS-160, 640, ROWS);
+        if (level == 6) {
+            sraRegion *hint = sraRgnCreateRect(400, ROWS-240, 560, ROWS-200);
+            sraRgnOr(snapshot, hint);
+            sraRgnDestroy(hint);
+        }
+        check_region(text_pending, snapshot);
+        sraRgnDestroy(snapshot);
+        assert(region_pixels(text_pending) == icon_pixels);
         assert(!pthread_join(text_job.thread, NULL));
         text_job.running = 0;
         sraRegion *needed = sraRgnCreateRgn(refine);
-        assert(region_pixels(needed) == 320 * 160 - (level == 6 ? 40 : 0));
+        assert(region_pixels(needed) == icon_pixels - (level == 6 ? 40 : 0));
         // A later icon change must invalidate the entire queued snapshot.
         for (int x = 320; x < 640; ++x) backing[ROWS-1][x] ^= 1;
         background_due = 0;

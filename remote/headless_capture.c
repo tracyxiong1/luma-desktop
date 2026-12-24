@@ -844,8 +844,11 @@ static sraRegion *hover_bounds(rfbScreenInfoPtr s, const sraRect *runs, int coun
     int left = 0;
     for (int i = 0; i <= count; ++i) {
         int right = i < count ? runs[i].x1 : s->width;
-        if (left < right) {
-            sraRegion *part = sraRgnCreateRect(left, top, right, s->height);
+        // Bound the tooltip and the wider icon row independently. A
+        // single tall box can include large empty corners beside the hint.
+        const int band = STRIP_ROWS / 12;
+        for (int y = top; left < right && y < s->height; y += band) {
+            sraRegion *part = sraRgnCreateRect(left, y, right, y + band);
             sraRgnAnd(part, refine);
             if (!sraRgnEmpty(part)) {
                 sraRegion *box = sraRgnBBox(part);
