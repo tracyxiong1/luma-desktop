@@ -394,6 +394,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 在支持主选区的应用中，选中文字后可用鼠标中键粘贴到另一个应用。主选区（PRIMARY）和 Ctrl+C、Ctrl+V 使用的剪贴板各自保留内容。GTK、Qt Notes 和 XWayland 的会话内路径已经实测。[主选区验证](docs/verification/2026-11-19-m1-primary-selection.md)
 
+**在系统 Chromium 151 中替换选中文字时，建议用 Ctrl+V 或 Ctrl+Shift+V。** 如果带敏感标记的剪贴板来源返回空文本，浏览器右键菜单里的“粘贴”可能清空原选区。两种快捷键在这一场景下都能保留原选区，已通过本地和远程输入验证。[复现与适用范围](docs/verification/2026-12-25-system-paste.md)
+
 本地会话可从 **Controls → Clipboard History** 开启 **Keep copied text**。随后可单独打开 **Also keep HTML and Markdown**，以保留原生应用随纯文本提供的格式内容。PNG 图片由 **Also keep PNG images** 单独控制。搜索后可用方向键逐条聚焦，按 Enter 将选中条目写回普通剪贴板，再用 Ctrl+V 粘贴。历史仅保存在当前会话，锁屏会清空。[剪贴板历史与验证](docs/verification/2026-11-20-m3-clipboard-history.md)
 
 按 Delete 或点击 **Remove Selected** 可以删除选中的历史条目。若当前剪贴板是从该条目恢复的，删除时会一并撤回其粘贴来源。[单条删除验证](docs/verification/2026-12-06-m3-clipboard-remove.md)
