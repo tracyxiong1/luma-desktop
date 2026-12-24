@@ -82,12 +82,16 @@ def exercise(desk, base, home, report):
         env.pop('DISPLAY')
         env.pop('XAUTHORITY')
         env.update(WAYLAND_DISPLAY=session['wayland_display'], GDK_BACKEND='wayland', SAL_USE_VCLPLUGIN='gtk3')
-    command = [launcher, '-env:UserInstallation=' + (base/'office').as_uri()]
+    command = [launcher]
     if report['gtk_program']:
         command.append('-env:BRAND_BASE_DIR=' + Path(launcher).parents[1].as_uri())
+    # Headless conversion persists a 472x1 editor preference on GTK3.
+    # Only interactive processes should share the desktop profile.
+    converter = [*command, '-env:UserInstallation=' + (base/'converter').as_uri()]
+    command.append('-env:UserInstallation=' + (base/'office').as_uri())
     report['version'] = subprocess.check_output([*command, '--version'], env=env, text=True).strip()
     if report['edit_reopen']:
-        subprocess.run([*command, '--headless', '--convert-to', 'odp', '--outdir', home, document],
+        subprocess.run([*converter, '--headless', '--convert-to', 'odp', '--outdir', home, document],
                        env=env, cwd=home, check=True, timeout=30)
         document = document.with_suffix('.odp')
         assert saved_text(document) == ['', '']
@@ -131,15 +135,12 @@ def run_editor(desk, base, home, report, env, command, document, original, *, ed
             executable = Path(f"/proc/{editor['pid']}/exe").resolve(strict=True)
             assert executable == Path(report['gtk_program'] or '/usr/lib/libreoffice/program')/'soffice.bin'
             report['editor'] = dict(window=editor['id'], pid=editor['pid'], executable=str(executable),
-                                    app_id=editor['app_id'], backend=editor['backend'])
+                                    app_id=editor['app_id'], backend=editor['backend'],
+                                    width=editor['width'], height=editor['height'])
+            if report['gtk_program']:
+                assert editor['height'] >= 400 and editor['width'] >= 600, report['editor']
             if not editor['active']:
                 activate_window_menu(desk.control, desk.run, editor['id'], desk.send)
-            if report['gtk_program'] and editor['height'] < 120:
-                report.setdefault('initial_height', []).append(editor['height'])
-                desk.send('mousemove', editor['x'] + editor['width']//2, editor['y'] + 16,
-                          'click', 1, 'sleep', '.06', 'click', 1)
-                wait(lambda: any(w['id'] == editor['id'] and w['height'] >= 400 and w['active']
-                                 for w in windows()), 'expand the short GTK title bar')
             if edit:
                 report['writer'] = report['editor']
                 if report['gtk_program']:
