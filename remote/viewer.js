@@ -1451,6 +1451,14 @@ class ClearRFB extends RFB {
           this.bottomTravel = advanced ? this.bottomTravel + dx : 0;
           this.bottomAnchor = point;
         }
+        // After a long sweep the link can slow down before a new rate
+        // sample arrives. Protect the first reversal from a lossless pull.
+        const turn = this.dockTurn;
+        const reverse = turn && now < turn.until && (turn.x - point[0]) * turn.direction >= 16 &&
+          Math.abs(turn.y - point[1]) < 8 && this.losslessBitsPerMs < 6000 &&
+          this.health?.limits?.dock_sweep_quality === 4;
+        if (turn && (now >= turn.until || Math.abs(point[0] - turn.x) >= 16 ||
+                     Math.abs(point[1] - turn.y) >= 8)) this.dockTurn = null;
         if (advanced && this.bottomTravel >= 32) {
           // Keep the first icon sharp. Only compress sustained sweeps when
           // the exporter can restore the full strip at this quality level.
@@ -1473,6 +1481,8 @@ class ClearRFB extends RFB {
               this.losslessBitsPerMs < 6000) {
             this.previewMotion(MEDIUM_SCROLL_QUALITY, longSweepHold);
             this.longSweepTimer = this.scrollEnd;
+            this.dockTurn = {x:point[0], y:point[1], direction:Math.sign(point[0] - this.bottomStartX),
+                             until:now + 1100};
           } else {
             this.previewMotion(MEDIUM_SCROLL_QUALITY);
           }
@@ -1485,7 +1495,7 @@ class ClearRFB extends RFB {
           this.sweepTimer = null;
         // After a pause inside the Dock, two fine steps can queue multiple
         // lossless icons before the full sweep threshold is reached.
-        } else if (!this.scrollPreviewQuality && (!this.lastPointer || this.lastPointer[1] < bottom ||
+        } else if (!this.scrollPreviewQuality && (reverse || !this.lastPointer || this.lastPointer[1] < bottom ||
                    (advanced && this.bottomTravel >= 16 && this.bottomTravel > dx &&
                     this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS))) {
           // A vertical entry animates the icon again when its label opens.
@@ -1504,6 +1514,7 @@ class ClearRFB extends RFB {
         }
         this.bottomMoveAt = now;
       } else {
+        this.dockTurn = null;
         this.bottomMoveAt = -Infinity;
         this.dockSamples = 0;
         this.dockConstrained = undefined;

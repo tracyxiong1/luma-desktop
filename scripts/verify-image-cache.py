@@ -1201,6 +1201,29 @@ for (const [rate, capable, distance, extended] of [
   }
 }
 now = pointer.bottomMoveAt;
+// Only the first real reversal shortly after a long horizontal sweep
+// gets an entry preview. Endpoint repeats must not extend the window.
+for (const [age, dx, dy, rate, expect] of [
+  [660,-16,0,4000,true], [660,-15,0,4000,false], [660,16,0,4000,false],
+  [660,-20,8,4000,false], [660,-20,0,6000,false], [1100,-20,0,4000,false]
+]) {
+  const turn = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:{dock_sweep_quality:4}}, losslessBitsPerMs:4000, bottomStartX:205
+  });
+  now = pointer.bottomMoveAt + 10;
+  turn._sendMouse(405,950,0);
+  turn.endHDScroll();
+  turn.preview = null;
+  turn.losslessBitsPerMs = rate;
+  now += age - 60;
+  turn._sendMouse(405,950,0);
+  assert.equal(turn.preview,null);
+  now += 60;
+  turn._sendMouse(405+dx,950+dy,0);
+  assert.deepEqual(turn.preview,expect ? [MEDIUM_SCROLL_QUALITY,90] : null);
+  if (expect) assert.equal(turn.dockTurn,null);
+}
+now = pointer.bottomMoveAt;
 // Tiny tremors can continue after the preview expires. A small correction
 // must not inherit the preceding sweep and renegotiate JPEG.
 const rest = Object.assign(new PointerProbe(), pointer);
