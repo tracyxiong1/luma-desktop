@@ -450,7 +450,7 @@ def replay_image_cache(messages, cache_type):
 
 
 def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, control, pointer_log=None, cards=False, scale=1, from_dock=False, trace_images=False, feed=False, line_wheel=False, resume_wheel=False, stall_wheel=False, delay_tail=False, steps=120, check_cards=False,
-            minute_rollover=False):
+            minute_rollover=False, floating_bar=False):
     stock = password is not None
     messages = []
     recording = False
@@ -1015,7 +1015,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     samples.push({ms: Math.round(performance.now()-start), pixels});
             };
             window.sampleText();
-            window.feedDeadlineDiff = () => {
+            window.feedDeadlineDiff = floatingBar => {
                 const current = capture(), counts = {text:0, thumbnail:0, full:0};
                 for (let i = 0; i < first.length; i++) {
                     if (first[i] === current[i]) continue;
@@ -1023,6 +1023,18 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                     counts.full++;
                     if (col >= 306) counts.text++;
                     if (col >= 150 && col < 280) counts.thumbnail++;
+                }
+                if (floatingBar) {
+                    // Both solid edges must be inside the original deadline crop.
+                    const rgba = new Uint8Array(first.buffer);
+                    counts.toolbarRows = [195,445].map(col => {
+                        let rows = 0;
+                        for (let y=12*scale; y<h-12*scale; y++) {
+                            const i = 4*(y*w+col*scale);
+                            if (rgba[i]===48 && rgba[i+1]===53 && rgba[i+2]===64) rows++;
+                        }
+                        return rows/scale;
+                    });
                 }
                 const final = text();
                 counts.textMatchMs = samples.find(s => final.every((v,i) => s.pixels[i] === v))?.ms ?? null;
@@ -1053,10 +1065,12 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         else:
             raise AssertionError('feed repaint timed out')
         result['feed_repaint_diff'] = page.evaluate('window.feedDiff()')
-        result['deadline_diff'] = page.evaluate('window.feedDeadlineDiff()')
+        result['deadline_diff'] = page.evaluate('flag => window.feedDeadlineDiff(flag)', floating_bar)
         screenshot.with_suffix('.deadline.json').write_text(json.dumps(result['deadline_diff'])+'\n')
         assert len(samples) == 1, ('feed did not settle', samples[0], samples[-1], result['feed_repaint_diff'])
         assert not result['deadline_diff']['full'], result['deadline_diff']
+        if floating_bar:
+            assert min(result['deadline_diff']['toolbarRows']) >= 22, result['deadline_diff']
     if check_cards and control:
         result['card_repaint_diff'] = canvas.evaluate(
             '(c,[x,y,s]) => window.checkPanePixels(c,(x-80)*s,(y-110)*s,520*s,260*s)', [*point, scale])
@@ -1198,7 +1212,7 @@ def idle_scroll(canvas, point, log, start_y, connection, control):
     return samples
 
 
-def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis, disable_smooth):
+def chrome_lists(stack, start, private, base, session, display, auth, tab, chrome, sidebar, large_window, row_height, cards, scale, trace_pointer, feed, check_cursor, changing_title, two_axis, disable_smooth, floating_bar=False):
     # The page records its own scroll positions without a debugging port.
     html = b"""<!doctype html><meta charset=utf-8><title>Scroll comparison</title>
     <style>body{margin:0;font:16px sans-serif}header{background:#1030ff;height:28px;position:sticky;top:0}
@@ -1265,6 +1279,11 @@ def chrome_lists(stack, start, private, base, session, display, auth, tab, chrom
             {''.join(f'<div>Folder {i}</div>' for i in range(24))}</aside>
             <main style="margin-left:{sidebar}px">"""
         html = html.replace(b'<main>', rail.encode())
+
+    if floating_bar:
+        html = html.replace(b'<main ', b"""<div style="position:fixed;z-index:2;top:51%;left:220px;width:280px;
+            line-height:34px;text-align:center;color:white;background:#303540;border-radius:12px;
+            pointer-events:none">Selection &nbsp; Copy &nbsp; Share &nbsp; Save</div><main """)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -1439,7 +1458,10 @@ def main():
     parser.add_argument('--trace-pointer', action='store_true', help='check Wayland pointer events during Chrome wheel and pixel input')
     parser.add_argument('--trace-images', action='store_true', help='estimate repeated JPEG bytes in the isolated Luma stream')
     parser.add_argument('--trace-frames', action='store_true', help='include Luma compositor timings in scroll comparisons')
+    parser.add_argument('--floating-bar', action='store_true', help='overlay a fixed selection toolbar on both browser feeds')
     args = parser.parse_args()
+    if args.floating_bar and not (args.chrome and args.sidebar and args.feed and args.trace_frames):
+        parser.error('--floating-bar requires --chrome --sidebar --feed --trace-frames')
     if args.extended_feed and (not args.feed or args.resume_wheel):
         parser.error('--extended-feed requires --feed and excludes --resume-wheel')
     steps = 240 if args.extended_feed else 120
@@ -1531,7 +1553,7 @@ def main():
         if use_browser:
             chrome_lists(stack, start, private, base, session, display, auth, args.tab, executable,
                          args.sidebar, args.large_window, args.row_height or 36, args.cards, scale, args.trace_pointer, args.feed, args.check_cursor, args.changing_title, args.two_axis,
-                         args.disable_smooth_scrolling)
+                         args.disable_smooth_scrolling, args.floating_bar)
         else:
             app = [sys.executable, __file__, '--show-grid' if args.grid else '--list']
             start(app + [base/'tiger-scroll.txt'], LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'),
@@ -1554,17 +1576,19 @@ def main():
                     page, proxy, url, pw, base/f'{name}.png', use_browser, args.tab, args.sidebar, args.grid, control,
                     base/'process.log' if args.trace_pointer and name == 'luma' else None,
                     cards=args.cards, scale=scale, from_dock=args.from_dock, check_cards=args.check_card_repaint,
-                    minute_rollover=args.minute_rollover,
+                    minute_rollover=args.minute_rollover, floating_bar=args.floating_bar,
                     trace_images=args.trace_images and name == 'luma', feed=args.feed, line_wheel=args.line_wheel,
                     resume_wheel=args.resume_wheel, stall_wheel=args.stall_wheel, delay_tail=args.delay_tail, steps=steps)
                 if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
                     markers = ('capture ', 'refresh_ms ', 'damage ', 'pull_ms ', 'encode_start ',
-                               'encode_end ', 'send ', 'sparse ', 'refine ')
+                               'encode_end ', 'send ', 'sparse ', 'refine ', 'split-hd ')
                     (base/'luma.capture.log').write_text(''.join(
                         line for line in log.splitlines(True) if line.startswith(markers)))
                     results[name]['timing']['capture_to_send'] = summarize_capture(timeline, log)
+                    if args.floating_bar:
+                        results[name]['split_hd'] = sum(line.startswith('split-hd ') for line in log.splitlines())
                     if args.minute_rollover:
                         results[name]['panel_rollover'] = panel_rollover(timeline, log)
                 if args.check_cursor and name == 'luma':
@@ -1595,6 +1619,8 @@ def main():
                 results[name]['network'] = dict(mbps=args.mbps, rtt_ms=90)
                 results[name]['scale'] = scale
                 results[name]['sidebar_px'] = args.sidebar
+                if args.floating_bar:
+                    results[name]['floating_bar'] = True
                 if use_browser:
                     ratio = float((base/f'{name}-scroll.ratio').read_text())
                     assert ratio == scale, (name, ratio, scale)
