@@ -23,7 +23,7 @@ helpers = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))
 menus = runpy.run_path(str(ROOT/'scripts/verify-viewer-menu-scroll.py'))
 
 
-def connect(stack, page, live, run, tiger):
+def connect(stack, page, live, run, tiger, bps):
     if tiger:
         path = '/websockify'
         subprocess.run(['xdotool','windowfocus','--sync',str(live['host_window'])], check=True,
@@ -49,7 +49,7 @@ def connect(stack, page, live, run, tiger):
         path = '/websocket'
         url = (run/'remote-url').read_text().strip()
         web = urlsplit(url).port
-    proxy = stack.enter_context(closing(FaultProxy(web, delay=.045, bits_per_second=4000000, path=path)))
+    proxy = stack.enter_context(closing(FaultProxy(web, delay=.045, bits_per_second=bps, path=path)))
     if tiger:
         page.goto(proxy.url('')+'core/')
         page.evaluate("""async password => {
@@ -93,6 +93,15 @@ def visible_commands(trace, refs):
     return visible
 
 
+def first_highlight_shift(motion):
+    # Refinement can change the text hash without moving the selection.
+    # A whole-row jump can also leave the center unchanged, so keep both metrics.
+    first, end = motion['inputs'][0][0], motion['inputs'][-1][0]
+    center = motion['frames'][0][1]
+    return next((t-first for t, offset, rows in motion['frames'][1:]
+                 if first <= t <= end and 22 <= rows <= 32 and abs(offset-center) >= 3), None)
+
+
 def wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y):
     socket = proxy.latest()
     sent = socket['sent_down']
@@ -120,7 +129,8 @@ def wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y):
     travel = (selection-4)*32 + initial[1] - final[1]
     if run.name == 'luma':
         assert selection == 7 and abs(travel-96) <= 1, (selection, travel)
-    return dict(command=label, travel_px=travel, first=times[0]-first, changes=len(times), longest=max(gaps),
+    return dict(command=label, travel_px=travel, first=times[0]-first,
+                first_highlight_shift_ms=first_highlight_shift(motion), changes=len(times), longest=max(gaps),
                 p95=gaps[int(.95*len(gaps))], duration=end-first, bytes=motion['received'],
                 last_pixels=motion['frames'][-1][0]-end)
 
@@ -271,7 +281,7 @@ def mixed_session(page, run, proxy, control, cycles):
         (run/'mixed.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def measure(base, browser, name, wheel, dock, cycles):
+def measure(base, browser, name, wheel, dock, cycles, bps):
     tiger = name == 'tiger'
     home, run = base/(name+'-home'), base/name
     home.mkdir()
@@ -281,14 +291,15 @@ def measure(base, browser, name, wheel, dock, cycles):
         control = stack.enter_context(ControlClient(live['runtime']))
         page = browser.new_page(viewport=dict(width=1280,height=896))
         stack.callback(page.close)
-        proxy = connect(stack, page, live, run, tiger)
+        proxy = connect(stack, page, live, run, tiger, bps)
         if cycles:
             return mixed_session(page, run, proxy, control, cycles)
         if dock:
             return dock_pair(page, run, proxy, control)
-        adapter, menu, window, original, box, x, y = menus['open_menu'](page, run, control)
+        opening = dict(bps=bps)
+        adapter, menu, window, original, box, x, y = menus['open_menu'](page, run, control, timing=opening)
         if wheel:
-            return wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y)
+            return dict(opening=opening, **wheel_pair(page, run, proxy, adapter, menu, window, original, box, x, y))
         page.keyboard.press('Home')
         wait(lambda: menu()['selection'] == 2, 'first command')
         page.wait_for_timeout(900)
@@ -359,7 +370,7 @@ def measure(base, browser, name, wheel, dock, cycles):
         active = [t for t in trace['changes'] if first <= t <= end]
         gaps = sorted(b-a for a,b in zip(active,active[1:]))
         ordered = [n for _, n, _ in visible] == [*range(2,17), *range(15,0,-1)] * 2
-        return dict(recognized=len(visible), ordered=ordered, first=round(active[0]-first), changes=len(active), longest=round(max(gaps)),
+        return dict(opening=opening, recognized=len(visible), ordered=ordered, first=round(active[0]-first), changes=len(active), longest=round(max(gaps)),
                     p95=round(gaps[int(.95*len(gaps))]), duration=round(end-first), bytes=trace['received'])
 
 
@@ -369,7 +380,10 @@ if __name__ == '__main__':
     mode.add_argument('--dock', action='store_true', help='sweep from Files to Settings and back')
     mode.add_argument('--wheel', action='store_true', help='send identical four-pixel wheel steps')
     mode.add_argument('--mixed-cycles', type=int, default=0, help='repeat Dock and menu gestures on one direct connection')
+    parser.add_argument('--kbps', type=int, default=4000, help='initial downstream bandwidth in kbit/s')
     args = parser.parse_args()
+    if args.kbps <= 0:
+        parser.error('expected positive bandwidth')
     if args.mixed_cycles < 0:
         parser.error('expected a positive cycle count')
     base = Path(tempfile.mkdtemp(prefix='menu-pair-', dir=ROOT/'.local/verification'))
@@ -378,7 +392,7 @@ if __name__ == '__main__':
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         results = {}
         for name in (('luma',) if args.mixed_cycles else ('tiger','luma')):
-            results[name] = measure(base, browser, name, args.wheel, args.dock, args.mixed_cycles)
+            results[name] = measure(base, browser, name, args.wheel, args.dock, args.mixed_cycles, args.kbps * 1000)
             if not args.mixed_cycles:
                 print(name, results[name], flush=True)
         browser.close()
