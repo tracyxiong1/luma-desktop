@@ -1427,6 +1427,24 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   dock._sendMouse(310,950,0);
   assert.equal(changes, Number(expected));
 }
+// Medium-rate links can probe sustained travel without compressing
+// an isolated icon, jitter, a held drag or an unrelated wheel gesture.
+for (const [quality, capable, mask, current, expected] of [
+  [6,true,0,0,true], [6,false,0,0,false], [0,true,0,0,false],
+  [6,true,1,0,false], [6,true,0,3,false]
+]) {
+  const dock = Object.assign(new PointerProbe(), pointer, {
+    health:{limits:capable ? {dock_sweep_quality:4} : {}}, lastPointer:[100,500],
+    losslessBitsPerMs:30000, hdScrollQuality:quality, scrollPreviewQuality:current,
+    bottomMoveAt:-Infinity, preview:null,
+  });
+  for (const x of [100,110,100,110,100,116,124]) {
+    dock._sendMouse(x,950,mask);
+    assert.equal(dock.preview,null);
+  }
+  dock._sendMouse(132,950,mask);
+  assert.deepEqual(dock.preview,expected ? [MEDIUM_SCROLL_QUALITY] : null);
+}
 // A stale fast estimate must not hide a slowdown carried by small icons.
 for (const [delay, size, elapsed, leave, expected] of [
   [90,12000,70,false,true], [350,12000,70,false,false],

@@ -223,6 +223,9 @@ def dock_pair(page, run, proxy, control):
     first, end = trace['moves'][0][0], trace['moves'][-1][0]
     active = [t for t in trace['changes'] if first <= t <= end]
     gaps = sorted(b-a for a,b in zip(active,active[1:]))
+    # Keep the first two seconds visible even when later sweeps are smooth.
+    early = [t for t in active if t < first + 2000]
+    early_gaps = [b-a for a,b in zip(early, early[1:])]
     turns = [trace['moves'][i][0] for i in range(37, len(points), 36)]
     # An update coinciding with a turn is still from the preceding sweep.
     # Measure gaps around the expected response, not latency of an individual input.
@@ -233,7 +236,8 @@ def dock_pair(page, run, proxy, control):
     last_miss = max((i for i,(_,e) in enumerate(errors) if e > 12), default=-1)
     matched = errors[last_miss+1][0]
     assert errors[-1][0]-matched >= 350
-    return dict(path=[left,right,y], turn_gaps=turn_gaps, hint_match=round(matched-end), first=round(active[0]-first), changes=len(active),
+    return dict(first_2s_changes=len(early), first_2s_max_gap_ms=round(max(early_gaps)) if early_gaps else None,
+                path=[left,right,y], turn_gaps=turn_gaps, hint_match=round(matched-end), first=round(active[0]-first), changes=len(active),
                 longest=round(max(gaps)), p95=round(gaps[int(.95*len(gaps))]),
                 duration=round(end-first), bytes=trace['received'],
                 hint_tail=round(trace['labels'][-1]-end))

@@ -1495,8 +1495,14 @@ class ClearRFB extends RFB {
       } else if (!atDock || this.scrollPreviewQuality) {
         this.dockCandidateAt = this.slowIconAt = undefined;
       }
-      if (atDock &&
-          (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || probeDock || sweeping)) {
+      const previewEntry = this.hdScrollQuality === SLOW_SCROLL_QUALITY ||
+        now < this.slowFrameUntil || probeDock;
+      // A previous medium-rate sample can outlive a bandwidth drop.
+      // Track travel before a lossless queue forms, but keep a single
+      // hover sharp until the pointer actually sweeps across icons.
+      const trackSweep = !this.scrollPreviewQuality && this.hdScrollQuality === MEDIUM_SCROLL_QUALITY &&
+        this.health?.limits?.dock_sweep_quality === 4;
+      if (atDock && (previewEntry || sweeping || trackSweep)) {
         // Accumulate net displacement from the last accepted sample.
         // Fine pointer steps can cross an entire icon at high refresh rates.
         // Oscillation inside the dead zone must not renew the quality timer.
@@ -1522,7 +1528,8 @@ class ClearRFB extends RFB {
           this.health?.limits?.dock_sweep_quality === 4;
         if (turn && (now >= turn.until || Math.abs(point[0] - turn.x) >= 16 ||
                      Math.abs(point[1] - turn.y) >= 8)) this.dockTurn = null;
-        if (advanced && this.bottomTravel >= 32) {
+        if (advanced && this.bottomTravel >= 32 &&
+            (previewEntry || sweeping || Math.abs(point[0] - this.bottomStartX) >= 32)) {
           // Keep the first icon sharp. Only compress sustained sweeps when
           // the exporter can restore the full strip at this quality level.
           const narrow = this.dockConstrained ?? this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS;
@@ -1558,7 +1565,7 @@ class ClearRFB extends RFB {
           this.sweepTimer = null;
         // After a pause inside the Dock, two fine steps can queue multiple
         // lossless icons before the full sweep threshold is reached.
-        } else if (!this.scrollPreviewQuality && (reverse || !this.lastPointer || this.lastPointer[1] < bottom ||
+        } else if (previewEntry && !this.scrollPreviewQuality && (reverse || !this.lastPointer || this.lastPointer[1] < bottom ||
                    (advanced && this.bottomTravel >= 16 && this.bottomTravel > dx &&
                     this.losslessBitsPerMs < NARROW_PULL_BITS_PER_MS))) {
           // A vertical entry animates the icon again when its label opens.
