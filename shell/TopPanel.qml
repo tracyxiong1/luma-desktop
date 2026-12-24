@@ -137,6 +137,7 @@ Window {
     // over from keyboard navigation. Retire the visible hint as well.
     onActiveChanged: if (!active && !headerMenuOpen && hoveredHeader) keyboardHint = true
     HoverHandler {
+        id: panelPointer
         // Focus changes can deliver a synthetic hover at the same coordinates.
         readonly property point position: point.position
         onPositionChanged: panel.keyboardHint = false
@@ -584,10 +585,19 @@ Window {
         // Give pointer exit a short release, but never trail the active menu
         // or delay feedback for a new hover, press or keyboard selection.
         readonly property bool pointerOver: color.a > 0 && color === panel.hoverTint
+        // On a remote HD display a fading header can force both edges of
+        // the desktop to be exported throughout a Dock sweep. Keep easing
+        // between headers, but clear the tint when leaving the whole bar.
+        readonly property bool directExit: panel.bridge.headlessPreview
+            && panel.bridge.panelDisplays[0]?.scale === 2 && !panelPointer.hovered
+        onDirectExitChanged: if (directExit && release.running) {
+            release.stop()
+            hoverLevel = 0
+        }
         property real hoverLevel: 0
         onPointerOverChanged: {
             release.stop()
-            if (!pointerOver && panel.glass && !theme.reduceMotion
+            if (!pointerOver && !directExit && panel.glass && !theme.reduceMotion
                     && color.a === 0 && panel.hoverTint.a > 0)
                 release.start()
             else

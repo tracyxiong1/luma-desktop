@@ -205,6 +205,14 @@ def visible_shifts(probes):
 
 def measure(page, proxy, control, base, action, options):
     browser = page.context.browser
+    # The 128-frame ring wraps before a four-second sweep finishes.
+    # Read once after onset, without draining or restarting the trace.
+    capture_startup = action == 'dock' and options.check_dock_refinement
+    startup = {}
+    if capture_startup:
+        def capture_dock_startup():
+            startup.update(control.request('metrics')['frame_trace'])
+        page.expose_function('captureDockStartup', capture_dock_startup)
     if options.trace_browser:
         browser.start_tracing(page=page, categories=[
             'blink.user_timing', 'devtools.timeline', 'toplevel'])
@@ -230,6 +238,7 @@ def measure(page, proxy, control, base, action, options):
         performance.mark('luma-motion-start');
         const start = performance.now();
         if (dock) window.dockStartup = {start, rects:[]};
+        if (dock && window.captureDockStartup) setTimeout(() => window.captureDockStartup(), 800);
         let previous, last = 0, next = 0, inputs = 0;
         const gaps = [], samples = [], costs = [];
         const epoch = Date.now() - (performance.now() - start);
@@ -395,6 +404,32 @@ def measure(page, proxy, control, base, action, options):
     frames = trace['samples']
     assert trace['enabled'] and frames
     costs, epoch = result.pop('costs'), result.pop('epoch')
+    if capture_startup:
+        assert startup, 'missing early Dock frame trace'
+        assert startup['generation'] == trace['generation'] and not startup['overwritten']
+        (base/'dock-startup.json').write_text(json.dumps(startup, indent=2)+'\n')
+        offset = startup['session_epoch_us'] / 1000 - epoch
+        # A single header exit can share the first frame. Allow an
+        # incidental clock tick too, but catch sustained two-edge damage.
+        joint = peak = 0
+        for frame in startup['samples']:
+            commits = frame['surface_commits']
+            joint = joint + 1 if commits.get('dock') and commits.get('menu_bar') else 0
+            peak = max(peak, joint)
+        result['joint_panel_dock_run'] = peak
+        if not options.standard:
+            assert peak <= 2, f'menu bar and Dock committed together for {peak} consecutive frames'
+        first = next((f for f in startup['samples'] if f['surface_commits'].get('dock')), None)
+        if first:
+            render = offset + first['start_us'] / 1000
+            result['dock_render_ms'] = round(render, 2)
+            if first['pending_commits'] == 1 and first['oldest_commit_wait_us'] is not None:
+                result['dock_commit_ms'] = round(render - first['oldest_commit_wait_us'] / 1000, 2)
+            exported = next((f for f in startup['samples'] if f['index'] >= first['index']
+                             and 'headless_export' in f), None)
+            if exported:
+                result['export_after_dock_ms'] = round(offset + (
+                    exported['start_us'] + exported['total_us']) / 1000, 2)
     if 'session_epoch_us' in trace:
         assert len(costs) == len(samples) and deliveries
         timeline = motion_timeline(samples, costs, epoch, trace, deliveries)
