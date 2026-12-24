@@ -23,14 +23,42 @@ def check(window):
         window.record()
         return json.loads(state.read_text())["ui"]
 
-    def wheel(point):
-        event = QWheelEvent(QPointF(point), QPointF(window.mapToGlobal(point)), QPoint(0, -4),
+    def wheel(point, pixels=-4):
+        event = QWheelEvent(QPointF(point), QPointF(window.mapToGlobal(point)), QPoint(0, pixels),
                             QPoint(), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
         QGuiApplication.sendEvent(window, event)
         QTest.qWait(20)
 
     def sample(point):
         return window.grabWindow().pixelColor(point).name()
+
+    if args.edge_return:
+        window.resize(740, 360)
+        QTest.qWait(300)
+        info = ui()
+        row = info['applications']
+        sidebar = QPoint(round(row['x'] + 12), round(row['y'] + row['height']/2))
+        QTest.mouseMove(window, QPoint(10, 10))
+        for key, point in [('content_y', QPoint(480, 250)), ('sidebar_y', sidebar)]:
+            wheel(point, 2000)
+            QTest.qWait(450)
+            assert ui()[key] == 0
+            initial = window.grabWindow()
+            wheel(point, 47)
+            samples = []
+            for _ in range(40):
+                offset = -ui()[key]
+                if samples and offset == 0:
+                    break
+                if not samples or samples[-1] != offset:
+                    samples.append(offset)
+                QTest.qWait(10)
+            QTest.qWait(300)
+            print(key, samples, flush=True)
+            assert len(samples) >= 3 and samples[0] > 0 and ui()[key] == 0
+            assert all(y == round(y) for y in samples), samples
+            assert window.grabWindow() == initial, key
+        return
 
     if args.corners:
         args.corners.mkdir(parents=True, exist_ok=True)
@@ -178,6 +206,7 @@ def show(window, *args, **kwargs):
 parser = argparse.ArgumentParser()
 parser.add_argument("--normal-contrast", action="store_true")
 modes = parser.add_mutually_exclusive_group()
+modes.add_argument("--edge-return", action="store_true")
 modes.add_argument("--corners", type=Path, help="check dark Hot Corners at compact widths and save captures")
 modes.add_argument("--without-log", action="store_true",
                    help="check scrolling without building the diagnostics map")

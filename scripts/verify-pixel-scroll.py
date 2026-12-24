@@ -65,6 +65,19 @@ Flickable {
     view.setProperty('contentY', 0)
     view.setProperty('contentHeight', 100)
     assert wheel(-18) == 0 and wheel(18) == 0
+    # Align only the elastic displacement. A fractional endpoint and
+    # subpixel wheel travel in an unaligned view must remain exact.
+    view.setProperty('contentHeight', 640.25)
+    view.setProperty('contentY', 100)
+    assert abs(wheel(0, -1) - 100.4) < 1e-6
+    view.setProperty('contentY', 400.25)
+    assert wheel(-47) == 419.25
+    offsets = []
+    for _ in range(40):
+        offsets.append(position() - 400.25)
+        QTest.qWait(10)
+    assert all(y == round(y) for y in offsets) and offsets[-1] == 0, offsets
+    assert wheel(6) == 394.25
     # The launcher grid snaps its elastic displacement to whole pixels
     # so software-rendered icons keep the same raster during reversals.
     view.setProperty('contentHeight', 640)

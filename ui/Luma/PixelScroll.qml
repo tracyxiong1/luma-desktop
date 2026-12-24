@@ -58,7 +58,9 @@ WheelHandler {
             rebound.stop()
             return
         }
-        view.contentY = lastEdge + returningOffset
+        // Preserve the exact edge even when layout gives it a fractional
+        // position. Whole-pixel translations keep text reusable while moving.
+        view.contentY = lastEdge + Math.round(returningOffset)
         lastPosition = view.contentY
     }
     onReduceMotionChanged: {
@@ -112,7 +114,7 @@ WheelHandler {
             if (Math.abs(stretch) >= cap - 0.5) edgeTail.restart()
             settle.restart()
         }
-        view.contentY = edge + stretch
+        view.contentY = edge + Math.round(stretch)
         wheelRemainder = !pixels && view.pixelAligned && !excess ? view.contentY - edge : 0
         if (stretch || wheelRemainder) lastPosition = view.contentY
         if (stretch) {
