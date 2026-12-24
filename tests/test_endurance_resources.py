@@ -23,6 +23,16 @@ def samples(*totals):
 
 
 class EnduranceMemoryTests(unittest.TestCase):
+    def test_phase_growth_pairs_only_complete_adjacent_root_readings(self):
+        def reading(before, after):
+            return dict(roots=dict(shell=dict(before_input_anon_kib=before, pss_anon_kib=after),
+                                   legacy=dict(pss_anon_kib=100)))
+
+        rows = [reading(1, 10), reading(6, 14), reading(None, 3), reading(5, 0)]
+        self.assertEqual(ENDURANCE['phase_growth'](rows),
+                         dict(shell=dict(intervals=2, idle_kib=-2, workload_kib=3)))
+        self.assertEqual(ENDURANCE['phase_growth'](rows[:1]), {})
+
     def test_component_totals_charge_browser_children_once_and_keep_missing_values(self):
         tree = {
             10: dict(parent_pid=1, pss_kib=12, pss_anon_kib=4),
@@ -125,6 +135,18 @@ class EnduranceAuditTests(unittest.TestCase):
         self.assertEqual(audit['memory_trends']['rising_anon_roles'], [])
         self.assertIsNone(audit['memory_trends']['windows'][0]['root_anon_medians_kib']['x11'])
         self.assertTrue(all(audit['checks'].values()))
+
+    def test_audit_splits_idle_and_workload_changes_without_changing_budget(self):
+        self.write_report(mode='native')
+        baseline = self.audit()
+        self.assertEqual(baseline['phase_growth'], {})
+        for i, row in enumerate(self.records[1:]):
+            row['roots']['shell'].update(before_input_anon_kib=i + 4, pss_anon_kib=i + 6)
+        audit = self.audit()
+        intervals = len(self.records) - 2
+        self.assertEqual(audit['phase_growth']['shell'],
+                         dict(intervals=intervals, idle_kib=-intervals, workload_kib=2 * intervals))
+        self.assertEqual(audit['memory'], baseline['memory'])
 
     def test_audit_checks_component_rollup_against_whole_session(self):
         self.write_report(mode='native')

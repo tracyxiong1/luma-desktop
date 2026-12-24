@@ -333,6 +333,23 @@ def require_memory_budget(memory):
                              f"against a budget of {memory['growth_budget_kib']:g} KiB")
 
 
+def phase_growth(samples):
+    """Split consecutive root readings at the input boundary, without attributing cause."""
+    totals = {}
+    for previous, current in zip(samples, samples[1:]):
+        for role, row in current['roots'].items():
+            start = previous['roots'][role].get('pss_anon_kib')
+            before = row.get('before_input_anon_kib')
+            end = row.get('pss_anon_kib')
+            if any(type(value) is not int or value < 0 for value in (start, before, end)):
+                continue
+            total = totals.setdefault(role, dict(intervals=0, idle_kib=0, workload_kib=0))
+            total['intervals'] += 1
+            total['idle_kib'] += before - start
+            total['workload_kib'] += end - before
+    return totals
+
+
 def memory_trends(samples):
     window_seconds = 6 * 3600
     windows = []
@@ -492,7 +509,7 @@ def audit_report(directory):
                  requested_seconds=requested, steady_cycles=len(steady),
                  first_sampled_seconds=times[0] if times else None,
                  sampled_seconds=times[-1] if times else None, memory=memory, memory_trends=memory_trends(steady),
-                 component_growth=component_growth(steady),
+                 component_growth=component_growth(steady), phase_growth=phase_growth(steady),
                  max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
                  trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
                  samples_sha256=hashlib.sha256(sample_data).hexdigest())
@@ -645,8 +662,12 @@ def exercise(args, run, home, result, product, launch_options):
                 deadline = start + args.seconds
                 while True:
                     cycle = args.warmup + len(samples) + 1
+                    before = {name: RESOURCE['process_memory'](pid).get('Pss_Anon:')
+                              for name, pid in roots.items()}
                     event = one_cycle(cycle, 'steady')
                     reading = sample_resources(start, session, roots)
+                    for name, row in reading['roots'].items():
+                        row['before_input_anon_kib'] = before[name]
                     log_sample(run.parent / 'samples.jsonl', {**event, **reading})
                     samples.append(reading)
                     result['steady_cycles'] = len(samples)
@@ -670,6 +691,7 @@ def exercise(args, run, home, result, product, launch_options):
             finally:
                 result['memory'] = memory_summary(samples)
                 result['component_growth'] = component_growth(samples)
+                result['phase_growth'] = phase_growth(samples)
     assert process.returncode == 0, process.returncode
 
 
