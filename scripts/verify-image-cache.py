@@ -1437,6 +1437,7 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   const observe = ms => dock.observeDockTransfer(10000,ms,now);
   observe(55);
   assert.ok(!(dock.panelNarrowUntil > now));
+  assert.ok(!(dock.dockProbeUntil > now));
   dock._sendMouse(215,950,0);
   assert.deepEqual(levels, []);
   observe(22); // cancel isolated stall
@@ -1449,6 +1450,21 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   observe(55);
   assert.deepEqual(levels,[true]); // do not wait for the next pointer event
   assert.equal(dock.panelNarrowUntil,now+5000);
+  assert.equal(dock.dockProbeUntil,now+12000);
+  const sampleTime = now;
+  for (const [age, supported, y, expect] of [
+    [8000,true,950,true], [12000,true,950,false], [8000,false,950,false], [8000,true,500,false]
+  ]) {
+    now = sampleTime + age;
+    const icon = Object.assign(new PointerProbe(), pointer, {
+      hdScrollQuality:0, losslessBitsPerMs:30000, lastPointer:[150,500],
+      scrollPreviewQuality:0, preview:null, dockProbeUntil:dock.dockProbeUntil,
+      health:{limits:{dock_sweep_quality:supported ? 4 : undefined}},
+    });
+    icon._sendMouse(150,y,0);
+    assert.deepEqual(icon.preview,expect ? [MEDIUM_SCROLL_QUALITY,90] : null);
+  }
+  now = sampleTime;
   dock._sendMouse(235,950,0);
   observe(22);
   observe(22);
@@ -1456,6 +1472,7 @@ for (const [capable, rate, expected] of [[true,1500,true],[true,4000,false],[fal
   assert.deepEqual(levels, [true]);
   observe(22);
   assert.equal(dock.panelNarrowUntil,0);
+  assert.equal(dock.dockProbeUntil,0);
   assert.deepEqual(levels,[true,false]);
   dock._sendMouse(255,950,0);
   assert.deepEqual(levels, [true,false]);

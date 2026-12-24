@@ -451,8 +451,13 @@ class ClearRFB extends RFB {
     if (this.dockSamples >= 3) this.dockConstrained = false;
     // A cached Dock restoration can be too small to update the 96 KiB
     // lossless estimate. Retain only recent, confirmed evidence for panels.
-    if (this.dockSamples <= -2) this.panelNarrowUntil = now + 5000;
-    if (this.dockSamples >= 3) this.panelNarrowUntil = 0;
+    if (this.dockSamples <= -2) {
+      this.panelNarrowUntil = now + 5000;
+      // A popup and a scroll can outlast the panel hint without producing
+      // a large lossless sample. Probe the next Dock entry at level 6.
+      this.dockProbeUntil = now + 12000;
+    }
+    if (this.dockSamples >= 3) this.panelNarrowUntil = this.dockProbeUntil = 0;
     // Negotiate before the completion pull, not a pointer interval later.
     // Only the current sweep may change quality between input events.
     if (this.sweepTimer && this.sweepTimer === this.scrollEnd &&
@@ -502,7 +507,7 @@ class ClearRFB extends RFB {
           if (hd.checked && bytes >= 96 * 1024 && !this.scrollPreviewQuality) {
             // Keep the selected level stable for the gesture. Compressed
             // frames are poor predictors of lossless repaint time.
-            this.panelNarrowUntil = 0;
+            this.panelNarrowUntil = this.dockProbeUntil = 0;
             this.losslessBitsPerMs = bytes * 8 / elapsed;
             this.hdScrollQuality = slow ? SLOW_SCROLL_QUALITY
               : bytes * 8 < elapsed * HD_SCROLL_BITS_PER_MS ? MEDIUM_SCROLL_QUALITY : 0;
@@ -1447,6 +1452,7 @@ class ClearRFB extends RFB {
         this.launchEntryAt = now;
       // Keep the stricter entry threshold, but tolerate a late pointer
       // sample during a sweep until its lossless timer expires.
+      const probeDock = now < this.dockProbeUntil && this.health?.limits?.dock_sweep_quality === 4;
       const activeSweep = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && this.bottomTravel >= 32;
       // A late fine step can arrive while waiting for the first icon.
       // Preserve travel only while this entry still owns the timer.
@@ -1463,7 +1469,7 @@ class ClearRFB extends RFB {
       const sweeping = this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && recent;
       if (!mask && !this.touchInputInProgress && hd.checked && this.fullFrameReady &&
           !this.waitingForOutputBoundary && point[1] >= bottom &&
-          (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || sweeping)) {
+          (this.hdScrollQuality === SLOW_SCROLL_QUALITY || now < this.slowFrameUntil || probeDock || sweeping)) {
         // Accumulate net displacement from the last accepted sample.
         // Fine pointer steps can cross an entire icon at high refresh rates.
         // Oscillation inside the dead zone must not renew the quality timer.
