@@ -578,6 +578,7 @@ transfer(100, 16383);
 assert.equal(standard.standardScrollUntil, undefined);
 transfer(60, 16384);
 assert.equal(standard.standardScrollUntil, now + 240);
+assert.equal(standard.standardScrollBitsPerMs, 16384 * 8 / 60);
 delete standard.standardJPEG;
 delete standard.standardScrollUntil;
 standard.startupBitsPerSecond = 100000000;
@@ -874,6 +875,20 @@ for (const [bytes, age, fragment, scrolling, quality, requests] of [
   hd.checked = true;
 }
 const encodings = {encodingCopyRect:1, pseudoEncodingQualityLevel0:-32};
+{
+  hd.checked = false;
+  for (const [rate, hdRate, capability, quality] of [
+    [undefined, 1000, 1, 3], [2499, Infinity, 1, 1], [2500, 1000, 1, 3], [1500, 1000, undefined, 3]
+  ]) {
+    let offered;
+    RFB.messages.clientEncodings = (_, values) => { offered = values; };
+    const probe = Object.assign(new KeyProbe(), {_fbDepth:24, scrollPreviewQuality:3,
+      standardScrollBitsPerMs:rate, losslessBitsPerMs:hdRate, health:{limits:{constrained_scroll_quality:capability}}});
+    probe._sendEncodings();
+    assert.ok(offered.includes(-32 + quality));
+  }
+  hd.checked = true;
+}
 {
   const events = [];
   RFB.messages.clientEncodings = (_, values) => events.push(values.includes(-25) ? 'jpeg' : 'lossless');
@@ -1712,8 +1727,9 @@ const compact = {...wheel, fullFrameReady:true, hdScrollQuality:3,
   _fbWidth:1280, _fbHeight:1600, previewMotion(q, hold) { previews.push([q, hold]); }};
 hd.checked = false;
 for (const until of [80, 81]) {
-  const probe = {...compact, standardJPEG:true, standardScrollUntil:until, health:{limits}};
+  const probe = {...compact, standardJPEG:true, standardScrollUntil:until, standardScrollBitsPerMs:1500, health:{limits}};
   for (const t of [0,40,80]) probe.trackHDScroll(t,60);
+  assert.equal(probe.standardScrollBitsPerMs, until === 81 ? 1500 : undefined);
   assert.deepEqual(previews.splice(0), until === 81 ? [[3,240]] : []);
 }
 for (const change of [{}, {standardConstrained:false}, {health:{limits:{}}},

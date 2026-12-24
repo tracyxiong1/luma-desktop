@@ -58,11 +58,10 @@ function fastStandardLink(bitsPerSecond, handshakeMs) {
 const SLOW_SCROLL_QUALITY = 3;
 const MEDIUM_SCROLL_QUALITY = 6;
 
-// Only use stronger compression for sustained scrolling on large HD
-// desktops. Older exporters cannot restore lossless pixels at level 1.
-function scrollWireQuality(quality, limits, losslessBitsPerMs) {
+// Older exporters cannot restore lossless pixels at level 1.
+function scrollWireQuality(quality, limits, bitsPerMs, threshold = 2200) {
   return quality === SLOW_SCROLL_QUALITY && limits?.constrained_scroll_quality === 1 &&
-    losslessBitsPerMs < 2200 ? 1 : quality;
+    bitsPerMs < threshold ? 1 : quality;
 }
 // Compressed 1x scroll updates can finish before a lossless 2x sample qualifies.
 const STANDARD_SAMPLE = { bytes: 12 * 1024, ms: 32 };
@@ -510,8 +509,12 @@ class ClearRFB extends RFB {
           // A session that started on JPEG never enters standardConstrained.
           // Look for a costly update during this gesture, not a slow login.
           if (this.standardJPEG && !hd.checked && slow && bytes >= 16 * 1024 &&
-              elapsed >= 60 && now - this.lastWheelAt < 120)
+              elapsed >= 60 && now - this.lastWheelAt < 120) {
             this.standardScrollUntil = now + 240;
+            // Measure the active JPEG transfer. The HD lossless sample may
+            // be absent or stale after switching to standard resolution.
+            this.standardScrollBitsPerMs = bytes * 8 / elapsed;
+          }
           this.slowFrameUntil = slow ? now + SLOW_FRAME_HOLD_MS : 0;
           if (hd.checked && now - this.bottomMoveAt < 120) {
             // Leave the normal completion pull in place. A faster sample
@@ -1152,7 +1155,9 @@ class ClearRFB extends RFB {
       const continuing = now - this.lastWheelAt < 120;
       this.scrollTravel = continuing ? this.scrollTravel + magnitude : magnitude;
       this.lastWheelAt = now;
-      const constrained = this.standardConstrained || (this.standardJPEG && now < this.standardScrollUntil);
+      const recent = now < this.standardScrollUntil;
+      if (!this.scrollPreviewQuality && !recent) this.standardScrollBitsPerMs = undefined;
+      const constrained = this.standardConstrained || (this.standardJPEG && recent);
       if ((constrained && continuing && this.scrollTravel >= 180) || this.scrollPreviewQuality)
         this.previewMotion(SLOW_SCROLL_QUALITY, 240);
       return;
@@ -1872,7 +1877,12 @@ class ClearRFB extends RFB {
         this.standardJPEG = true;
         available.push(encodings.pseudoEncodingQualityLevel0 + 7);
       } else if (this.scrollPreviewQuality) {
-        const level = scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs);
+        // Standard samples come from smaller strips, so allow for the first
+        // chunk arriving before the transfer timer starts.
+        const level = hd.checked
+          ? scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.losslessBitsPerMs)
+          : scrollWireQuality(this.scrollPreviewQuality, this.health?.limits, this.standardScrollBitsPerMs,
+                              NARROW_PULL_BITS_PER_MS);
         const fast = level === 1 && this.fastWheel;
         const sweep = level === MEDIUM_SCROLL_QUALITY && this.narrowSweep;
         available.push(encodings.pseudoEncodingQualityLevel0 + (fast ? 0 : sweep ? 4 : level));
@@ -1921,6 +1931,8 @@ hd.addEventListener('change', () => {
     rfb.restoreTextTimer = null;
     clearTimeout(rfb.scrollEnd);
     rfb.scrollPreviewQuality = 0;
+    rfb.standardScrollUntil = 0;
+    rfb.standardScrollBitsPerMs = undefined;
     rfb._sendEncodings();
     // A HiDPI viewport may also stay at 1× when the output hits its size cap.
     // Wait for the negotiated geometry before asking for another full frame.
