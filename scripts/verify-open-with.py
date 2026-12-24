@@ -265,9 +265,18 @@ builtins.__import__=importing
             result['rapid_settings_search'] = args.rapid_settings_search
             verify(desktop,run,home,probe_argv,ev,state,read,check,result,own,remote=remote,
                    rapid_search=args.rapid_settings_search)
-        ui=wait(lambda:read(desktop/'shell-state.json')if read(desktop/'shell-state.json').get('application_service_ready')else None,'directory')
-        dock=wait(lambda:next((w for w in state()['windows']if w.get('shell_panel')=='dock'and w['visible']),None),'Dock')
-        button=ui['switcher_ui']['buttons']['launcher'];ev('mousemove',round(dock['x']+button['x']+button['width']/2),round(dock['y']+button['y']+button['height']/2),'click',1)
+        def ready_launcher():
+            ui = read(desktop/'shell-state.json')
+            button = ui.get('switcher_ui', {}).get('buttons', {}).get('launcher')
+            if not (ui.get('application_service_ready') and button and button.get('visible') and button.get('enabled')):
+                return None
+            dock = next((w for w in state()['windows'] if w.get('shell_panel') == 'dock' and w['visible']), None)
+            if dock and button['width'] > 0 and button['height'] > 0:
+                return dock, button
+
+        dock, button = wait(ready_launcher, 'visible Dock launcher and ready application directory')
+        ev('mousemove', round(dock['x'] + button['x'] + button['width']/2),
+           round(dock['y'] + button['y'] + button['height']/2), 'click', 1)
         wait(lambda:read(desktop/'shell-state.json').get('catalog_popup_visible')and read(desktop/'shell-state.json').get('switcher_ui',{}).get('catalog_popup_native_focused'),'catalog popup original native focus');ev('key','ctrl+a');ev('type','--clearmodifiers','Files');wait(lambda:read(desktop/'shell-state.json').get('catalog_query')=='Files','actual Files search')
         entries=read(desktop/'shell-state.json')['filtered_catalog'];index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
         for _ in range(index+1):ev('key','Down')
@@ -345,6 +354,9 @@ builtins.__import__=importing
 
         def compact_controls(request):
             current, window = chooser(), dialog()
+            result['compact_observation'] = dict(
+                window=window, same_request=current.get('request') == request,
+                busy=current.get('busy'), selected=current.get('selected'), ui=current.get('ui'))
             if not window or current.get('request') != request or current.get('busy'):
                 return None
             if window['width'] > 320 or window['height'] > 240:

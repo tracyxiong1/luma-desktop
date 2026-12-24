@@ -27,6 +27,8 @@ Window {
     readonly property bool compactLayout: width < 360
     readonly property bool shortLayout: heightLimit < 280
     readonly property bool veryShortLayout: shortLayout && heightLimit < 230
+    // On 240px outputs the Dock can leave only 146px for the entire dialog.
+    readonly property bool inlineTypes: !controller.revealingItem && heightLimit < 170
     readonly property bool emptyChoice: !controller.revealingItem && !controller.busy && !controller.handlers.length
     readonly property size outputSize: Qt.size(bridge.outputWidth, bridge.outputHeight)
     readonly property real outputScale: bridge.panelDisplays[0]?.scale ?? 1
@@ -346,7 +348,8 @@ Window {
             clip: true
             TextArea {
                 text: [qsTr(root.controller.message), root.controller.revealingItem ? ""
-                    : root.controller.defaultApplications.message].filter(message => message.length).join("\n")
+                    : root.controller.defaultApplications.message, root.inlineTypes ? typeLabel.text : ""]
+                    .filter(message => message.length).join("\n")
                 readOnly: true
                 selectByMouse: true
                 activeFocusOnTab: text.length > 0
@@ -367,8 +370,9 @@ Window {
             }
         }
         Label {
+            id: typeLabel
             Layout.fillWidth: true
-            visible: !root.controller.revealingItem
+            visible: !root.controller.revealingItem && !root.inlineTypes
             text: root.controller.defaultApplications.fileTypes ? qsTr("Default for: %1").arg(root.controller.defaultApplications.fileTypes) : ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
