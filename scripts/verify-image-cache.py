@@ -48,6 +48,23 @@ send 45 0 4 310 -1
     assert capture['q0_paint']['encoded_bytes'] == 90
     assert capture['q0_copy']['copied_pixels'] == 900
     assert capture['q0_copy']['modified_pixels'] == 100
+    gaps = metrics['copy_capture_gaps']
+    assert gaps(dict(epoch_ms=100, inputs=[0, 100]), """
+capture 105 0 0 2000 960 1 0 0 0
+damage 786432 786432 -92
+send 110 3 1 300 -1
+send 112 3 2 301 -1
+capture 140 0 0 2000 960 1 0 0 0
+damage 786432 786433 -92
+send 142 3 3 400 -1
+capture 151 0 0 2000 960 1 0 0 0
+damage 786432 1 -92
+send 155 0 4 450 -1
+capture 170 0 0 2000 960 1 0 0 0
+damage 786432 1 -92
+send 175 3 5 500 -1
+capture 210
+""") == [30]
     summarize = metrics['summarize_timeline']
     delivery = metrics['summarize_delivery']
     timeline = dict(inputs=[0, 250, 500, 800], changes=[50, 200, 510, 590, 900],

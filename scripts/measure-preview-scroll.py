@@ -171,6 +171,34 @@ def panel_rollover(timeline, log):
     return dict(boundary_ms=boundary - epoch, captures=captures)
 
 
+def copy_capture_gaps(timeline, log):
+    """Measure send to next capture, including compositor scheduling, on either exporter version."""
+    start = timeline['epoch_ms'] + timeline['inputs'][0]
+    end = timeline['epoch_ms'] + timeline['inputs'][-1]
+    sent = None
+    paced = eligible = False
+    gaps = []
+    for line in log.splitlines():
+        if line.startswith('capture '):
+            fields = line.split()
+            stamp = int(fields[1])
+            if sent is not None and start <= sent <= stamp <= end:
+                gaps.append(stamp - sent)
+            sent = None
+            paced = len(fields) == 10 and fields[6] == '1'
+            eligible = False
+        elif line.startswith('damage ') and paced:
+            copied, changed = map(int, line.split()[1:3])
+            eligible = copied >= 768 * 1024 and changed <= 768 * 1024
+        elif line.startswith('send '):
+            if eligible:
+                _, stamp, quality, _, _, ok = line.split()
+                if quality == '3' and int(ok):
+                    sent = int(stamp)
+            paced = eligible = False
+    return gaps
+
+
 def summarize_capture(timeline, log):
     """Time from the latest exporter capture to the next local send, not presentation."""
     start = timeline['epoch_ms'] + timeline['inputs'][0]
@@ -1602,9 +1630,10 @@ def main():
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
                     markers = ('capture ', 'refresh_ms ', 'damage ', 'pull_ms ', 'encode_start ',
-                               'encode_end ', 'send ', 'sparse ', 'refine ', 'split-hd ', 'shared-hd ')
+                               'encode_end ', 'send ', 'sparse ', 'refine ', 'split-hd ', 'shared-hd ', 'prepare-hd-copy')
                     (base/'luma.capture.log').write_text(''.join(
                         line for line in log.splitlines(True) if line.startswith(markers)))
+                    results[name]['timing']['q3_copy_to_capture_ms'] = copy_capture_gaps(timeline, log)
                     results[name]['timing']['capture_to_send'] = summarize_capture(timeline, log)
                     if args.floating_bar:
                         results[name]['split_hd'] = sum(line.startswith('split-hd ') for line in log.splitlines())

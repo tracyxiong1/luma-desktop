@@ -345,7 +345,7 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
 // Send the same sealed partial frame as the compositor while the viewer
 // has requested only its one-pixel connection probe.
 static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
-                               const void *pixels, uint16_t width, uint16_t height) {
+                               const void *pixels, uint16_t width, uint16_t height, int prepare) {
     int channel[2], waiting = -1, previous = viewer;
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
     viewer = channel[1];
@@ -373,14 +373,20 @@ static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
     close(fd);
     assert(!frame(channel[0], screen, &waiting));
     assert(!sraRgnEmpty(client->copyRegion));
-    assert(awaiting_copy && !awaiting_pull);
+    assert(awaiting_copy == prepare && awaiting_pull == !prepare);
     assert(!resume_capture(channel[0], client));
     char byte;
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
     sraRgnMakeEmpty(client->requestedRegion);
     sraRegion *saved = sraRgnCreateRgn(client->copyRegion);
     sraRgnMakeEmpty(client->copyRegion);
+    if (!prepare) {
+        assert(!resume_capture(channel[0], client));
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+        sraRgnOr(client->requestedRegion, saved);
+    }
     assert(!resume_capture(channel[0], client));
+    sraRgnMakeEmpty(client->requestedRegion);
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'N');
     assert(!resume_capture(channel[0], client));
     assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
@@ -419,7 +425,7 @@ static void check_tall_damage(rfbScreenInfoPtr screen, rfbClientPtr client) {
                 frame[y][x] = y < HEADER || x < SIDE ? backing[Y + y][X + x] :
                     y - dy < HEADER || y - dy >= HEIGHT ? UINT32_MAX : backing[Y + y - dy][X + x];
         frame[4][63] ^= 1;
-        if (dy > 0) check_probe_pacing(screen, client, frame, WIDTH, HEIGHT);
+        if (dy > 0) check_probe_pacing(screen, client, frame, WIDTH, HEIGHT, 1);
         else refresh(screen, (const char *)frame, WIDTH, HEIGHT, X, Y, 1);
         assert(client->copyDY == dy);
         int top = Y + HEADER + (dy > 0 ? dy : 0);
@@ -1915,12 +1921,12 @@ static void check_damage(rfbScreenInfoPtr screen) {
                         col < sidebar ? backing[Y + row][X + col] :
                         source < 0 || source >= LARGE ? UINT32_MAX : backing[Y + source][X + col];
             }
-            if (width == 2144 && abs(dy) == 36) {
+            if (width == 2144 && abs(dy) <= 480) {
                 // A fast wheel can outrun the next full pull. Each verified
                 // copy should release exactly one capture after it drains.
                 int quality = client->tightQualityLevel;
-                client->tightQualityLevel = 0;
-                check_probe_pacing(screen, client, shifted, width, LARGE);
+                client->tightQualityLevel = abs(dy) == 36 ? 0 : 3;
+                check_probe_pacing(screen, client, shifted, width, LARGE, abs(dy) < 480);
                 client->tightQualityLevel = quality;
                 awaiting_pull = panes[i].waiting;
             } else {

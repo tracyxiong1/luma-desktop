@@ -1913,10 +1913,18 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     // During rapid HD scrolling, prepare one frame as soon as the verified
     // copy drains. Waiting for another pull here adds a network round trip.
     // Keep full repaints pull-paced so slow links cannot queue stale frames.
-    if (awaiting_pull && current && current->tightQualityLevel == 0 &&
-        width * height > MAX_GRID_PIXELS && !sraRgnEmpty(current->copyRegion)) {
-        awaiting_pull = 0;
-        defer = 1;
+    if (awaiting_pull && current && width * height > MAX_GRID_PIXELS &&
+        !sraRgnEmpty(current->copyRegion)) {
+        // Quality 3 can also run out of prepared frames after a mostly
+        // copied pane. Bound both the reusable area and remaining paint.
+        const int mostly_copy = current->tightQualityLevel == 3 &&
+            region_pixels(current->copyRegion) >= MAX_GRID_PIXELS &&
+            region_pixels(current->modifiedRegion) <= MAX_GRID_PIXELS;
+        if (current->tightQualityLevel == 0 || mostly_copy) {
+            awaiting_pull = 0;
+            defer = 1;
+            if (mostly_copy && trace_enabled) fprintf(stderr, "prepare-hd-copy\n");
+        }
     }
     if (defer) awaiting_copy = 1;
 
