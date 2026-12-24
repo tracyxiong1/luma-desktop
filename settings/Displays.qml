@@ -622,6 +622,7 @@ ApplicationWindow {
             ({name: item.modelData.name, rect: box(item), details: item.details,
               label: item.shortName, label_visible: item.contentItem.visible})) : []
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
+            display_image: box(displayImage), display_image_ready: displayImage.status === Image.Ready,
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             confirmation_visible: confirmDisplay.opened, keep_display: box(keepDisplay), revert_display: box(revertDisplay),
             virtual_primary_scale: box(virtualPrimaryScale), virtual_primary_popup: virtualPrimaryScale.popup.visible,
@@ -1940,17 +1941,61 @@ ApplicationWindow {
                         id: displaySummary
                         anchors.centerIn: parent
                         spacing: theme.tokens.space.xs
-                        Rectangle {
+                        Item {
+                            id: monitor
                             visible: !window.compactWidth
-                            width: 114; height: 72; radius: theme.tokens.radius.small
-                            color: theme.tokens.colors.illustration; border { width: 4; color: theme.tokens.colors.illustrationEdge }
+                            width: 152; height: 81
                             anchors.horizontalCenter: parent.horizontalCenter
+                            readonly property var desktop: visible && wallpapers.displays.length === 1
+                                ? wallpapers.get(wallpapers.displays[0].name) : null
+                            readonly property real ratio: window.displayState.ready
+                                ? window.displayState.output.width / Math.max(1, window.displayState.output.height) : 1.6
                             Rectangle {
-                                width: 48; height: 4; radius: theme.tokens.radius.tiny; color: theme.tokens.colors.illustrationEdge
-                                anchors { top: parent.bottom; topMargin: 5; horizontalCenter: parent.horizontalCenter }
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.top: bezel.bottom
+                                width: Math.min(26, bezel.width * 0.34); height: 10
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: "#555860" }
+                                    GradientStop { position: 1; color: "#d9dce2" }
+                                }
+                            }
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: bezel.y + bezel.height + 9
+                                width: Math.min(46, bezel.width * 0.55); height: 3; radius: 1.5
+                                gradient: Gradient {
+                                    GradientStop { position: 0; color: "#e4e7ed" }
+                                    GradientStop { position: 1; color: "#777b85" }
+                                }
+                            }
+                            Rectangle {
+                                id: bezel
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.verticalCenterOffset: -6
+                                width: Math.round(Math.min(144, 61 * monitor.ratio)) + 8
+                                height: Math.round(Math.min(61, 144 / monitor.ratio)) + 8
+                                radius: 6
+                                color: "#17181b"
+                                border.color: theme.highContrast ? theme.tokens.colors.text
+                                    : theme.scheme === "dark" ? "#858790" : "#54565c"
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    color: displayImage.backdrop
+                                    Luma.WallpaperImage {
+                                        id: displayImage
+                                        anchors.fill: parent
+                                        customSource: monitor.desktop ? monitor.desktop.source : ""
+                                        placement: monitor.desktop ? monitor.desktop.imageFit : "fill"
+                                        loadImage: !!monitor.desktop
+                                        asynchronous: true
+                                        sourceSize.width: 320
+                                        Accessible.ignored: true
+                                    }
+                                }
                             }
                         }
-                        Item { visible: !window.compactWidth; width: 1; height: 9 }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: window.displayState.ready ? window.displayState.output.width + " × " + window.displayState.output.height + " · "

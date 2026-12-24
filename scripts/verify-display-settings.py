@@ -266,6 +266,15 @@ def main():
                     wait(lambda:app()['width']<=width and app()['height']<=output['work_area']['height'],
                          'settings fits the actual current work area')
                     wait(lambda:app()['buffer']['width']==round(app()['width']*scale),'settings has actual native scaled buffers')
+                    if not args.installed_bundle and app()['width'] >= 580:
+                        def preview_ready():
+                            ui = settings()['ui']
+                            frame = ui['display_image']
+                            return frame if (ui['display_image_ready'] and frame['height'] > 0
+                                             and abs(frame['width'] - frame['height'] * width / height) <= 1) else None
+                        frame = wait(preview_ready, 'wallpaper thumbnail follows confirmed display proportions')
+                        assert not frame['active_focus_on_tab']
+                        record('wallpaper thumbnail reflects the active display', frame=frame, scale=scale)
                     record('real settings apply resizes output, commits layouts and retains the original window',output=output)
                 events=settings()['events'][previous_events:]
                 assert len([e for e in events if e['event']=='queued'])==4
