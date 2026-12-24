@@ -62,8 +62,18 @@ def review(desk, identifier='reviewed'):
         state = section(desk)
         return next((box for row, box in zip(state.get('installed', []), state.get('reviews', []))
                      if row['id'] == identifier), None)
-    desk.click(desk.window(SETTINGS), wait(manage_button, 'installed widget Manage button'))
-    wait(lambda: section(desk).get('draft') == identifier, 'actual extension settings')
+    desk.click_settled(SETTINGS, manage_button, 'installed widget Manage button')
+
+    def review_ready():
+        state = section(desk)
+        if state.get('draft') != identifier or state.get('chooser_visible'):
+            return False
+        # The draft changes before Qt lays out the review and transfers focus.
+        rows = [state.get(key) for key in ('enabled', 'clock', 'uptime', 'remove')]
+        return (all(rows) and rows[0]['focused'] and
+                all(a['y'] + a['height'] <= b['y'] for a, b in zip(rows, rows[1:])))
+
+    wait(review_ready, 'review focus and non-overlapping permission and removal controls')
 
 
 def change(desk, setting, expected):
