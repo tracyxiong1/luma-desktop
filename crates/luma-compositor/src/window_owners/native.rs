@@ -106,6 +106,7 @@ impl Luma {
         // A transient can map before its window owner is verified. Once it
         // becomes eligible to block its parent, reconcile the active chain.
         self.enforce_modal_focus();
+        self.resume_presentation_focus(&window);
         Ok(json!({"owner_binding":binding.to_string()}))
     }
 }

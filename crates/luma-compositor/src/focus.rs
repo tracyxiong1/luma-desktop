@@ -627,7 +627,7 @@ impl Luma {
                 || self.active_window.as_ref() == Some(&parent)
                     && self.trusted_transient_relation(window, &parent)
         } else {
-            launch_foreground
+            launch_foreground || first && self.take_presentation_focus(window)
         };
         if take_focus {
             let result = self.activate_with_authority(window, launch_authority.clone());

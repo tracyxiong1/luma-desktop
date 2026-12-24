@@ -30,6 +30,8 @@ struct ClientInput {
     edge: GestureEdge<InputOrigin>,
     started: Instant,
     choice: u64,
+    next_window_id: u64,
+    presenter: Option<u64>,
     press: u32,
     release: Option<u32>,
     control_press: Option<u64>,
@@ -106,6 +108,8 @@ impl Luma {
                     edge,
                     started,
                     choice,
+                    next_window_id: self.next_window_id,
+                    presenter: None,
                     press: serial,
                     release: None,
                     control_press,
@@ -132,6 +136,78 @@ impl Luma {
                 }
             }
             _ => {}
+        }
+    }
+
+    // Some native clients open a separate fullscreen presenter after F5
+    // without requesting an xdg-activation token. Consume only the same
+    // client's delivered key, never an app id or a shared XWayland seat.
+    pub(crate) fn take_presentation_focus(&mut self, target: &Window) -> bool {
+        let Some(input) = self.client_activation.input.as_ref() else {
+            return false;
+        };
+        const KEY_F5: u32 = 63; // evdev
+        if input.issued
+            || input.edge.kind() != GestureKind::Key
+            || input.edge.code() != KEY_F5
+            || input.started.elapsed() >= Duration::from_secs(1)
+            || input
+                .edge
+                .entry_order()
+                .checked_add(u64::from(input.release.is_some()))
+                != Some(self.shell_input.last_order())
+            || input.edge.origin().is_none()
+            || input.edge.origin() != self.capture_shell_input_origin()
+            || input.choice != self.launch_intents.choice
+            || self.active_window.as_ref() != Some(&input.window)
+            || !self.popup_return_target_valid(&input.window)
+            || input
+                .window
+                .toplevel()
+                .is_none_or(|top| top.wl_surface() != &input.surface)
+            || self
+                .window_ids
+                .get(target)
+                .is_none_or(|id| *id < input.next_window_id)
+            || target
+                .toplevel()
+                .and_then(|top| top.wl_surface().client())
+                .is_none_or(|client| client.id() != input.client)
+            || !self.window_is_fullscreen(target)
+            || !self.on_current_workspace(target)
+        {
+            return false;
+        }
+        // External apps can attach their first buffer before the owner
+        // check completes. Reserve one role, then recheck the entire input
+        // and workspace decision when its owner is admitted.
+        let id = self.window_ids[target];
+        if input.presenter.is_some_and(|pending| pending != id) {
+            return false;
+        }
+        if !self.window_workspace_admitted(target) {
+            self.client_activation.input.as_mut().unwrap().presenter = Some(id);
+            return false;
+        }
+        self.client_activation.input.as_mut().unwrap().issued = true;
+        self.note_focus_choice_without_receipt();
+        true
+    }
+
+    pub(crate) fn resume_presentation_focus(&mut self, target: &Window) {
+        if self
+            .client_activation
+            .input
+            .as_ref()
+            .and_then(|input| input.presenter)
+            .is_some_and(|id| self.window_ids.get(target) == Some(&id))
+            && self.mapped_windows.contains(target)
+            && self.window_has_buffer(target)
+            && !self.window_parents.contains_key(target)
+            && !self.minimized_windows.contains_key(target)
+            && self.take_presentation_focus(target)
+        {
+            self.activate(target);
         }
     }
 
