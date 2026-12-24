@@ -1147,6 +1147,21 @@ def wheel_segments(wheel):
     return [sum(group) for _, group in groupby(deltas, key=lambda delta: delta > 0)]
 
 
+def wheel_excursions(wheel, samples):
+    """Observed CSS offsets per direction, including the final smooth-scroll tail."""
+    baseline = samples[0][1]
+    groups = [list(group) for _, group in groupby(
+        (row for row in wheel if row[2]), key=lambda row: row[2] > 0)]
+    rows = []
+    for index, group in enumerate(groups):
+        start = group[0][0]
+        end = groups[index+1][0][0] if index+1 < len(groups) else math.inf
+        offsets = [y-baseline for t, y in samples if start <= t < end]
+        rows.append(dict(delta=sum(row[2] for row in group), events=len(group),
+                         min_px=min(offsets, default=None), max_px=max(offsets, default=None)))
+    return rows
+
+
 def trace_reversals(canvas, point, base):
     """Repeat the measured wheel path without changing Chrome's scroll position."""
     wire = base/'process.log'
@@ -1691,10 +1706,11 @@ def main():
                     results[name]['offset'] = positions[-1] - positions[0]
                     if args.trace_pointer:
                         wheel = json.loads((base/f'{name}-scroll.wheel').read_bytes())
-                        if args.trace_reversals:
+                        if args.trace_reversals or (args.chrome and args.from_dock and not args.feed):
                             results[name]['disable_smooth_scrolling'] = args.disable_smooth_scrolling
                             results[name]['wheel_segments'] = wheel_segments(wheel)
                             samples = page_samples(base/f'{name}-scroll.txt')
+                            results[name]["excursions"] = wheel_excursions(wheel, samples)
                             (base/f'{name}-positions.json').write_text(json.dumps(samples) + '\n')
                         (base/f'{name}-wheel.json').write_text(json.dumps(wheel) + '\n')
                         assert wheel and all(mode == 0 for _, mode, _ in wheel), wheel
@@ -1896,6 +1912,8 @@ def main():
                 assert all(abs(row['offset'] - steps * 120) <= 1 for row in results.values()), results
             else:
                 assert all(abs(row['offset']) <= 1 for row in results.values()), results
+            if args.chrome and args.from_dock and args.trace_pointer and not args.feed and not args.line_wheel:
+                assert results['luma']['wheel_segments'] == [2400, -2400] * 3, results['luma']['wheel_segments']
             assert abs(results['tiger']['span'] - results['luma']['span']) <= .05 * results['tiger']['span']
         if args.trace_pointer:
             assert results['luma']['page_wheel']['total'] == (steps * 120 if args.feed else 0), results['luma']['page_wheel']

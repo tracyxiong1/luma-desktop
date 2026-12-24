@@ -20,6 +20,13 @@ def block(i):
 
 def check_motion_timing():
     metrics = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))
+    excursions = metrics['wheel_excursions'](
+        [[1,0,120], [2,0,0], [3,0,240], [5,0,-360], [6,0,120]],
+        [[0,10], [2,12], [5,16], [6,9], [8,11]])
+    assert excursions == [
+        dict(delta=360, events=2, min_px=2, max_px=2),
+        dict(delta=-360, events=1, min_px=6, max_px=6),
+        dict(delta=120, events=1, min_px=-1, max_px=1)]
     capture = metrics['summarize_capture'](dict(epoch_ms=0, inputs=[10, 100]), """
 send 0 0 1 200 -1
 capture 20 0 0 100 100 1 0 0 0
