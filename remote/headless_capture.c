@@ -890,9 +890,11 @@ static int restore_hover(rfbClientPtr client) {
     sraRgnDestroy(area);
     if (!found) return 1;
     size_t restored = 0;
-    sraRect runs[4];
+    // Thin changed seams can split a clean Dock into one run per icon.
+    enum { MAX_HOVER_RUNS = 12 };
+    sraRect runs[MAX_HOVER_RUNS];
     int sent = 0;
-    for (int x = r.x1; x < r.x2 && sent < 4; ++x) {
+    for (int x = r.x1; x < r.x2 && sent < MAX_HOVER_RUNS; ++x) {
         int start = x;
         while (x < r.x2 && matches_strip_column(s, r, x)) ++x;
         if (x - start < 64) continue;

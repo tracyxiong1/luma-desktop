@@ -1452,6 +1452,21 @@ static void check_strip(rfbClientPtr client, int level) {
     refine_after_scroll(client);
     assert(!refine && !sraRgnEmpty(client->requestedRegion));
     check_damage_and_clear(client, header);
+    // Five single-pixel changes split six clean icons into separate runs.
+    refine = sraRgnCreateRect(0, ROWS-128, 768, ROWS);
+    sraRegion *seams = sraRgnCreate();
+    for (int x = 128; x < 768; x += 128) {
+        backing[ROWS-1][x] ^= 1;
+        sraRegion *column = sraRgnCreateRect(x, ROWS-128, x+1, ROWS);
+        sraRgnOr(seams, column);
+        sraRgnDestroy(column);
+    }
+    assert(restore_hover(client));
+    check_region(refine, seams);
+    assert(!sraRgnEmpty(client->requestedRegion));
+    for (int x = 128; x < 768; x += 128) backing[ROWS-1][x] ^= 1;
+    clear_refinement();
+    sraRgnDestroy(seams);
     // A short reversal leaves one small unchanged icon and one changed.
     refine = sraRgnCreateRect(400, ROWS-128, 656, ROWS);
     for (int x = 528; x < 656; ++x) backing[ROWS-1][x] ^= 1;
