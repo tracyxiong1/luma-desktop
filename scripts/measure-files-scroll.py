@@ -164,7 +164,13 @@ def exercise(page, live, run, control, report, link):
             const pixels = read();
             samples.push(ink.filter(i=>pixels[i]<140).length/ink.length);
         }
-        return samples;
+        const after = [];
+        for (let n=0; n<12; n++) {
+            await new Promise(resolve=>setTimeout(resolve,100));
+            const pixels = read();
+            after.push(ink.filter(i=>pixels[i]<140).length/ink.length);
+        }
+        return {samples, after};
     }"""
     for key, step in (("edge_ink", 12), ("fine_edge_ink", 2), ("bottom_edge_ink", -2)):
         if step < 0:
@@ -175,8 +181,14 @@ def exercise(page, live, run, control, report, link):
             report["bottom_offset"] = layout()["contentY"]
         if key == "fine_edge_ink":
             time.sleep(.2)  # Start a new gesture after the momentum tail.
-        samples = report[key] = canvas.evaluate(edge_probe, [x, y, step])
+        link['delivery_trace'] = []
+        result = canvas.evaluate(edge_probe, [x, y, step])
+        samples = report[key] = result['samples']
+        report[key + '_after'] = result['after']
+        report[key + '_bytes'] = sum(size for _, size in link['delivery_trace'])
+        print(key, min(samples), min(samples[-5:]), result['after'][-1], flush=True)
         assert min(samples) < .9 and min(samples[-5:]) >= .95, (key, samples)
+        assert min(result['after'][-5:]) >= .95, (key, result['after'])
 
 
 def main():
@@ -191,9 +203,13 @@ def main():
     parser.add_argument('--probe-after-input', action='store_true',
                         help='make an idle graphics check due just after the first wheel event')
     parser.add_argument('--width', type=int, choices=(700,804), default=804)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='launch a validated release with its unmodified viewer')
     args = parser.parse_args()
     if args.fixed_scroll_timer:
         args.trace_pulls = True
+    if args.installed_bundle and (args.trace_pulls or args.probe_after_input):
+        parser.error('viewer instrumentation requires a workspace run')
     base = Path(tempfile.mkdtemp(prefix='files-scroll-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'session'
@@ -203,16 +219,23 @@ def main():
     report = dict(passed=False, settled_log=args.settled_log, minute_rollover=args.minute_rollover, width=args.width, trace_pulls=args.trace_pulls,
                   fixed_scroll_timer=args.fixed_scroll_timer, probe_after_input=args.probe_after_input, mbps=args.mbps, runs=[])
     try:
-        with (session['launch'](run, home, None, demo=False, remote=True,
-                                extra_env={'LUMA_FILES_SETTLED_SCROLL_LOG': '1' if args.settled_log else '0'},
-                                extra_args=['--headless','--desktop-preview','--profile','release']) as (_,live),
+        launch = session['launch']
+        if args.installed_bundle:
+            product, bundle, launch = session['installed_launch'](*args.installed_bundle)
+            report['installed_bundle'] = {k: bundle[k] for k in ('name', 'commit', 'profile')}
+        with (launch(run, home, None, demo=False, remote=True,
+                     extra_env={'LUMA_FILES_SETTLED_SCROLL_LOG': '1' if args.settled_log else '0'},
+                     extra_args=['--headless', '--desktop-preview', '--profile', 'release']) as (_,live),
               ControlClient(live['runtime']) as control):
+            if args.installed_bundle:
+                assert Path('/proc', str(live['shell_pid']), 'cwd').resolve(strict=True) == product
             url = (run/'remote-url').read_text().strip()
             with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=round(args.mbps*1e6),
                                     path='/websocket')) as proxy, sync_playwright() as driver:
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 page = browser.new_page(viewport=dict(width=args.width, height=852))
-                source = (ROOT/'remote/viewer.js').read_text()
+                if args.trace_pulls or args.probe_after_input:
+                    source = (ROOT/'remote/viewer.js').read_text()
                 if args.fixed_scroll_timer:
                     timer = 'fastScroll ? 16 : 32'
                     assert source.count(timer) == 1

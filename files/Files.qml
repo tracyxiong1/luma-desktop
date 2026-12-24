@@ -5163,6 +5163,9 @@ ApplicationWindow {
                 GridView {
                     id: listing
                     objectName: "files-list"
+                    // Keep text on whole rows of pixels during rebound so remote
+                    // viewers can reuse the previous frame with CopyRect.
+                    pixelAligned: true
                     Luma.PixelScroll {
                         id: listingScroll
                         stretchLimit: 10
