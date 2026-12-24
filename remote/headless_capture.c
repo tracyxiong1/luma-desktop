@@ -1242,8 +1242,9 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     // Two full-width safety strips are needed around a partial copy.
     // Skip scanning short rows when even a zero-width hole cannot pay for them.
     const int min_saved = 8 * 1024;
-    if (shift <= 48 && shift < length && shift < second && length + second >= height / 2 &&
-        (gap - 2 * shift) * width >= min_saved) {
+    const int columns = separated && shift > 48 && shift <= 96;
+    if (columns || (shift <= 48 && shift < length && shift < second && length + second >= height / 2 &&
+        (gap - 2 * shift) * width >= min_saved)) {
         int left = width, right = 0;
         for (int row = top + length; row < other; ++row) {
             const char *line = pixels + row * stride;
@@ -1256,8 +1257,25 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             right = col;
             if (right - left > width / 2) break;
         }
+        // Large shifts consume both safety strips. Instead use full-height
+        // columns with disjoint x ranges, even after the vertical move.
+        if (columns && right > left && right - left <= width / 2 &&
+            gap * width - (other + second - top) * (right - left) >= min_saved) {
+            int a = y + top, b = y + other + second;
+            sraRegion *sides = sraRgnCreateRect(x, a, x + width, b);
+            sraRegion *hole = sraRgnCreateRect(x + left, a, x + right, b);
+            sraRgnSubtract(sides, hole);
+            rfbDoCopyRegion(screen, sides, 0, dy);
+            sraRgnDestroy(hole);
+            sraRgnDestroy(sides);
+            copied->middle_start = a;
+            copied->middle_end = b;
+            if (trace_enabled)
+                fprintf(stderr, "scroll-columns %d %d %d %d %d\n", width, height, dy, left, right);
+            return 1;
+        }
         const int saved = (gap - shift) * (width - (right - left)) - shift * width;
-        if (right > left && right - left <= width / 2 && saved >= min_saved) {
+        if (!columns && right > left && right - left <= width / 2 && saved >= min_saved) {
             // Keep source and destination bands disjoint across the
             // change in width, regardless of rectangle traversal order.
             int above = dy < 0 ? -dy : 0, below = dy > 0 ? dy : 0;
