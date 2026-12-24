@@ -227,10 +227,19 @@ def summarize_delivery(timeline, frames):
     pauses = [(a, b) for a, b in continuous if b - a >= 150]
     # Updates are decoded serially. A fragment interval can include both
     # network waits and browser work. Its complement need not be idle time.
-    overlap = sum(max(0, min(b, f['end']) - max(a, f['start']))
-                  for a, b in pauses for f in frames)
+    by_update = dict(copy_rect=0, other=0, unclassified=0)
+    for frame in frames:
+        rects = frame.get('rectangles')
+        kind = 'unclassified'
+        if rects:
+            # A CopyRect update may also contain many new Tight strips.
+            kind = 'copy_rect' if any(r['encoding'] == 1 for r in rects) else 'other'
+        by_update[kind] += sum(max(0, min(b, frame['end']) - max(a, frame['start']))
+                               for a, b in pauses)
+    overlap = sum(by_update.values())
     duration = sum(b - a for a, b in pauses)
     return dict(count=len(pauses), duration_ms=round(duration, 2),
+                fragmented_by_update_ms={k: round(v, 2) for k, v in by_update.items()},
                 fragmented_ms=round(overlap, 2), remaining_ms=round(duration - overlap, 2))
 
 

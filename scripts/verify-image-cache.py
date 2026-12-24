@@ -28,7 +28,13 @@ def check_motion_timing():
     frames = [dict(start=100, end=450), dict(start=490, end=530)]
     assert delivery(timeline, frames)['count'] == 2
     timeline['input_break'] = [250, 500]
-    assert delivery(timeline, frames) == dict(count=1, duration_ms=150, fragmented_ms=100, remaining_ms=50)
+    assert delivery(timeline, frames) == dict(count=1, duration_ms=150, fragmented_ms=100, remaining_ms=50,
+        fragmented_by_update_ms=dict(copy_rect=0, other=0, unclassified=100))
+    mixed = [dict(start=10, end=110, rectangles=[dict(encoding=7), dict(encoding=1)]),
+             dict(start=110, end=170, rectangles=[dict(encoding=7)]),
+             dict(start=170, end=230, rectangles=None)]
+    assert delivery(timeline, mixed)['fragmented_by_update_ms'] == dict(
+        copy_rect=60, other=60, unclassified=30)
     timeline['ticks'] = [0, 50, 70, 200, 510, 590, 900]
     timeline['exports'] = [50, 85, 200, 201, 360]
     report = summarize(timeline)
