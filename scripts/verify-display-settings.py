@@ -33,9 +33,12 @@ def main():
     parser.add_argument('--default-output-limit', action='store_true')
     parser.add_argument('--background-updates', action='store_true')
     parser.add_argument('--preview-recovery', action='store_true')
+    parser.add_argument('--compact-controls', action='store_true')
     parser.add_argument('--large-snapshot', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.compact_controls and (args.remote_input or args.installed_bundle or args.preview_recovery):
+        parser.error('compact controls require native input on a source build without preview recovery')
     if args.remote_input and args.default_output_limit:
         parser.error('remote sessions reserve their own output size')
     if args.remote_input and args.background_updates:
@@ -380,6 +383,34 @@ def main():
                 wait(lambda:restored(trial) and app() is None,'settings process exits and the compositor reverts',10)
                 assert saved.read_bytes()==previous
                 record('losing the original Settings process restores the confirmed output and profile')
+            if args.compact_controls:
+                ev('windowsize', '--sync', session['host_window'], 320, 480)
+                wait(lambda: settings()['model']['output']['width'] == 320 and app()['width'] <= 320
+                     and settings()['ui']['compact_width'] and not settings()['ui']['scrolling'],
+                     'single display fits a narrow host')
+                ui = settings()['ui']
+                group = ui['display_controls']
+                controls = [ui[key] for key in ('width', 'height', 'scale')]
+                assert group['x'] >= 0 and group['x'] + group['width'] <= 320, group
+                assert len({item['x'] + item['width'] for item in controls}) == 1
+                for item in controls:
+                    assert group['x'] < item['x'] and item['x'] + item['width'] < group['x'] + group['width']
+                    assert group['y'] < item['y'] and item['y'] + item['height'] < group['y'] + group['height']
+                assert not ui['display_image_ready']
+                assert (ui['displayed_width'], ui['displayed_height']) == (320, 480)
+                click('scale', require_enabled=True)
+                ev('key', 'Home', 'Down', 'Return')
+                wait(lambda: settings()['model']['draft']['scale'] == 1.25, 'narrow scale choice')
+                assert settings()['ui']['displayed_width'] == settings()['model']['draft']['width'] == 640
+                click('reset')
+                wait(lambda: not settings()['model']['dirty'] and settings()['ui']['displayed_width'] == 320,
+                     'narrow reset restores the current host width')
+                wait(lambda: not settings()['ui']['scrolling'], 'narrow controls settle')
+                time.sleep(.2)  # Allow the reset frame to reach the host.
+                capture(session['display'],session['xauthority'],run/'compact.png',session['host_window'])
+                record('single display controls fit and remain editable at 320 pixels', group=group, controls=controls)
+                ev('windowsize', '--sync', session['host_window'], 1280, 800)
+                wait(lambda: settings()['model']['output']['width'] == 1280, 'restore host dimensions')
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()
             if noise:

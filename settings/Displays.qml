@@ -406,6 +406,12 @@ ApplicationWindow {
             }
         }
     }
+    component DisplayDivider: Rectangle {
+        Layout.columnSpan: 2
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.10)
+    }
     component DisplayDimension: SpinBox {
         id: dimension
         implicitHeight: Math.max(26, contentItem.implicitHeight + 8)
@@ -422,7 +428,9 @@ ApplicationWindow {
         }
         required property string axis
         required property int minimum
-        from: minimum
+        // Host resizes can go below the minimum for a new output request.
+        // Show the current draft faithfully until the user edits it.
+        from: Math.min(minimum, window.displayState.draft[axis])
         to: Math.max(minimum, window.displayState["max_" + axis])
         stepSize: 4
         editable: true
@@ -622,6 +630,7 @@ ApplicationWindow {
             ({name: item.modelData.name, rect: box(item), details: item.details,
               label: item.shortName, label_visible: item.contentItem.visible})) : []
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
+            display_controls: box(displayControls), displayed_width: desktopWidth.value, displayed_height: desktopHeight.value,
             display_image: box(displayImage), display_image_ready: displayImage.status === Image.Ready,
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             confirmation_visible: confirmDisplay.opened, keep_display: box(keepDisplay), revert_display: box(revertDisplay),
@@ -2050,38 +2059,47 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                     }
                 }
-                GridLayout {
+                PreferenceGroup {
+                    id: displayControls
                     visible: !window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available
-                    columns: 2
-                    Layout.fillWidth: true
-                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-                    columnSpacing: theme.tokens.space.section; rowSpacing: theme.tokens.space.control
-                    Label { Layout.fillWidth: true; text: qsTr("Desktop width") }
-                    DisplayDimension {
-                        id: desktopWidth
-                        Layout.preferredWidth: 130
-                        axis: "width"
-                        minimum: 640
-                        Accessible.name: qsTr("Desktop width")
-                    }
-                    Label { Layout.fillWidth: true; text: qsTr("Desktop height") }
-                    DisplayDimension {
-                        id: desktopHeight
-                        Layout.preferredWidth: 130
-                        axis: "height"
-                        minimum: 480
-                        Accessible.name: qsTr("Desktop height")
-                    }
-                    Label { Layout.fillWidth: true; text: qsTr("Scale") }
-                    PreferenceChoice {
-                        id: scaleChoice
-                        Layout.preferredWidth: 130
-                        model: window.displayState.supported_scales.map(value => Math.round(value*100) + "%")
-                        currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
-                        enabled: window.displayState.can_edit
-                        Accessible.name: qsTr("Display scale")
-                        Accessible.onPressAction: if (enabled) popup.open()
-                        onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
+                    GridLayout {
+                        columns: 2
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 14
+                        Layout.rightMargin: 14
+                        Layout.topMargin: 8
+                        Layout.bottomMargin: 8
+                        columnSpacing: theme.tokens.space.md
+                        rowSpacing: 8
+                        Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: qsTr("Desktop width") }
+                        DisplayDimension {
+                            id: desktopWidth
+                            Layout.preferredWidth: 130
+                            axis: "width"
+                            minimum: 640
+                            Accessible.name: qsTr("Desktop width")
+                        }
+                        DisplayDivider {}
+                        Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: qsTr("Desktop height") }
+                        DisplayDimension {
+                            id: desktopHeight
+                            Layout.preferredWidth: 130
+                            axis: "height"
+                            minimum: 480
+                            Accessible.name: qsTr("Desktop height")
+                        }
+                        DisplayDivider {}
+                        Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: qsTr("Scale") }
+                        PreferenceChoice {
+                            id: scaleChoice
+                            Layout.preferredWidth: 130
+                            model: window.displayState.supported_scales.map(value => Math.round(value*100) + "%")
+                            currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
+                            enabled: window.displayState.can_edit
+                            Accessible.name: qsTr("Display scale")
+                            Accessible.onPressAction: if (enabled) popup.open()
+                            onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
+                        }
                     }
                 }
                 RowLayout {
