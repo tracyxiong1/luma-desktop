@@ -124,8 +124,11 @@ def main():
         desk.send('mousemove', 8, 30)
         desk.send('key', 'Home')
         wait(lambda: view(desk)[control + '_highlight'] == 0, control + ' first entry')
+        # Pace native XTEST taps through the popup transition. Keep RFB input
+        # unchanged and require exactly one highlight change for every tap.
+        down = ('Down',) if desk.remote else ('--delay', '50', 'Down')
         for position in range(1, index + 1):
-            desk.send('key', 'Down')
+            desk.send('key', *down)
             wait(lambda: view(desk)[control + '_highlight'] == position, control + f' entry {position}')
         desk.send('key', 'Return')
         return wait(lambda: current if (current := view(desk))['selection'] == list(selection) else None,
