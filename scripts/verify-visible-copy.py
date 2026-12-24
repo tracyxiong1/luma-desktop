@@ -13,7 +13,7 @@ with sync_playwright() as driver:
     try:
         page = browser.new_page()
         result = page.evaluate("""async url => {
-            const {copyVisibleStrip} = await import(url);
+            const {copyVisibleStrip, installCanvasDamage} = await import(url);
             const w = 2240, h = 1408;
             function surface() {
                 const c = document.createElement('canvas');
@@ -26,18 +26,29 @@ with sync_playwright() as driver:
             const values = new Uint32Array(image.data.buffer);
             for (let i=0; i<values.length; i++) values[i] = 0xff000000 | Math.imul(i, 7919);
             front.putImageData(image,0,0);
-            const display = {
-                _viewportLoc:{x:0,y:0,w,h}, pending:()=>false,
+            class Display {
+                pending() { return false; }
+                _damage(x,y,width,height) {
+                    const box = this._damageBounds;
+                    box.left = Math.min(box.left,x);
+                    box.right = Math.max(box.right,x+width);
+                    box.top = Math.min(box.top,y);
+                    box.bottom = Math.max(box.bottom,y+height);
+                }
                 blitImage(x,y,width,height,data) {
                     back.putImageData(new ImageData(data,width,height),x,y);
+                    this._damage(x,y,width,height);
                 }
-            };
+            }
             let checked = 0;
             for (const dy of [-24,-5,5,24]) {
                 back.putImageData(image,0,0);
                 expected.putImageData(image,0,0);
+                const display = new Display();
+                display._viewportLoc = {x:0,y:0,w,h};
+                installCanvasDamage(display);
                 display._damageBounds = {left:w,top:h,right:0,bottom:0};
-                for (const [x,y,width,height,leading] of [[311,286,1905,435,true],[311,760,273,68,false]]) {
+                for (const [x,y,width,height,leading] of [[311,286,1905,435,true],[311,760,273,68,false],[1144,760,1072,68,false]]) {
                     const sy = y-dy;
                     const packet = Uint8Array.of(x>>8,x,sy>>8,sy,0,0,0,0,0,0,0,0,0,0,0,1);
                     const socket = {rQlen:packet.length, rQslice:(a,b)=>packet.subarray(a,b),
@@ -48,7 +59,6 @@ with sync_playwright() as driver:
                     const pixels = ctx => new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);
                     const reference = pixels(expected);
                     if (!pixels(back).every((pixel,i)=>pixel===reference[i])) throw Error('copy mismatch');
-                    display._damageBounds = {left:x,top:y,right:x+width,bottom:y+height};
                     checked++;
                 }
             }

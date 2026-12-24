@@ -131,3 +131,30 @@ test('a leading HD strip requires a buffered second CopyRect in the same update'
   assert.equal(writes, 1);
   assert.equal(socket.rQlen, 12);
 });
+
+test('side strips reuse only the untouched gap before another draw or flip', () => {
+  for (const change of ['none', 'prior', 'strip', 'draw', 'flip']) {
+    const display = new Display();
+    installCanvasDamage(display);
+    display._damage(0, 0, 2200, 500);
+    display.blitImage = (x,y,w,h) => display._damage(x,y,w,h);
+    const canvas = {width:2560, height:1600, getContext: () => ({
+      getImageData: () => ({data:new Uint8ClampedArray(100*40*4)})
+    })};
+    const copy = (x,y) => {
+      const socket = {rQlen:4, rQslice: () => [x>>8,x&255,y>>8,y&255],
+        rQskipBytes(n) { this.rQlen -= n; }};
+      const copied = copyVisibleStrip(display, canvas, socket, {x,y:y-5,width:100,height:40});
+      assert.equal(socket.rQlen, copied ? 0 : 4);
+      return copied;
+    };
+    assert.ok(copy(100,520));
+    if (change === 'draw') display._damage(850,530,1,1);
+    if (change === 'flip') {
+      display.flip();
+      Object.assign(display._damageBounds, {left:0, top:0, right:2200, bottom:555});
+    }
+    assert.equal(copy(change === 'strip' ? 199 : 800, change === 'prior' ? 499 : 520),
+                 change === 'none');
+  }
+});

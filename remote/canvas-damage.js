@@ -1,5 +1,8 @@
 const TILE_SIZE = 256;
 const MAX_TILES = 24;
+// A side strip can expand the bounding box across its untouched sibling.
+// Retain just the previous bounds and that strip, until the next draw or flip.
+const stripDamage = new WeakMap();
 
 function visibleArea(rect, view) {
   const width = Math.min(rect.right, view.x + view.w) - Math.max(rect.left, view.x);
@@ -33,10 +36,12 @@ function tileCopies(tiles, bounds, view) {
 // Track its drawing calls and retain its flip queue and viewport clipping.
 export function installCanvasDamage(display) {
   const upstream = Object.getPrototypeOf(display);
+  stripDamage.set(display, null);
   const tiles = new Map();
   let useBoundingBox = false;
 
   display._damage = function (x, y, width, height) {
+    if (stripDamage.get(this)) stripDamage.set(this, null);
     const bounds = this._damageBounds;
     if (tiles.size === 0 && bounds.left < bounds.right && bounds.top < bounds.bottom) {
       useBoundingBox = true;
@@ -71,6 +76,7 @@ export function installCanvasDamage(display) {
   display.flip = function (fromQueue) {
     if (this.pending() && !fromQueue) return upstream.flip.call(this, fromQueue);
 
+    if (stripDamage.get(this)) stripDamage.set(this, null);
     const bounds = this._damageBounds;
     const copies = !useBoundingBox && tiles.size >= 2 ? tileCopies(tiles, bounds, this._viewportLoc) : null;
     tiles.clear();
@@ -103,11 +109,17 @@ export function copyVisibleStrip(display, canvas, socket, rect, leading = false)
     return false;
   const coords = socket.rQslice(0, 4);
   const sx = coords[0] * 256 + coords[1], sy = coords[2] * 256 + coords[3];
-  if (sx + width > view.w || sy + height > view.h ||
-      (sx < dirty.right && sx + width > dirty.left && sy < dirty.bottom && sy + height > dirty.top))
-    return false;
+  if (sx + width > view.w || sy + height > view.h) return false;
+  const overlaps = box => sx < box.right && sx + width > box.left &&
+    sy < box.bottom && sy + height > box.top;
+  if (overlaps(dirty)) {
+    const previous = stripDamage.get(display);
+    if (!previous || overlaps(previous.bounds) || overlaps(previous.strip)) return false;
+  }
+  const bounds = !leading && stripDamage.has(display) && {...dirty};
   const pixels = canvas.getContext('2d').getImageData(sx, sy, width, height);
   display.blitImage(x, y, width, height, pixels.data, 0);
+  if (bounds) stripDamage.set(display, {bounds, strip:{left:x, top:y, right:x+width, bottom:y+height}});
   socket.rQskipBytes(4);
   return true;
 }
