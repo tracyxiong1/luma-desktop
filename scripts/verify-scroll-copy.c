@@ -323,10 +323,12 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
                                int WIDTH, int HEIGHT, int GAP, int END) {
     uint32_t (*frame)[WIDTH] = malloc(HEIGHT * sizeof(*frame));
     assert(frame);
-    const int shifts[] = {-18, 18, -4, 4, -120, 120, -132, 132, -191, 191, -192, 192, -193, 193};
+    const int shifts[] = {-18, 18, -4, 4, -96, 96, -120, 120, -132, 132, -191, 191, -192, 192, -193, 193};
     for (size_t i = 0; i < sizeof(shifts)/sizeof(*shifts); ++i) {
         int dy = shifts[i];
-        if (abs(dy) > 18 && WIDTH * HEIGHT <= MAX_GRID_PIXELS) continue;
+        const int launcher = WIDTH == 888 && HEIGHT == 632;
+        if (abs(dy) == 96 && !launcher) continue;
+        if (abs(dy) > 18 && abs(dy) != 96 && WIDTH * HEIGHT <= MAX_GRID_PIXELS) continue;
         if (abs(dy) > 132 && END - GAP < 192) continue;
         int overlap = abs(dy) > END - GAP ? abs(dy) - (END - GAP) : 0;
         sraRgnMakeEmpty(client->copyRegion);
@@ -2043,6 +2045,7 @@ static void check_damage(rfbScreenInfoPtr screen) {
     check_split_scroll(screen, client, 1905, 982, 395, 587);
     check_split_scroll(screen, client, 1714, 806, 339, 467);
     check_split_scroll(screen, client, 1714, 806, 395, 411);
+    check_split_scroll(screen, client, 888, 632, 222, 410);
     check_split_scroll(screen, client, 892, 632, 313, 319);
     check_panel_scroll(screen, client, 0);
     check_panel_scroll(screen, client, 1);

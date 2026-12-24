@@ -1430,11 +1430,14 @@ window.markSettings = name => {
                     origin = catalog()['result_offset']
                     sign = -1 if origin >= 144 else 1
                     jumps = results['grid_jumps'] = []
-                    for direction in (sign, -sign):
+                    # Also force one 96-device-row jump. Six samples can
+                    # otherwise coalesce into a different displacement.
+                    for direction, step, count in ((sign, 24, 6), (-sign, 24, 6),
+                                                   (sign, 48, 1), (-sign, 48, 1)):
                         start = catalog()['result_offset']
                         cursor = log.stat().st_size
                         arm_refinement(region)
-                        dispatch_wheel([[0, direction * 24]] * 6)
+                        dispatch_wheel([[0, direction * step]] * count)
                         page.evaluate('''() => {
                             window.lastMotionInput = performance.now();
                             window.refinement = window.startRefinement();
@@ -1446,9 +1449,9 @@ window.markSettings = name => {
                             stream.seek(cursor)
                             damage = [list(map(int, line.split()[1:])) for line in stream
                                       if line.startswith(b'damage ')]
-                        jumps.append(dict(delta=delta, capture_damage=damage, **settled))
+                        jumps.append(dict(delta=delta, step=step, count=count, capture_damage=damage, **settled))
                         (base/'grid-jumps.json').write_text(json.dumps(jumps)+'\n')
-                        assert abs(delta - direction * 144) <= 1 and not settled['different_pixels'], jumps
+                        assert abs(delta - direction * step * count) <= 1 and not settled['different_pixels'], jumps
             if args.motion_jpeg:
                 region = [popup[k]*scale for k in ('x', 'y', 'width', 'height')]
                 results['region'] = region

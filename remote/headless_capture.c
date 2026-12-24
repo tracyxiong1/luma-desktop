@@ -1282,7 +1282,11 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
     const int hd = width * height > MAX_GRID_PIXELS;
     // Fast wheel bursts can leave two shorter bands around a floating
     // toolbar. Neither needs trimming when the gap spans the displacement.
-    const int independent = hd && gap >= shift && shift <= height / 4;
+    // A stationary hover tile can also interrupt a launcher scroll.
+    // Only relax the coverage threshold when the two source and
+    // destination bands are independent, even after a coalesced step.
+    const int launcher = width * height > 512 * 1024 && width * height <= 576 * 1024;
+    const int independent = (hd || launcher) && gap >= shift && shift <= height / 4;
     const int minimum = compact ? height * 3 / 5 : independent ? 2 * (height / 5) :
         (hd || compact_menu(width, height) ? height * 2 / 3 : height * 3 / 4);
     if (length + second < minimum) return 0;
@@ -1297,12 +1301,14 @@ static int copy_split_rows(rfbScreenInfoPtr screen, const char *pixels, const ch
             length -= overlap;
         }
     }
-    if (hd) {
+    if (hd || (launcher && independent)) {
         copied->split_edges[0] = y + top;
         copied->split_edges[1] = y + top + length;
         copied->split_edges[2] = y + other;
         copied->split_edges[3] = y + other + second;
     }
+    if (trace_enabled && launcher && independent && length + second < height * 3 / 4)
+        fprintf(stderr, "split-launcher %d %d %d %d %d\n", width, height, dy, length, second);
     if (trace_enabled && hd && length + second < height * 3 / 4)
         fprintf(stderr, "split-hd %d %d %d %d %d\n", width, height, dy, length, second);
     sraRegion *both = sraRgnCreateRect(x, y + top, x + width, y + top + length);
