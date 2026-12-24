@@ -88,7 +88,7 @@ scripts/run-session.sh --desktop-preview
 
 ## 开发与验证
 
-M1 至 M3 已有整版软件回归记录。实体触控板和参考 GPU 仍需实测，当前截图也不能证明与 macOS 逐像素一致。具体进度见[阶段状态](docs/progress/status.md)和[最近交接记录](HANDOFF.md)。
+M1 至 M5 已有不同版本的软件回归记录。[M5 整包检查](docs/tasks/m5-software.md)通过 19 项，[Firefox 远程点击延迟](docs/verification/2026-12-25-remote-comparison.md)仍超过 120 毫秒目标。实体触控板和参考 GPU 仍需实测，当前截图也不能证明与 macOS 逐像素一致。具体进度见[阶段状态](docs/progress/status.md)和[最近交接记录](HANDOFF.md)。
 
 | 入口 | 内容 |
 | --- | --- |

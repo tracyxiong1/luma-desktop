@@ -88,7 +88,7 @@ Each run writes `index.html` and `report.json` under `.local/harness/`. The repo
 
 ## Development and verification
 
-Software regression runs cover milestones M1 through M3. Physical trackpads and reference GPU hardware still need testing. Screenshots alone cannot establish pixel parity with macOS. See the [milestone status](docs/progress/status.md) and [latest handoff](HANDOFF.md).
+Software regression runs cover M1 through M5 across several builds. The [M5 suite](docs/tasks/m5-software.md) passed 19 checks. [Firefox click latency](docs/verification/2026-12-25-remote-comparison.md) still exceeds the 120 ms target. Physical trackpads and reference GPU hardware still need testing. Screenshots alone cannot establish pixel parity with macOS. See the [milestone status](docs/progress/status.md) and [latest handoff](HANDOFF.md).
 
 Most detailed project documents are in Chinese.
 

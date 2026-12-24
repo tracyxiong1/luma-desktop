@@ -6,7 +6,7 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 ## 当前阶段
 
-M1 核心桌面、M2 视觉与基础应用和 M3 原生桌面已有整版软件回归通过记录。正式验收还需要实体触控板、参考 GPU 等硬件实测。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用。具体交付与未决范围见[持续进度](docs/progress/status.md)。
+M1 至 M5 均有软件回归记录。最新的 [M5 检查](docs/tasks/m5-software.md)覆盖分组、小组件、屏幕取字、自动化和双会话传输等功能。正式验收还需要实体触控板、参考 GPU 等硬件实测。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用。具体交付与未决范围见[持续进度](docs/progress/status.md)。
 
 Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。字体与文本的实际混排、彩色 emoji、组合字符选区及缩放验证见[字体记录](docs/verification/2026-11-16-m1-typography.md)。[加载成本与编辑记录](docs/verification/2026-11-16-m1-text-editing.md)补充可变字重、RTL/双向选区、换行滚动及局部资源对照。
 
