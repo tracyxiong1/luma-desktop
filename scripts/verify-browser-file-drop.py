@@ -204,7 +204,7 @@ def exercise_chooser(desk, page, sources, record, backend, expected_id):
     record('canceling a replacement keeps the previous selection')
 
 
-def exercise(desk, page, sources, record, *, backend, label):
+def exercise(desk, page, sources, record, *, backend, label, single_motion):
     files = desk.open_app('Files', FILES)
 
     def browser_window():
@@ -274,15 +274,19 @@ def exercise(desk, page, sources, record, *, backend, label):
         wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
         desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
         wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts a real drag')
-        desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
+        if single_motion:
+            desk.send('mousemove', *destination)
+        else:
+            desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
         entered = wait(lambda: state if ((state := page_state())['enters'] > before['enters']
                                          and state['overs'] > before['overs']) else None,
                        f'{label} sees trusted dragenter and dragover')
-        # A receiver may read the offered URI list during its first motion.
-        # Keep the pointer in the target for a further real motion after that.
-        desk.send('mousemove', destination[0]+9, destination[1])
-        over = wait(lambda: state if (state := page_state())['overs'] > entered['overs'] else None,
-                    f'{label} processes a further motion inside the file input')
+        over = entered
+        if not single_motion:
+            # Exercise another motion after the receiver has read the URI list.
+            desk.send('mousemove', destination[0]+9, destination[1])
+            over = wait(lambda: state if (state := page_state())['overs'] > entered['overs'] else None,
+                        f'{label} processes a further motion inside the file input')
         assert (over['hoverFileCount'], over['drops'], over['changes']) == (0, before['drops'], before['changes']), over
 
     def no_grab():
@@ -425,7 +429,11 @@ def main():
     parser.add_argument('--chooser', action='store_true', help='exercise the portal file picker instead of drag and drop')
     parser.add_argument('--expect-portal-id', help='require this application ID in the real portal chooser')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--single-motion', action='store_true',
+                        help='enter the receiving window once without nudging the pointer over the file input')
     args = parser.parse_args()
+    if args.single_motion and (args.download or args.chooser):
+        parser.error('--single-motion requires file drag and drop')
     if args.download and (args.chooser or args.browser != 'chrome'):
         parser.error('--download is a separate Chrome scenario')
     if args.expect_portal_id and not args.chooser:
@@ -443,7 +451,8 @@ def main():
     base = Path(tempfile.mkdtemp(prefix=f'{args.browser}-file-drop-', dir=output))
     print(base, flush=True)
     label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
-    result = dict(passed=False, checks=[], chooser=args.chooser, download=args.download, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
+    result = dict(passed=False, checks=[], single_motion=args.single_motion, chooser=args.chooser,
+                  download=args.download, remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if args.browser == 'chrome':
         result['chrome'] = subprocess.check_output([args.chrome, '--version'], text=True).strip()
@@ -505,7 +514,8 @@ def main():
                                     exercise_chooser(desk, page, sources, record, args.backend, args.expect_portal_id)
                                     failures = []
                                 else:
-                                    failures = exercise(desk, page, sources, record, backend=args.backend, label=label)
+                                    failures = exercise(desk, page, sources, record, backend=args.backend, label=label,
+                                                        single_motion=args.single_motion)
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:

@@ -164,6 +164,9 @@ impl Luma {
             }
             InputEvent::PointerMotion { .. } => {}
             InputEvent::PointerMotionAbsolute { event, .. } => {
+                if let Some(timer) = self.file_drag_motion_timer.take() {
+                    self.loop_handle.remove(timer);
+                }
                 let button_held = !self.pressed_pointer_buttons.is_empty();
                 if button_held {
                     self.flush_system_prefix();
@@ -227,6 +230,7 @@ impl Luma {
                     });
                     if entering {
                         pointer.motion(self, under.clone(), &motion);
+                        self.arm_file_drag_motion(&motion);
                     }
                     pointer.motion(self, under, &motion);
                     pointer.frame(self);
@@ -625,6 +629,62 @@ impl Luma {
 }
 
 impl Luma {
+    // A browser can consume the entry motion while asynchronously reading
+    // the URI offer. Repeat the position once if this drag is still there.
+    fn arm_file_drag_motion(&mut self, motion: &MotionEvent) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        use std::time::{Duration, Instant};
+        let pos = motion.location;
+        let Some(target) = self.surface_under(pos) else {
+            return;
+        };
+        let Some(source) = self.dock_file_drag_source.clone() else {
+            return;
+        };
+        let Some(origin) = self.capture_shell_input_origin() else {
+            return;
+        };
+        let start = Instant::now();
+        let time = motion.time;
+        self.file_drag_motion_timer = self
+            .loop_handle
+            .insert_source(
+                Timer::from_duration(Duration::from_millis(50)),
+                move |_, _, state| {
+                    state.file_drag_motion_timer = None;
+                    let Some(pointer) = state.seat.get_pointer() else {
+                        return TimeoutAction::Drop;
+                    };
+                    if !state.session_locked()
+                        && state.cursor.inside
+                        && state.remote_input.allows_input()
+                        && state.capture_shell_input_origin() == Some(origin)
+                        && state.client_pointer_drag_active()
+                        && source.is_alive()
+                        && state
+                            .dock_file_drag_source
+                            .as_ref()
+                            .is_some_and(|s| s.id() == source.id())
+                        && state.surface_under(pos).as_ref() == Some(&target)
+                        && pointer.current_location() == pos
+                    {
+                        pointer.motion(
+                            state,
+                            Some(target.clone()),
+                            &MotionEvent {
+                                location: pos,
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time: time.wrapping_add(start.elapsed().as_millis() as u32),
+                            },
+                        );
+                        pointer.frame(state);
+                    }
+                    TimeoutAction::Drop
+                },
+            )
+            .ok();
+    }
+
     pub(crate) fn client_pointer_drag_active(&self) -> bool {
         self.seat.get_pointer().is_some_and(|pointer| {
             pointer.with_grab(|_, grab| grab.downcast_ref::<DnDGrab<Self>>().is_some())
