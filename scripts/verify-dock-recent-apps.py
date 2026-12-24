@@ -17,6 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -120,7 +121,7 @@ def reopen_files_placement(desk, profile, record):
            original_window=restored['id'], reopened_window=reopened['id'])
 
 
-def exercise(desk, preferences, pin_file, record, *, dock_position, separator_color):
+def exercise(desk, preferences, pin_file, record, *, dock_position, separator_color, separate_preview):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -195,6 +196,18 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     latest = list(reversed(ENTRIES[-3:]))
     wait(lambda: recents() == latest, 'only the last three closed apps appear, newest first')
     assert [row['desktop_id'] for row in rows()[-3:]] == latest
+    if separate_preview:
+        settings_id = desk.window(SETTINGS)['id']
+        preview_key = f'minimized:{settings_id}'
+
+        def preview_control():
+            return next((item for item in view()['dock_controls']
+                         if item['key'] == preview_key and item['in_view']), None)
+
+        activate_window_menu(desk.control, desk.run, settings_id, desk.send, operation='minimize')
+        wait(lambda: preview_control() and recent_target(desk, latest[0]),
+             'the Settings preview and the first recent app fit in the same Dock')
+
     # A no-window launch temporarily adds one icon before the recent group.
     # The row model can shrink a frame before its panel. Track that geometry
     # as well as the final, clickable divider.
@@ -209,14 +222,27 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
             marker = item['recent_separator']
             if item['desktop_id'] == latest[0] and marker['visible']:
                 sample = [ui['dock_width'], marker['x'], item['geometry']['width']]
+                if separate_preview:
+                    card = next(control for control in ui['dock_controls'] if control['key'] == preview_key)
+                    assert card['in_view'], card
+                    sample.extend([card['geometry']['x'], card['geometry']['width']])
                 if not layouts or layouts[-1] != sample:
                     layouts.append(sample)
         return state
 
     track_divider()
     desk.request_app(HEADLESS)
-    wait(lambda: any(launch['desktop_id'] == HEADLESS and launch['state'] == 'exited'
-         for launch in track_divider().get('launches', [])), 'the managed headless process exits')
+    # Sample faster than the default 50 ms polling interval so a short
+    # mismatch between the Shell and the panel has a chance to be observed.
+    deadline = time.monotonic() + 15
+    while True:
+        snapshot = track_divider()
+        if any(item['desktop_id'] == HEADLESS and item['state'] == 'exited'
+               for item in snapshot.get('launches', [])):
+            if dock_position != 'bottom' or len(snapshot['switcher_ui']['dock_buttons']) == 4:
+                break
+        assert time.monotonic() < deadline, layouts
+        time.sleep(.005)
     assert recents() == latest
     record('four real windowed app exits are deduplicated and bounded; a headless exit leaves the order intact', order=latest)
 
@@ -345,6 +371,24 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
            previous_scale=scales[previous['key']], hovered_scale=scales[divider['key']],
            neighbor_scale=scales[next_recent['key']])
 
+    if separate_preview:
+        restored_width = dock["width"] - desk.state()["dock_icon_pitch"]
+        preview = wait(preview_control, 'the Settings preview is still visible after the divider clicks')
+        desk.click(dock, preview['geometry'])
+        wait(lambda: (item := desk.window(SETTINGS)) and item['id'] == settings_id and item['active']
+             and not preview_control(), 'the actual thumbnail restores Settings')
+        record('the separate minimized thumbnail remains clickable after a row retires')
+
+    # The first surface after a restart can still be the 520x76 bootstrap
+    # buffer. Reopen at the same four-entry geometry the old Shell presented.
+    def settled_target():
+        target = recent_target(desk, latest[0])
+        if separate_preview and target and target[2]["width"] != restored_width:
+            return None
+        if target and target[1]['width'] > 0 and desk.state()['dock_items'] == 4:
+            return target
+
+    original = wait(settled_target, 'the four-entry Dock settles before Shell replacement')[2]
     old, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'the original Dock is presented')
     send_owned(old['shell_pid'], signal.SIGKILL)
     replacement, _, _, new_generation = wait(
@@ -353,7 +397,11 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
     wait(lambda: recents() == latest, 'the replacement Dock restores the live session history')
     record('the current session keeps its order across a Shell replacement')
 
-    row, button, dock = wait(lambda: recent_target(desk, latest[0]), 'the newest closed app has a visible Dock target')
+    row, button, dock = wait(lambda: target if (target := settled_target()) and all(
+        original[key] == target[2][key] for key in ('x', 'y', 'width', 'height')) else None,
+        'the replacement Dock restores its original bounds and shows the newest closed app')
+    record('reopen recent entry after Shell replacement', point=desk.hit_point(dock, button),
+           button=button, dock_width=dock['width'])
     desk.click(dock, button)
     reopened = wait(lambda: window_for(latest[0]), 'clicking the recent entry opens the original application')
     wait(lambda: latest[0] not in recents() and sum(item['desktop_id'] == latest[0] for item in rows()) == 1,
@@ -444,12 +492,16 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--glass', action='store_true')
+    parser.add_argument('--separate-preview', action='store_true',
+                        help='keep Settings minimized beside the recent apps during row retirement')
     parser.add_argument('--dock-size', choices=('small', 'medium', 'large'))
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='right')
     parser.add_argument('--restore-files-position', action='store_true',
                         help='open a recently closed Files window from a different workspace')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args=parser.parse_args()
+    if args.separate_preview and (args.dock_position != 'bottom' or args.restore_files_position):
+        parser.error('--separate-preview requires the bottom recent-app layout')
     product,bundle,launch=(SESSION['installed_launch'](*args.installed_bundle) if args.installed_bundle
                            else (ROOT,None,SESSION['launch']))
     base=Path(tempfile.mkdtemp(prefix='dock-recent-apps-',dir=ROOT/'.local/verification'))
@@ -462,6 +514,8 @@ def main():
     result=dict(passed=False, checks=[], glass=args.glass, remote=args.remote_input, dock_position=args.dock_position,
                 restore_files_position=args.restore_files_position, sources={
         name:hashlib.sha256((product/name).read_bytes()).hexdigest() for name in sources})
+    if args.separate_preview:
+        result['separate_preview'] = True
     if bundle:
         result['bundle']={key:bundle[key] for key in ('name','commit','payload')}
 
@@ -480,6 +534,8 @@ def main():
             config.mkdir(mode=0o700)
             preferences,pin_file=(config/name for name in ('appearance.json','dock-pins.json'))
             appearance=dict(version=1,translucent_dock=args.glass,translucent_popups=args.glass,scheme='light',dock_position=args.dock_position)
+            if args.separate_preview:
+                appearance['dock_separate_minimized'] = True
             if args.dock_size:
                 appearance['dock_size'] = args.dock_size
                 result['dock_size'] = args.dock_size
@@ -509,7 +565,7 @@ def main():
                     else:
                         color = ImageColor.getrgb(SESSION['read'](product/'ui/tokens.json')['colors']['light']['muted'])
                         exercise(desk, preferences, pin_file, record, dock_position=args.dock_position,
-                                 separator_color=None if args.glass else color)
+                                 separator_color=None if args.glass else color, separate_preview=args.separate_preview)
                 finally:
                     if remote:
                         remote.close(control)

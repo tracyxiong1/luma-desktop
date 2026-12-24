@@ -305,12 +305,19 @@ ApplicationWindow {
         const previews = minimizedRepeater.count
         const pitch = dockMetric(60) + dockMetric(2)
         const trim = 2 * (dockMetric(8) + dockMetric(5)) - dockMetric(4)
-        const capacity = Math.floor((width - trim) / pitch) - 6
-        const entries = previews ? stripEntries : Math.max(stripEntries, capacity)
+        // The panel grants one pitch per thumbnail. Its actual, wider
+        // rectangle is accounted for separately in reserved below.
+        const capacity = Math.floor((width - trim) / pitch) - 6 - previews
+        const entries = Math.max(stripEntries, capacity)
         const slots = 6 + entries
         // Separate window previews have a fixed aspect ratio and their own divider.
         const reserved = previews ? previews * (previewWidth + stripGap) + stripGap + theme.tokens.space.hairline : 0
-        const available = width - 2 * (dockMetric(8) + stripDividerGap) - reserved
+        // Conversely, a thumbnail can arrive before the wider panel.
+        // Keep its final pitch if the compositor can fit every slot with
+        // both 16px Dock margins. Overflow must use the actual viewport.
+        const ideal = trim + pitch * (slots + previews)
+        const allocation = previews && ideal > width && ideal <= desktop.outputWidth - 2 * 16 ? ideal : width
+        const available = allocation - 2 * (dockMetric(8) + stripDividerGap) - reserved
         const uniform = Math.floor((available + (entries ? stripGap : 0)) / slots) - stripGap
         // Reserve enough space for 25% growth inside each app hit target.
         const appPitch = dockMetric(60) + stripGap - 2 * stripBleed
