@@ -173,12 +173,18 @@ def main():
                     beta = browser_window(control, BETA)
                     assert beta['x11_document_root'] and beta['x11_owner']['pid'] == beta['pid']
                     recovery.choose_desktop(desk, 'New Desktop')
+                    recovery.workspace.saved(desk, profile/'state/workspaces.json', [1, 2], 2, 3)
                     recovery.choose_desktop(desk, 'Switch to Desktop 1')
+                    recovery.workspace.saved(desk, profile/'state/workspaces.json', [1, 2], 1, 3)
                     documents.window_action(desk, beta)
                     recovery.choose_desktop(desk, 'Send current window to Desktop 2')
+                    wait(lambda: (w := browser_window(control, BETA)) and w['workspace'] == '2',
+                         'Chromium moves to Desktop 2 before switching desktops')
                     recovery.choose_desktop(desk, 'Switch to Desktop 2')
+                    recovery.workspace.saved(desk, profile/'state/workspaces.json', [1, 2], 2, 3)
                     documents.window_action(desk, beta, 'minimize')
                     recovery.choose_desktop(desk, 'Switch to Desktop 1')
+                    recovery.workspace.saved(desk, profile/'state/workspaces.json', [1, 2], 1, 3)
                     wait(lambda: (w := browser_window(control, BETA)) and w['minimized']
                          and w['workspace'] == '2' and not (w['buffer'] or {}).get('width'),
                          'iconified XWayland document withdraws its buffer on Desktop 2')
