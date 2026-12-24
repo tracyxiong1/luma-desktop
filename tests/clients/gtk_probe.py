@@ -156,6 +156,7 @@ class Probe(Gtk.Application):
         self.file_drag_reads = 0
         self.file_drag_accepted = False
         self.file_drop_active = False
+        self.file_drop_ready = False
         self.file_drop_data = ''
         targets = [Gtk.TargetEntry.new('text/uri-list', 0, 0)]
         for attribute, label in (('file_drag_source', 'Drag local files'), ('file_drop_target', 'Drop local files')):
@@ -202,12 +203,25 @@ class Probe(Gtk.Application):
         self.file_drags_finished += 1
         self.record()
 
-    def file_drag_motion(self, _widget, _context, _x, _y, _time):
+    def file_drag_motion(self, widget, context, _x, _y, _time):
         self.file_drop_active = True
         self.record()
+        if self.file_drops and os.environ.get('LUMA_GTK_CHECK_ENTRY') == '1':
+            # drag-motion runs before GTK's default handler. Let that
+            # handler negotiate the action, then wait for the server to
+            # process it before reporting readiness to the test driver.
+            def negotiated():
+                widget.get_display().sync()
+                if self.file_drop_active and context.get_selected_action() == Gdk.DragAction.COPY:
+                    self.file_drop_ready = True
+                    self.record()
+                return False
+
+            GLib.idle_add(negotiated)
         return False
 
     def file_drag_leave(self, *_):
+        self.file_drop_ready = False
         self.file_drop_active = False
         self.record()
 
@@ -250,7 +264,7 @@ class Probe(Gtk.Application):
             data.update(file_drops=self.file_drops, file_drags_finished=self.file_drags_finished,
                         file_drags_started=self.file_drags_started,
                         file_drag_accepted=self.file_drag_accepted, file_drag_reads=self.file_drag_reads,
-                        file_drop_active=self.file_drop_active,
+                        file_drop_active=self.file_drop_active, file_drop_ready=self.file_drop_ready,
                         file_drop_data=self.file_drop_data)
         if hasattr(self, 'file_drag_icon'):
             data['file_drag_icon'] = self.file_drag_icon

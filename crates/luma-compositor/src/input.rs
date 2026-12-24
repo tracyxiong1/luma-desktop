@@ -208,6 +208,26 @@ impl Luma {
                     motion.location,
                     motion.time,
                 ) {
+                    // Smithay sends only enter on a focus change. Native drop
+                    // targets such as GTK3 wait for motion before negotiating
+                    // the offer, even when the user stops at the entry point.
+                    let entering = self.dock_file_drag_source.as_ref().is_some_and(|source| {
+                        use smithay::reexports::wayland_server::Resource;
+                        source.is_alive()
+                            && self.client_pointer_drag_active()
+                            && under.as_ref().is_some_and(|(focus, _)| {
+                                !source.id().same_client_as(&focus.surface.id())
+                                    && self.window_under(pos).is_some_and(|(window, _)| {
+                                        window.x11_surface().is_none() && !self.is_shell(window)
+                                    })
+                                    && self
+                                        .surface_under(pointer.current_location())
+                                        .is_none_or(|(old, _)| old != *focus)
+                            })
+                    });
+                    if entering {
+                        pointer.motion(self, under.clone(), &motion);
+                    }
                     pointer.motion(self, under, &motion);
                     pointer.frame(self);
                 }

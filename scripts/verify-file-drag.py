@@ -859,7 +859,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                        f'visible Files row {name}')
             return point(window_id, row['geometry'], .4)
 
-        def move_drag(target, ready, keep_selection=False, release_shift=False, shift_after_press=False):
+        def move_drag(target, ready, keep_selection=False, release_shift=False, shift_after_press=False, single=False):
             if not keep_selection:
                 desk.send('mousemove', *row_point(folder.name), 'click', 1, 'key', 'End', 'key', 'Up')
                 wait(lambda: len(files()['selected_rows']) == 1, 'only the drag source row is selected')
@@ -876,7 +876,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             if release_shift:
                 desk.send('keyup', 'Shift_L')
             desk.send('sleep', .08, 'mousemove', *target)
-            desk.send('sleep', .08, 'mousemove', target[0]+2, target[1])
+            if not single:
+                desk.send('sleep', .08, 'mousemove', target[0]+2, target[1])
             wait(ready, 'the drop target enters the expected drag mode')
 
         def end_move():
@@ -939,6 +940,27 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert gtk_state()['file_drop_data'].strip() == first.as_uri()
         assert first.stat().st_ino == originals[first.name][0] and not list(folder.iterdir())
         record('a drag started with Shift still offers a copy to a foreign toolkit and retains the original file')
+
+        if not xwayland:
+            def enter_once():
+                wait(lambda: not gtk_state()['file_drop_active'], 'the old GTK drop has ended')
+                move_drag(gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_ready'),
+                          release_shift=True, single=True)
+
+            enter_once()
+            desk.send('mousemove', *gtk_point('dialog_button'))
+            wait(lambda: not gtk_state()['file_drop_active'], 'the non-target rejects the offer')
+            end_move()
+            wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the rejected drag ends')
+            assert gtk_state()['file_drops'] == 1
+            record('leaving the GTK target after a single motion does not transfer the file')
+
+            enter_once()
+            end_move()
+            wait(lambda: gtk_state()['file_drops'] == 2, 'GTK accepts a single cross-window motion')
+            assert gtk_state()['file_drop_data'].strip() == first.as_uri()
+            assert first.stat().st_ino == originals[first.name][0] and not list(folder.iterdir())
+            record('a single cross-window motion negotiates a GTK copy without a pointer nudge')
 
         other = source.parent/'other-window'
         other.mkdir()
@@ -1586,6 +1608,8 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
+    if args.move and not xwayland:
+        file_drag_env['LUMA_GTK_CHECK_ENTRY'] = '1'
     if args.assert_x11_drag_icon:
         file_drag_env['LUMA_GTK_REPORT_DRAG_ICON'] = '1'
     probe_gate = None
