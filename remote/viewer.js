@@ -1563,8 +1563,10 @@ class ClearRFB extends RFB {
   }
   reconcileInput(event) {
     if (!event.isTrusted || !this.inputConnected()) return;
-    if (recoveryAttempts && event.type !== 'pointermove' && this._screen.contains(event.target)) {
-      this.firstRecoveryInput ??= performance.now();
+    if (event.type !== 'pointermove' && this._screen.contains(event.target)) {
+      if (recoveryAttempts) this.firstRecoveryInput ??= performance.now();
+      if (interactive && (event.type === 'pointerdown' || event.type === 'wheel' ||
+          (event.type === 'keydown' && !event.repeat))) this.health?.noteInput();
     }
     const pointer = event instanceof PointerEvent;
     if (pointer && (event.pointerType !== 'mouse' ||

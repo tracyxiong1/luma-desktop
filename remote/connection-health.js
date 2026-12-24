@@ -22,6 +22,8 @@ export class ConnectionHealth {
     this.sendAgeRecheck = null;
     this.responseRecheck = null;
     this.nextProbe = 0;
+    this.extraSent = false;
+    this.inputProbeDue = false;
     this.nextFrameProbe = 0;
     this.connectStarted = performance.now();
     this.lastCheck = this.connectStarted;
@@ -69,7 +71,7 @@ export class ConnectionHealth {
       const roundTripMs = performance.now() - pending.started;
       this.pending = null;
       // The browser can dispatch a queued echo late after a local long task.
-      if (roundTripMs < limits.probe_timeout_s * 1000) measuredRoundTrip(roundTripMs);
+      if (!pending.extra && roundTripMs < limits.probe_timeout_s * 1000) measuredRoundTrip(roundTripMs);
     });
   }
 
@@ -199,6 +201,10 @@ export class ConnectionHealth {
     return false;
   }
 
+  noteInput() {
+    if (!this.pending && !this.stopped) this.inputProbeDue = true;
+  }
+
   tick() {
     if (!this.check(null, 'timer')) return;
     this.acknowledgeReceived();
@@ -210,11 +216,23 @@ export class ConnectionHealth {
       this.frameProgressBytes = this.receivedBytes;
       this.requestFrame();
     }
-    if (this.stopped || this.pending || now < this.nextProbe) return;
-    this.nextProbe = now + this.limits.probe_interval_s * 1000;
+    if (this.stopped || this.pending) return;
+    // While interacting, check the input path halfway between periodic
+    // echoes. Never force another framebuffer update or reset a deadline.
+    const interval = this.limits.probe_interval_s * 1000;
+    const extra = now < this.nextProbe;
+    if (extra) {
+      if (!this.inputProbeDue || this.extraSent || this.nextProbe - now > interval / 2 ||
+          this.nextProbe - now < 2 * CHECK_INTERVAL_MS) return;
+      this.extraSent = true;
+    } else {
+      this.nextProbe = now + interval;
+      this.extraSent = false;
+    }
+    this.inputProbeDue = false;
     // The echo acknowledges every write before the probe, including the
     // framebuffer request if the browser still reports it as buffered.
-    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''), started: performance.now() };
+    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''), started: performance.now(), extra };
     this.socket.send(this.pending.nonce);
   }
 

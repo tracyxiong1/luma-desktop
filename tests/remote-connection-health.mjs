@@ -434,3 +434,71 @@ test('a stalled browser can finish a fragmented frame after its last progress de
     });
   }
 });
+
+test('interaction adds at most one echo without extra pixels or bandwidth samples', () => {
+  withSocket(({socket, health, at, roundTrips, lost}) => {
+    let frames = 0;
+    health.start(() => frames++);
+    function reply(time) {
+      at(time);
+      socket.bufferedAmount = 0;
+      socket.receive(health.pending.nonce);
+    }
+    reply(90);
+    health.frameDecoded();
+    at(499);
+    health.noteInput();
+    health.tick();
+    assert.equal(health.pending, null);
+    at(500);
+    health.tick();
+    assert.equal(health.pending.extra, true);
+    reply(610);
+    for (let ms = 620; ms < 1000; ms += 20) {
+      at(ms);
+      health.noteInput();
+      health.tick();
+      assert.equal(health.pending, null);
+    }
+    at(1000);
+    health.tick();
+    assert.equal(frames, 1);
+    reply(1090);
+    assert.deepEqual(roundTrips, [90, 90]);
+    health.frameDecoded();
+    at(1500);
+    health.tick();
+    assert.equal(health.pending, null);
+    at(1850);
+    health.noteInput();
+    health.tick();
+    assert.equal(health.pending, null);
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('input cannot restart an unanswered mid-interval echo or shorten its timeout', () => {
+  withSocket(({socket, health, at, lost}) => {
+    health.start(() => {});
+    at(90);
+    socket.bufferedAmount = 0;
+    socket.receive(health.pending.nonce);
+    health.frameDecoded();
+    health.noteInput();
+    at(500);
+    health.tick();
+    const probe = health.pending;
+    assert.equal(probe.started, 500);
+    socket.bufferedAmount = 0;
+    for (let time = 600; time < 3500; time += 100) {
+      at(time);
+      health.noteInput();
+      health.tick();
+      assert.equal(health.pending, probe);
+      assert.deepEqual(lost, []);
+    }
+    at(3500);
+    health.tick();
+    assert.deepEqual(lost, ['probe_timeout']);
+  });
+});

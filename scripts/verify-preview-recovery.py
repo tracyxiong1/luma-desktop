@@ -266,6 +266,17 @@ def exercise(run, runtime, page, proxy, results):
     link = urlsplit(url)._replace(netloc=urlsplit(proxy.url(url)).netloc)
     if not results['repeated'] and not results['cold_hd']:
         link = link._replace(query='lite=1')
+    if results['fullscreen']:
+        probes = []
+        replies = []
+
+        def track_echo(socket):
+            if urlsplit(socket.url).path == '/websocket':
+                for event, samples in [('framesent', probes), ('framereceived', replies)]:
+                    socket.on(event, lambda frame, log=samples: log.append(time.monotonic())
+                              if isinstance(frame, str) and frame.startswith('luma-health:') else None)
+
+        page.on('websocket', track_echo)
     if results['interrupt_input'] or results['chrome_tabs']:
         # Count button events separately from heartbeat traffic on each socket.
         masks = results['pointer_masks'] = []
@@ -763,6 +774,15 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         sample_preview(run, results, 'after_idle_click')
         results['connected_s'] = time.monotonic() - connected_at
         return
+    if results['fullscreen']:
+        page.locator('#preview-fullscreen').click()
+        page.mouse.move(560, 400)
+        page.wait_for_function('''() => document.fullscreenElement &&
+            document.body.dataset.state === 'connected' &&
+            document.querySelector('#desktop canvas')?.height === 2*innerHeight &&
+            getComputedStyle(document.querySelector('header')).opacity === '0' ''', timeout=20000)
+        results['full_size'] = canvas.bounding_box()
+        assert results['full_size'] == dict(x=0, y=0, width=1120, height=800)
     if results['brief_outages']:
         box = canvas.bounding_box()
         page.wait_for_timeout(1500)
@@ -828,6 +848,16 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
         });
         observer.observe(document.body, {attributes:true, attributeFilter:['data-state']});
     }''')
+    if results['fullscreen']:
+        # Cut immediately after an idle echo, when a normal check is furthest away.
+        page.wait_for_timeout(1100)
+        count = len(replies)
+        for _ in range(100):
+            page.wait_for_timeout(25)
+            if len(replies) > count:
+                break
+        assert len(replies) > count
+        probes.clear()
     # Blackhole the active connection. A fresh connection is allowed through.
     started = time.monotonic()
     disconnects = results['disconnect_requests_s'] = []
@@ -950,6 +980,8 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             assert not control.request('metrics')['shell_popup_geometry']
     else:
         first['blocked'].add('down')
+        if results['fullscreen']:
+            page.mouse.click(560, 400)
     if results['interrupt_grid']:
         offsets = results['interrupted_offsets'] = []
         # A settled offset beyond the pre-cut input proves later packets
@@ -965,6 +997,11 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     page.wait_for_function("() => document.body.dataset.state === 'retrying'", timeout=9000)
     assert page.locator('#desktop').evaluate('el=>el.inert')
     results['detection_s'] = time.monotonic() - started
+    if results['fullscreen']:
+        results['probe_after_cut_ms'] = [round((stamp - started) * 1000) for stamp in probes]
+        assert len(probes) == 1 and 0 <= results['probe_after_cut_ms'][0] < 800, results['probe_after_cut_ms']
+        assert page.evaluate('''() => document.fullscreenElement !== null &&
+            getComputedStyle(document.querySelector('header')).opacity === '1' ''')
     if results['offline']:
         # Hold the outage past all three retry delays (1 + 2 + 4 seconds).
         page.wait_for_timeout(8500)
@@ -1094,6 +1131,14 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     assert page.locator('#preview-hd').is_checked() == (not standard_fault)
     assert canvas.evaluate('c=>c.width') == results[results['fault_resolution'] + '_width']
     box = canvas.bounding_box()
+    if results['fullscreen']:
+        results['recovered_view'] = page.evaluate('''() => ({
+            fullscreen: !!document.fullscreenElement, focus: document.activeElement.tagName,
+            toolbar: getComputedStyle(document.querySelector('header')).opacity,
+            height: document.querySelector('#desktop canvas').height
+        })''')
+        assert box == results['full_size']
+        assert results['recovered_view'] == dict(fullscreen=True, focus='CANVAS', toolbar='0', height=1600)
     second = proxy.latest()
     assert second is not first
     results['recovery_down_bytes'] = second['sent_down']
@@ -1143,7 +1188,14 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
             assert masks[1][-2:] == [1, 0], masks
             with ControlClient(runtime) as control:
                 assert control.request('metrics')['shell_popup_geometry']
-        page.keyboard.press('Escape')
+        if results['fullscreen']:
+            page.keyboard.press('Control+Alt+Shift+P')
+            page.wait_for_function('''() => document.activeElement.id === 'fit' &&
+                getComputedStyle(document.querySelector('header')).opacity === '1' ''', timeout=3000)
+            page.mouse.click(560, 400)
+            page.wait_for_function('''() => getComputedStyle(document.querySelector('header')).opacity === '0' ''')
+        else:
+            page.keyboard.press('Escape')
         if results['repeated']:
             page.wait_for_timeout(6500)
             remaining = canvas.evaluate('c => window.recoveryDiff(c)')
@@ -1181,6 +1233,7 @@ def main():
     fault.add_argument('--interrupt-standard-grid', action='store_true',
                       help='cut the standard downlink during a grid gesture and scroll again after reconnect')
     fault.add_argument('--cold-hd', action='store_true', help='share the constrained link across page assets and HD startup')
+    fault.add_argument('--fullscreen', action='store_true', help='interrupt the fullscreen HD viewer with hidden controls')
     fault.add_argument('--brief-outages', action='store_true', help='resume three short downlink stalls on the same socket')
     fault.add_argument('--repeated', action='store_true', help='interrupt four usable HD connections in succession')
     fault.add_argument('--truncated-session', action='store_true', help='interrupt three session JSON responses after HTTP headers')
@@ -1223,7 +1276,7 @@ def main():
     results = dict(passed=False, fault_resolution='standard' if args.interrupt_standard_grid else 'hd',
                    trace_grid=args.trace_grid, interrupt_input=args.interrupt_input, cold_hd=args.cold_hd,
                    skip_repeat=args.skip_repeat, turn_delay_ms=args.turn_delay_ms,
-                   brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
+                   fullscreen=args.fullscreen, brief_outages=args.brief_outages, vary_link=args.vary_link, interrupt_grid=args.interrupt_grid, repeated=args.repeated,
                    window_menu=args.window_menu, chrome_tabs=args.chrome_tabs, foreground=args.foreground or args.chrome_tabs,
                    output_glitch=args.output_glitch, output_failure=args.output_failure,
                    slow_retirement=args.slow_retirement, retirement_takeover=args.retirement_takeover,
