@@ -936,10 +936,15 @@ class ClearRFB extends RFB {
   inputConnected() {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
   }
-  sendControlKey(keysym, code) {
+  sendControlKey(keysym, code, shift = false) {
     this.sendKey(0xffe3, 'ControlLeft', true);
     try {
-      this.sendKey(keysym, code);
+      if (shift) this.sendKey(0xffe1, 'ShiftLeft', true);
+      try {
+        this.sendKey(keysym, code);
+      } finally {
+        if (shift) this.sendKey(0xffe1, 'ShiftLeft', false);
+      }
     } finally {
       this.sendKey(0xffe3, 'ControlLeft', false);
     }
@@ -3297,8 +3302,11 @@ for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
         client !== rfb || !client?.inputConnected() || !client.health.check()) return;
     shortcutClient = null;
     shortcutPanel.close();
-    const key = button.dataset.shortcut;
-    client.sendControlKey(key.charCodeAt(0), 'Key' + key.toUpperCase());
+    const chord = button.dataset.shortcut;
+    const shift = chord.startsWith('shift+');
+    const key = shift ? chord.slice(6) : chord;
+    if (key === 'Tab') client.sendControlKey(0xff09, 'Tab', shift);
+    else client.sendControlKey(key.charCodeAt(0), 'Key' + key.toUpperCase(), shift);
     if (client === rfb && client.inputConnected()) client.focus();
   });
 }

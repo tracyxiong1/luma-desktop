@@ -24,7 +24,7 @@ CONTROL = 0xffe3
 CANCEL = 0xffd5
 
 
-def exercise(base, session, run, home, result, record):
+def exercise(base, session, run, home, result, record, extended):
     profile = base/'remote-browser'
     env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=session['runtime'],
                WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'])
@@ -82,9 +82,20 @@ def exercise(base, session, run, home, result, record):
                     return next((w for w in control.state()['state']['windows']
                                  if w['pid'] == guest.pid and w['visible'] and w['buffer']), {})
 
-                def sent(start, key):
+                def sent(start, key, shift=False):
                     edges = [(sym, down) for sym, down in frames[start:] if sym != CANCEL]
-                    assert edges == [(CONTROL, True), (ord(key), True), (ord(key), False), (CONTROL, False)], edges
+                    symbol = 0xff09 if key == 'Tab' else ord(key)
+                    keys = [CONTROL] + ([0xffe1] if shift else []) + [symbol]
+                    assert edges == [(k, True) for k in keys] + [(k, False) for k in reversed(keys)], edges
+
+                def shortcut(key, shift=False):
+                    opener.click()
+                    start = len(frames)
+                    chord = ('shift+' if shift else '') + key
+                    panel.locator(f'[data-shortcut="{chord}"]').click()
+                    wait(clean, 'remote shortcut releases all keys')
+                    sent(start, key, shift)
+                    assert page.evaluate("document.activeElement.tagName === 'CANVAS'")
 
                 page.on('websocket', observe)
                 page.goto((run/'remote-url').read_text().strip())
@@ -123,13 +134,21 @@ def exercise(base, session, run, home, result, record):
                 opener.click()
                 start = len(frames)
                 with remote_context.expect_page() as new:
-                    panel.get_by_role('button', name='Ctrl+T').click()
+                    panel.locator('[data-shortcut="t"]').click()
                 remote_extra = new.value
                 assert len(page.context.pages) == 1 and page.context.pages[0] == page
                 wait(clean, 'remote new-tab chord releases both keys')
                 sent(start, 't')
                 focus()
                 record('the toolbar sends exactly Ctrl+T to remote Chromium and only its tab count increases')
+
+                if extended:
+                    remote_extra.goto('data:text/html,<title>Shortcut fixture</title>Remote')
+                    shortcut('Tab')
+                    wait(lambda: original_tab.evaluate('!document.hidden'), 'next remote tab is visible')
+                    shortcut('Tab', shift=True)
+                    wait(lambda: remote_extra.evaluate('!document.hidden'), 'previous remote tab is visible')
+                    record('Ctrl+Tab and Ctrl+Shift+Tab change only the remote active tab')
 
                 opener.click()
                 start = len(frames)
@@ -141,6 +160,20 @@ def exercise(base, session, run, home, result, record):
                 assert page.context.pages == [page] and desk.owner()['browser_lease'] == lease
                 assert page.evaluate("document.activeElement.tagName === 'CANVAS'") and not desk.errors
                 record('the toolbar closes only the selected remote tab and returns focus on the original lease')
+
+                if extended:
+                    with remote_context.expect_page() as restored:
+                        shortcut('t', shift=True)
+                    tab = restored.value
+                    wait(lambda: tab.title() == 'Shortcut fixture', 'closed remote document returns')
+                    shortcut('l')
+                    shortcut('f')
+                    with tab.expect_event('load'):
+                        shortcut('r')
+                    with tab.expect_event('close'):
+                        shortcut('w')
+                    assert remote_context.pages == [original_tab] and page.context.pages == [page]
+                    record('restore, address bar, find and reload chords reach the remote browser with no held modifiers')
 
                 assert page.locator('#resize').is_checked()
                 size = lambda: tuple(control.state()['state']['outputs'][0][axis] for axis in ('width', 'height'))
@@ -223,7 +256,7 @@ def main():
             if args.installed_bundle:
                 runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor'](session, product, bundle)
             result['compositor_sha256'] = session['compositor_build']['sha256']
-            exercise(base, session, run, home, result, record)
+            exercise(base, session, run, home, result, record, 'shift+Tab' in (product/'remote/index.html').read_text())
         assert process.returncode == 0 and tuple(map(path_identity, reference)) == original
         record('both isolated browsers and the session stop with the reference display intact')
         result['passed'] = True
