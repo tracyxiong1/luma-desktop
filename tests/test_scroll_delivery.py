@@ -15,7 +15,22 @@ class DeliveryTest(unittest.TestCase):
         frames = [dict(start=10, end=220), dict(start=300, end=450),
                   dict(start=500, end=800)]
         self.assertEqual(summarize(timeline, frames),
-                         dict(count=2, duration_ms=350, fragmented_ms=220, remaining_ms=130))
+                         dict(count=2, duration_ms=350, fragmented_ms=220, remaining_ms=130,
+                              fragmented_by_update_ms=dict(copy_rect=0, other=0, unclassified=220),
+                              gaps_200ms=[dict(start_ms=400, duration_ms=200, updates=2,
+                                               before_ms=0, fragmented_ms=150, between_ms=50, after_ms=0)]))
+
+    def test_mixed_update_counts_once_and_clips_to_visible_pause(self):
+        timeline = dict(inputs=[0, 800], changes=[100, 400, 500, 710])
+        frames = [dict(start=130, end=200, rectangles=[dict(encoding=7), dict(encoding=1)]),
+                  dict(start=220, end=370, rectangles=[dict(encoding=5)]),
+                  dict(start=375, end=395, rectangles=[])]
+        self.assertEqual(summarize(timeline, frames),
+                         dict(count=2, duration_ms=510, fragmented_ms=240, remaining_ms=270,
+                              fragmented_by_update_ms=dict(copy_rect=70, other=150, unclassified=20),
+                              gaps_200ms=[dict(start_ms=100, duration_ms=300, updates=3,
+                                               before_ms=30, fragmented_ms=240, between_ms=25, after_ms=5),
+                                          dict(start_ms=500, duration_ms=210, updates=0)]))
 
     def test_no_stall(self):
         self.assertEqual(summarize(dict(inputs=[0, 900], changes=[400, 549]), [])['count'], 0)
