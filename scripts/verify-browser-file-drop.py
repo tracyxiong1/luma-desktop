@@ -206,7 +206,27 @@ def exercise_chooser(desk, page, sources, record, backend, expected_id):
     record('canceling a replacement keeps the previous selection')
 
 
-def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start, quick_release_ms):
+def record_uri_write(path, trace, source, target, record):
+    # wayland-backend debug timestamps are Unix microseconds modulo 2**32,
+    # printed in milliseconds. strace -ttt prints full Unix seconds.
+    def protocol_time(message):
+        line = next(line for line in trace.splitlines() if message in line)
+        return int(line[1:line.index(']')].replace('.', ''))
+
+    def delta(later, earlier):
+        return (later - earlier + 2**31) % 2**32 - 2**31
+
+    write = re.search(r'^(\d+)\.(\d{6}) write\(\d+<pipe:\[\d+\]>, "file:///.*", (\d+)\) = (\d+)',
+                      path.read_text(), re.MULTILINE)
+    assert write and write[3] == write[4], 'missing or incomplete Files URI pipe write'
+    written = int(write[1]) * 1_000_000 + int(write[2])
+    requested = protocol_time(f'{source}.send(Some("text/uri-list")')
+    dropped = protocol_time(f'{target}.drop()')
+    record('Files URI pipe write', size=int(write[4]), request_to_write_us=delta(written, requested),
+           write_to_drop_us=delta(dropped, written))
+
+
+def exercise(desk, page, sources, record, *, backend, label, single_motion, delayed_start, quick_release_ms, trace_source_write):
     files = desk.open_app('Files', FILES)
 
     def browser_window():
@@ -342,14 +362,27 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
         before = page_state()
         log = desk.run/'compositor.log'
         offset = log.stat().st_size
-        desk.send('mousemove', *origin)
-        wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
-        desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
-        wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts the quick drag')
-        hold = ('sleep', quick_release_ms / 1000) if quick_release_ms else ()
-        desk.send('mousemove', *destination, *hold, 'mouseup', 1)
-        wait(no_grab, 'quick release ends the pointer grab')
-        wait(lambda: not files_state()['ui']['fileDragActive'], 'Files ends the quick drag')
+        tracer = None
+        if trace_source_write:
+            pid = files['pid']
+            tracer = subprocess.Popen(['strace', '-ttt', '-T', '-yy', '-s', '256', '-e', 'trace=write,writev',
+                                       '-o', str(desk.run/'files-writes.log'), '-p', str(pid)])
+        try:
+            if tracer:
+                wait(lambda: f'\nTracerPid:\t{tracer.pid}\n' in Path(f'/proc/{pid}/status').read_text(),
+                     'tracer attaches to the private Files client')
+            desk.send('mousemove', *origin)
+            wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
+            desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
+            wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts the quick drag')
+            hold = ('sleep', quick_release_ms / 1000) if quick_release_ms else ()
+            desk.send('mousemove', *destination, *hold, 'mouseup', 1)
+            wait(no_grab, 'quick release ends the pointer grab')
+            wait(lambda: not files_state()['ui']['fileDragActive'], 'Files ends the quick drag')
+        finally:
+            if tracer:
+                tracer.terminate()
+                tracer.wait(timeout=5)
         with log.open('rb') as stream:
             stream.seek(offset)
             trace = stream.read().decode(errors='replace')
@@ -381,6 +414,8 @@ def exercise(desk, page, sources, record, *, backend, label, single_motion, dela
             record('quick release canceled without exposing files to the page', contents=observed)
         else:
             assert accepted and copy and f'{target}.drop()' in negotiation, 'drop without URI acceptance and copy'
+            if trace_source_write:
+                record_uri_write(desk.run/'files-writes.log', trace, source, target, record)
             drop_and_verify('quick release delivers both files exactly once', before)
             page.locator('#upload').evaluate('(field) => { field.value = ""; }')
             activate_files()
@@ -502,7 +537,11 @@ def main():
                         help='pause Files until the pointer reaches the receiver, implying --single-motion')
     parser.add_argument('--quick-release-ms', type=int,
                         help='release without waiting for dragover after this many milliseconds')
+    parser.add_argument('--trace-source-write', action='store_true',
+                        help='trace the private Files URI write during --quick-release-ms using strace')
     args = parser.parse_args()
+    if args.trace_source_write and args.quick_release_ms is None:
+        parser.error('--trace-source-write requires --quick-release-ms')
     if args.quick_release_ms is not None:
         if args.quick_release_ms < 0 or args.backend != 'wayland' or args.delayed_start or args.browser != 'chrome':
             parser.error('quick release requires a nonnegative delay and ordinary Chrome Wayland drag startup')
@@ -595,7 +634,8 @@ def main():
                                 else:
                                     failures = exercise(desk, page, sources, record, backend=args.backend, label=label,
                                                         single_motion=args.single_motion, delayed_start=args.delayed_start,
-                                                        quick_release_ms=args.quick_release_ms)
+                                                        quick_release_ms=args.quick_release_ms,
+                                                        trace_source_write=args.trace_source_write)
                                 if failures:
                                     result['failed_checks'] = failures
                             finally:

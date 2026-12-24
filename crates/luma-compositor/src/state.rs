@@ -488,11 +488,17 @@ impl Luma {
     pub(crate) fn dispatch_wayland_requests(&mut self) {
         // A Wayland callback may itself cause input cleanup. Never re-enter it.
         if let Some(mut display) = self.display.take() {
-            display.dispatch_clients(self).unwrap();
+            let dispatched = display.dispatch_clients(self).unwrap();
             self.display = Some(display);
             // Smithay installs its grab after returning from started().
             if let Some(origin) = self.file_drag_start.take() {
                 self.enter_stationary_file_target(origin);
+            }
+            // A receiver can request the URI list in a normal Wayland
+            // dispatch well before release. Forward its pipe to the source
+            // before other event sources or frame work delay that request.
+            if dispatched != 0 {
+                self.flush_file_drag();
             }
         }
     }
