@@ -201,12 +201,24 @@ def main():
                              and w['shell_panel'] == 'dock' and w['mapped'] and w['visible'] and w['buffer']
                              and (w['width'], w['height']) == size
                              and (w['buffer']['width'], w['buffer']['height']) == size), None)
-            root=wait(dock_ready, 'original authenticated Dock commits the Notes layout')
             if bundle:
                 proof['verify_qt'](session['shell_pid'], product, 'shell/main.py')
+            root=wait(dock_ready, 'original authenticated Dock commits the Notes layout')
             if args.interaction=='pointer':
-                launcher=shell()['switcher_ui']['buttons']['launcher']
-                ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
+                def launcher_center():
+                    dock = dock_ready()
+                    button = shell()['switcher_ui']['buttons']['launcher']
+                    if dock and button['visible'] and button['enabled']:
+                        return (round(dock['x'] + button['x'] + button['width']/2),
+                                round(dock['y'] + button['y'] + button['height']/2))
+
+                def stable_launcher():
+                    point = launcher_center()
+                    time.sleep(.1)
+                    return point if point == launcher_center() else None
+
+                result['launcher_point'] = wait(stable_launcher, 'settled Dock launcher position')
+                ev('mousemove', *result['launcher_point'], 'click', 1)
             else:
                 ev('keydown','Super_L','key','F6','keyup','Super_L')
                 wait(lambda:shell()['switcher_ui']['root_focused']and shell()['switcher_ui']['dock_focus']=='launcher','actual keyboard Dock entry')
@@ -309,7 +321,16 @@ def main():
                     scale=state()['outputs'][0]['scale']
                     ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),
                        round((w['y']+viewport['y']+viewport['height']/2)*scale), *('click', direction)*3)
-                    time.sleep(.08)
+                    before = diagnostic['ui']['content_y']
+                    def scroll_settled():
+                        ui = settings()['ui']
+                        if ui['scrolling'] or ui['content_y'] == before:
+                            return False
+                        # Remote wheel bursts can span multiple frames.
+                        time.sleep(.12)
+                        settled = settings()['ui']
+                        return not settled['scrolling'] and settled['content_y'] == ui['content_y']
+                    wait(scroll_settled, 'wheel input moves and settles the settings viewport')
                 else:raise AssertionError('settings control never scrolled into view: '+name)
                 scale=state()['outputs'][0]['scale']
                 result.setdefault('clicks',[]).append(dict(control=name,box=box,

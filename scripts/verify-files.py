@@ -684,6 +684,24 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+50)*scale),
                     round((w['y']-w['geometry_offset']['y']+box['y']+24)*scale),'click',1)
                 wait(lambda:files()['ui']['listingFocused'],'actual file list focus')
+            def focused_row_point(index):
+                def visible():
+                    value = files()
+                    if value['selected'] != index:
+                        return None
+                    ui = value['ui']
+                    listing = ui['listing']
+                    box = next((row['geometry'] for row in ui['visibleRows'] if row['index'] == index), None)
+                    if (box and box['height'] > 0 and listing['y'] <= box['y']
+                            and box['y'] + box['height'] <= listing['y'] + listing['height']):
+                        return box
+
+                box = wait(visible, 'actual focused row scrolled into viewport')
+                w = window()
+                scale = state()['outputs'][0]['scale']
+                return (round((w['x'] - w['geometry_offset']['x'] + box['x'] + min(60, box['width']/2))*scale),
+                        round((w['y'] - w['geometry_offset']['y'] + box['y'] + box['height']/2)*scale))
+
             def choose(name, open_folder=True):
                 rows=files()['rows'];index=next(i for i,r in enumerate(rows)if r['name']==name)
                 list_focus();ev('key','Home')
@@ -744,10 +762,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             ev('key','alt+Up');loaded(fixture)
             record('real keyboard folder entry, Back, Forward and Parent retain the expected path')
             choose('Alpha',False)
-            ui=files()['ui'];w=window();scale=state()['outputs'][0]['scale'];box=ui['listing'];index=files()['selected']
-            time.sleep(.12)
-            ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+80)*scale),
-                round((w['y']-w['geometry_offset']['y']+box['y']+index*48-ui['contentY']+24)*scale),'mousedown',1,'mouseup',1)
+            scale = state()['outputs'][0]['scale']
+            ev('mousemove', *focused_row_point(files()['selected']), 'mousedown', 1, 'mouseup', 1)
             time.sleep(.06);ev('mousedown',1,'mouseup',1)
             loaded(fixture/'Alpha')
             location=wait(lambda:next((p for p in files()['ui']['visiblePlaces']if p['path']==str(fixture)),None),'actual starting-location delegate')
@@ -5510,11 +5526,12 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     value=files();index=next(i for i,r in enumerate(value['rows'])if r['name']==name)
                     distance=index-value['selected']
                     for _ in range(abs(distance)):ev('key','ctrl+Down'if distance>0 else'ctrl+Up')
-                    wait(lambda:files()['selected']==index and files()['ui']['contentY']<=index*48 and files()['ui']['contentY']+files()['ui']['listing']['height']>=(index+1)*48,'actual focused row scrolled into viewport')
-                    value=files();box=value['ui']['listing'];w=window();scale=state()['outputs'][0]['scale']
-                    if modifier:ev('keydown',modifier)
-                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+60)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+index*48-value['ui']['contentY']+24)*scale),'click',1)
-                    if modifier:ev('keyup',modifier)
+                    point = focused_row_point(index)
+                    if modifier: ev('keydown', modifier)
+                    try:
+                        ev('mousemove', *point, 'click', 1)
+                    finally:
+                        if modifier: ev('keyup', modifier)
                 row_click('03-three.txt','Control_L');wait(lambda:len(files()['selected_rows'])==3,'real Ctrl-click adds disjoint item')
                 row_click('02-two.txt','Control_L');wait(lambda:selected_names()==['01-one.txt','03-three.txt'],'real Ctrl-click toggles middle item')
                 ev('key','ctrl+a');wait(lambda:len(files()['selected_rows'])==len(files()['rows']),'real Select All')
