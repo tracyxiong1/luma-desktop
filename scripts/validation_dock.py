@@ -430,6 +430,10 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                                 position = (target['x'], target['y'])
                                 if position != aimed_at:
                                     aimed_at = position
+                                    # Reopening at the last click position leaves X11
+                                    # stationary. Approach from within the same button.
+                                    if target['control']['geometry']['width'] >= 6:
+                                        send_input('mousemove', position[0] - 1, position[1])
                                     send_input('mousemove', *position)
                                     return None
                                 return target if target['hovered'] else None

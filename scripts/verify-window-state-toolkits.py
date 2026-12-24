@@ -467,8 +467,13 @@ if sys.argv[0].endswith('shell/main.py'):
                           control.request('configure_output', width=1280, height=800, scale=scale))
                 assert change['status']=='accepted', change
                 wait(lambda: state()['outputs'][0]['configuration_id']==change['configuration_id'], 'output configuration')
-                wait(lambda: any(w['role']=='shell' and w['buffer'] and w['buffer']['width']==round(w['width']*scale)
-                                for w in state()['windows']), 'actual Shell buffer scale')
+                # Qt rounds positive half pixels up (890 * 1.25 -> 1113).
+                def dock_scaled():
+                    return any(w['shell_panel'] == 'dock' and w['mapped'] and w['buffer']
+                               and all(w['buffer'][axis] == int(w[axis] * scale + 0.5)
+                                       for axis in ('width', 'height'))
+                               for w in state()['windows'])
+                wait(dock_scaled, 'actual Dock buffer scale')
                 output = state()['outputs'][0]
                 fill = [output['work_area'][k] for k in ('x','y','width','height')]
                 full = [0,0,output['width'],output['height']]
