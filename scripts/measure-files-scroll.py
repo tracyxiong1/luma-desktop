@@ -149,6 +149,25 @@ def exercise(page, live, run, control, report, link):
         print(delta, trace['offset'], trace['ms'], trace['delivery'], flush=True)
         assert abs(trace['offset'] - (1440 if delta > 0 else 0)) <= 1
 
+    # Keep pushing past the first row. The visible text must return while
+    # the wheel is still sending outward momentum, not only after release.
+    report['edge_ink'] = canvas.evaluate("""async (c,[x,y]) => {
+        const ctx = c.getContext('2d'), rect = c.getBoundingClientRect();
+        const read = () => ctx.getImageData(x-145,y-80,290,160).data;
+        const before = read(), ink = [], samples = [];
+        for (let i=0; i<before.length; i+=4) if (before[i]<100) ink.push(i);
+        if (ink.length<100) throw Error('missing reference text');
+        for (let n=0; n<48; n++) {
+            c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:-12,
+                clientX:rect.left+x*rect.width/c.width,clientY:rect.top+y*rect.height/c.height}));
+            await new Promise(resolve=>setTimeout(resolve,24));
+            const pixels = read();
+            samples.push(ink.filter(i=>pixels[i]<140).length/ink.length);
+        }
+        return samples;
+    }""", [x,y])
+    assert min(report['edge_ink']) < .9 and min(report['edge_ink'][-5:]) >= .95, report['edge_ink']
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

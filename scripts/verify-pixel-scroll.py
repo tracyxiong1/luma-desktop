@@ -20,6 +20,7 @@ Flickable {
     id: list
     width: 320; height: 240; contentHeight: 640
     property bool reduced: false
+    property alias stretchLimit: handler.stretchLimit
     readonly property bool scrolling: handler.scrolling
     Luma.PixelScroll { id: handler; view: list; reduceMotion: list.reduced }
 }''')
@@ -116,6 +117,18 @@ Flickable {
             assert position() == expected, (interruption, edge, position())
             assert not view.property("scrolling")
             view.setProperty('reduced', False)
+    # Files must not hold a blank strip as trackpad momentum drains.
+    view.setProperty('stretchLimit', 10)
+    for edge, direction in ((0, 1), (400, -1)):
+        view.setProperty('contentY', edge)
+        offsets = []
+        for _ in range(24):
+            offsets.append((edge - wheel(12 * direction)) * direction)
+            QTest.qWait(24)
+        assert 0 < max(offsets) <= 10 and min(offsets) >= 0, offsets
+        assert offsets[-5:] == [0] * 5, offsets
+        assert wheel(-direction * 6) == edge + direction * 6
+    view.setProperty('stretchLimit', 40)
     # Splitting a wheel notch must preserve its total travel.
     for count in (8, 10, 12, 24, 120):
         view.setProperty('contentY', 100)

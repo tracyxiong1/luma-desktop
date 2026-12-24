@@ -9,6 +9,10 @@ WheelHandler {
     required property bool reduceMotion
     readonly property real bottom: view.originY + Math.max(0, view.contentHeight - view.height)
     readonly property real boundedY: Math.max(view.originY, Math.min(bottom, view.contentY))
+    property real stretchLimit: 40
+    // A trackpad can keep sending momentum long after reaching the edge.
+    // Once saturated, let the return finish even during that tail.
+    property Timer edgeTail: Timer { interval: 140 }
     // Keep the fractional stretch between events even when the grid
     // rounds contentY to a whole pixel. Rebase after external movement.
     property real lastEdge: 0
@@ -53,6 +57,7 @@ WheelHandler {
     }
     onReduceMotionChanged: {
         if (!reduceMotion || !view) return
+        edgeTail.stop()
         rebound.stop()
         settle.stop()
         if (view.contentY !== boundedY) {
@@ -73,6 +78,13 @@ WheelHandler {
         }
         const carry = view.pixelAligned && view.contentY === lastPosition ? wheelRemainder : 0
         const distance = pixels ? delta.y : delta.y * (48 / 120) + carry
+        if (edgeTail.running && pixels && boundedY === lastEdge && view.contentY === lastPosition
+                && distance * lastStretch < 0) {
+            edgeTail.restart()
+            event.accepted = true
+            return
+        }
+        edgeTail.stop()
         const continuing = settle.running && view.contentY === lastPosition && boundedY === lastEdge
         rebound.stop()
         settle.stop()
@@ -83,12 +95,13 @@ WheelHandler {
         if (pixels && excess && !reduceMotion && view.height > 0 && bottom > view.originY) {
             // Resist outward motion. A reversal immediately moves the list
             // back into its range without paying off the previous stretch.
-            const cap = Math.min(40, view.height / 6)
+            const cap = Math.min(stretchLimit, view.height / 6)
             // A reversal may cross the entire viewport's scroll range.
             const previous = continuing ? lastStretch : view.contentY - boundedY
             const prior = Math.max(0, Math.sign(excess) * previous)
             stretch = Math.sign(excess) * Math.min(cap,
                 prior + Math.abs(excess) * 0.4 * Math.max(0, 1 - prior / cap))
+            if (Math.abs(stretch) >= cap - 0.5) edgeTail.restart()
             settle.restart()
         }
         view.contentY = edge + stretch

@@ -5136,6 +5136,7 @@ ApplicationWindow {
                     objectName: "files-list"
                     Luma.PixelScroll {
                         id: listingScroll
+                        stretchLimit: 10
                         view: listing
                         enabled: listing.interactive && bottom > listing.originY
                         reduceMotion: theme.reduceMotion
