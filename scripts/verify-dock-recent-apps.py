@@ -121,7 +121,7 @@ def reopen_files_placement(desk, profile, record):
            original_window=restored['id'], reopened_window=reopened['id'])
 
 
-def exercise(desk, preferences, pin_file, record, *, dock_position, separator_color, separate_preview):
+def exercise(desk, preferences, pin_file, record, *, dock_position, separator_color, separate_preview, preview_scale):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -415,10 +415,12 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
         if desk.remote:
             original_output = desk.state()['outputs'][0]
 
-            def resize(width, height, scale=1):
+            def resize(width, height, scale=preview_scale):
                 response = desk.remote.configure_output(width, height, scale)
-                wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
-                     'the remote output presents the requested dimensions')
+                output = wait(lambda: out if (out := desk.state()['outputs'][0])['presented_configuration_id']
+                              == response['configuration_id'] else None, 'the remote output presents the requested dimensions')
+                assert output['scale'] == scale and (output['width'], output['height']) == (width, height), output
+                assert (output['physical_width'], output['physical_height']) == (width * scale, height * scale), output
 
             extent = 'height' if side else 'width'
 
@@ -625,6 +627,8 @@ def exercise(desk, preferences, pin_file, record, *, dock_position, separator_co
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--preview-scale', type=float, choices=(1, 1.25, 1.5), default=1,
+                        help='output scale for the remote preview scrolling and restore sequence')
     parser.add_argument('--glass', action='store_true')
     parser.add_argument('--separate-preview', action='store_true',
                         help='keep Settings minimized beside the recent apps during row retirement')
@@ -634,6 +638,8 @@ def main():
                         help='open a recently closed Files window from a different workspace')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args=parser.parse_args()
+    if args.preview_scale != 1 and not (args.remote_input and args.separate_preview):
+        parser.error('--preview-scale requires --remote-input and --separate-preview')
     if args.separate_preview and (args.restore_files_position or (args.dock_position != 'bottom' and not args.remote_input)):
         parser.error('--separate-preview requires a recent-app layout and --remote-input for side Docks')
     product,bundle,launch=(SESSION['installed_launch'](*args.installed_bundle) if args.installed_bundle
@@ -650,6 +656,7 @@ def main():
         name:hashlib.sha256((product/name).read_bytes()).hexdigest() for name in sources})
     if args.separate_preview:
         result['separate_preview'] = True
+        result['preview_scale'] = args.preview_scale
     if bundle:
         result['bundle']={key:bundle[key] for key in ('name','commit','payload')}
 
@@ -699,7 +706,8 @@ def main():
                     else:
                         color = ImageColor.getrgb(SESSION['read'](product/'ui/tokens.json')['colors']['light']['muted'])
                         exercise(desk, preferences, pin_file, record, dock_position=args.dock_position,
-                                 separator_color=None if args.glass else color, separate_preview=args.separate_preview)
+                                 separator_color=None if args.glass else color, separate_preview=args.separate_preview,
+                                 preview_scale=args.preview_scale)
                 finally:
                     if remote:
                         remote.close(control)
