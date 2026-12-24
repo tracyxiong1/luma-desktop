@@ -342,6 +342,18 @@ window.gridMark = name => window.gridTrace?.push([Date.now(), name, rfb.health.r
     rfb.scrollPreviewQuality, rfb._display.pending(), rfb.losslessBitsPerMs, Boolean(rfb.frameCopied), rfb.lastFragmentMs]);
 """
     if results['trace_dock']:
+        marker = '  _handleRect() {'
+        assert source.count(marker) == 1
+        source = source.replace(marker, marker + '''
+    if (!window.dockRects) return this.traceHandleRect();
+    const {x,y,width,height,encoding} = this._FBU;
+    const started = performance.now();
+    const complete = this.traceHandleRect();
+    window.dockRects.push([started,performance.now(),x,y,width,height,encoding,
+        !!complete,this.health.receivedBytes,this._display.pending()]);
+    return complete;
+  }
+  traceHandleRect() {''')
         source += '''
 window.dockDelivery = () => ({
     bytes: rfb.health.receivedBytes, quality: rfb.scrollPreviewQuality,
@@ -672,6 +684,7 @@ window.dockDelivery = () => ({
                 const move = e => {
                     if (e.isTrusted) trace.moves.push([stamp(),e.clientX,e.clientY]);
                 };
+                if (window.dockDelivery) window.dockRects = trace.rects = [];
                 let id;
                 const frame = () => {
                     const row = ctx.getImageData(c.width/2-450,c.height-72,900,1).data;
@@ -698,6 +711,7 @@ window.dockDelivery = () => ({
                     delete window.waitDockMove;
                     delete window.markDockSweep;
                     delete window.finishDockProbe;
+                    delete window.dockRects;
                     return trace;
                 };
             }""")
@@ -795,6 +809,7 @@ window.dockDelivery = () => ({
             (run.parent/'dock-trace.json').write_text(json.dumps(probe)+'\n')
             if results['trace_dock']:
                 assert len(probe['delivery']) == len(probe['frames'])
+                assert any(r[7] for r in probe['rects'])
             for sweep, interval in zip(results['hd_link'], dock_intervals(probe)):
                 sweep['canvas_interval'] = interval
             with exporter.open('rb') as log:
