@@ -247,8 +247,10 @@ try:
                 assert 0 < len(data) <= 16384
                 received.extend(data)
                 client.sendall(frame(f'luma-received:{len(received):016x}'.encode(), opcode=1))
-                if len(received) == len(block):
-                    backend.sendall(original[len(block):])
+                # Keep each split at the same offset. A single large write
+                # can be fragmented at arbitrary offsets by the stream socket.
+                if len(received) < len(original) and len(received) % len(block) == 0:
+                    backend.sendall(block)
             assert received == original
             assert bool(packed) == (version == 3)
             client.shutdown(socket.SHUT_RDWR)
@@ -384,6 +386,7 @@ try:
                 assert opcode == 2 and payload == b'one framebuffer chunk'
         finished(thread, stats, {'output_timeout'})
         assert stats['output_timeout_phase'] == 'receipt'
+        assert LIMITS['receipt_timeout_s'] <= stats['lifetime_s'] < 4.5, stats
         assert stats['pong_count'] >= 1
         assert stats['browser_receipt_count'] == 0
         record('missing delivery receipts retire a stream with an otherwise responsive socket', stats)

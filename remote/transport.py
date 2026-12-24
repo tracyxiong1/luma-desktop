@@ -24,6 +24,9 @@ LIMITS = {
     'pong_timeout_s': 3.0,
     'input_age_s': 1.0,
     'output_age_s': 3.0,
+    # A browser waking at its 3 s probe deadline needs a dispatch turn
+    # and a return trip for the receipt. Keep pong and input limits strict.
+    'receipt_timeout_s': 3.5,
     'input_bytes': 64 * 1024,
     'output_bytes': 2 * 1024 * 1024,
     'message_bytes': 64 * 1024,
@@ -62,6 +65,7 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.expected_pong = None
         self.ping_started = None
         self.pong_count = 0
+        self.last_pong = None
         self.max_pong_rtt_ms = 0.0
         self.message_started = None
         self.fragment_bytes = 0
@@ -105,8 +109,9 @@ class BoundedWebSocket(CompatibleWebSocket):
 
     def handle_pong(self, data):
         if self.expected_pong is not None and data == self.expected_pong:
+            self.last_pong = time.monotonic()
             self.max_pong_rtt_ms = max(self.max_pong_rtt_ms,
-                                      (time.monotonic() - self.ping_started) * 1000)
+                                      (self.last_pong - self.ping_started) * 1000)
             self.expected_pong = None
             self.pong_count += 1
 
@@ -455,8 +460,12 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
             stats['input_timeout_phase'] = 'partial_message'
             raise Expired('input_timeout')
         if receipts:
+            # Only a responsive socket can be waiting for browser dispatch.
+            live_socket = (websocket.last_pong is not None and
+                           now - websocket.last_pong < 2 * LIMITS['heartbeat_interval_s'])
+            receipt_limit = LIMITS['receipt_timeout_s'] if live_socket else LIMITS['output_age_s']
             if ((outgoing or websocket.sent_bytes > websocket.received_bytes)
-                    and now - websocket.last_receipt >= LIMITS['output_age_s']):
+                    and now - websocket.last_receipt >= receipt_limit):
                 stats['output_timeout_phase'] = 'receipt'
                 raise Expired('output_timeout')
             if outgoing and now - outgoing[0][1] >= LIMITS['oldest_output_s']:

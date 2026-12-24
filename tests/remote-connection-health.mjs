@@ -543,3 +543,41 @@ test('an old scroll pull does not defer an idle graphics check', () => {
     assert.equal(frames, 2);
   });
 });
+
+test('a decoded frame may request its successor while a delayed echo is queued', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    health.pending = { nonce: 'luma-health:queued', started: 0 };
+    health.framePending = 0;
+    at(3050);
+    health.frameDecoded();
+    socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32));
+    assert.equal(socket.bufferedAmount, 10);
+    assert.equal(rechecks.size, 1);
+    socket.receive('luma-health:queued');
+    nextTask();
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('a frame pull cannot extend the deadline during confirmation', () => {
+  withSocket(({ socket, health, lost, at, nextTask }) => {
+    health.pending = { nonce: 'luma-health:missing', started: 0 };
+    at(3050);
+    health.frameDecoded();
+    socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32));
+    at(3150);
+    nextTask();
+    assert.deepEqual(lost, ['probe_timeout']);
+  });
+});
+
+test('a combined frame request and key press cannot borrow the response recheck', () => {
+  withSocket(({ socket, health, lost, at }) => {
+    health.pending = { nonce: 'luma-health:missing', started: 0 };
+    at(3050);
+    health.frameDecoded();
+    socket.send(Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32, 4, 1, 0, 0, 0, 0, 0, 65));
+    assert.equal(socket.bufferedAmount, 0);
+    assert.deepEqual(lost, ['probe_timeout']);
+  });
+});

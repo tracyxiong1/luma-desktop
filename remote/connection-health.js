@@ -32,7 +32,13 @@ export class ConnectionHealth {
     this.timer = setInterval(() => this.tick(), CHECK_INTERVAL_MS);
     const send = socket.send.bind(socket);
     socket.send = data => {
-      if (!this.check()) return;
+      // noVNC can immediately pull the next frame after decoding a queued
+      // update. Only that standalone RFB request may share an existing
+      // response recheck. Never defer input checks or restart the timer.
+      const followUp = this.responseRecheck !== null && data instanceof Uint8Array &&
+        data.byteLength === 10 && data[0] === 3 && data[1] === 1;
+      const purpose = followUp ? 'response' : null;
+      if (!this.check(null, purpose)) return;
       if (socket.readyState !== WebSocket.OPEN) {
         this.fail('transport_closed');
         return;
@@ -51,7 +57,7 @@ export class ConnectionHealth {
           kind: typeof data !== 'string' ? 'rfb' : data.startsWith('luma-received:') ? 'receipt' : 'probe' });
         if (data === this.pending?.nonce) this.pending.sentThrough = this.sentBytes;
       }
-      this.check();
+      this.check(null, purpose);
     };
     socket.addEventListener('message', event => {
       if (typeof event.data !== 'string') {
