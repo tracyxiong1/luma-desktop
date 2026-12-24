@@ -665,6 +665,22 @@ for (const [rate,travel,age,constrained,delay,samples] of [
   clearTimeout(rfb.motionTimer);
   rfb = undefined;
 }
+// Only pace speculative pulls during a narrow panel preview.
+for (const [quality, remaining, busy, delay, expected] of [
+  [4,1,false,96,1], [4,1,true,96,0], [4,0,true,32,1], [6,1,true,32,1],
+]) {
+  let requests = 0;
+  rfb = Object.assign(new PointerProbe(), {
+    inputConnected:()=>true, _display:{pending:()=>false}, health:{check:()=>true},
+    panelPullUntil:now+remaining, scrollPreviewQuality:quality, frameStart:busy ? {} : null,
+    requestInputFrame(){ requests++; return true; },
+  });
+  rfb.followPointerMotion();
+  assert.equal(requests,expected);
+  assert.equal(rfb.motionTimer.delay,delay);
+  clearTimeout(rfb.motionTimer);
+  rfb = undefined;
+}
 // Standard wheel notches can follow cheap CopyRects at display cadence.
 // Large updates, slow transfers and target changes restore normal pacing.
 {

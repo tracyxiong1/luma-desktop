@@ -1013,6 +1013,10 @@ class ClearRFB extends RFB {
         }
         draining = stalled || (this.standardJPEG && (this.frameStart || now - carry.lastLargeUpdate < 64));
       }
+      // A narrow panel opening can queue several obsolete window-focus
+      // frames ahead of the submenu. Keep key and completion pulls immediate.
+      const narrowPanel = hd.checked && this.scrollPreviewQuality === 4 && now < this.panelPullUntil;
+      if (narrowPanel && this.frameStart) draining = true;
       if (!draining && !deferDockPull && !this._display.pending()) this.requestInputFrame();
       // A small scroll copy can arrive every display frame. Avoid leaving
       // it waiting for the next pull on fast links during active gestures.
@@ -1035,7 +1039,7 @@ class ClearRFB extends RFB {
       // still needs confirmation from another transfer.
       const slowing = hd.checked && this.dockSamples === -1 && this.bottomTravel >= 32 &&
         this.scrollPreviewQuality === MEDIUM_SCROLL_QUALITY && now - this.bottomMoveAt < 120;
-      const delay = slowDock ? 96 : narrowDock || slowing ? 64 : fastScroll ? 16 : 32;
+      const delay = slowDock || narrowPanel ? 96 : narrowDock || slowing ? 64 : fastScroll ? 16 : 32;
       this.motionTimer = setTimeout(pull, delay);
     };
     pull();
