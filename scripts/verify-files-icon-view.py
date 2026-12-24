@@ -412,6 +412,48 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     wait(lambda: not window_by_id(second['id']) and window_by_id(window['id'])['active'], 'the original window regains focus')
     record('changing the view updates open Files windows through one profile preference')
 
+    if worktree and screenshot:
+        folders = [home/('Quarterly financial reports for division 2026-' + suffix) for suffix in ('A', 'B')]
+        for folder in folders:
+            folder.mkdir()
+            APP['navigate'](desk, folder)
+            APP['expect_tabs'](desk.run, [folder], 0)
+            activate_box(ui()['favoriteToggle'])
+            wait(lambda: any(row['path'] == str(folder) for row in ui()['favoriteRows']), 'folder pinned')
+        APP['navigate'](desk, home)
+        APP['expect_tabs'](desk.run, [home], 0)
+        desk.send('mousemove', 100, 100)
+
+        def favorites():
+            return [row for row in ui()['favoriteRows'] if row['path'] in map(str, folders)]
+
+        def distinct_labels():
+            rows = favorites()
+            if len(rows) != 2 or not all(row['labelTruncated'] and not row['emphasized'] for row in rows):
+                return False
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            masks = []
+            for row in rows:
+                box = row['open']
+                x, y = point(box)
+                half = int(box['width']/2)
+                label = image.crop((x-half+6, y-9, x+half-4, y+9)).convert('L')
+                masks.append([value < 130 for value in label.tobytes()])
+            if min(map(sum, masks)) < 30:
+                return False
+            image.save(desk.run/'favorite-suffixes.png')
+            return sum(a != b for a, b in zip(*masks)) >= 12
+
+        wait(distinct_labels, 'truncated favorites show different text', 3)
+        for folder in folders:
+            activate_box(next(row['open'] for row in favorites() if row['path'] == str(folder)))
+            APP['expect_tabs'](desk.run, [folder], 0)
+            activate_box(ui()['favoriteToggle'])
+            wait(lambda: all(row['path'] != str(folder) for row in favorites()), 'folder unpinned')
+        APP['navigate'](desk, workspace)
+        APP['expect_tabs'](desk.run, [workspace], 0)
+        record('long favorite names retain distinct suffixes and open their own folders')
+
     subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
                    env=desk.env, check=True, timeout=5)
     wait(lambda: (layout := ui()).get('shortBrowser') and layout['columns'] < columns

@@ -4579,7 +4579,7 @@ ApplicationWindow {
                                         font.weight: openFavorite.highlighted ? Font.DemiBold : Font.Normal
                                         textFormat: Text.PlainText
                                         color: openFavorite.highlighted ? root.currentLocationText : theme.tokens.colors.text
-                                        elide: Text.ElideRight
+                                        elide: Text.ElideMiddle
                                         rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
                                     }
                                     background: Rectangle {
@@ -4836,7 +4836,7 @@ ApplicationWindow {
                                 textFormat: Text.PlainText
                                 color: !placeRow.enabled ? theme.tokens.colors.disabled
                                     : placeRow.highlighted ? root.currentLocationText : theme.tokens.colors.text
-                                elide: Text.ElideRight
+                                elide: Text.ElideMiddle
                             }
                             background: Rectangle {
                                 radius: theme.highContrast ? theme.tokens.radius.medium : height / 2
@@ -6455,6 +6455,7 @@ ApplicationWindow {
             for (let item of favoriteList.contentItem.children) {
                 if (item.visible && item.objectName && item.objectName.indexOf("favorite-row-") === 0)
                     favoriteRows.push({path: item.favoriteEntry.path, label: item.openButton.text, symbol: item.symbol,
+                                       labelTruncated: item.openButton.contentItem.truncated,
                                        emphasized: item.openButton.contentItem.font.weight === Font.DemiBold,
                                        open: box(item.openButton), handle: box(item.dragHandle),
                                        remove: box(item.removeButton), mode: item.dropMode});
