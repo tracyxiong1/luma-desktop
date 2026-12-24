@@ -21,16 +21,28 @@ def check_motion_timing():
     metrics = runpy.run_path(str(ROOT/'scripts/measure-preview-scroll.py'))
     capture = metrics['summarize_capture'](dict(epoch_ms=0, inputs=[10, 100]), """
 send 0 0 1 200 -1
-capture 20
+capture 20 0 0 100 100 1 0 0 0
+refresh_ms 210 215
 damage 0 450 0
+pull_ms 218 1
+pull_ms 219 1
+encode_start 220
+encode_end 221
 send 25 0 2 250 -1
-capture 30
+capture 30 0 0 100 100 0 0 0 1
+refresh_ms 230 231
 damage 0 350 0
+pull_ms 233 1
+encode_start 234
+encode_end 235
 send 35 0 3 290 -1
 capture 40
 damage 900 100 -15
 send 45 0 4 310 -1
 """)
+    assert capture['q0_paint']['first_request'] == dict(
+        count=1, before_ms=3, after_ms=2, max_before_ms=3, max_after_ms=2)
+    assert 'first_request' not in capture['q0_copy']
     assert capture['q0_paint']['modified_pixels'] == 800
     assert capture['q0_paint']['encoded_bytes'] == 90
     assert capture['q0_copy']['copied_pixels'] == 900

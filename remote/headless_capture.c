@@ -393,6 +393,11 @@ static void restore_sweep_edge(rfbClientPtr client) {
     sraRgnDestroy(edge);
 }
 
+static void trace_pull(rfbClientPtr client, rfbFramebufferUpdateRequestMsg *request) {
+    (void)client;
+    fprintf(stderr, "pull_ms %lld %d\n", (long long)monotonic_ms(), request->incremental);
+}
+
 static void track_scroll_damage(rfbClientPtr client) {
     if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
@@ -1786,6 +1791,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         if (!client) return 0;
         client->viewOnly = TRUE;
         client->clientGoneHook = disconnected;
+        if (trace_enabled) client->clientFramebufferUpdateRequestHook = trace_pull;
         viewer = peer;
         return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
     }

@@ -176,14 +176,20 @@ def summarize_capture(timeline, log):
     start = timeline['epoch_ms'] + timeline['inputs'][0]
     end = timeline['epoch_ms'] + timeline['inputs'][-1]
     samples = {}
-    capture = damage = previous = None
+    capture = damage = previous = pull = None
+    requested = None
     refresh = encoding = finished = None
     for line in log.splitlines():
         if line.startswith('capture '):
-            capture = int(line.split()[1])
+            fields = line.split()
+            capture = int(fields[1])
+            requested = fields[-1] if len(fields) == 10 else None
+            pull = None
             damage = refresh = encoding = finished = None
         elif line.startswith('refresh_ms '):
             refresh = tuple(map(int, line.split()[1:]))
+        elif line.startswith('pull_ms ') and refresh and pull is None and requested == '0':
+            pull = int(line.split()[1])
         elif line.startswith('encode_start '):
             encoding = int(line.split()[1])
         elif line.startswith('encode_end '):
@@ -200,11 +206,17 @@ def summarize_capture(timeline, log):
                     # Use monotonic stamps within the exporter. The waiting
                     # interval includes scheduling and waiting for a viewer pull.
                     stages = ()
+                    pull_wait = None
                     if refresh and encoding is not None and finished is not None:
                         begin, ready = refresh
                         assert begin <= ready <= encoding <= finished
                         stages = (ready - begin, encoding - ready, finished - encoding)
-                    samples.setdefault(f'q{quality}_{kind}', []).append((sent - capture, total - previous, stages, copied, changed))
+                        # Only split waits with no request at capture. The first
+                        # callback may still be a probe, not the pull that drains it.
+                        if pull is not None and ready <= pull <= encoding:
+                            pull_wait = (pull - ready, encoding - pull)
+                    samples.setdefault(f'q{quality}_{kind}', []).append(
+                        (sent - capture, total - previous, stages, copied, changed, pull_wait))
             previous = total
             capture = damage = None
     result = {}
@@ -216,6 +228,11 @@ def summarize_capture(timeline, log):
                            encoded_bytes=sum(sizes),
                            copied_pixels=sum(row[3] for row in rows),
                            modified_pixels=sum(row[4] for row in rows))
+        pulls = [row[5] for row in rows if row[5] is not None]
+        if pulls:
+            before, after = zip(*pulls)
+            result[key]['first_request'] = dict(count=len(pulls), before_ms=sum(before),
+                after_ms=sum(after), max_before_ms=max(before), max_after_ms=max(after))
         if all(row[2] for row in rows):
             for stage, values in zip(('refresh', 'wait', 'encode_send'), zip(*(row[2] for row in rows))):
                 result[key][stage] = dict(mean_ms=round(sum(values) / n, 1),
@@ -1459,7 +1476,7 @@ def main():
                 if control:
                     timeline = json.loads((base/'luma.timeline.json').read_text())
                     log = (run/'remote-exporter-1.log').read_text()
-                    markers = ('capture ', 'refresh_ms ', 'damage ', 'encode_start ',
+                    markers = ('capture ', 'refresh_ms ', 'damage ', 'pull_ms ', 'encode_start ',
                                'encode_end ', 'send ', 'sparse ', 'refine ')
                     (base/'luma.capture.log').write_text(''.join(
                         line for line in log.splitlines(True) if line.startswith(markers)))
