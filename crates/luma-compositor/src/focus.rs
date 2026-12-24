@@ -445,6 +445,7 @@ impl Luma {
                 .filter(|target| can_restore && self.popup_return_target_valid(target))
         });
         self.release_popup_grab();
+        self.finish_menu_popup_escape();
         if let Some(original) = restore {
             let target = self.modal_target(&original);
             if self.popup_return_target_valid(&target) {

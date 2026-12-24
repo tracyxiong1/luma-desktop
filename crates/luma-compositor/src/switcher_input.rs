@@ -665,6 +665,7 @@ impl Luma {
                 self.system_keys.consumed.insert(event.code);
                 return true;
             }
+            self.note_menu_popup_escape(event);
             if self.dock_escape_ready(event) {
                 self.system_keys.claim_dock_exit();
                 self.leave_dock_keyboard(event);

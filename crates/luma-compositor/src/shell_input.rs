@@ -268,6 +268,20 @@ impl ShellInput {
             })
     }
 
+    // A deferred menu exit must not overtake a later key or pointer press.
+    pub(crate) fn latest_press(&self, event: crate::ime_gate::KeyEvent) -> bool {
+        event.gesture.is_some_and(|edge| {
+            edge.phase() == EdgePhase::Press
+                && self
+                    .gestures
+                    .inspect(edge, event.origin, Instant::now())
+                    .is_ok_and(|record| {
+                        edge.entry_order().checked_add(u64::from(record.released()))
+                            == Some(self.last_order())
+                    })
+        })
+    }
+
     pub fn revoke(&mut self) {
         self.dock_entries.revoke_all();
         self.popup_authority.revoke();
@@ -945,6 +959,22 @@ mod shortcut_tests {
             origin,
             gesture: input.observe(origin, GestureKind::Key, code, pressed),
         }
+    }
+
+    #[test]
+    fn deferred_escape_allows_only_its_own_release() {
+        let mut input = ShellInput::default();
+        let source = Some(origin(1));
+        let escape = key(&mut input, source, 1, true);
+        assert!(input.latest_press(escape));
+        key(&mut input, source, 1, false);
+        assert!(input.latest_press(escape));
+        let next = key(&mut input, source, 1, true);
+        assert!(!input.latest_press(escape));
+        key(&mut input, source, 30, true);
+        assert!(!input.latest_press(next));
+        input.revoke();
+        assert!(!input.latest_press(next));
     }
 
     #[test]

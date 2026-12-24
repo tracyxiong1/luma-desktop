@@ -10,6 +10,9 @@ use smithay::{
     wayland::{input_method::InputMethodKeyboardGrab, seat::WaylandFocus},
 };
 
+use std::time::{Duration, Instant};
+
+const MENU_ESCAPE_WINDOW: Duration = Duration::from_millis(250);
 const MAX_POPUPS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +77,7 @@ struct DockFocus {
     target: DockReturn,
     order: u64,
     popups: Vec<WlSurface>,
+    popup_escape: Option<(KeyEvent, Instant, bool)>,
     desktop_dialog: Option<DockSurface>,
 }
 
@@ -324,6 +328,7 @@ impl Luma {
         saved
             .popups
             .retain(|s| s.alive() || focused.as_ref().is_some_and(|f| f.surface() == s));
+        saved.popup_escape = None;
         if !saved.popups.contains(popup) {
             if saved.popups.len() >= MAX_POPUPS {
                 self.cancel_dock_keyboard();
@@ -493,6 +498,7 @@ impl Luma {
             target,
             order: self.focus_choice_order(),
             popups: Vec::new(),
+            popup_escape: None,
             desktop_dialog: None,
         });
         self.layout_shell();
@@ -524,6 +530,51 @@ impl Luma {
     pub(crate) fn focused_dock_return(&self) -> Option<Option<Window>> {
         self.focused_dock_root()
             .map(|saved| self.resolve_dock_return(&saved.target))
+    }
+
+    // Both Escape presses can reach the same popup before Qt destroys it.
+    // Keep the second intent local to this borrow. Never replay a key to an app.
+    pub(crate) fn note_menu_popup_escape(&mut self, event: KeyEvent) {
+        let Some(saved) = self.dock_keyboard.current.as_ref() else {
+            return;
+        };
+        if saved.kind != ShellEntryTarget::MenuBar
+            || self.popup_grab.is_none()
+            || !self.dock_context_valid(saved)
+            || !self.shell_input.fresh_key_press(event, Some(saved.origin))
+        {
+            return;
+        }
+        let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        if !focus.is_some_and(|f| saved.popups.contains(f.surface())) {
+            return;
+        }
+        let saved = self.dock_keyboard.current.as_mut().unwrap();
+        let consecutive = saved.popup_escape.is_some_and(|(previous, at, _)| {
+            at.elapsed() < MENU_ESCAPE_WINDOW
+                && previous.gesture.unwrap().entry_order().checked_add(2)
+                    == Some(event.gesture.unwrap().entry_order())
+        });
+        saved.popup_escape = Some((event, Instant::now(), consecutive));
+    }
+
+    pub(crate) fn finish_menu_popup_escape(&mut self) {
+        let Some((event, at, true)) = self
+            .dock_keyboard
+            .current
+            .as_mut()
+            .and_then(|saved| saved.popup_escape.take())
+        else {
+            return;
+        };
+        // Only the matching release may follow before the grab ends.
+        if at.elapsed() < MENU_ESCAPE_WINDOW
+            && self.shell_input.latest_press(event)
+            && self.dock_escape_ready(event)
+        {
+            self.system_keys.claim_dock_exit();
+            self.leave_dock_keyboard(event);
+        }
     }
 
     pub(crate) fn dock_escape_ready(&self, event: KeyEvent) -> bool {
