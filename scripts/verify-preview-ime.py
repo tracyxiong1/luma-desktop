@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Enter a mixed Chinese and Latin folder name through the HD viewer and Fcitx."""
+import argparse
 import json
 from pathlib import Path
 import runpy
@@ -78,6 +79,11 @@ def exercise(page, session, run, home, control, result):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--desktop-cli', action='store_true', help='start through ./luma desktop')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='start through ./luma desktop with a named release')
+    args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='preview-ime-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
@@ -85,8 +91,16 @@ def main():
     result = dict(passed=False)
     flags = ['--headless', '--desktop-preview', '--profile', 'release',
              '--with-xwayland', '--with-ime', '--with-x11-ime']
+    options = dict(remote=True, extra_args=flags)
+    if args.desktop_cli or args.installed_bundle:
+        launcher = [str(ROOT/'luma'), 'desktop']
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            launcher += ['--installed-bundle', str(Path(store).resolve()), name]
+        options = dict(launcher=launcher)
+        result['launcher'] = launcher
     try:
-        with helpers['launch'](run, home, None, demo=False, remote=True, extra_args=flags) as (_, session), \
+        with helpers['launch'](run, home, None, demo=False, **options) as (_, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             page = browser.new_page(viewport=dict(width=1120, height=800), device_scale_factor=2)

@@ -548,6 +548,18 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 
 ### 高清与轻量直连
 
+已准备 release 构建、远程组件、XWayland 和 Fcitx 时，运行 `./luma desktop`。这个入口开启高清直连、X11 应用和中文输入。终端会打印会话目录，从其中的 `remote-url` 打开私有链接。按 Ctrl+C 结束会话。
+
+```bash
+# 保留设置，允许浏览器手动传送剪贴板和文件
+./luma desktop --session-profile .local/desktop-profile --clipboard --files
+
+# 用指定安装包启动临时桌面，允许浏览器播放声音
+./luma desktop --installed-bundle STORE NAME --audio
+```
+
+将 `STORE` 和 `NAME` 替换为版本库目录和版本名。启动指定版本不会切换默认版本。加 `--dry-run` 只打印启动命令。以下为可单独选择各组件的底层命令。
+
 在工作区运行 `scripts/run-session.sh --direct-desktop --profile release`。先用 `cargo build --locked --release -p luma-compositor` 构建，并执行 `scripts/bootstrap-remote.sh` 准备远程组件。
 
 要在直连桌面使用 X11 应用和中文输入法，先按上文准备兼容组件，然后运行以下命令。它会启动独立的 XWayland 和 Fcitx，进入桌面时不会自动打开测试窗口。

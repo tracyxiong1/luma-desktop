@@ -33,6 +33,17 @@ To keep your Dock layout and settings between direct sessions, run the same comm
 scripts/run-session.sh --direct-desktop --session-profile "$PWD/.local/desktop-profile"
 ```
 
+For HD, X11 apps and Chinese input, prepare the extra components once after the setup above. Then run `./luma desktop` for each session.
+
+```bash
+scripts/build.sh --release
+scripts/bootstrap-xwayland.sh
+scripts/bootstrap-compat.sh
+./luma desktop
+```
+
+Add `--session-profile .local/desktop-profile` to keep your settings. Use `--clipboard`, `--files` or `--audio` to enable individual browser tools. See the [desktop guide](GUIDE.md#高清与轻量直连) to launch a named bundle.
+
 To connect from another computer, follow the [SSH port forwarding instructions](GUIDE.md#浏览器连接). Press **Ctrl+C** in the launcher terminal to stop the session.
 
 ### Run locally

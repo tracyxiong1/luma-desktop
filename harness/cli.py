@@ -1,10 +1,12 @@
-"""Run one known probe or inspect recorded results without launching a desktop."""
+"""Start Luma Desktop, run a benchmark or inspect recorded results."""
 import argparse
 from datetime import datetime, timezone
 import fcntl
 import hashlib
 from html import escape
 import json
+import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -85,15 +87,47 @@ def render(reports):
     yield '</html>'
 
 
+def desktop_command(args):
+    flags = ['--direct-desktop', '--with-xwayland', '--with-ime', '--with-x11-ime']
+    for name in ('session_profile', 'output_dir'):
+        path = getattr(args, name)
+        if path is not None:
+            flags.extend(['--' + name.replace('_', '-'), str(path.expanduser().absolute())])
+    for feature in ('clipboard', 'files', 'audio'):
+        if getattr(args, feature):
+            flags.append('--with-remote-' + feature)
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        return ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
+                str(Path(store).expanduser().absolute()), 'launch', '--bundle', name, '--', *flags]
+    return [str(ROOT/'scripts/run-session.sh'), '--profile', 'release', *flags]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
+    desktop = sub.add_parser('desktop', help='start the HD desktop with XWayland and Chinese input',
+                             allow_abbrev=False)
+    desktop.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                         help='launch one named bundle without changing the active version')
+    desktop.add_argument('--session-profile', type=Path, help='reuse private settings and data across logins')
+    desktop.add_argument('--output-dir', type=Path, help='new directory for this run and its private remote-url')
+    desktop.add_argument('--clipboard', action='store_true', help='enable manual clipboard transfer')
+    desktop.add_argument('--files', action='store_true', help='enable file uploads and downloads')
+    desktop.add_argument('--audio', action='store_true', help='offer audio playback in the browser')
+    desktop.add_argument('--dry-run', action='store_true', help='print the command without starting a session')
     replay = sub.add_parser('report', help='read existing result.json files offline')
     replay.add_argument('paths', nargs='+', type=Path)
     bench = sub.add_parser('bench', help='launch an isolated measurement; source scripts/env.sh automatically')
     bench.add_argument('scenario', choices=PRESETS)
     bench.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    if args.action == 'desktop':
+        command = desktop_command(args)
+        if args.dry_run:
+            print(shlex.join(command))
+            return 0
+        return os.execv(command[0], command)
     if args.action == 'bench' and args.dry_run:
         print('source scripts/env.sh && python -B scripts/' + PRESETS[args.scenario])
         return 0
