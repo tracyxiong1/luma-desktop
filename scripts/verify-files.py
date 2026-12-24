@@ -557,12 +557,31 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             def open_files():
-                wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
-                root=wait(lambda:next((w for w in state()['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None),'actual Dock surface')
-                scale = state()['outputs'][0]['scale']
-                button=read('shell-state.json')['switcher_ui']['buttons']['launcher']
-                ev('mousemove',round((root['x']+button['x']+button['width']/2)*scale),
-                   round((root['y']+button['y']+button['height']/2)*scale),'click',1)
+                def launcher_point():
+                    shell = read('shell-state.json')
+                    ui = shell.get('switcher_ui', {})
+                    button = ui.get('buttons', {}).get('launcher')
+                    if not (shell.get('application_service_ready') and button and button['enabled'] and button['visible']):
+                        return None
+                    current = state()
+                    size = ui.get('dock_width'), ui.get('dock_height')
+                    dock = next((w for w in current['windows'] if w['shell_panel'] == 'dock' and w['visible']
+                                 and w['buffer'] and (w['width'], w['height']) == size), None)
+                    if dock:
+                        scale = current['outputs'][0]['scale']
+                        return (round((dock['x'] + button['x'] + button['width']/2)*scale),
+                                round((dock['y'] + button['y'] + button['height']/2)*scale))
+
+                def hover_launcher():
+                    point = launcher_point()
+                    if not point:
+                        return False
+                    ev('mousemove', *point)
+                    return (read('shell-state.json')['switcher_ui'].get('launcher_hovered')
+                            and launcher_point() == point)
+
+                wait(hover_launcher, 'pointer reaches Launcher after the Dock finishes resizing')
+                ev('click', 1)
                 wait(lambda:(value:=read('shell-state.json')).get('catalog_popup_visible')
                     and value.get('switcher_ui',{}).get('catalog_popup_native_focused'),'real Launcher receives native focus')
                 ev('key','ctrl+a')

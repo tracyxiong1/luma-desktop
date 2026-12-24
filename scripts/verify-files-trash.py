@@ -364,7 +364,7 @@ def pin_files_for_dock_action(profile, compact_edge=None):
         write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=compact_edge))
 
 
-def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False, menu_mode=False, worktree=False):
+def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False, menu_mode=False, modern_menu=False):
     trash = profile/'data/Trash'
     trashed = trash/'files/first'
     if not menu_mode:
@@ -435,7 +435,7 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                 return False
 
             wait(aim, 'the pointer reaches the Trash button at the trailing edge of the presented Dock')
-            if worktree and menu and compact_edge == 'bottom' and shell()['dock_trash']['contents'] == 'empty':
+            if modern_menu and menu and compact_edge == 'bottom' and shell()['dock_trash']['contents'] == 'empty':
                 hint = wait(lambda: h if (h := switcher().get('dock_name_hint', {})).get('text') == 'Trash is empty'
                             else None, 'compact Trash has a passive hint')
                 assert hint['y'] + hint['height'] <= 0 and not hint['truncated'], hint
@@ -463,7 +463,8 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
             opened = wait(lambda: (value := switcher().get('trash_menu', {})).get('visible') and value.get('opening')
                           and value.get('native_focused') and value.get('open_focused') and value,
                           'the actual Trash menu opens and focuses Open Trash')
-            if worktree and compact_edge not in ('left', 'right'):
+            if modern_menu and compact_edge not in ('left', 'right'):
+                observed = {}
                 def positioned():
                     popup = desk.control.request('metrics').get('shell_popup_geometry')
                     if not popup:
@@ -474,9 +475,13 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                     center = dock['x'] + box['x'] - dock['geometry_offset']['x'] + box['width']/2
                     right = state['outputs'][0]['width'] - popup['width'] - 12
                     left = max(12, min(right, center - popup['width']/2))
+                    observed.update(popup=popup, expected_left=left, dock_y=dock['y'], tile=box)
                     return (abs(popup['x'] - left) <= 1
                             and dock['y'] - popup['y'] - popup['height'] == 8)
-                wait(positioned, 'Trash menu centers on its icon within screen margins')
+                try:
+                    wait(positioned, 'Trash menu centers on its icon within screen margins')
+                except AssertionError as error:
+                    raise AssertionError(observed) from error
                 if screenshot:
                     capture(desk.session['display'], desk.session['xauthority'], desk.run/'trash-anchor.png',
                             desk.session['host_window'])
@@ -487,7 +492,7 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                      and window['showing_trash'] and window['active']), None)
 
     if menu_mode:
-        exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot, worktree)
+        exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot, modern_menu)
         return
 
     assert not any(row['desktop_id'] == FILES+'.desktop' for row in switcher()['dock_buttons'])
@@ -531,13 +536,13 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
     record('the Trash tile favors the original searched window over the other active Files instance without launching')
 
 
-def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot, worktree):
+def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot, modern_menu):
     def state(window):
         return HELPERS.read(desk.run/f"files-state-{window['pid']}.json") or {}
 
     def review(*, other_pid=None):
         assert invoke(menu=True)['review_enabled']
-        if worktree:
+        if modern_menu:
             desk.send('key', 'End')
             wait(lambda: switcher()['trash_menu']['review_focused'], 'End selects the enabled review')
             desk.send('keydown', 'Return')
@@ -569,14 +574,14 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
         return window
 
     wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'Dock observes the empty isolated Trash')
-    if worktree:
+    if modern_menu:
         assert not invoke(menu=True, control_click=True)['review_enabled']
         desk.send('key', 'Escape')
         wait(lambda: not switcher()['trash_menu']['visible'], 'Escape closes the Control-click menu')
         assert not showing_trash(desk.state())
         record('Control-click opens the Trash menu without opening Files')
     assert not invoke(menu=True)['review_enabled']
-    if worktree and screenshot:
+    if modern_menu and screenshot:
         def open_painted(selected):
             box = desk.control.request('metrics').get('shell_popup_geometry')
             if not box:
@@ -594,7 +599,7 @@ def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher,
             desk.send('key', 'Down')
             wait(lambda: open_painted(True), 'Down reveals Open Trash').save(desk.run/'trash-down.png')
         record('Trash opening and first navigation paint the expected selection')
-    if worktree:
+    if modern_menu:
         desk.send('key', 'End')
         assert switcher()['trash_menu']['open_focused']
     desk.send('key', 'Down')
@@ -1531,9 +1536,10 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         record('Empty Trash shows the full count from the last page and Enter defaults to Cancel')
 
         prepare(total)
+        # Stay beside the centered review, including its taller icon header.
         button = ui()['trashDeleteCancel']
         window = desk.window(FILES)
-        desk.click(window, dict(x=window['width']/2, y=button['y']-180, width=1, height=1))
+        desk.click(window, dict(x=24, y=button['y'], width=1, height=1))
         wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'],
              'clicking outside dismisses only the confirmation')
         assert len(list(files.iterdir())) == 69 and not state()['batches']
@@ -1949,7 +1955,8 @@ def main():
                     result['speech_start'] = speech.start(key_echo=False)
                 if trash_tile:
                     exercise_dock_trash_tile(desk, home, profile, record, compact_edge=args.dock_compact_edge,
-                                             screenshot=args.screenshot, menu_mode=args.dock_trash_menu, worktree=args.worktree)
+                                             screenshot=args.screenshot, menu_mode=args.dock_trash_menu,
+                                             modern_menu='const revealFirst = awaitingCommand' in (product/'shell/Shell.qml').read_text())
                 elif dock_action:
                     exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash,
                                          compact_edge=args.dock_compact_edge)
