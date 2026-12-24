@@ -81,6 +81,15 @@ damage 786432 1 -92
 send 175 3 5 500 -1
 capture 210
 """) == [30]
+    position = metrics['grid_position_ms']
+    moving = dict(ms=50, errors=[12, 1, 15, 10])
+    arrived = dict(ms=100, errors=[1.5, 17, 6, 20])
+    refined = dict(ms=500, errors=[0, 19, 6, 22])
+    assert position([moving, arrived, refined]) == 100
+    assert position([arrived, moving, refined]) == 500
+    assert position([arrived, dict(ms=400, errors=[1, 1.5, 6, 20])]) is None
+    assert position([dict(ms=120, errors=[8, 10, 12, 21])]) is None
+    assert position([]) is None
     summarize = metrics['summarize_timeline']
     delivery = metrics['summarize_delivery']
     timeline = dict(inputs=[0, 250, 500, 800], changes=[50, 200, 510, 590, 900],

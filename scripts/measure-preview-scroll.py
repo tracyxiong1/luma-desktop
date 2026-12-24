@@ -305,6 +305,19 @@ def summarize_delivery(timeline, frames):
                 fragmented_ms=round(overlap, 2), remaining_ms=round(duration - overlap, 2))
 
 
+def grid_position_ms(samples):
+    """Estimate return to the starting row separately from later refinement."""
+    settled = None
+    for sample in reversed(samples):
+        original, *shifted = sample['errors']
+        # Require a close match and a clear margin over the other three
+        # candidate rows. Do not count a transient crossing or ambiguous tail.
+        if not (original <= 2.5 and min(shifted) - original >= 1):
+            break
+        settled = sample['ms']
+    return settled
+
+
 def summarize_timeline(timeline):
     # Each source reports its own intervals. Socket writes may split one
     # encoded update or carry several, so they are not presentation times.
@@ -1007,6 +1020,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
         assert timeline['exports']
         screenshot.with_suffix('.frames.json').write_text(json.dumps(trace, indent=2)+'\n')
     if grid:
+        result['grid_position_ms'] = grid_position_ms(result['grid_tail'])
         result['grid_ink'] = [initial_grid, grid_ink(canvas, point)]
     if cards:
         result['card_ink'] = [initial_cards, card_ink()]
