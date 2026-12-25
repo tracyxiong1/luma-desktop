@@ -103,8 +103,32 @@ builtins.__import__=importing
         scale=state()['outputs'][0]['scale']
         ev('mousemove',round((w['x']-w['geometry_offset']['x']+b['x']+b['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+b['y']+b['height']/2)*scale),'click',1)
     wait(lambda:shell().get('application_service_ready'),'application service ready before actual Launcher refresh',15)
-    dock=wait(lambda:next((w for w in state()['windows']if w.get('shell_panel')=='dock'and w['visible']and not w.get('layout_pending')and abs(w['buffer']['width']-w['width']*state()['outputs'][0]['scale'])<=2),None),'actual Dock at the current output scale')
-    b=shell()['switcher_ui']['buttons']['launcher'];scale=state()['outputs'][0]['scale'];ev('mousemove',round((dock['x']+b['x']+b['width']/2)*scale),round((dock['y']+b['y']+b['height']/2)*scale),'click',1)
+    # A resize can publish a scaled buffer before the Dock is recentered.
+    # Confirm the hit against the actual launcher before sending the one click.
+    aimed = None
+
+    def launcher_ready():
+        nonlocal aimed
+        snapshot = state()
+        scale = snapshot['outputs'][0]['scale']
+        dock = next((w for w in snapshot['windows'] if w.get('shell_panel') == 'dock'
+                     and w['mapped'] and w['visible'] and w.get('buffer') and not w.get('layout_pending')), None)
+        ui = shell().get('switcher_ui', {})
+        button = ui.get('buttons', {}).get('launcher')
+        if (not dock or not button or not button['visible'] or not button['enabled']
+                or (dock['width'], dock['height']) != (ui.get('dock_width'), ui.get('dock_height'))
+                or any(abs(dock['buffer'][axis] - dock[axis] * scale) > 2 for axis in ('width', 'height'))):
+            return False
+        point = tuple(round((dock[axis] - dock['geometry_offset'][axis] + button[axis]
+                             + button[size] / 2) * scale) for axis, size in (('x', 'width'), ('y', 'height')))
+        if point != aimed:
+            ev('mousemove', *point)
+            aimed = point
+            return False
+        return ui.get('launcher_hovered')
+
+    wait(launcher_ready, 'pointer reaches the Launcher on the scaled Dock')
+    ev('click', 1)
     wait(lambda:shell().get('catalog_popup_visible')and shell().get('switcher_ui',{}).get('catalog_popup_native_focused'),'actual Launcher native focus for Settings');ev('type','--clearmodifiers','System Settings')
     wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['entry_fingerprint']==expected,'original current Settings entry');ev('key','Return')
     def settings_ready():
