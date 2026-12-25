@@ -587,20 +587,26 @@ class Handler(ProxyRequestHandler):
                         raise FileError('stale_connection')
                     next_check = now + .05
 
+            def finish(status, result):
+                nonlocal holds_slot, started
+                # All store work is complete. A client may submit the next
+                # request before this response writer returns. Live progress
+                # and pause requests never own the active upload's slot.
+                if holds_slot:
+                    store.lock.release()
+                    holds_slot = False
+                started = True
+                return self.json_response(status, result, close=True)
+
             if self.path == '/files/list':
                 result = store.list_outbox(data.get('query', ''), data.get('tracked'))
                 authorize(force=True)
-                # The snapshot is detached and downloads recheck revisions.
-                # A client can request the archive before this write returns.
-                store.lock.release()
-                holds_slot = False
-                started = True
-                return self.json_response(200, result, close=True)
+                return finish(200, result)
             if self.path == '/files/upload':
                 name, size = self.file_upload_header()
                 allow_transfer(size)
                 store.upload(name, size, self.rfile.read1, authorize)
-                return self.json_response(201, {'name': name}, close=True)
+                return finish(201, {'name': name})
             if self.path == '/files/upload-directory':
                 length = self.file_upload_length(MAX_BATCH_BYTES + MAX_DIRECTORY_MANIFEST_BYTES)
                 size = self.file_manifest_length()
@@ -609,7 +615,7 @@ class Handler(ProxyRequestHandler):
                 allow_transfer(length)
                 manifest = read_directory_manifest(self.rfile.read1, size, authorize)
                 name = store.upload_directory(manifest, length-size, self.rfile.read1, authorize)
-                return self.json_response(201, {'name':name}, close=True)
+                return finish(201, {'name':name})
             if self.path == '/files/upload/progress':
                 offer = check_upload_offer(data.get('ticket'), data.get('name'), data.get('size'),
                                            data.get('manifest_bytes', 0), data.get('manifest_revision'))
@@ -619,7 +625,7 @@ class Handler(ProxyRequestHandler):
                             if upload_control
                             else store.upload_progress(offer))
                 authorize(force=True)
-                return self.json_response(200, progress, close=True)
+                return finish(200, progress)
             if self.path == '/files/upload/resume':
                 manifest_bytes = self.file_manifest_length()
                 maximum = MAX_BATCH_BYTES + manifest_bytes if manifest_bytes else MAX_FILE_BYTES
@@ -640,7 +646,7 @@ class Handler(ProxyRequestHandler):
 
                 progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize,
                                                lease=lease, stop=stop_upload)
-                return self.json_response(201 if progress['complete'] else 202, progress, close=True)
+                return finish(201 if progress['complete'] else 202, progress)
 
             offset = data.get('offset', 0)
             if type(offset) is not int or offset < 0:
