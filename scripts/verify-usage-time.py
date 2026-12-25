@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from capture import capture
 from control_client import ControlClient
@@ -112,6 +113,27 @@ def store_cases(base, record, *, reminders=False, launch_limits=False):
             assert not collector_store.launch_blocked(FILES, today)
             reader.enable(True)
             assert collector_store.launch_blocked(FILES, today)
+            # Simulate the original version-one profile with an existing limit.
+            with reader.db:
+                reader.db.execute('ALTER TABLE usage_launch_limits DROP COLUMN grace_started')
+            with closing(UsageStore(state)) as upgraded:
+                assert upgraded.launch_limits()[FILES]['minutes'] == 1 and upgraded.launch_blocked(FILES)
+            record('an existing profile keeps its launch rule and recorded duration after migration')
+            noon = datetime.combine(today, datetime.min.time()).replace(hour=12).timestamp()
+            with patch('usage_store.time.time', return_value=noon) as clock:
+                reader.allow_launch_briefly(FILES)
+                clock.return_value += 899
+                with closing(UsageStore(state)) as reopened:
+                    assert reopened.launch_limits()[FILES]['temporary'] and not reopened.launch_blocked(FILES)
+                    reopened.allow_launch_briefly(FILES)
+                clock.return_value += 1
+                assert reader.launch_blocked(FILES)
+                clock.return_value = datetime.combine(tomorrow, datetime.min.time()).timestamp() - 10
+                reader.allow_launch_briefly(FILES)
+                assert not reader.launch_blocked(FILES)
+                clock.return_value += 10
+                assert not reader.launch_limits()[FILES]['exception']
+            record('a brief launch pass survives reopen without renewal and expires at 15 minutes or midnight')
             reader.set_launch_exception(FILES, True, today)
             collector_store.record(reader.mode()[1], [(tomorrow.isoformat(), FILES, 'Files', 60000)])
             with closing(UsageStore(state)) as reopened:
@@ -320,6 +342,9 @@ def tab_to_usage_control(desk, key, steps):
 
 
 def find_usage_page(desk):
+    # The compositor may announce the foreground application before
+    # Qt has delivered focus to the actual Settings window.
+    wait(lambda: settings_ui(desk).get('focus_item'), 'Settings has an active keyboard target')
     desk.send('key', 'ctrl+f')
     wait(lambda: settings_ui(desk).get('finder', {}).get('field', {}).get('focused'), 'the actual Settings search is focused')
     desk.send('type', '--clearmodifiers', '--', 'Usage Time')
@@ -464,6 +489,16 @@ def usage_launch_limit(desk, store, record, *, compact=False):
     select_usage_application(desk, FILES, compact=compact)
     check_contained('selectedRow')
     tab_to_usage_control(desk, 'allowLaunchToday', 5)
+    tab_to_usage_control(desk, 'allowLaunchBriefly', 1)
+    check_contained('allowLaunchBriefly')
+    desk.send('key', 'space')
+    wait(lambda: store.launch_limits()[FILES]['temporary'] and not store.launch_blocked(FILES)
+         and current_usage(desk)['endLaunchException']['focused'], 'temporary launch pass is active')
+    check_contained('endLaunchException')
+    desk.send('key', 'space')
+    wait(lambda: store.launch_blocked(FILES) and current_usage(desk)['allowLaunchToday']['focused'],
+         'revoking the temporary pass restores the launch limit')
+    record('a keyboard user can grant and revoke 15 minutes before choosing an all-day exception')
     check_contained('allowLaunchToday')
     desk.send('key', 'space')
     wait(lambda: not store.launch_blocked(FILES) and current_usage(desk)['endLaunchException']['focused'],

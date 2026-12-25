@@ -4,12 +4,14 @@ from datetime import date, timedelta
 from pathlib import Path
 import sqlite3
 import stat
+import time
 
 from session_profile import DIRECTORY_FLAGS, check_directory
 
 
 UNIDENTIFIED = 'unidentified'
 RETENTION_DAYS = 30
+LAUNCH_GRACE_SECONDS = 15 * 60
 MAX_REMINDER_MINUTES = 24 * 60
 SETTINGS = 'org.luma.Settings.desktop'
 
@@ -61,12 +63,23 @@ class UsageStore:
                         app TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
                         minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
-                        allowed_on TEXT NOT NULL DEFAULT ''
+                        allowed_on TEXT NOT NULL DEFAULT '',
+                        grace_started INTEGER NOT NULL DEFAULT 0
                     ) WITHOUT ROWID
                 """)
+            # Old bundles use explicit column lists. Serialize migration between
+            # Settings and the launch service when first opening an old profile.
+            if not self.has_grace_column():
+                with self.db:
+                    self.db.execute('BEGIN IMMEDIATE')
+                    if not self.has_grace_column():
+                        self.db.execute('ALTER TABLE usage_launch_limits ADD COLUMN grace_started INTEGER NOT NULL DEFAULT 0')
         except BaseException:
             self.db.close()
             raise
+
+    def has_grace_column(self):
+        return any(row[1] == 'grace_started' for row in self.db.execute('PRAGMA table_info(usage_launch_limits)'))
 
     def initialize(self):
         self.db.executescript("""
@@ -169,18 +182,33 @@ class UsageStore:
                 RETURNING app, name, minutes
             """, dict(day=today.isoformat(), generation=generation)).fetchone()
 
-    def launch_limits(self, today=None, *, only_app=None):
-        today = (today or date.today()).isoformat()
-        return {app: dict(name=name, minutes=minutes, exception=bool(exception), blocked=bool(blocked))
-                for app, name, minutes, exception, blocked in self.db.execute("""
-                    SELECT rule.app, rule.name, rule.minutes, rule.allowed_on >= :day,
-                           rule.allowed_on < :day AND COALESCE(usage.milliseconds, 0) >= rule.minutes * 60000
-                               AND (SELECT enabled FROM consent WHERE id = 1)
-                    FROM usage_launch_limits AS rule
-                    LEFT JOIN durations AS usage ON usage.app = rule.app AND usage.day = :day
-                    WHERE :app IS NULL OR rule.app = :app
-                    ORDER BY rule.app
-                """, dict(day=today, app=only_app))}
+    def launch_limits(self, today=None, *, only_app=None, now=None):
+        now = time.time() if now is None else now
+        day = today or date.fromtimestamp(now)
+        limits = {}
+        for app, name, minutes, allowed_on, started, reached in self.db.execute("""
+                SELECT rule.app, rule.name, rule.minutes, rule.allowed_on, rule.grace_started,
+                       COALESCE(usage.milliseconds, 0) >= rule.minutes * 60000
+                           AND (SELECT enabled FROM consent WHERE id = 1)
+                FROM usage_launch_limits AS rule
+                LEFT JOIN durations AS usage ON usage.app = rule.app AND usage.day = :day
+                WHERE :app IS NULL OR rule.app = :app
+                ORDER BY rule.app
+            """, dict(day=day.isoformat(), app=only_app)):
+            temporary = (started > 0 and 0 <= now - started < LAUNCH_GRACE_SECONDS
+                         and date.fromtimestamp(started) == day)
+            allowed = allowed_on == day.isoformat() or temporary
+            limits[app] = dict(name=name, minutes=minutes, exception=allowed, temporary=temporary,
+                               blocked=bool(reached) and not allowed)
+        return limits
+
+    def allow_launch_briefly(self, app):
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            now = time.time()
+            if self.launch_limits(only_app=app, now=now).get(app, {}).get('blocked', False):
+                self.db.execute("UPDATE usage_launch_limits SET grace_started = ?, allowed_on = '' WHERE app = ?",
+                                (int(now), app))
 
     def set_launch_limit(self, app, minutes):
         if not can_limit_launches(app) or type(minutes) is not int or not 0 <= minutes <= MAX_REMINDER_MINUTES:
@@ -204,10 +232,10 @@ class UsageStore:
         day = (today or date.today()).isoformat()
         with self.db:
             if allowed:
-                self.db.execute('UPDATE usage_launch_limits SET allowed_on = ? WHERE app = ? AND allowed_on < ?',
-                                (day, app, day))
+                self.db.execute('UPDATE usage_launch_limits SET allowed_on = ?, grace_started = 0 WHERE app = ?',
+                                (day, app))
             else:
-                self.db.execute("UPDATE usage_launch_limits SET allowed_on = '' WHERE app = ?", (app,))
+                self.db.execute("UPDATE usage_launch_limits SET allowed_on = '', grace_started = 0 WHERE app = ?", (app,))
 
     def launch_blocked(self, app, today=None):
         return self.launch_limits(today, only_app=app).get(app, {}).get('blocked', False)

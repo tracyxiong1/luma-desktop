@@ -114,6 +114,7 @@ class UsageTime(QObject):
                 row.update(reminderMinutes=reminders.get(app, {}).get('minutes', 0),
                            launchLimitMinutes=limit.get('minutes', 0),
                            launchException=limit.get('exception', False),
+                           temporaryLaunch=limit.get('temporary', False),
                            canLimitLaunches=can_limit_launches(app), launchBlocked=limit.get('blocked', False))
             ready = (Path(os.environ['XDG_RUNTIME_DIR'])/'usage-time.ready').exists()
             self.publish(self.view(enabled, rows, ready, True,
@@ -163,6 +164,10 @@ class UsageTime(QObject):
     @Slot(str, int)
     def setLaunchLimit(self, app, minutes):
         self.update(UsageStore.set_launch_limit, app, minutes)
+
+    @Slot(str)
+    def allowLaunchBriefly(self, app):
+        self.update(UsageStore.allow_launch_briefly, app)
 
     @Slot(str, bool)
     def setLaunchException(self, app, allowed):

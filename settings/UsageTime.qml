@@ -10,7 +10,7 @@ ScrollView {
     readonly property bool narrowRules: availableWidth < 400
     readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory,
                                           reminderMinutes, saveReminder, launchLimitMinutes, saveLaunchLimit,
-                                          allowLaunchToday, endLaunchException]
+                                          allowLaunchToday, allowLaunchBriefly, endLaunchException]
     property bool confirming: false
     property string selectedApplication: ""
     readonly property int selectedIndex: usage.rows.findIndex(row => row.id === selectedApplication)
@@ -64,7 +64,8 @@ ScrollView {
                 reminderMinutes: controlBox(reminderMinutes), saveReminder: controlBox(saveReminder),
                 savedReminder: savedReminder,
                 launchLimitMinutes: controlBox(launchLimitMinutes), saveLaunchLimit: controlBox(saveLaunchLimit),
-                allowLaunchToday: controlBox(allowLaunchToday), endLaunchException: controlBox(endLaunchException),
+                allowLaunchToday: controlBox(allowLaunchToday), allowLaunchBriefly: controlBox(allowLaunchBriefly),
+                endLaunchException: controlBox(endLaunchException),
                 savedLaunchLimit: savedLaunchLimit,
                 clear: controlBox(clear), confirm: controlBox(confirm),
                 tracking: usage.enabled, total: usage.total, days: usage.days,
@@ -353,9 +354,18 @@ ScrollView {
                 }
             }
             Button {
+                id: allowLaunchBriefly
+                visible: root.selectedUsage?.launchBlocked ?? false
+                text: qsTr("Allow for 15 minutes")
+                onClicked: {
+                    usageTime.allowLaunchBriefly(root.selectedApplication)
+                    if (endLaunchException.visible) endLaunchException.forceActiveFocus()
+                }
+            }
+            Button {
                 id: endLaunchException
                 visible: root.selectedUsage?.launchException ?? false
-                text: qsTr("End today's exception")
+                text: root.selectedUsage?.temporaryLaunch ? qsTr("End 15-minute pass") : qsTr("End today's exception")
                 onClicked: {
                     usageTime.setLaunchException(root.selectedApplication, false)
                     if (allowLaunchToday.visible) allowLaunchToday.forceActiveFocus()

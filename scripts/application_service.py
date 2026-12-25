@@ -292,7 +292,7 @@ class ApplicationService(NativeWindowOwners):
             # History availability cannot prevent opening applications or Settings.
             return
         if blocked:
-            raise EntryError('Daily launch limit reached. Allow launches today in Usage Time.')
+            raise EntryError('Daily launch limit reached. Allow 15 minutes or the rest of today in Usage Time.')
 
     def refresh(self):
         directories = set()
