@@ -217,7 +217,7 @@ class Interface:
         capture(session['display'], session['xauthority'], self.desk.run/(name+'.png'), session['host_window'])
 
 
-def exchange(a, b, record):
+def exchange(a, b, record, confirm_forget):
     first, second = a.create(), b.create()
     assert first != second and a.desk.session['display'] != b.desk.session['display']
     a.pair(b, second, 'Tablet')
@@ -262,13 +262,27 @@ def exchange(a, b, record):
     b.select('Open encrypted transfer', packet.name)
     b.a11y.node('Save verified file…')
     assert not (b.home/source.name).exists()
+    if confirm_forget:
+        b.click('Devices', 'page tab')
+        b.click('Forget Laptop')
+        b.a11y.node('Cancel', 'push button', focused=True)
+        b.a11y.node(first, 'label')
+        b.desk.send('key', 'Escape')
+        wait(lambda: not b.a11y.find('Forget Device', 'push button'), 'cancel unpairing')
+        b.a11y.node('Forget Laptop')
+        b.click('Receive', 'page tab')
     b.click('Save verified file…')
     b.save('Save received file', b.home/source.name)
     assert (b.home/source.name).read_bytes() == raw
     record('the desktop file pickers publish exactly the verified file only after destination confirmation')
 
+    if confirm_forget:
+        record('Escape keeps the paired sender and the verified file available for saving')
     b.click('Devices', 'page tab')
     b.click('Forget Laptop')
+    if confirm_forget:
+        b.a11y.node('Cancel', 'push button', focused=True)
+        b.click('Forget Device', 'push button')
     wait(lambda: not b.a11y.find('Forget Laptop'), 'pair removed')
     b.click('Receive', 'page tab')
     b.click('Open transfer…')
@@ -282,7 +296,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--legacy-unpair', action='store_true', help='replay a pre-confirmation installed bundle')
     args = parser.parse_args()
+    if args.legacy_unpair and not args.installed_bundle:
+        parser.error('--legacy-unpair requires an older installed bundle')
     base = Path(tempfile.mkdtemp(prefix='continuity-', dir=ROOT/'.local/verification'))
     source = [Path(__file__).resolve(), *(ROOT/name for name in (
         'continuity/worker.py', 'continuity/main.py', 'continuity/Continuity.qml',
@@ -313,7 +330,7 @@ def main():
             result['qt_mappings'] = {'source': a.qt_mappings, 'target': b.qt_mappings}
             record('both Transfer applications map the wheel Qt Gui, Wayland client and xdg-shell plugin')
             try:
-                exchange(a, b, record)
+                exchange(a, b, record, not args.legacy_unpair)
             except Exception:
                 for ui in (a, b):
                     ui.shot('failure')

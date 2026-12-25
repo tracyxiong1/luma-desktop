@@ -16,7 +16,7 @@ ApplicationWindow {
     font: theme.uiFont
     palette: Luma.ControlPalette { appearance: theme }
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
-    header: Luma.WindowTitleBar { targetWindow: root; appearance: theme; canFullscreen: false }
+    header: Luma.WindowTitleBar { targetWindow: root; appearance: theme; canFullscreen: false; modalBlocked: unpair.visible }
 
     readonly property var state: transfer.state
     property url attachment
@@ -68,6 +68,52 @@ ApplicationWindow {
             onRejected: chooser.destroy()
         }
     }
+    Dialog {
+        id: unpair
+        property string deviceName
+        property string fingerprint
+        anchors.centerIn: parent
+        width: Math.min(450, root.width - 32)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        title: "Forget device?"
+        onOpened: cancelForget.forceActiveFocus(Qt.PopupFocusReason)
+        onAccepted: {
+            if (!root.state.busy && root.state.peers.some(item =>
+                    item.fingerprint === fingerprint && item.name === deviceName))
+                transfer.run("forget", {peer: fingerprint})
+        }
+        contentItem: ColumnLayout {
+            spacing: theme.tokens.space.md
+            FieldLabel {
+                Layout.fillWidth: true
+                text: unpair.deviceName
+                wrapMode: Text.WrapAnywhere
+            }
+            Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: unpair.fingerprint
+                wrapMode: Text.WrapAnywhere
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "You’ll need to pair this device again to send or receive transfers."
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { id: cancelForget; text: "Cancel"; onClicked: unpair.reject() }
+                Button {
+                    text: "Forget Device"
+                    enabled: !root.state.busy
+                    onClicked: unpair.accept()
+                }
+            }
+        }
+    }
+
     component FieldLabel: Label {
         font.bold: true
         color: theme.tokens.colors.text
@@ -173,7 +219,11 @@ ApplicationWindow {
                                 text: "Forget"
                                 Accessible.name: "Forget " + modelData.name
                                 enabled: !root.state.busy
-                                onClicked: transfer.run("forget", {peer: modelData.fingerprint})
+                                onClicked: {
+                                    unpair.deviceName = modelData.name
+                                    unpair.fingerprint = modelData.fingerprint
+                                    unpair.open()
+                                }
                             }
                         }
                     }
