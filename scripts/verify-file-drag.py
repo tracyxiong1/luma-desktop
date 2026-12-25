@@ -1114,8 +1114,31 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             def accepted():
                 return ready() and (not xwayland_source or gtk_state()['file_drag_accepted'])
 
-            drag(origin, row_point(target.name), accepted if ready else None,
-                 lambda: gtk_state()['file_drags_started'] > before)
+            destination = row_point(target.name)
+            try:
+                drag(origin, destination, accepted if ready else None,
+                     lambda: gtk_state()['file_drags_started'] > before)
+            except AssertionError as error:
+                # Session teardown clears the drag grab and the hovered row.
+                # Retain the negotiation state without reading the file payload.
+                try:
+                    metrics = control.request('metrics')
+                    probe = gtk_state()
+                    listing = files()
+                    ui = listing['ui']
+                    row = next((item for item in ui['visibleRows'] if item['name'] == target.name), None)
+                    snapshot = dict(
+                        target=target.name, origin=origin, requested_destination=destination,
+                        files_window=files_id, source_window=gtk_id,
+                        pointer={k: v for k, v in metrics.items() if k.startswith(('pointer_', 'file_drag_'))},
+                        source={k: v for k, v in probe.items() if k.startswith('file_drag')},
+                        generation=listing['generation'], ui_generation=ui['generation'],
+                        drop_active=ui['fileDropActive'], drop_mode=ui['fileDropMode'],
+                        row=row and dict(geometry=row['geometry'], highlighted=row['dropTarget']))
+                    (run.parent/'folder-drag-failure.json').write_text(json.dumps(snapshot, indent=2)+'\n')
+                except Exception as diagnostic_error:
+                    error.add_note(f'Could not capture folder drag state: {diagnostic_error}')
+                raise
 
         def finish():
             before = gtk_state()['file_drags_finished']
