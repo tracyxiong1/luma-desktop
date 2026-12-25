@@ -157,6 +157,24 @@ def exercise(page, live, run, control, report, link):
         const before = read(), ink = [], samples = [];
         for (let i=0; i<before.length; i+=4) if (before[i]<100) ink.push(i);
         if (ink.length<100) throw Error('missing reference text');
+        // Match the original glyphs anywhere within the Files stretch
+        // limit. Exact-position overlap can fall to zero during a bounce.
+        const frames = [], stride = 290 * 4;
+        const inner = ink.filter(i => i >= 10*stride && i < 150*stride);
+        if (inner.length < 100) throw Error('missing inner reference text');
+        let frame;
+        const track = at => {
+            const pixels = read();
+            let matched = 0, shift = 0;
+            for (let dy=-10; dy<=10; dy++) {
+                let count = 0;
+                for (const i of inner) if (pixels[i+dy*stride] < 140) count++;
+                if (count > matched) { matched = count; shift = dy; }
+            }
+            frames.push([at, shift, matched/inner.length]);
+            frame = requestAnimationFrame(track);
+        };
+        frame = requestAnimationFrame(track);
         for (let n=0; n<48; n++) {
             c.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:-step,
                 clientX:rect.left+x*rect.width/c.width,clientY:rect.top+y*rect.height/c.height}));
@@ -170,7 +188,8 @@ def exercise(page, live, run, control, report, link):
             const pixels = read();
             after.push(ink.filter(i=>pixels[i]<140).length/ink.length);
         }
-        return {samples, after};
+        cancelAnimationFrame(frame);
+        return {samples, after, frames};
     }"""
     for key, step in (("edge_ink", 12), ("fine_edge_ink", 2), ("bottom_edge_ink", -2)):
         if step < 0:
@@ -183,10 +202,12 @@ def exercise(page, live, run, control, report, link):
             time.sleep(.2)  # Start a new gesture after the momentum tail.
         link['delivery_trace'] = []
         result = canvas.evaluate(edge_probe, [x, y, step])
+        frames = report[key + '_frames'] = result['frames']
         samples = report[key] = result['samples']
         report[key + '_after'] = result['after']
         report[key + '_bytes'] = sum(size for _, size in link['delivery_trace'])
         print(key, min(samples), min(samples[-5:]), result['after'][-1], flush=True)
+        assert frames and min(score for _, _, score in frames) >= .90, (key, 'missing or displaced text')
         assert min(samples) < .9 and min(samples[-5:]) >= .95, (key, samples)
         assert min(result['after'][-5:]) >= .95, (key, result['after'])
 
