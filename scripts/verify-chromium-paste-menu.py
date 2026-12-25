@@ -763,6 +763,11 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         wait(lambda: any(value != 'nil' for value in OFFER.findall(events(offset))),
              'browser receives the sensitive offer', 4)
         desk.send('key', 'ctrl+a')
+        # A cancelled paste leaves the same title as the next seed. Observe
+        # the transition so a deferred title update cannot satisfy this wait.
+        if editor()['title'] == 'Luma Chromium | ' + original:
+            desk.send('key', 'BackSpace')
+            expect_text('')
         desk.send('type', '--clearmodifiers', original)
         expect_text(original)
         desk.send('key', 'ctrl+a')
