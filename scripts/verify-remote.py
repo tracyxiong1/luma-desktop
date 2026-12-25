@@ -709,11 +709,24 @@ try:
         def click(x, y):
             page.mouse.click(*point(x, y))
 
+        def desktop_point():
+            snapshot = control.state()['state']
+            output = snapshot['outputs'][0]
+            scale, area = output['scale'], output['work_area']
+            # Notes may reach either edge after a viewport change. Stay in
+            # the work area and clear of the window, including resize grips.
+            windows = [w for w in snapshot['windows'] if w['mapped'] and w['role'] != 'background']
+            for y in (100, area['y'] + 16, area['y'] + area['height'] - 16):
+                if not area['y'] <= y < area['y'] + area['height']:
+                    continue
+                for x in (area['x'] + area['width'] - 20, area['x'] + 20):
+                    if not any(w['x'] - 8 <= x < w['x'] + w['width'] + 8
+                               and w['y'] - 8 <= y < w['y'] + w['height'] + 8 for w in windows):
+                        return round(x * scale), round(y * scale)
+            return None
+
         def blur_editor():
-            output = control.state()['state']['outputs'][0]
-            # Panel clicks keep the editor's keyboard focus. Use the empty
-            # desktop and wait for both the compositor and the Qt editor.
-            click(output['physical_width'] - 20, round(100 * output['scale']))
+            click(*wait(desktop_point, 'uncovered desktop point outside the panel and Notes'))
             wait(lambda: client_state().get('focused') is False and not window()['active'],
                  'Notes loses keyboard focus before the static pixel comparison')
 
