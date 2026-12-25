@@ -315,6 +315,7 @@ class ApplicationDirectory(QObject):
             self.socket.connectToServer(str(Path(os.environ['XDG_RUNTIME_DIR'])/'applications.sock'))
 
     def hello(self):
+        self.timer.stop()
         try:
             self.command('hello', version=1, token=self.token)
         except ActionError:
@@ -673,6 +674,7 @@ class ApplicationDirectory(QObject):
                 self.socket.abort(); return
 
     def disconnected(self):
+        self.timer.start()
         self._ready = False
         self.recent_closed_apps = []
         self.epoch, self.revision = None, -1
@@ -919,7 +921,6 @@ class Desktop(QObject):
         self._launch_timer = QTimer(self)
         self._launch_timer.setInterval(500)
         self._launch_timer.timeout.connect(self.expire_launches)
-        self._launch_timer.start()
         self.socket = QLocalSocket(self)
         self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
@@ -2451,8 +2452,15 @@ class Desktop(QObject):
             if not self._launch_actions.cancelled.pop(action.action_id, ''):
                 self.launchActionFinished.emit(action.action_id, False, 'launch_execution_status_unknown')
 
+    def watch_launch_expiry(self):
+        # A later request must not postpone an earlier request's timeout.
+        if not self._launch_timer.isActive():
+            self._launch_timer.start()
+
     def expire_launches(self):
         expired = self._launch_actions.expire()
+        if not self._launch_actions.presses and not self._launch_actions.preparing:
+            self._launch_timer.stop()
         for action_id in expired:
             self.launchActionFinished.emit(action_id, False, 'launch_intent_expired')
         if expired:
@@ -2624,6 +2632,7 @@ class Desktop(QObject):
             owner = self._launch_owners.capture(popup, item, desktop_id)
             context = self._launch_owners.context(owner)
             handle = self._launch_actions.begin(owner, receipt, context)
+            self.watch_launch_expiry()
             self.record_state()
             return handle
         except ActionError as error:
@@ -2635,6 +2644,7 @@ class Desktop(QObject):
                 or self._launch_owners.context(intent.owner) != intent.popup_context):
             raise ActionError('launch_owner_unavailable')
         self._launch_actions.prepare(intent)
+        self.watch_launch_expiry()
         try:
             self._directory.prepare_launch(intent)
         except ActionError:

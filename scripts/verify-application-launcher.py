@@ -223,7 +223,16 @@ def main():
                 ev('key','Escape'); wait(lambda:not diagnostic()['catalog_popup_visible'], 'close before scale')
                 change = control.request('configure_output', width=800 if scale==2 else 640, height=600 if scale==2 else 480, scale=scale)
                 assert change['status']=='accepted'
-                wait(lambda:state()['outputs'][0]['configuration_id']==change['configuration_id'] and shell()['buffer']['width']==round(520*scale), 'scaled desktop')
+                def scaled_desktop():
+                    snapshot = state()
+                    output = snapshot['outputs'][0]
+                    dock_window = next((w for w in snapshot['windows'] if w['role'] == 'shell' and w['mapped']), None)
+                    # The Dock adapts to the running applications and available space.
+                    return (output['presented_configuration_id'] == change['configuration_id']
+                            and dock_window and dock_window.get('buffer')
+                            and all(dock_window['buffer'][axis] == round(dock_window[axis] * scale)
+                                    for axis in ('width', 'height')))
+                wait(scaled_desktop, 'scaled desktop')
                 rows = open_directory('Luma Notes', scale)
                 assert len(rows)==1
                 # Mouse-select the first item using the native popup's logical position.
@@ -243,7 +252,7 @@ def main():
                     return re.findall(r'wl_shm_pool@\d+\.create_buffer\(new id wl_buffer@\d+, \d+, '+str(expected_width)+', '+str(expected_height)+r', \d+, \d+\)', log)
                 popup_buffers.append(wait(native_buffer, 'native scaled application directory buffer')[-1])
                 capture(session['display'], session['xauthority'], run/f'directory-{scale}x.png', session['host_window'])
-                ev('mousemove', round((w['x']+geometry[0]+160)*scale), round((w['y']+geometry[1]+135)*scale), 'click', 1)
+                ev('mousemove', round((w['x']+geometry[0]+160)*scale), round((w['y']+geometry[1]+100)*scale), 'click', 1)
                 wait(lambda:not diagnostic()['catalog_popup_visible'] and next(window for window in windows() if window['pid']==note['pid'])['active'], 'scaled directory pointer activation')
                 capture(session['display'], session['xauthority'], run/f'launcher-{scale}x.png', session['host_window'])
             record('the native application directory resizes to a smaller output, uses native 2x and 1.5x buffers, and can search and mouse-activate a real application', buffers=popup_buffers)
