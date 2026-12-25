@@ -387,7 +387,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         if previous is not None:
             wait(lambda: x11_state()['file_drags_finished'] == previous['file_drags_finished']+1,
                  'the original XWayland source ends its drag')
-            assert x11_state()['file_drag_reads'] == previous['file_drag_reads']+int(delivered)
+            observed = x11_state()
+            reads = observed['file_drag_reads'] - previous['file_drag_reads']
+            assert reads == int(delivered), dict(expected_reads=int(delivered), reads=reads,
+                                                  started=observed['file_drags_started'],
+                                                  finished=observed['file_drags_finished'])
 
     def visible_review(desktop_id, enabled):
         def ready():
@@ -1455,6 +1459,8 @@ def main():
         if x11_payload is not None:
             flags.append('--with-x11')
             env['LUMA_GTK_FILE_DRAG_PATH'] = str(x11_payload)
+            env['LUMA_COMPOSITOR_LOG'] = os.environ.get(
+                'LUMA_COMPOSITOR_LOG', 'info,smithay::xwayland::xwm::xdnd_import=debug')
         if args.trash_notification_undo:
             env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,

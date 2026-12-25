@@ -1698,6 +1698,9 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
+    if args.xwayland_source:
+        file_drag_env['LUMA_COMPOSITOR_LOG'] = os.environ.get(
+            'LUMA_COMPOSITOR_LOG', 'info,smithay::xwayland::xwm::xdnd_import=debug')
     if args.move and not xwayland:
         file_drag_env['LUMA_GTK_CHECK_ENTRY'] = '1'
     if args.assert_x11_drag_icon:
