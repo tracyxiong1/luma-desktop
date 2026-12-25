@@ -66,7 +66,9 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 用 `--with-usage-time` 启动后，可在 **System Settings → Usage Time** 开启本地前台用时统计、查看最近七天和清除历史。记录归属当前会话配置。连续五分钟无输入时暂停，到下一次有效输入后恢复。按 Tab 进入应用用时列表，按方向键逐项查看，或用 Home 和 End 跳到首尾。选中应用后可设置每日用时提醒和启动限额。用时达到限额后，Luma 暂停该应用的受管启动，可在设置中允许当天继续启动。实时排名变化时保留当前选中的应用，AT-SPI 接口提供应用名、用时和选中状态。[使用时间](docs/verification/2026-11-20-m5-usage-time.md) · [每日提醒验收](docs/verification/2026-12-06-m5-usage-time-reminders.md) · [启动限额验收](docs/verification/2026-12-06-m5-usage-time-launch-limits.md) · [离席验证](docs/verification/2026-12-06-m5-usage-time-idle.md) · [键盘验收](docs/verification/2026-12-06-m5-usage-time-keyboard-list.md) · [AT-SPI 验收](docs/verification/2026-12-06-m5-usage-time-atspi.md)
 
-用 `--with-continuity --session-profile …` 启动后，从 Launcher 打开 **Luma Transfer**。双方核对公钥指纹后，可交换经签名和加密的文本或文件包。接收端先显示发送设备，再由用户复制文本或保存文件。在 Devices 页点击 Forget 后，核对设备名和完整指纹，再选 Forget Device 解除配对。按 Escape 取消会保留配对和已验证的文件。[跨设备传输](docs/verification/2026-11-20-m5-device-transfer.md)
+用 `--with-continuity --session-profile …` 启动后，从 Launcher 打开 **Luma Transfer**。双方核对公钥指纹后，可交换经签名和加密的文本或文件包。接收端先显示发送设备，再由用户复制文本或保存文件。已有多台设备时，在 Send 页选择收件设备。列表中的指纹后八位可帮助区分同名设备，请在发送前核对完整指纹。移除当前收件设备后，草稿和附件保留，必须重新选择收件设备才能保存传输包。
+
+在 Devices 页点击 Forget 后，核对设备名和完整指纹，再选 Forget Device 解除配对。按 Escape 取消会保留配对和已验证的文件。[跨设备传输](docs/verification/2026-11-20-m5-device-transfer.md)
 
 **System Settings → Displays** 显示嵌套输出的 SDR sRGB 编码和虚拟模式刷新率。Wayland 客户端可读取并提交相同的 sRGB 描述。[SDR 色彩验证](docs/verification/2026-11-20-m5-sdr-color.md)
 

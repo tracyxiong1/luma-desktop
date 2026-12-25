@@ -240,15 +240,33 @@ ApplicationWindow {
                         id: peer
                         Layout.fillWidth: true
                         Accessible.name: "Receiving device"
-                        model: root.state.peers
-                        textRole: "name"
+                        // Never retarget a draft by list position or device name.
+                        // Only the first single-device setup selects automatically.
+                        property string recipient: ""
+                        property bool initialized: false
+                        readonly property bool ready: !!recipient && currentValue === recipient
+                        displayText: ready ? currentText : "Choose a device…"
+                        model: root.state.peers.map(item => ({
+                            fingerprint: item.fingerprint,
+                            label: item.fingerprint.slice(-8) + "  ·  " + item.name
+                        }))
+                        onModelChanged: {
+                            if (!initialized && model.length) {
+                                initialized = true
+                                if (model.length === 1) recipient = model[0].fingerprint
+                            }
+                            currentIndex = model.findIndex(item => item.fingerprint === recipient)
+                            if (currentIndex < 0) recipient = ""
+                        }
+                        onActivated: recipient = currentValue || ""
+                        textRole: "label"
                         valueRole: "fingerprint"
                         enabled: count > 0 && !root.state.busy
                     }
                     Label {
-                        visible: !!peer.currentValue
+                        visible: peer.ready
                         Layout.fillWidth: true
-                        text: peer.currentValue || ""
+                        text: peer.ready ? peer.recipient : ""
                         elide: Text.ElideMiddle
                         Accessible.name: "Receiving device fingerprint"
                         color: theme.tokens.colors.muted
@@ -273,15 +291,15 @@ ApplicationWindow {
                     }
                     Button {
                         text: "Save text transfer…"
-                        enabled: !!peer.currentValue && !!outgoing.text && !root.state.busy
+                        enabled: peer.ready && !!outgoing.text && !root.state.busy
                         onClicked: root.saveFile("send_text", "Save encrypted text transfer", "luma-transfer",
-                                                 {peer: peer.currentValue, text: outgoing.text})
+                                                 {peer: peer.recipient, text: outgoing.text})
                     }
                     RowLayout {
                         Layout.fillWidth: true
                         Button {
                             text: "Choose a file…"
-                            enabled: !!peer.currentValue && !root.state.busy
+                            enabled: peer.ready && !root.state.busy
                             onClicked: root.openFile("attach", "Choose a file to send", ["All files (*)"])
                         }
                         Label {
@@ -292,9 +310,9 @@ ApplicationWindow {
                         }
                         Button {
                             text: "Save file transfer…"
-                            enabled: !!peer.currentValue && !!root.attachment.toString() && !root.state.busy
+                            enabled: peer.ready && !!root.attachment.toString() && !root.state.busy
                             onClicked: root.saveFile("send_file", "Save encrypted file transfer", "luma-transfer",
-                                                     {peer: peer.currentValue, path: root.attachment})
+                                                     {peer: peer.recipient, path: root.attachment})
                         }
                     }
                 }
