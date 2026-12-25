@@ -5179,6 +5179,9 @@ ApplicationWindow {
                 GridView {
                     id: listing
                     objectName: "files-list"
+                    // Recycle the metadata controls as rows leave the viewport.
+                    // Icon tiles keep their own thumbnail lifetime.
+                    reuseItems: !iconView
                     // Keep text on whole rows of pixels during rebound so remote
                     // viewers can reuse the previous frame with CopyRect.
                     pixelAligned: true
@@ -5591,7 +5594,24 @@ ApplicationWindow {
                         id: row
                         required property int index
                         required property var entryInfo
-                        objectName: "file-row-" + index
+                        property bool pooled: false
+                        objectName: pooled ? "" : "file-row-" + index
+                        Accessible.ignored: pooled
+                        GridView.onPooled: {
+                            pooled = true
+                            selectionEventsReady = false
+                            if (detailCells.includes(detailHint.target?.parent)) detailHint.target = null
+                            if (detailCells.includes(detailHint.dismissedCell)) detailHint.dismissedCell = null
+                            rowPointer.awaitingRefresh = false
+                            rowPointer.sourceKey = ""
+                            rowPointer.activationHandle = ""
+                            rowPointer.doubleActivation = false
+                            rowPointer.dragAttempted = true
+                        }
+                        GridView.onReused: {
+                            pooled = false
+                            selectionEventsReady = true
+                        }
                         property alias nameLabel: fileName
                         property alias typeLabel: fileType
                         property alias thumbnailImage: thumbnail
@@ -5623,7 +5643,7 @@ ApplicationWindow {
                             selectionEvents.queue(row, entryInfo.selected)
                         Accessible.name: entryInfo.name + ", " + kind + ", " + entryInfo.size_label + (!entryInfo.readable ? qsTr(", not accessible") : (entryInfo.read_only ? qsTr(", read-only") : ""))
                         Accessible.description: (moveTarget ? qsTr("Move here. ") : "") + qsTr("Modified %1").arg(entryInfo.modified_label)
-                        Accessible.onPressAction: if (root.active && !root.chromeBlocked && !root.previewVisible) selectRow()
+                        Accessible.onPressAction: if (!pooled && root.active && !root.chromeBlocked && !root.previewVisible) selectRow()
                         Component.onCompleted: selectionEventsReady = true
                         onClicked: selectRow()
                         function selectRow() {
@@ -5634,6 +5654,7 @@ ApplicationWindow {
                         MouseArea {
                             anchors.fill: parent
                             acceptedButtons: Qt.LeftButton
+                            id: rowPointer
                             property string activationHandle: ""
                             property bool doubleActivation: false
                             property bool preserveSelection: false
