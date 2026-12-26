@@ -5,16 +5,14 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import os
-from pathlib import Path
 import stat
-import sys
 from threading import Lock
 
 from PySide6.QtCore import QObject, Property, QProcess, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
-from preview_worker import FORMATS, THUMBNAIL_EDGE, THUMBNAIL_MAX_FILE
+from preview_worker import FORMATS, THUMBNAIL_EDGE, THUMBNAIL_MAX_FILE, start_preview_worker
 
 
 MAX_THUMBNAILS = 256
@@ -173,7 +171,7 @@ class Thumbnails(QObject):
         process.errorOccurred.connect(lambda error: complete(False) if error == QProcess.FailedToStart else None)
         timeout.timeout.connect(process.kill)
         timeout.start()
-        process.start(sys.executable, ['-B', str(Path(__file__).with_name('preview_worker.py'))])
+        start_preview_worker(process, thumbnail=True)
 
     @staticmethod
     def decode(reply, request):

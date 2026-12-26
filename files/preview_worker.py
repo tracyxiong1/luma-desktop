@@ -49,10 +49,54 @@ MAX_FRAME_DELAY = 60_000
 def identity(s):return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
 
 
-def preload_qt():
+def start_preview_worker(process, *, thumbnail=False):
+    # Files needs the selected Wayland/input build. A decoder does not.
+    # Select before exec so the dynamic loader never sees the parent's Qt path.
+    from PySide6.QtCore import QLibraryInfo, QProcessEnvironment
+    from qt_runtime import (GUI_LIBRARY_ENV, GUI_NOTIFY_SHA256_ENV, GUI_SHA256_ENV,
+                            PLUGIN_ENV, PLUGIN_SHA256_ENV, PREFIX_ENV)
+
+    env = QProcessEnvironment.systemEnvironment()
+    libraries = QLibraryInfo.path(QLibraryInfo.LibrariesPath)
+    project = str(Path(env.value(GUI_LIBRARY_ENV)).parent) if env.contains(GUI_LIBRARY_ENV) else None
+    inherited = [path for path in env.value('LD_LIBRARY_PATH').split(os.pathsep)
+                 if path and path not in (project, libraries)]
+    env.insert('LD_LIBRARY_PATH', os.pathsep.join([libraries, *inherited]))
+    for key in (GUI_LIBRARY_ENV, GUI_SHA256_ENV, GUI_NOTIFY_SHA256_ENV, PLUGIN_ENV, PLUGIN_SHA256_ENV,
+                PREFIX_ENV, 'LUMA_SHELL_INPUT_RECEIPTS', 'QT_QPA_PLATFORM_PLUGIN_PATH',
+                'DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'XAUTHORITY'):
+        env.remove(key)
+    env.insert('QT_QPA_PLATFORM', 'offscreen')
+    env.insert('QT_PLUGIN_PATH', QLibraryInfo.path(QLibraryInfo.PluginsPath))
+    process.setProcessEnvironment(env)
+    options = ['-B'] if thumbnail else []
+    process.start(sys.executable, [*options, str(Path(__file__).resolve())])
+
+
+def image_reader():
     sys.path.insert(0,str(ROOT/'scripts'))
-    from qt_runtime import preload_python_gui
-    preload_python_gui()
+    from qt_runtime import VERSION, mapped_qt_libraries
+    import PySide6
+    from PySide6.QtCore import QCoreApplication, qVersion
+    from PySide6.QtGui import QImageReader
+
+    qt = Path(PySide6.__file__).resolve().parent/'Qt'
+    prefix = Path(sys.prefix).resolve()
+    if PySide6.__version__ != VERSION or qVersion() != VERSION or not qt.is_relative_to(prefix):
+        raise RuntimeError('Preview requires the bundled PySide6 runtime.')
+    if (ROOT/'bundle.json').is_file():
+        from desktop_package import site_packages
+        if qt != site_packages()/'PySide6/Qt':
+            raise RuntimeError('Preview requires the bundled PySide6 runtime.')
+    for module in ('Core', 'Gui'):
+        basename = f'libQt6{module}.so'
+        library = qt/'lib'/f'{basename}.6'
+        info = library.stat()
+        expected = (str(library), (os.major(info.st_dev), os.minor(info.st_dev)), info.st_ino)
+        if mapped_qt_libraries(basename) != {expected}:
+            raise RuntimeError(f'Preview requires the bundled Qt {module} library.')
+    QCoreApplication.setLibraryPaths([str(qt/'plugins')])
+    return QImageReader
 
 
 def png_result(image,*,clipboard=False,**metadata):
@@ -475,9 +519,8 @@ def preview(request):
                 raise ValueError('The selected item is no longer a PDF preview.')
             image_format = ''
             if not pdf_metadata:
-                preload_qt()
+                QImageReader = image_reader()
                 from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice
-                from PySide6.QtGui import QImageReader
                 extension = os.path.splitext(os.fsdecode(path))[1].lower().removeprefix('.')
                 if head.startswith(b'\x1f\x8b'):
                     # Bound decompression explicitly instead of probing through Qt's SVGZ decoder.

@@ -4,9 +4,7 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import struct
-import sys
 
 from PySide6.QtCore import QObject,Property,QProcess,QRegularExpression,Qt,QTimer,Signal,Slot
 from PySide6.QtGui import QImage
@@ -14,7 +12,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
                             MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS, MAX_RENDER,
                             MAX_OUTLINE_DEPTH, MAX_OUTLINE_ENTRIES, MAX_OUTLINE_TITLE, MAX_PAGE_LINKS, MIN_FRAME_DELAY, TEXT_CHARS,
-                            valid_page_label, valid_pdf_password, valid_query)
+                            start_preview_worker, valid_page_label, valid_pdf_password, valid_query)
 from scan import display
 
 
@@ -1058,7 +1056,7 @@ class Preview(QObject):
         process.errorOccurred.connect(lambda error: retire(1) if error == QProcess.FailedToStart else None)
         process.started.connect(send)
         timer.start()
-        process.start(sys.executable, [str(Path(__file__).with_name('preview_worker.py'))])
+        start_preview_worker(process)
 
     def snapshot(self):
         value={k:v for k,v in self._result.items()if k!='text'}
