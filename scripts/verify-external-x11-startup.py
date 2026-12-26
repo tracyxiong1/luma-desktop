@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Observe startup notifications from a separate X11 launcher in the actual Shell."""
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -10,7 +9,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import DesktopTarget, path_identity, source_digests, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +26,7 @@ helpers = load('session_validation', 'scripts/verify-session-profile.py')
 fixture = load('x11_startup_fixture', 'tests/clients/x11_startup_probe.py')
 
 
-def exercise(desk, x11, record):
+def exercise(desk, x11, record, product):
     run = desk.run
 
     def quote(value):
@@ -150,14 +149,24 @@ def exercise(desk, x11, record):
     feedback(0)
     removals = [fields['ID'] for kind, fields in x11.read() if kind == 'remove:']
     assert removals == [legacy, fresh]
+    record('WMCLASS uses one new verified window per sequence and broadcasts matching completion')
+
+    # A late exact ID on the same live window still outranks class matching.
+    exact = 'legacy-exact_TIME8'
+    send('new', exact, NAME='Explicit startup', SCREEN='0', WMCLASS='LegacyClass')
+    feedback(1, 'Explicit startup')
+    x11.set_startup(new, exact)
+    feedback(0)
+    assert [fields['ID'] for kind, fields in x11.read() if kind == 'remove:'] == [legacy, fresh, exact]
+    assert window('Luma Notes')['active'] and desk.state()['launch_intents']['total_accepted'] == accepted
     for xid in (last, new, old):
         x11.destroy(xid)
-    record('WMCLASS uses one new verified window per sequence and broadcasts matching completion')
+    record('an explicit startup ID completes feedback on a previously matched window without stealing focus')
 
     send('new', 'restart_TIME6', NAME='Waiting across restart', SCREEN='0')
     feedback(1, 'Waiting across restart')
     previous = helpers.read(run/'session.json')['shell_pid']
-    assert helpers.command(run, 'restart-shell').returncode == 0
+    assert helpers.command(run, 'restart-shell', session_root=product).returncode == 0
     wait(lambda: (session := helpers.read(run/'session.json')).get('shell_status') == 'running'
          and session['shell_pid'] != previous and helpers.read(run/'shell-state.json').get('application_service_ready'),
          'replacement Shell is ready')
@@ -217,16 +226,25 @@ def exercise(desk, x11, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('Assertions required')
+    target = DesktopTarget(vars(helpers), args.installed_bundle)
     base = ROOT/'.local/verification'/f'external-x11-startup-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    sources = [Path(__file__), ROOT/'tests/clients/x11_startup_probe.py', ROOT/'shell/TopPanel.qml', ROOT/'shell/main.py',
-               *[ROOT/'scripts'/name for name in ('verify-session-profile.py', 'validation_remote.py', 'x11_test_client.py')],
-               *[ROOT/'crates/luma-compositor/src'/name for name in ('x11_startup_notifications.rs', 'xwayland.rs',
-                  'control.rs', 'state.rs', 'main.rs', 'launch_intents/x11_startup.rs')],
-               ROOT/'dependencies/smithay/source.json', ROOT/'dependencies/smithay/0021-x11-startup-notification-receive.patch']
-    hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
+    def sources():
+        return source_digests(ROOT, target.root,
+            drivers=['tests/clients/x11_startup_probe.py', 'scripts/verify-external-x11-startup.py',
+                     'scripts/verify-session-profile.py', 'scripts/validation_remote.py', 'scripts/validation.py',
+                     'scripts/x11_test_client.py'],
+            runtime=['shell/TopPanel.qml', 'shell/main.py', 'scripts/sessionctl.py',
+                     *['crates/luma-compositor/src/'+name for name in ('x11_startup_notifications.rs', 'xwayland.rs',
+                       'control.rs', 'state.rs', 'main.rs', 'launch_intents/x11_startup.rs', 'window_state/store.rs')],
+                     'dependencies/smithay/source.json', 'dependencies/smithay/0021-x11-startup-notification-receive.patch'])
+
+    hashes = sources()
     result = dict(passed=False, remote_input=args.remote_input, checks=[], source_sha256=hashes)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference = [path_identity(path) for path in paths]
@@ -236,15 +254,15 @@ def main():
         print(name, flush=True)
 
     try:
-        with helpers.launch(run, home, None, remote=args.remote_input, extra_args=('--with-x11',),
-                            extra_env={'XDG_DATA_DIRS': str(base/'empty-system-data')}) as (_, session):
+        with target.launch(run, home, None, remote=args.remote_input, extra_args=('--with-x11',),
+                           extra_env={'XDG_DATA_DIRS': str(base/'empty-system-data')}) as (process, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             xnumber = session['xwayland_display'][1:]
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 x11 = fixture.StartupWindows(session['xwayland_display'], session['xwayland_authority'])
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), x11, record)
+                    exercise(helpers.Desktop(run, session, control, remote), x11, record, target.root)
                 except Exception:
                     model = control.state()['state']
                     result['failure'] = {key: model[key] for key in ('windows', 'launch_intents', 'x11_startup_feedback')}
@@ -253,17 +271,23 @@ def main():
                     x11.close()
                     if remote:
                         remote.close(control)
-        assert [path_identity(path) for path in paths] == reference
+        assert process.returncode == 0 and [path_identity(path) for path in paths] == reference
         assert not Path('/tmp/.X11-unix/X'+xnumber).exists()
-        assert all(hashlib.sha256((ROOT/path).read_bytes()).hexdigest() == sha for path, sha in hashes.items())
+        assert sources() == hashes
         record('the private X11 display is cleaned up and the reference desktop remains intact')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
         raise
     finally:
-        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
-        print(base, flush=True)
+        try:
+            target.check_seal(result)
+        except Exception:
+            result['passed'] = False
+            raise
+        finally:
+            (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+            print(base, flush=True)
 
 
 if __name__ == '__main__':
