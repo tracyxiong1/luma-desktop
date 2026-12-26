@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Drop real Wayland or XWayland file drags onto the Dock."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import runpy
+import shlex
 import signal
 import subprocess
 import sys
@@ -37,7 +40,74 @@ NO_FILE_ARGUMENT = 'org.luma.DockNoFileArgument.desktop'
 TRASH = 'trash'
 
 
+def crossing_observation(log, enter_atom):
+    """Report what the XWM saw. A message alone does not prove a valid offer."""
+    retired = re.findall(r'retired XDND import id=(\d+) released=(\w+) dropped=(\w+) delivered=(\w+)', log)
+    evidence = dict(retired_targets=len(retired), enter_observed=None, validated_enter_observed=None)
+    if len(retired) != 1:
+        return evidence
+    target, released, dropped, delivered = retired[0]
+    messages = re.findall(rf'received XDND client message id={target} operation=(\d+) entered=(\w+)', log)
+    evidence.update(target=int(target), released=released == 'true', dropped=dropped == 'true',
+                    delivered=delivered == 'true', operations=[int(op) for op, _ in messages],
+                    accepted_status=f'sending XdndStatus id={target} accept=true' in log)
+    if enter_atom:
+        evidence['enter_observed'] = enter_atom in evidence['operations']
+    if any(entered == 'true' for _, entered in messages) or f'Wayland XDND offer negotiated id={target} ' in log:
+        evidence['validated_enter_observed'] = True
+    return evidence
+
+
+def check_clean_seat(metrics):
+    pressed = {k: metrics[k] for k in ('pointer_grabbed', 'pointer_buttons_pressed', 'pointer_internal_pressed_count',
+                                        'keyboard_pressed_count', 'keyboard_forwarded_pressed_count')}
+    assert not any(pressed.values()), pressed
+    modifiers = metrics['keyboard_modifiers']['serialized']
+    assert not any(modifiers.values()), modifiers
+
+
+def cancel_button_crossing(remote, destination):
+    """Send the final move and viewer.js sendInputCleanup(true, release) together."""
+    from validation_remote import _transport as rfb
+
+    assert remote.buttons == 1
+    remote.send(rfb.pointer(1, *destination) + rfb.key(0xffd3, True) + rfb.key(0xffd3, False)
+                + rfb.key(0xffd5, True) + rfb.pointer(0, *destination) + rfb.key(0xffd5, False),
+                'RFB motion, pointer cancel and bracketed left release')
+    remote.position, remote.buttons = destination, 0
+
+
+def check_drag_shortcuts(desk, source_id):
+    """Hold both edges until the real seat confirms ordinary key delivery."""
+    generation = desk.state()['switcher']['generation']
+
+    def forwarded(count, logo):
+        state = desk.control.request('metrics')
+        assert state['session_lock'] == 'unlocked', 'an unrelated shortcut locked the drag'
+        keys = state['system_keys']
+        return (keys['physical_keys'] == state['keyboard_pressed_count']
+                == state['keyboard_forwarded_pressed_count'] == count
+                and state['keyboard_modifiers']['logo'] == logo
+                and not (keys['pending_prefix'] or keys['consumed_keys'] or keys['gesture']))
+
+    for key, release_super_first in (('Tab', True), ('l', False)):
+        desk.send('keydown', 'Super_L', 'keydown', key)
+        wait(lambda: forwarded(2, True), f'Super+{key} passes through during the drag')
+        first, last = ('Super_L', key) if release_super_first else (key, 'Super_L')
+        desk.send('keyup', first)
+        wait(lambda: forwarded(1, not release_super_first), f'only {last} is still down')
+        desk.send('keyup', last)
+        wait(lambda: forwarded(0, False), 'the chord finishes without a held modifier')
+        state = desk.state()
+        assert not state['switcher']['active'] and state['switcher']['generation'] == generation
+        assert not state.get('overview') and any(w['id'] == source_id and w['active'] for w in state['windows'])
+        metrics = desk.control.request('metrics')
+        assert metrics['pointer_grabbed'] and metrics['pointer_buttons_pressed'] == 1
+
+
 def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pinned=False, auto_hide=False,
+             retire_on_crossing=False, release_on_crossing=False, background=None, ordinary_button=False,
+             lock_commands=None, custom_drag_lock=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
              trash_drop=False, trash_presence=False, a11y=None, position='bottom', check_badge=False):
@@ -136,8 +206,10 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         return wait(lambda: next((w for w in application.windows(control, application.FILES)
                                   if w['id'] == files_id), None), 'original Files window')
 
-    def reconnect_pointer():
+    def reconnect_pointer(*, check_reset=False):
         desk.remote = RemoteInput(desk.session, run, control)
+        if check_reset:
+            check_clean_seat(control.request('metrics'))
         if x11_payload is not None:
             window_menu(x11_id)
             wait(lambda: any(w['id'] == x11_id and w['active'] for w in desk.state()['windows']),
@@ -258,7 +330,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
             assert dock_button(documents.DESKTOP), 'the original file receiver stays visible'
 
     def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False,
-             scroll=0, scroll_only=False, card=None, rejected=False):
+             scroll=0, scroll_only=False, card=None, rejected=False, stop_at_crossing=False, crossing_point=None):
         if x11_payload is None:
             if fullscreen:
                 origin = wait(lambda: fullscreen_window(files_id), 'the original Files window stays fullscreen')
@@ -300,7 +372,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
             dock = reveal_dock(fullscreen=fullscreen)
             if not scroll and not card:
                 button = reveal_drop_target(dock, desktop_id)
-        trace = xdnd_order and xdnd_order.display and not (edge_only or scroll_only or card or rejected)
+        trace = xdnd_order and xdnd_order.display and not (edge_only or scroll_only or card or rejected or stop_at_crossing)
         if trace:
             xdnd_order.start()
         desk.send('mousemove', sx, sy)
@@ -352,8 +424,10 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
             button = wait(lambda: dock_button(desktop_id), 'the original clipped application is now reachable')
         target = card['geometry'] if card else drop_box(button)
         assert target['visible']
-        tx, ty = point(dock, target)
+        tx, ty = crossing_point or point(dock, target)
         desk.send('sleep', .10, 'mousemove', tx, ty)
+        if stop_at_crossing:
+            return previous, dock['id'], (tx, ty)
         if previous is None:
             desk.send('sleep', .08, 'mousemove', tx+2, ty)
         if card or rejected:
@@ -1033,6 +1107,265 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
             record('disconnect in the fullscreen Dock withdraws the offer without delivery')
         set_fullscreen(False)
 
+    def cancel_two_file_review(previous):
+        window, value = visible_review(documents.DESKTOP, True)
+        check_source(previous, True)
+        assert launches() == original_count and copied_doc() is None
+        assert [row['desktop_id'] for row in value['handlers']] == [documents.DESKTOP]
+        assert value['files'].splitlines() == [str(first), str(second)]
+        assert not value['ui']['defaults']['enabled']
+        close_review(window, value)
+        assert launches() == original_count and copied_doc() is None
+
+    if lock_commands is not None:
+        source_id = x11_id if x11_payload is not None else files_id
+        trigger = 'F4' if custom_drag_lock else 'l'
+        shortcuts = desk.state()['shortcuts']
+        assert shortcuts['bindings']['lock_session'] == 'l'
+        if custom_drag_lock:
+            bindings = dict(shortcuts['bindings'], lock_session=trigger)
+            response = control.request('set_shortcuts', revision=shortcuts['revision'], bindings=bindings)
+            assert response['status'] == 'accepted' and desk.state()['shortcuts']['bindings'] == bindings
+        with ExitStack() as resources:
+            if x11_payload is not None:
+                from xdnd_order import XdndOrder
+                observer = resources.enter_context(closing(XdndOrder(desk.session)))
+            previous, dock_id, requested = drag([first, second], documents.DESKTOP, stop_at_crossing=True)
+            # Keep the default immediate lock independent of XdndStatus.
+            if custom_drag_lock:
+                check_drag_shortcuts(desk, source_id)
+                if previous is None:
+                    assert application.files_state(run)['ui']['fileDragActive']
+                else:
+                    assert x11_state()['file_drags_finished'] == previous['file_drags_finished']
+                record('Super+Tab and the former Super+L pass through in both release orders without switching')
+                desk.send('keydown', 'Super_L', 'mousemove', requested[0]+1, requested[1],
+                          'key', trigger, 'keyup', 'Super_L')
+            else:
+                desk.send('keydown', 'Super_L', 'key', trigger, 'keyup', 'Super_L')
+            wait(lambda: (lock_commands/'locked').exists()
+                 and control.request('metrics')['session_lock'] == 'locked', 'the test locker has taken over')
+            released = None
+            if previous is None:
+                wait(lambda: not application.files_state(run)['ui']['fileDragActive'],
+                     'the Wayland Files drag ends before the host mouseup')
+            else:
+                check_source(previous, False)
+                released = wait(lambda: p if (p := observer.pointer()) and not p['mask'] & 0x1f00 else None,
+                                'the X11 device releases its buttons before the host mouseup')
+                assert not x11_state()['file_drag_accepted']
+            state = control.request('metrics')
+            assert not state['presented_windows']
+            check_clean_seat(state)
+            desk.send('mouseup', 1)
+            (lock_commands/'draw').touch()
+            wait(lambda: (lock_commands/'painted').exists() and (lock_commands/'keyboard').exists(),
+                 'the lock fixture has drawn and received keyboard focus')
+            for marker in ('enter-keys', 'depressed-modifiers'):
+                assert (lock_commands/marker).read_text().strip() == '0', marker
+            desk.send('key', 'z', 'Return')
+            wait(lambda: (lock_commands/'rejected').exists(), 'the fixture rejects an invalid response')
+            state = control.request('metrics')
+            assert state['session_lock'] == 'locked' and not state['presented_windows']
+            desk.send('key', 'a', 'Return')
+            wait(lambda: control.request('metrics')['session_lock'] == 'unlocked' and any(
+                w['id'] == source_id and w['active'] for w in desk.state()['windows']), 'original source regains focus')
+            check_clean_seat(control.request('metrics'))
+            check_source(previous, False)
+            wait(lambda: not dock_button(documents.DESKTOP, active=True), 'unlock leaves the Dock target idle')
+            assert not review().get('request') and launches() == original_count and copied_doc() is None
+            record('locking during the crossing retires the drag before host release and restores its source',
+                   trigger=trigger, source_id=source_id, requested=requested, dock_id=dock_id,
+                   pointer_before_host_release=released)
+
+        if custom_drag_lock and x11_payload is None:
+            drag([first, second], documents.DESKTOP)
+            desk.send('keydown', 'Super_L', 'key', 'Escape')
+            wait(lambda: not application.files_state(run)['ui']['fileDragActive'], 'Escape interrupts a Wayland drag')
+            desk.send('keydown', trigger)
+
+            def ordinary_keys():
+                metrics = control.request('metrics')
+                assert metrics['session_lock'] == 'unlocked', 'Escape left a stale Super chord armed'
+                return (metrics['keyboard_forwarded_pressed_count'] == 2
+                        and metrics['keyboard_modifiers']['logo'] and not metrics['system_keys']['pending_prefix'])
+
+            wait(ordinary_keys, 'the interrupted chord belongs to the application')
+            desk.send('keyup', trigger, 'keyup', 'Super_L', 'mouseup', 1)
+            wait(lambda: not control.request('metrics')['pointer_buttons_pressed'], 'the host release arrives')
+            check_clean_seat(control.request('metrics'))
+            assert not review().get('request') and launches() == original_count and copied_doc() is None
+            record('Escape breaks the pending drag lock chord without locking or delivering files')
+
+    if retire_on_crossing or release_on_crossing:
+        from xdnd_order import XdndOrder
+
+        previous_remote = desk.remote
+        log = run/'compositor.log'
+        evidence = {}
+        diagnostic = base/('xdnd-retire.json' if retire_on_crossing else 'xdnd-release.json')
+        with closing(XdndOrder(desk.session)) as observer:
+            if background:
+                dock = reveal_dock()
+                button = reveal_drop_target(dock, documents.DESKTOP)
+                background.start(observer, point(dock, drop_box(button)))
+            enter_atom = observer.x.XInternAtom(observer.display, b'XdndEnter', 1)
+            offset = log.stat().st_size
+            previous, dock_id, requested = drag([first, second], documents.DESKTOP, stop_at_crossing=True)
+            try:
+                # No acceptance, status or log read between the crossing motion and the terminal input.
+                if retire_on_crossing:
+                    retired = previous_remote.close(control)
+                    evidence.update(lease_generation=previous_remote.active['lease_generation'],
+                                    terminal_count=retired['terminal_count'])
+                else:
+                    desk.send('mouseup', 1)
+                    wait(lambda: x11_state()['file_drags_finished'] == previous['file_drags_finished'] + 1,
+                         'the real X11 source ends after a quick release')
+                metrics = control.request('metrics')
+                evidence.update(requested=requested, dock_id=dock_id, pointer_window=metrics['pointer_window'])
+                assert evidence['pointer_window'] == dock_id, 'the crossing motion did not reach the Dock'
+                check_clean_seat(metrics)
+                if retire_on_crossing:
+                    check_source(previous, False)
+                wait(lambda: not dock_button(documents.DESKTOP, active=True), 'no highlighted Dock receiver')
+                wait(lambda: (p := observer.pointer()) and not p['mask'] & 0x1f00, 'X11 buttons 1–5 released')
+            finally:
+                with log.open('rb') as stream:
+                    stream.seek(offset)
+                    evidence.update(crossing_observation(stream.read().decode(errors='replace'), enter_atom))
+                evidence['pointer'] = observer.pointer()
+                state = x11_state()
+                evidence['state'] = {k: state.get(k) for k in (
+                    'file_drags_started', 'file_drags_finished', 'file_drag_reads', 'file_drag_accepted')}
+                if background:
+                    evidence['background'] = {k: v for k, v in background.read().items() if k != 'data'}
+                diagnostic.write_text(json.dumps(evidence, indent=2)+'\n')
+            if background:
+                from validation_x11_receiver import root_child
+                assert requested == background.center, 'the Dock target shifted outside the measured point'
+                wait(lambda: root_child(observer, requested) == evidence['background']['xid'],
+                     'the same X11 receiver remains under the target after the drag icon leaves')
+                background.check_empty()
+        assert evidence['pointer'] and not evidence['pointer']['mask'] & 0x1f00, evidence  # X buttons 1–5
+        assert evidence['state']['file_drags_started'] == previous['file_drags_started'] + 1
+        assert not evidence['state']['file_drag_accepted']
+
+    if release_on_crossing:
+        # A quick but genuinely negotiated drop still requires the normal, exact confirmation.
+        if state['file_drag_reads'] != previous['file_drag_reads']:
+            assert all(evidence.get(k) for k in ('accepted_status', 'released', 'dropped', 'delivered')), evidence
+            cancel_two_file_review(previous)
+        else:
+            assert not evidence.get('dropped') and not evidence.get('delivered'), evidence
+            check_source(previous, False)
+        assert not review().get('request') and launches() == original_count and copied_doc() is None
+        record('quick X11 release never opens files without confirmation', **evidence)
+
+    if retire_on_crossing:
+        assert not any(evidence.get(k) for k in ('released', 'dropped', 'delivered')), evidence
+        assert not review().get('request') and launches() == original_count and copied_doc() is None
+        reconnect_pointer(check_reset=True)
+        assert desk.remote.lease != previous_remote.lease and not desk.remote.buttons
+        assert desk.remote.active['lease_generation'] > evidence['lease_generation']
+        assert desk.remote.active['terminal_count'] == retired['terminal_count'] == previous_remote.active['expected_terminal']
+        assert any(w['id'] == x11_id and w['pid'] == desk.session['x11_pid'] and w['active']
+                   for w in desk.state()['windows'])
+        check_source(previous, False)
+        assert not review().get('request') and launches() == original_count and copied_doc() is None
+        record('RFB retirement immediately after crossing leaves the original X11 source usable without delivery',
+               new_generation=desk.remote.active['lease_generation'], **evidence)
+
+    if ordinary_button:
+        origin = next(w for w in desk.state()['windows'] if w['id'] == x11_id)
+        widgets = helpers.read(run/'x11-geometry.json')
+
+        def widget_point(name):
+            return point(origin, dict(zip(('x', 'y', 'width', 'height'), widgets[name])))
+
+        initial = x11_state()
+        assert not initial['dialog_open']
+        dock = reveal_dock()
+        destination = point(dock, drop_box(reveal_drop_target(dock, documents.DESKTOP)))
+        start = widget_point('dialog_button')
+
+        def hold_button(observer):
+            desk.send('mousemove', *start)
+            wait(lambda: control.request('metrics')['pointer_window'] == x11_id, 'original X11 GTK button')
+            desk.send('mousedown', 1)
+            wait(lambda: (p := observer.pointer()) and p['mask'] & 0x100, 'X11 receives the ordinary button press')
+
+        with closing(XdndOrder(desk.session)) as observer:
+            hold_button(observer)
+            desk.send('mousemove', *destination)
+            if retire_on_crossing:
+                old = desk.remote
+                old.close(control)
+            else:
+                desk.send('mouseup', 1)
+            wait(lambda: (p := observer.pointer()) and not p['mask'] & 0x1f00, 'ordinary X11 button released')
+            metrics = control.request('metrics')
+            check_clean_seat(metrics)
+            assert metrics['pointer_window'] == dock['id'], 'ordinary crossing never reached the Dock'
+            released = observer.pointer()
+            assert released and not released['mask'] & 0x1f00
+            assert not x11_state()['dialog_open'], 'the retiring release activated the original GTK button'
+        if retire_on_crossing:
+            desk.remote = RemoteInput(desk.session, run, control)
+            assert desk.remote.active['lease_generation'] > old.active['lease_generation']
+            check_clean_seat(control.request('metrics'))
+        if desk.remote:
+            with closing(XdndOrder(desk.session)) as observer:
+                hold_button(observer)
+                cancel_button_crossing(desk.remote, destination)
+                wait(lambda: (p := observer.pointer()) and not p['mask'] & 0x1f00, 'X11 receives the cancelled up')
+                metrics = control.request('metrics')
+                cancelled = dict(start=start, requested=destination, pointer=observer.pointer(),
+                                 pointer_window=metrics['pointer_window'], dialog_open=x11_state()['dialog_open'])
+                (base/'xdnd-button-cancel.json').write_text(json.dumps(cancelled, indent=2)+'\n')
+                check_clean_seat(metrics)
+                assert cancelled['pointer_window'] == dock['id'] and not cancelled['dialog_open'], cancelled
+                if desk.state()['outputs'][0]['scale'] == 1:
+                    assert cancelled['pointer']['xy'] == list(destination), cancelled
+        # A subsequent edit in the same client orders the negative check after GTK processed the release.
+        desk.send('mousemove', *widget_point('entry'))
+        wait(lambda: control.request('metrics')['pointer_window'] == x11_id, 'same X11 client receives new input')
+        desk.send('click', 1, 'key', 'End', 'x')
+        wait(lambda: x11_state()['text'] == initial['text'] + 'x', 'ordinary drag-out did not open a modal dialog')
+        state = x11_state()
+        assert not state['dialog_open'] and state['file_drags_started'] == initial['file_drags_started']
+        assert not review().get('request') and launches() == original_count and copied_doc() is None
+        if desk.remote:
+            record('RFB pointer cancellation delivers the final motion before its cleanup release', **cancelled)
+        desk.send('mousemove', *start, 'click', 1)
+        wait(lambda: x11_state()['dialog_open'] and any(w['title'] == 'Luma X11 Probe Dialog'
+             and w['parent'] == x11_id and w['active'] for w in desk.state()['windows']),
+             'only a fresh click on the same GTK button opens its modal child')
+        desk.send('key', 'Escape')
+        wait(lambda: not x11_state()['dialog_open'] and any(w['id'] == x11_id and w['active']
+             for w in desk.state()['windows']), 'Escape restores the original X11 client')
+        record('ordinary GTK button drag-out never activates the button or leaves X11 pressed',
+               start=start, requested=destination, pointer=released)
+
+    if background:
+        # A half-covered real target is useful only if it accepts a genuine X11 drag.
+        background.check_empty()
+        wait(lambda: not background.read()['active'], 'the background receiver is idle')
+        previous, _, _ = drag([first], documents.DESKTOP, stop_at_crossing=True, crossing_point=background.exposed)
+        wait(lambda: control.request('metrics')['pointer_window'] == background.window_id
+             and background.read()['active'] and x11_state()['file_drag_accepted'],
+             'the exposed part of the same X11 target accepts a file')
+        background.check_empty()
+        desk.send('mouseup', 1)
+        check_source(previous, True)
+        received = wait(lambda: data if (data := background.read())['drops'] else None,
+                        'the actual X11 receiver gets the file')
+        assert received['drops'] == 1 and received['data'].splitlines() == [first.as_uri()]
+        assert not review().get('request') and launches() == original_count and copied_doc() is None
+        background.close()
+        record('the X11 destination behind the Dock received only its own explicit drop',
+               exposed=background.exposed, explicit_drops=received['drops'])
+
     previous = drag([first, second], documents.DESKTOP)
     assert not review().get('request') and launches() == original_count
     desk.send('key', 'Escape')
@@ -1057,14 +1390,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         set_fullscreen(True)
     previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source)
     desk.send('mouseup', 1)
-    window, value = visible_review(documents.DESKTOP, True)
-    check_source(previous, True)
-    assert launches() == original_count and copied_doc() is None
-    assert [row['desktop_id'] for row in value['handlers']] == [documents.DESKTOP]
-    assert value['files'].splitlines() == [str(first), str(second)]
-    assert not value['ui']['defaults']['enabled']
-    close_review(window, value)
-    assert launches() == original_count and copied_doc() is None
+    cancel_two_file_review(previous)
     record('multi-file drop selects only the targeted application and Cancel opens nothing')
     if fullscreen_source:
         wait(lambda: fullscreen_window(fullscreen_id), 'Cancel returns to the exact fullscreen drag source')
@@ -1357,6 +1683,19 @@ def main():
     parser.add_argument('--xwayland-source', action='store_true')
     parser.add_argument('--trace-xdnd-order', action='store_true',
                         help='observe X11 server events during the first Dock acceptance check')
+    crossing = parser.add_mutually_exclusive_group()
+    crossing.add_argument('--retire-on-crossing', action='store_true',
+                          help='disconnect RFB on the first normal X11 crossing without waiting for acceptance')
+    crossing.add_argument('--release-on-crossing', action='store_true',
+                          help='release the button on the first normal X11 crossing without waiting for acceptance')
+    crossing.add_argument('--lock-on-crossing', action='store_true',
+                          help='lock during a Files or X11 crossing with the host mouse button still down')
+    parser.add_argument('--custom-drag-lock', action='store_true',
+                        help='rebind Lock to Super+F4 and check Super+Tab and the previous binding during the drag')
+    parser.add_argument('--x11-behind', action='store_true',
+                        help='check a real X11 URI destination behind the bottom Dock plus its exposed positive control')
+    parser.add_argument('--ordinary-button', action='store_true',
+                        help='also cross from a real X11 GtkButton with no file drag')
     parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
     parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
     parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
@@ -1378,6 +1717,21 @@ def main():
     args = parser.parse_args()
     if args.trace_xdnd_order and not args.xwayland_source:
         parser.error('--trace-xdnd-order requires --xwayland-source')
+    if args.retire_on_crossing and not args.remote_input:
+        parser.error('--retire-on-crossing requires --remote-input')
+    if args.ordinary_button and not (args.retire_on_crossing or args.release_on_crossing):
+        parser.error('--ordinary-button requires a crossing check')
+    if args.x11_behind and not (args.retire_on_crossing or args.release_on_crossing):
+        parser.error('--x11-behind requires --retire-on-crossing or --release-on-crossing')
+    if args.x11_behind and args.dock_position != 'bottom':
+        parser.error('--x11-behind requires the bottom Dock')
+    if args.custom_drag_lock and not args.lock_on_crossing:
+        parser.error('--custom-drag-lock requires --lock-on-crossing')
+    if (args.retire_on_crossing or args.release_on_crossing) and not args.xwayland_source:
+        parser.error('X11 release and disconnect checks require --xwayland-source')
+    if args.retire_on_crossing or args.release_on_crossing or args.lock_on_crossing:
+        if args.auto_hide or args.scroll_overflow or args.trash_drop:
+            parser.error('crossing checks require the normal visible Dock application target')
     if args.minimized_tail and not args.scroll_overflow:
         parser.error('--minimized-tail requires --scroll-overflow')
     if args.card_file_feedback and not args.minimized_tail:
@@ -1434,6 +1788,9 @@ def main():
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
              'dependencies/smithay/0017-xwm-retired-window-errors.patch')
     result = dict(passed=False,checks=[], xwayland_source=args.xwayland_source, pinned=args.pinned,
+                  lock_on_crossing=args.lock_on_crossing, custom_drag_lock=args.custom_drag_lock,
+                  retire_on_crossing=args.retire_on_crossing, release_on_crossing=args.release_on_crossing,
+                  x11_behind=args.x11_behind, ordinary_button=args.ordinary_button,
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
@@ -1450,10 +1807,15 @@ def main():
         launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
-    result['source_sha256'] = application.sources(product, product_files=paths, checks=(
+    driver_files = (
         'scripts/verify-shell-accessibility.py', 'scripts/verify-document-recovery.py',
-        *(('scripts/xdnd_order.py', 'scripts/x11_test_client.py') if args.trace_xdnd_order else ()),
-        'scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT))))
+        *(('scripts/xdnd_order.py', 'scripts/x11_test_client.py')
+          if args.trace_xdnd_order or args.retire_on_crossing or args.release_on_crossing
+          or (args.lock_on_crossing and args.xwayland_source) else ()),
+        *(('scripts/validation_x11_receiver.py',) if args.x11_behind else ()),
+        *(('scripts/verify-session-lock.py', 'tests/clients/session-lock.c') if args.lock_on_crossing else ()),
+        'scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT)))
+    result['source_sha256'] = application.sources(product, product_files=paths, checks=driver_files)
 
     def record(name, **details):
         result['checks'].append(dict(name=name,passed=True,**details))
@@ -1465,6 +1827,17 @@ def main():
         check_folder_identity(home, record, product, multiple_folders=args.multiple_folders)
         flags = ['--profile', args.profile]
         env = {}
+        lock_commands = None
+        if args.lock_on_crossing:
+            lock = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+            binary, protocol = lock['build_fixture'](base)
+            lock_commands = base/'lock-commands'
+            lock_commands.mkdir(mode=0o700)
+            locker = base/'locker'
+            locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(lock_commands)])+'\n')
+            locker.chmod(0o700)
+            flags.extend(['--session-locker', str(locker)])
+            result['locker_sha256'] = {p.name: lock['digest'](p) for p in (binary, protocol, locker)}
         if x11_payload is not None:
             flags.append('--with-x11')
             env['LUMA_GTK_FILE_DRAG_PATH'] = str(x11_payload)
@@ -1495,7 +1868,14 @@ def main():
                         from xdnd_order import XdndOrder
                         xdnd_order = XdndOrder(session)
                         resources.callback(xdnd_order.close)
+                    background = None
+                    if args.x11_behind:
+                        from validation_x11_receiver import BackgroundReceiver
+                        background = BackgroundReceiver(resources, desk, home, product)
                     exercise(base, home, desk, record, x11_payload, xdnd_order=xdnd_order, pinned=args.pinned,
+                             lock_commands=lock_commands, custom_drag_lock=args.custom_drag_lock,
+                             background=background, ordinary_button=args.ordinary_button,
+                             retire_on_crossing=args.retire_on_crossing, release_on_crossing=args.release_on_crossing,
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,
@@ -1508,6 +1888,10 @@ def main():
         assert [path_identity(path) for path in references] == before
         if args.installed_bundle:
             assert release.validate(name) == (product, manifest)
+            result['sealed_after_run'] = True
+        result['sources_unchanged'] = result['source_sha256'] == application.sources(
+            product, product_files=paths, checks=driver_files)
+        assert result['sources_unchanged'], 'Dock driver or product changed during verification'
         record('isolated session stops and leaves the reference display intact')
         result['passed'] = True
     finally:
