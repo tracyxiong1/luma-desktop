@@ -12,11 +12,11 @@ use std::{
 use serde::Serialize;
 use smithay::{
     backend::input::{KeyState, Keycode},
-    desktop::PopupKeyboardGrab,
+    desktop::{PopupKeyboardGrab, Window},
     input::keyboard::{
         FilterResult, GrabStartData, KeyboardGrab, KeyboardInnerHandle, ModifiersState,
     },
-    reexports::wayland_server::backend::ObjectId,
+    reexports::wayland_server::{backend::ObjectId, Resource},
     utils::{IsAlive, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
@@ -30,6 +30,7 @@ use crate::{focus::KeyboardFocus, remote_input::InputSource, shell_input::F10_EV
 
 mod field;
 
+const CLICK_LIMIT: Duration = Duration::from_millis(40);
 const MAX_KEYS: usize = 128;
 const WAIT_LIMIT: Duration = Duration::from_secs(1);
 // Winit/evdev key codes include the XKB offset of eight.
@@ -59,6 +60,8 @@ struct Pending {
 struct Counters {
     waits: u64,
     transition_waits: u64,
+    click_waits: u64,
+    click_timeouts: u64,
     ready: u64,
     timeout: u64,
     overflow: u64,
@@ -77,6 +80,7 @@ struct Counters {
 #[derive(Default)]
 pub struct ImeGate {
     pending: Option<Pending>,
+    click: Option<(ObjectId, Instant)>,
     // Keys whose presses were canceled must not send orphan releases/repeats.
     suppressed: HashSet<Keycode>,
     // Unlike IME queue suppression, Smithay tracks these intercepted presses.
@@ -94,6 +98,16 @@ pub struct ImeGate {
 }
 
 impl ImeGate {
+    pub(crate) fn field_changed(&mut self, id: &ObjectId) {
+        if self.click.as_ref().is_some_and(|(field, _)| field == id) {
+            self.reset_click();
+        }
+    }
+
+    pub(crate) fn reset_click(&mut self) {
+        self.click = None;
+    }
+
     pub(crate) fn keyboard_idle(&self) -> bool {
         self.pending.is_none() && self.suppressed.is_empty()
     }
@@ -103,6 +117,7 @@ impl ImeGate {
     }
 
     pub(crate) fn quarantine(&mut self) {
+        self.reset_click();
         if let Some(pending) = self.pending.take() {
             self.counters.discarded_keys += pending.keys.len() as u64;
         }
@@ -116,6 +131,7 @@ impl ImeGate {
 
     // Called by KeyboardTarget, without re-entering Smithay's keyboard lock.
     pub fn focus_changed(&mut self) {
+        self.reset_click();
         self.focus_epoch += 1;
         self.focus_grab_generation = self.grab_generation;
     }
@@ -248,7 +264,44 @@ impl Luma {
         ready
     }
 
+    // A client may process the click by activating another field on the very
+    // same surface. Its old grab is still current until that request arrives.
+    // Only hold a burst that races the release. The real field commit ends
+    // this short wait. The ordinary readiness check still needs a fresh grab.
+    pub(crate) fn begin_ime_click(&mut self, window: &Window) {
+        let Some(top) = window.toplevel() else { return };
+        let Some(focus @ KeyboardFocus::Wayland(_)) =
+            self.seat.get_keyboard().unwrap().current_focus()
+        else {
+            return;
+        };
+        if focus.surface() != top.wl_surface()
+            || self.is_shell(window)
+            || !self.ime_ready_for(&focus)
+            || self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| !grab.has_ended())
+        {
+            return;
+        }
+        if let Some(input) = self.seat.user_data().get::<TextInputHandle>() {
+            input.with_active_text_input(|field, _| {
+                self.ime_gate.click = Some((field.id(), Instant::now()));
+            });
+        }
+        if let Some(client) = top.wl_surface().client() {
+            // Let the application start processing the click even if the
+            // current remote input batch also contains the first keystrokes.
+            let _ = self
+                .display_handle
+                .backend_handle()
+                .flush(Some(client.id()));
+        }
+    }
+
     pub fn cancel_ime_gate_for_pointer(&mut self) {
+        self.ime_gate.reset_click();
         // A lone held Ctrl belongs to the pointer gesture. Recheck its
         // original focus and IME generation before forwarding it. Never
         // flush a queued shortcut or text into a different editable item.
@@ -471,7 +524,11 @@ impl Luma {
                             supported = surface == focus.surface()
                         });
                     }
-                    if supported && !self.ime_ready_for(&focus) {
+                    let click = self.ime_gate.click.is_some() && event.state == KeyState::Pressed;
+                    if supported && (click || !self.ime_ready_for(&focus)) {
+                        if click {
+                            self.ime_gate.counters.click_waits += 1;
+                        }
                         self.ime_gate.pending = Some(Pending {
                             focus,
                             focus_epoch: self.ime_gate.focus_epoch,
@@ -482,7 +539,7 @@ impl Luma {
                             trigger,
                         });
                         self.ime_gate.counters.waits += 1;
-                        if !trigger {
+                        if !trigger && !click {
                             self.ime_gate.counters.transition_waits += 1;
                         }
                         self.ime_gate.counters.max_pending_keys =
@@ -493,6 +550,26 @@ impl Luma {
             }
         }
         self.forward_key(event);
+    }
+
+    // Expire only after a dispatch round, never halfway through an input
+    // batch. A busy compositor can receive the field commit within the
+    // deadline but see another input source before the Wayland socket.
+    pub(crate) fn expire_ime_click(&mut self) {
+        if self
+            .ime_gate
+            .click
+            .as_ref()
+            .is_none_or(|(_, start)| start.elapsed() < CLICK_LIMIT)
+        {
+            return;
+        }
+        // This turn's control pump may have the very first key waiting.
+        // Drain already readable client requests before it runs as well.
+        self.dispatch_wayland_requests();
+        if self.ime_gate.click.take().is_some() && self.ime_gate.pending.is_some() {
+            self.ime_gate.counters.click_timeouts += 1;
+        }
     }
 
     pub fn refresh_ime_gate(&mut self) {
@@ -517,6 +594,8 @@ impl Luma {
                 self.ime_gate.counters.ime_canceled += 1;
             }
             self.cancel_ime_gate();
+        } else if self.ime_gate.click.is_some() {
+            // The release is still being processed by the focused client.
         } else if self.ime_ready_for(&pending.focus)
             || (!pending.trigger
                 && !self.seat.input_method().keyboard_grabbed()
@@ -531,6 +610,7 @@ impl Luma {
     }
 
     pub(crate) fn discard_pending_ime_keys(&mut self) {
+        self.ime_gate.reset_click();
         if self.ime_gate.pending.is_some() {
             self.cancel_ime_gate();
         }
@@ -608,6 +688,7 @@ impl Luma {
     }
 
     fn take_ime_gate(&mut self) -> Pending {
+        self.ime_gate.reset_click();
         let pending = self.ime_gate.pending.take().unwrap();
         self.ime_gate.counters.max_wait_us = self
             .ime_gate

@@ -290,6 +290,9 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         let updates = state.ime_gate.pending_text_input.remove(&id);
         let mut enabling = false;
         if let Some(field) = updates.filter(|_| committing && focused) {
+            if field.changes_field() {
+                state.ime_gate.field_changed(&id);
+            }
             enabling = field.enabling();
             for update in field.into_updates() {
                 <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
@@ -325,6 +328,7 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         resource: &ZwpTextInputV3,
         data: &TextInputUserData,
     ) {
+        state.ime_gate.field_changed(&resource.id());
         state.ime_gate.pending_text_input.remove(&resource.id());
         state.remote_text_input.destroyed(&resource.id());
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::destroyed(
@@ -356,6 +360,7 @@ impl Dispatch<ZwpInputMethodManagerV2, ()> for Luma {
         );
         if connected {
             state.remote_text_input.reset();
+            state.ime_gate.reset_click();
             state.ime_gate.ime_epoch += 1;
             state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
             state.ime_gate.pending_text_input.clear();
@@ -430,6 +435,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
     ) {
         state.input_method_connected = false;
         state.remote_text_input.reset();
+        state.ime_gate.reset_click();
         state.ime_gate.ime_epoch += 1;
         state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
         state.ime_gate.pending_text_input.clear();

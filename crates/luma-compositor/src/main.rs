@@ -159,6 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let result = event_loop.run(None, &mut data, move |data| {
         // Protocol replies must flow even when there is no damaged frame.
+        data.expire_ime_click();
         data.space.refresh();
         data.popups.cleanup();
         data.refresh_input_popups();

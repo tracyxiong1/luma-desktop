@@ -23,6 +23,13 @@ impl PendingField {
         self.updates.push(request);
     }
 
+    pub(crate) fn changes_field(&self) -> bool {
+        matches!(
+            self.updates.first(),
+            Some(Request::Enable | Request::Disable)
+        )
+    }
+
     pub(crate) fn enabling(&self) -> bool {
         matches!(self.updates.first(), Some(Request::Enable))
     }
@@ -67,12 +74,13 @@ mod tests {
     fn field_boundaries_discard_every_pending_property() {
         let mut field = PendingField::default();
         update_all(&mut field, 1);
+        assert!(!field.changes_field());
         field.update(Request::Enable);
-        assert!(field.enabling());
+        assert!(field.enabling() && field.changes_field());
         assert_eq!(field.updates.len(), 1);
         update_all(&mut field, 2);
         field.update(Request::Disable);
-        assert!(!field.enabling());
+        assert!(!field.enabling() && field.changes_field());
         assert!(matches!(field.updates.as_slice(), [Request::Disable]));
         update_all(&mut field, 3);
         field.update(Request::Enable);

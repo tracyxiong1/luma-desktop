@@ -481,6 +481,25 @@ impl Luma {
             self.x11_title_clicks = Default::default();
             return;
         }
+        let text_click = if !pressed
+            && button == 0x110
+            && self.input_method_connected
+            && !self.system_keys.remote_input_cleanup
+            && self.pressed_pointer_buttons.len() == 1
+            && origin.is_some()
+            && origin == self.capture_shell_input_origin()
+            && gesture.is_some_and(|edge| edge.origin() == origin)
+        {
+            self.left_button_click_grab().and_then(|(window, first)| {
+                (first == button
+                    && self
+                        .window_under(pointer.current_location())
+                        .is_some_and(|(hit, _)| hit == window))
+                .then(|| window.clone())
+            })
+        } else {
+            None
+        };
         if pressed {
             self.cancel_work_rail_keyboard();
             self.pressed_pointer_buttons.insert(button);
@@ -679,6 +698,9 @@ impl Luma {
             },
         );
         pointer.frame(self);
+        if let Some(window) = text_click {
+            self.begin_ime_click(&window);
+        }
         if release_held_dock {
             // Deliver the held Dock gesture before restoring pointer-only visibility.
             self.update_dock_reveal(self.cursor.inside.then(|| pointer.current_location()));
