@@ -1093,8 +1093,13 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                 break
             desk.send('mousemove', *point(area, tray), 'click', 4)
             wait(lambda: shell()['switcher_ui']['dock_scroll']['position'] < before, 'the tray moves toward its start')
-        assert shell()['switcher_ui']['dock_scroll']['position'] == 0
-        assert not dock_button(documents.DESKTOP)
+        initial = shell()['switcher_ui']
+        scroll = initial['dock_scroll']
+        target = next(row for row in initial['dock_buttons'] if row['desktop_id'] == documents.DESKTOP)
+        clipping = dict(content=scroll['content_'+extent], viewport=scroll['viewport_'+extent],
+                        receiver=target['geometry'], area=initial['dock_area'])
+        assert scroll['position'] == 0 and clipping['content'] > clipping['viewport'], clipping
+        assert not dock_button(documents.DESKTOP), clipping
 
         previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source,
                         scroll=1, scroll_only=True)
@@ -1102,7 +1107,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         check_source(previous, False)
         wait(lambda: not shell()['switcher_ui']['dock_scroll']['file_direction'], 'release clears the scroll region')
         assert not review().get('request') and launches() == original_count
-        record('a held file drag scrolls forward and releasing in the scroll area never dispatches files')
+        record('a held file drag scrolls forward and releasing in the scroll area never dispatches files',
+               initial_clipping=clipping)
 
         if minimized_tail:
             for _ in range(12):
@@ -1886,7 +1892,9 @@ def main():
         config = base/'profile/config/luma'
         config.mkdir(parents=True, exist_ok=True, mode=0o700)
         if args.scroll_overflow:
-            fillers = [f'org.luma.DockScrollFixture{i}.desktop' for i in range(12)]
+            # Compact bottom icons can fit the former 12 fillers and the receiver at 1280 px.
+            count = 20 if args.dock_position == 'bottom' else 12
+            fillers = [f'org.luma.DockScrollFixture{i}.desktop' for i in range(count)]
             for i, entry in enumerate(fillers):
                 install_fixture_entry(base/'profile/data', entry, f'Scroll Fixture {i}', ['/usr/bin/true'])
             write_private_json(config/'dock-pins.json',
