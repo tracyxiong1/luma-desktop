@@ -18,14 +18,58 @@ use smithay::{
             TextureFilter,
         },
     },
-    reexports::wayland_server::{protocol::wl_buffer::WlBuffer, Resource},
+    reexports::wayland_server::{
+        protocol::{wl_buffer::WlBuffer, wl_shm::Format},
+        Resource,
+    },
     utils::{Buffer, Physical, Rectangle, Size, Transform},
     wayland::{compositor::SurfaceData, shm::with_buffer_contents},
 };
-use std::ops::{Deref, DerefMut};
+use std::{
+    collections::HashMap,
+    ops::{Deref, DerefMut},
+    sync::Mutex,
+};
 
 #[derive(Debug)]
 pub(crate) struct SceneRenderer(GlesRenderer);
+
+// The GLES SHM cache reuses a texture by context and size. A different
+// format can require different storage or opacity even at the same size.
+// Mirror only the metadata of that cache, never a client buffer or texture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CachedShm {
+    size: Size<i32, Buffer>,
+    format: Format,
+    stale: bool,
+}
+
+#[derive(Default)]
+struct SurfaceUploads(Mutex<HashMap<ContextId<GlesTexture>, CachedShm>>);
+
+#[derive(Debug, Eq, PartialEq)]
+enum Upload {
+    Normal,
+    Uncached,
+    Refresh,
+}
+
+impl CachedShm {
+    fn plan(&self, size: Size<i32, Buffer>, format: Format) -> Upload {
+        if self.size != size {
+            // A resize already replaces the cached texture on import.
+            Upload::Normal
+        } else if self.format != format {
+            Upload::Uncached
+        } else if self.stale {
+            // Returning to the cached format after an uncached frame,
+            // today's damage no longer describes everything it missed.
+            Upload::Refresh
+        } else {
+            Upload::Normal
+        }
+    }
+}
 
 fn exceeds_buffer(bounds: Rectangle<i32, Buffer>, damage: &[Rectangle<i32, Buffer>]) -> bool {
     damage.iter().any(|area| !bounds.contains_rect(*area))
@@ -40,11 +84,36 @@ impl ImportAll for SceneRenderer {
     ) -> Option<Result<GlesTexture, GlesError>> {
         // Check the kind and size in one access. Drop the pool guard before
         // asking GLES to read the pixels, just as in the normal dispatch.
-        let Ok(bounds) = with_buffer_contents(buffer, |_, _, data| {
-            Rectangle::from_size((data.width, data.height).into())
+        let Ok((bounds, format)) = with_buffer_contents(buffer, |_, _, data| {
+            (
+                Rectangle::from_size((data.width, data.height).into()),
+                data.format,
+            )
         }) else {
+            if let Some(uploads) = surface.and_then(|s| s.data_map.get::<SurfaceUploads>()) {
+                if let Some(entry) = uploads.0.lock().unwrap().get_mut(&self.context_id()) {
+                    entry.stale = true;
+                }
+            }
             return self.0.import_buffer(buffer, surface, damage);
         };
+        let id = self.context_id();
+        let mut cache = surface.map(|s| {
+            s.data_map
+                .get_or_insert_threadsafe(SurfaceUploads::default)
+                .0
+                .lock()
+                .unwrap()
+        });
+        let plan = cache
+            .as_mut()
+            .and_then(|entries| entries.get_mut(&id))
+            .map_or(Upload::Normal, |entry| {
+                let plan = entry.plan(bounds.size, format);
+                // A failed import also leaves the old texture behind.
+                entry.stale = true;
+                plan
+            });
         let upload = if exceeds_buffer(bounds, damage) {
             // Cover all current pixels even if an older damage rectangle
             // lies entirely outside the buffer.
@@ -56,10 +125,34 @@ impl ImportAll for SceneRenderer {
                 "refreshing resized SHM texture"
             );
             std::slice::from_ref(&bounds)
+        } else if plan == Upload::Refresh {
+            std::slice::from_ref(&bounds)
         } else {
             damage
         };
-        Some(self.0.import_shm_buffer(buffer, surface, upload))
+        if plan == Upload::Uncached {
+            tracing::debug!(
+                ?format,
+                width = bounds.size.w,
+                height = bounds.size.h,
+                "importing alternate SHM format"
+            );
+            return Some(self.0.import_shm_buffer(buffer, None, upload));
+        }
+        let texture = self.0.import_shm_buffer(buffer, surface, upload);
+        if texture.is_ok() {
+            if let Some(ref mut entries) = cache {
+                entries.insert(
+                    id,
+                    CachedShm {
+                        size: bounds.size,
+                        format,
+                        stale: false,
+                    },
+                );
+            }
+        }
+        Some(texture)
     }
 }
 
@@ -200,6 +293,28 @@ mod tests {
             original,
             &changes.damage_since(Some(refreshed)).unwrap()
         ));
+    }
+
+    #[test]
+    fn same_size_format_changes_never_reuse_stale_pixels() {
+        let size = (160, 48).into();
+        for (first, second) in [
+            (Format::Argb8888, Format::Xrgb8888),
+            (Format::Xrgb8888, Format::Argb8888),
+            (Format::Abgr8888, Format::Argb8888),
+        ] {
+            let mut cached = CachedShm {
+                size,
+                format: first,
+                stale: false,
+            };
+            assert_eq!(cached.plan(size, first), Upload::Normal);
+            assert_eq!(cached.plan(size, second), Upload::Uncached);
+            cached.stale = true;
+            assert_eq!(cached.plan(size, second), Upload::Uncached);
+            assert_eq!(cached.plan(size, first), Upload::Refresh);
+            assert_eq!(cached.plan((161, 48).into(), second), Upload::Normal);
+        }
     }
 
     #[test]
