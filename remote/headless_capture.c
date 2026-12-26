@@ -2027,9 +2027,16 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
     if (trace_segments) {
         latest_export = (unsigned long long)st.st_ino;
         ++captures_since_encode;
+        const long long ready = (long long)monotonic_us();
         fprintf(stderr, "delivery_capture %llu %lld %lld %lld %zu %d\n",
                 latest_export, (long long)received, (long long)refresh_begin,
-                (long long)monotonic_us(), bytes, previous_damage);
+                ready, bytes, previous_damage);
+        // Snapshot the viewer's actual request state before any later
+        // negotiation or encoding. Region sizes include pending damage.
+        if (current)
+            fprintf(stderr, "delivery_damage %llu %lld %d %zu %zu %d\n", latest_export, ready,
+                    current->tightQualityLevel, region_pixels(current->copyRegion),
+                    region_pixels(current->modifiedRegion), current->copyDY);
     }
     if (current && trace_enabled) {
         fprintf(stderr, "refresh_ms %lld %lld\n", (long long)refresh_start, (long long)monotonic_ms());

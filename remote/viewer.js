@@ -488,7 +488,10 @@ class ClearRFB extends RFB {
     if (!this.deliveryFrame && this._canvas?.dataset?.lumaDeliveryTrace === '1' &&
         this.health && !this._FBU.rects) {
       this.deliveryFrame = {start_ms: performance.now(), start_byte: this.health.receivedBytes - this._sock.rQlen - 1,
-        active_ms: 0, calls: 0, rectangles: [], truncated: false};
+        active_ms: 0, calls: 0, rectangles: [], truncated: false,
+        preview_quality: this.scrollPreviewQuality || null, fast_wheel: !!this.fastWheel,
+        lossless_bits_per_ms: Number.isFinite(this.losslessBitsPerMs) ? this.losslessBitsPerMs : null,
+        input_pulls: 0, first_input_pull_ms: null};
     }
     const trace = this.deliveryFrame;
     const entered = trace ? performance.now() : 0;
@@ -994,6 +997,10 @@ class ClearRFB extends RFB {
     if (interactive && this.inputConnected() && !this.continuousUpdatesEnabled &&
         !this.waitingForOutputBoundary && !this.suspendDesktopPulls) {
       RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+      if (this.deliveryFrame) {
+        this.deliveryFrame.input_pulls++;
+        this.deliveryFrame.first_input_pull_ms ??= performance.now();
+      }
       // A panel input arriving mid-frame already requested its successor.
       // Avoid an additional completion pull for the same transition.
       if (this.frameStart && hd.checked && this.scrollPreviewQuality === 4 &&

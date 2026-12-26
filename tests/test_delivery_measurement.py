@@ -38,9 +38,31 @@ class ScrollDeliveryTests(unittest.TestCase):
         self.assertEqual([row['events'] for row in server['seat']], [3])
         self.assertEqual([row['pixels'] for row in server['exports']], [50])
         self.assertEqual([row['size'] for row in server['captures']], [200])
+        self.assertIsNone(server['captures'][0]['damage'])
         self.assertEqual([row['start_us'] for row in server['encodes']], [2000])
         self.assertIsNone(server['requests'])
         self.assertNotIn('capture', first)
+
+    def test_damage_tracks_request_quality_at_capture_even_when_inodes_repeat(self):
+        with (self.run/'remote-exporter-1.log').open('a') as output:
+            output.write('delivery_damage 19 1400 6 32 18 -2\n'
+                         'delivery_capture 19 1780 1800 1900 300 1\n'
+                         'delivery_damage 19 1900 -1 0 96 -2\n')
+        scroll_delivery([self.burst], self.run)
+        first, second = self.burst['server']['captures']
+        self.assertEqual(first['damage'], dict(tight_quality=6, copy_pixels=32, modified_pixels=18, copy_dy=-2))
+        self.assertEqual(second['damage'], dict(tight_quality=-1, copy_pixels=0, modified_pixels=96, copy_dy=None))
+        self.assertTrue(second['pending'])
+
+    def test_unmatched_or_impossible_damage_is_not_attributed_to_a_capture(self):
+        path = self.run/'remote-exporter-1.log'
+        base = path.read_text()
+        row = 'delivery_damage 19 1400 6 30 20 1\n'
+        for invalid in (row*2, row.replace('1400', '1401'), row.replace(' 6 ', ' 10 '),
+                        row.replace(' 30 ', ' -1 '), row.replace(' 19 ', ' 20 ')):
+            path.write_text(base + invalid)
+            with self.assertRaisesRegex(ValueError, 'Inconsistent capture damage'):
+                scroll_delivery([self.burst], self.run)
 
     def test_pull_sequence_references_the_trigger_and_is_not_a_frame_join(self):
         with (self.run/'remote-exporter-1.log').open('a') as output:

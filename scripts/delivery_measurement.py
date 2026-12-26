@@ -69,7 +69,7 @@ def gateway_interval(streams, start, end):
 PULL_REASONS = {1: 'connected', 2: 'pipelined', 3: 'copy_drained', 4: 'viewer_pull'}
 
 
-def stages(run, *, requests=None):
+def stages(run, *, requests=None, damage=None):
     """Never use proximity alone to choose between two candidate captures."""
     exports, captures = defaultdict(list), defaultdict(list)
     encodes = []
@@ -84,6 +84,14 @@ def stages(run, *, requests=None):
                     exports[inode].append(fields)
                 elif kind == 'delivery_capture':
                     captures[inode].append(fields)
+                elif kind == 'delivery_damage' and damage is not None:
+                    ready, quality, copied, modified, dy = fields
+                    key = (inode, ready)
+                    if (key in damage or copied < 0 or modified < 0 or not -1 <= quality <= 9
+                            or not captures[inode] or captures[inode][-1][2] != ready):
+                        raise ValueError('Inconsistent capture damage trace')
+                    damage[key] = dict(tight_quality=quality, copy_pixels=copied,
+                                       modified_pixels=modified, copy_dy=dy if copied else None)
                 elif kind == 'delivery_encode':
                     encodes.append((inode, *fields))
                 elif kind == 'delivery_request' and requests is not None:
@@ -106,7 +114,8 @@ def scroll_delivery(bursts, run):
     trace = json.loads((run/'remote-delivery.json').read_text())
     blocks = streams(trace)
     requests = []
-    exports, captures, encodes = stages(run, requests=requests)
+    damage = {}
+    exports, captures, encodes = stages(run, requests=requests, damage=damage)
     previous_end = 0
     for burst in bursts:
         if burst['trace_overflow']:
@@ -131,7 +140,8 @@ def scroll_delivery(bursts, run):
             exports=sorted((dict(inode=i, start_us=a, sent_us=b, copy_us=c, readback_us=d, pixels=n)
                             for i, rows in exports.items() for a, b, c, d, n in rows if during(a)),
                            key=lambda row: row['start_us']),
-            captures=sorted((dict(inode=i, received_us=a, refresh_us=b, ready_us=c, size=n, pending=p)
+            captures=sorted((dict(inode=i, received_us=a, refresh_us=b, ready_us=c, size=n, pending=p,
+                                  damage=damage.get((i, c)))
                              for i, rows in captures.items() for a, b, c, n, p in rows if during(a)),
                             key=lambda row: row['received_us']),
             encodes=[dict(inode=i, start_us=a, end_us=b, frames=n, success=ok, rectangle_bytes=size)
