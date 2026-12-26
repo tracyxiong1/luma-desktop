@@ -178,9 +178,7 @@ impl Luma {
         self.fullscreen_edge_input_ready(false)
             && self.active_shell_popup().is_none()
             && self.touch_sequence.is_idle()
-            && self
-                .system_keys
-                .matches_physical_modifier(binding.modifier)
+            && self.system_keys.matches_physical_modifier(binding.modifier)
     }
 
     fn finish_hot_corner_dwell(&mut self, origin: InputOrigin) {

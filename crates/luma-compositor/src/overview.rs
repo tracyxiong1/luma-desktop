@@ -53,7 +53,16 @@ fn status_layout(output: Size<i32, Logical>, workspaces: usize) -> StatusLayout 
         STATUS_HEIGHT + rows * WORKSPACE_BUTTON_PITCH
     };
     StatusLayout {
-        size: (width, height + if caption_row { STATUS_CAPTION_ROW_EXTRA } else { 0 }).into(),
+        size: (
+            width,
+            height
+                + if caption_row {
+                    STATUS_CAPTION_ROW_EXTRA
+                } else {
+                    0
+                },
+        )
+            .into(),
         columns,
         page_size: if paged { columns - 2 } else { 0 },
         caption_row,
@@ -233,9 +242,10 @@ impl Board {
                 .map(WorkspaceTarget::new),
         );
         if can_create {
-            self.targets.push(previous_create.unwrap_or_else(|| {
-                WorkspaceTarget::new(WorkspaceDestination::Create)
-            }));
+            self.targets.push(
+                previous_create
+                    .unwrap_or_else(|| WorkspaceTarget::new(WorkspaceDestination::Create)),
+            );
         }
     }
 
@@ -602,7 +612,11 @@ impl Luma {
             && (self.window_has_buffer(window) || self.retained_dock_thumbnail(window).is_some())
     }
 
-    fn overview_root_ids(&self, scope: Scope, application: Option<u64>) -> impl Iterator<Item = &u64> {
+    fn overview_root_ids(
+        &self,
+        scope: Scope,
+        application: Option<u64>,
+    ) -> impl Iterator<Item = &u64> {
         self.applications
             .model
             .iter()
@@ -725,7 +739,12 @@ impl Luma {
         let mut boards: Vec<_> = self
             .overview_viewports()
             .map(|(output, viewport)| {
-                Board::new(output.clone(), viewport, &workspace_ids, can_create_workspace)
+                Board::new(
+                    output.clone(),
+                    viewport,
+                    &workspace_ids,
+                    can_create_workspace,
+                )
             })
             .collect();
         if boards.is_empty() {
@@ -864,14 +883,15 @@ impl Luma {
         let changed = !transfers.is_empty();
         for (source, position, slot, destination) in transfers {
             let slots = &mut scene.boards[destination].slots;
-            let vacancy = if let Some(empty) = slots.iter().position(|&slot| scene.slots[slot].is_none()) {
-                std::mem::replace(&mut slots[empty], slot)
-            } else {
-                let vacancy = scene.slots.len();
-                slots.push(slot);
-                scene.slots.push(None);
-                vacancy
-            };
+            let vacancy =
+                if let Some(empty) = slots.iter().position(|&slot| scene.slots[slot].is_none()) {
+                    std::mem::replace(&mut slots[empty], slot)
+                } else {
+                    let vacancy = scene.slots.len();
+                    slots.push(slot);
+                    scene.slots.push(None);
+                    vacancy
+                };
             // Keep the source grid's shape and the transferred card's ID.
             scene.boards[source].slots[position] = vacancy;
         }
@@ -900,7 +920,11 @@ impl Luma {
             let output = self.overview_output_index(&scene.boards, &window);
             let board = &mut scene.boards[output];
             let card = Some(Card::new(window));
-            if let Some(slot) = board.slots.iter().find(|&&slot| scene.slots[slot].is_none()) {
+            if let Some(slot) = board
+                .slots
+                .iter()
+                .find(|&&slot| scene.slots[slot].is_none())
+            {
                 scene.slots[*slot] = card;
             } else {
                 board.slots.push(scene.slots.len());
@@ -974,8 +998,8 @@ impl Luma {
         let scene = self.overview.scene.as_ref()?;
         let (slot, rect, workspace) = scene.drag_preview(board)?;
         let card = scene.slots[slot].as_ref()?;
-        let display = workspace.is_none()
-            && self.can_move_window_to_display(&card.window, &board.output);
+        let display =
+            workspace.is_none() && self.can_move_window_to_display(&card.window, &board.output);
         Some(DragPreview {
             slot,
             rect,
@@ -1151,12 +1175,9 @@ impl Luma {
     }
 
     fn move_overview_window(&mut self, slot: usize, destination: WorkspaceDestination) {
-        let Some(window) = self
-            .overview_window(slot)
-            .filter(|window| {
-                self.window_group_root(window) == *window && self.can_relocate_window_group(window)
-            })
-        else {
+        let Some(window) = self.overview_window(slot).filter(|window| {
+            self.window_group_root(window) == *window && self.can_relocate_window_group(window)
+        }) else {
             return;
         };
         let destination = match destination {
@@ -1344,7 +1365,9 @@ impl Luma {
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
             KEY_INSERT
-                if !logo && shift && scene.can_create_workspace
+                if !logo
+                    && shift
+                    && scene.can_create_workspace
                     && scene.slots.get(selected).is_some_and(Option::is_some) =>
             {
                 self.note_input_focus_choice(event.gesture);
@@ -1415,7 +1438,9 @@ impl Luma {
             scene.press = Some(Press {
                 target: match target {
                     Some(WorkspaceDestination::Existing(id)) => PressTarget::Workspace(id),
-                    _ => hit.map(PressTarget::Card).unwrap_or(PressTarget::Background),
+                    _ => hit
+                        .map(PressTarget::Card)
+                        .unwrap_or(PressTarget::Background),
                 },
                 start: position,
                 hover: Some(position),
@@ -1491,7 +1516,9 @@ impl Luma {
                         geometry["active"] = json!(id == self.workspaces.active);
                         targets.push(geometry);
                     }
-                    WorkspaceDestination::Create if scene.dragged_slot().is_some() => create_targets.push(geometry),
+                    WorkspaceDestination::Create if scene.dragged_slot().is_some() => {
+                        create_targets.push(geometry)
+                    }
                     WorkspaceDestination::Create => {}
                 }
             }

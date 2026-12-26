@@ -21,6 +21,7 @@ mod grouped_work;
 mod handlers;
 
 mod content_input;
+mod desktop_slide;
 mod grabs;
 mod gtk_shell;
 mod hot_corners;
@@ -64,7 +65,6 @@ mod switcher_input;
 mod tiling;
 mod touch;
 mod touch_workspace;
-mod desktop_slide;
 mod wallpaper_click;
 mod window_layout;
 mod window_owners;

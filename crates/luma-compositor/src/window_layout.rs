@@ -19,7 +19,7 @@ use smithay::{
 
 use crate::{
     grabs::resize_grab::ResizeEdge,
-    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, DragLayout, Tile, LayoutDrag},
+    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, DragLayout, LayoutDrag, Tile},
     window_placement::LayoutCheckpoint,
     Luma,
 };
@@ -641,14 +641,16 @@ impl Luma {
             || !self.window_workspace_admitted(window)
             || self.restoring_windows.contains_key(window)
             || !(self.minimized_windows.contains_key(window)
-                || (self.space.element_location(window).is_some() && self.window_has_buffer(window)))
+                || (self.space.element_location(window).is_some()
+                    && self.window_has_buffer(window)))
             || self.modal_target(window) != *window
             || self
                 .window_output(window)
                 .is_none_or(|source| source == destination)
-            || self.window_parents.iter().any(|(child, parent)| {
-                parent == window && self.mapped_windows.contains(child)
-            })
+            || self
+                .window_parents
+                .iter()
+                .any(|(child, parent)| parent == window && self.mapped_windows.contains(child))
         {
             return false;
         }
@@ -664,7 +666,9 @@ impl Luma {
         layout
             .filter(|layout| !layout.fullscreen)
             .and_then(|layout| layout.tile)
-            .is_none_or(|tile| size_refusal(window, self.tile_rect(window, tile, area).size).is_none())
+            .is_none_or(|tile| {
+                size_refusal(window, self.tile_rect(window, tile, area).size).is_none()
+            })
     }
 
     pub(crate) fn move_to_other_display(&mut self, window: &Window) -> bool {
@@ -782,7 +786,9 @@ impl Luma {
                     && self.window_workspace(candidate) == workspace
                     && self.window_output(candidate) == Some(&output)
             })
-            .filter(|other| companion.is_none_or(|expected| self.window_ids.get(*other) == Some(&expected)))
+            .filter(|other| {
+                companion.is_none_or(|expected| self.window_ids.get(*other) == Some(&expected))
+            })
             .cloned()
         else {
             return false;
@@ -891,7 +897,9 @@ impl Luma {
         // Keep the entire old row visible and hit-test it in the same space.
         if self.is_dock(window) && self.dock_edge == crate::dock_visibility::DockEdge::Bottom {
             let output = self.space.output_geometry(self.space.outputs().next()?)?;
-            if geometry.size.w > output.size.w - 2 * DOCK_MARGIN && !self.shell_popup_open_for(window) {
+            if geometry.size.w > output.size.w - 2 * DOCK_MARGIN
+                && !self.shell_popup_open_for(window)
+            {
                 return WindowFit::new(geometry, self.dock_bounds(output), true);
             }
         }
@@ -1090,7 +1098,8 @@ impl Luma {
     pub fn tile_refusal(&self, window: &Window, tile: Tile) -> Option<&'static str> {
         size_refusal(
             window,
-            self.tile_rect(window, tile, self.window_work_area(window)?).size,
+            self.tile_rect(window, tile, self.window_work_area(window)?)
+                .size,
         )
     }
 
@@ -1117,7 +1126,8 @@ impl Luma {
         }
         let anchor = if self.window_is_maximized(window) {
             // A large maximized buffer can be fitted to a smaller displayed frame.
-            self.presentation_fit(window).map_or(rect, |fit| fit.projected_rect(rect))
+            self.presentation_fit(window)
+                .map_or(rect, |fit| fit.projected_rect(rect))
         } else {
             rect
         };

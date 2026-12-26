@@ -494,7 +494,8 @@ impl Luma {
                 }
                 let workspace_arrow = logo_down && matches!(event.code.raw(), 113 | 114);
                 let close_window = logo_down && event.code.raw() == OVERVIEW_CLOSE_KEY;
-                let move_display = logo_down && reverse && event.code.raw() == OVERVIEW_MOVE_DISPLAY_KEY;
+                let move_display =
+                    logo_down && reverse && event.code.raw() == OVERVIEW_MOVE_DISPLAY_KEY;
                 if ((workspace_arrow || close_window) && !reverse) || move_display {
                     let origin = self.capture_shell_input_origin();
                     // Window commands require a fresh Super press after opening overview.
@@ -505,11 +506,9 @@ impl Luma {
                         });
                     if owns_logo
                         && (workspace_arrow || !self.system_keys.gesture)
-                        && self
-                            .system_keys
-                            .physical
-                            .iter()
-                            .all(|key| logo(*key) || *key == event.code || (move_display && shift(*key)))
+                        && self.system_keys.physical.iter().all(|key| {
+                            logo(*key) || *key == event.code || (move_display && shift(*key))
+                        })
                         && self.switcher_pointer_ready()
                         && self.shell_input.fresh_key_press(event, origin)
                     {

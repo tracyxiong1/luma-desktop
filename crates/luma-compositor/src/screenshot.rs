@@ -704,10 +704,10 @@ pub(crate) fn install(
                     }
                 }
                 ([b'G'], Some(writer), None)
-                    if fstat(&writer)
-                        .is_ok_and(|info| FileType::from_raw_mode(info.st_mode) == FileType::Fifo)
-                        && fcntl_getfl(&writer)
-                            .is_ok_and(|flags| flags & OFlags::ACCMODE == OFlags::WRONLY) =>
+                    if fstat(&writer).is_ok_and(|info| {
+                        FileType::from_raw_mode(info.st_mode) == FileType::Fifo
+                    }) && fcntl_getfl(&writer)
+                        .is_ok_and(|flags| flags & OFlags::ACCMODE == OFlags::WRONLY) =>
                 {
                     // Portal reveals are serialized. Only Core holds the write end
                     // after acknowledgement, and locking closes it immediately.

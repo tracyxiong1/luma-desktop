@@ -774,7 +774,10 @@ fn output_elements(
                 append_thumbnail(state, renderer, target, pixels, clip, elements);
             }
         };
-        let dock_fit = state.is_dock(window).then(|| state.presentation_fit(window)).flatten();
+        let dock_fit = state
+            .is_dock(window)
+            .then(|| state.presentation_fit(window))
+            .flatten();
         let paint_dock_previews = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
             // A request to omit an application also omits its retained
             // presentation in the Dock, including detached XWayland buffers.
@@ -823,9 +826,10 @@ fn output_elements(
             append_surfaces(surfaces, scale, clip, elements);
         } else if let Some((radius, root, active, passive)) =
             popup_material.as_ref().filter(|(_, root, _, _)| {
-                dock_fit.is_none() && window
-                    .toplevel()
-                    .is_some_and(|top| top.wl_surface() == *root)
+                dock_fit.is_none()
+                    && window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == *root)
             })
         {
             let (radius, root, passive) = (*radius, *root, *passive);
@@ -1241,8 +1245,10 @@ fn overview_elements(
         }
         let logical_rect = board.workspace_rect(index);
         let pixels = physical(logical_rect);
-        let highlighted = drag.as_ref().and_then(|preview| preview.workspace) == Some(target.destination)
-            || scene.keyboard_workspace.map(WorkspaceDestination::Existing) == Some(target.destination);
+        let highlighted = drag.as_ref().and_then(|preview| preview.workspace)
+            == Some(target.destination)
+            || scene.keyboard_workspace.map(WorkspaceDestination::Existing)
+                == Some(target.destination);
         let current = target.destination == WorkspaceDestination::Existing(state.workspaces.active);
         let (id, color) = if highlighted {
             (&target.highlighted, drop_color)

@@ -184,7 +184,11 @@ impl Luma {
             .outputs()
             .next()
             .and_then(|output| self.space.output_geometry(output))
-            .map(|output| self.dock_size.bottom_metrics(output.size.w, output.size.h).0)
+            .map(|output| {
+                self.dock_size
+                    .bottom_metrics(output.size.w, output.size.h)
+                    .0
+            })
             .unwrap_or_else(|| self.dock_size.bottom_thickness())
     }
 

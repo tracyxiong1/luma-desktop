@@ -1503,9 +1503,9 @@ pub fn init_output(
                         } else if state.is_notification(window) {
                             4
                         } else if (state.is_dock(window) || state.is_menu_bar(window))
-                            && window.toplevel().is_some_and(|top| {
-                                Some(top.wl_surface()) == popup_root.as_ref()
-                            })
+                            && window
+                                .toplevel()
+                                .is_some_and(|top| Some(top.wl_surface()) == popup_root.as_ref())
                         {
                             3
                         } else if state.is_wallpaper(window) {

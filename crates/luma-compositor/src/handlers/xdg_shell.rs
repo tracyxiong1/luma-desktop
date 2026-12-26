@@ -182,7 +182,8 @@ impl XdgShellHandler for Luma {
                 self.space.element_location(&window).unwrap(),
                 window.geometry().size,
             );
-            let layout_drag = self.new_layout_drag(&window, start_data.location, initial_window_rect);
+            let layout_drag =
+                self.new_layout_drag(&window, start_data.location, initial_window_rect);
             if self.window_is_constrained(&window) && layout_drag.is_none() {
                 return;
             }

@@ -304,8 +304,15 @@ mod tests {
         assert!(!update_optional_field(&mut window, "explicit_srgb", None));
         assert!(update_field(&mut window, "id", json!(6)));
         assert!(update_optional_field(&mut window, "gtk_menu", None));
-        assert!(update_optional_field(&mut window, "explicit_srgb", Some(json!(true))));
-        assert_eq!(window, json!({"id": 6, "explicit_srgb": true, "buffer": null}));
+        assert!(update_optional_field(
+            &mut window,
+            "explicit_srgb",
+            Some(json!(true))
+        ));
+        assert_eq!(
+            window,
+            json!({"id": 6, "explicit_srgb": true, "buffer": null})
+        );
     }
 
     fn local_peer() -> (Peer, UnixStream) {
@@ -823,9 +830,11 @@ impl Control {
                         "set_wallpaper_click" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
-                            } else if let Ok(mode) = serde_json::from_value(request["mode"].clone()) {
+                            } else if let Ok(mode) = serde_json::from_value(request["mode"].clone())
+                            {
                                 state.set_wallpaper_click_mode(mode);
-                                state.desktop_slide.enabled = request["motion"].as_bool().unwrap_or(false);
+                                state.desktop_slide.enabled =
+                                    request["motion"].as_bool().unwrap_or(false);
                                 reply["status"] = json!("accepted");
                             } else {
                                 reply["reason"] = json!("invalid_wallpaper_click_mode");
@@ -1256,7 +1265,8 @@ impl Control {
                                 json!(state.remote_pointer_redraw.requests);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
-                            reply["clipboard_snapshot_formats"] = json!(state.clipboard_snapshot_formats());
+                            reply["clipboard_snapshot_formats"] =
+                                json!(state.clipboard_snapshot_formats());
                             reply["primary_generation"] = json!(state.primary_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
                             reply["frame_trace"] = state.frame_trace.snapshot(state.start_time);
@@ -1896,7 +1906,9 @@ impl Luma {
             let keyboard = self.is_screen_keyboard(&window);
             let background = self.is_desktop_background(&window);
             let geometry = if preview {
-                self.switcher_output().and_then(|output| self.space.output_geometry(output)).unwrap_or(geometry)
+                self.switcher_output()
+                    .and_then(|output| self.space.output_geometry(output))
+                    .unwrap_or(geometry)
             } else if sharing {
                 self.screencast.shared_geometry().unwrap_or(geometry)
             } else if self.is_wallpaper(&window) {
@@ -1933,7 +1945,10 @@ impl Luma {
             } else if keyboard {
                 self.screen_keyboard_rect(geometry).size.into()
             } else if preview {
-                ((geometry.size.w - 24).clamp(1, 760), (geometry.size.h - 32).clamp(1, 192))
+                (
+                    (geometry.size.w - 24).clamp(1, 760),
+                    (geometry.size.h - 32).clamp(1, 192),
+                )
             } else if overview {
                 self.overview_status_size(geometry.size)
             } else {
@@ -1942,7 +1957,9 @@ impl Luma {
             if let Some(top) = window.toplevel() {
                 // Content dialogs and notification banners fit their rows in Qt.
                 // A banner stays right-aligned using the same capped width.
-                top.with_pending_state(|s| s.size = (!content && !notification).then_some(size.into()));
+                top.with_pending_state(|s| {
+                    s.size = (!content && !notification).then_some(size.into())
+                });
                 crate::gtk_shell::send_pending_configure(top);
             }
             self.space.map_element(
@@ -1964,8 +1981,10 @@ impl Luma {
                 } else if keyboard {
                     self.screen_keyboard_rect(geometry).loc.into()
                 } else if preview {
-                    (geometry.loc.x + (geometry.size.w - size.0) / 2,
-                     geometry.loc.y + (geometry.size.h - size.1) / 2)
+                    (
+                        geometry.loc.x + (geometry.size.w - size.0) / 2,
+                        geometry.loc.y + (geometry.size.h - size.1) / 2,
+                    )
                 } else if content {
                     (
                         (geometry.size.w - size.0) / 2,

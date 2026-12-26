@@ -354,7 +354,10 @@ impl Luma {
                     && layout.drag_restore.is_none()
                     && !self.minimized_windows.contains_key(window)
                     && self.x11_layout_geometry(window).is_some_and(|target| {
-                        let configured = layout.x11.as_ref().and_then(|x11| x11.pending)
+                        let configured = layout
+                            .x11
+                            .as_ref()
+                            .and_then(|x11| x11.pending)
                             .or_else(|| layout.applied_tile.map(|(_, rect)| rect));
                         configured.is_some_and(|configured| configured != target)
                     })
