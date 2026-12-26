@@ -41,6 +41,7 @@ from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, HeadlessCapture, RemoteSupervisor, SourceFailure, StockCapture
 from remote_files import FileTransfer
 from remote_origin import https_origin
+from session_bus_services import ServiceFallback
 from session_profile import SessionProfile
 from stock_ime_runtime import default_runtime as default_ime_runtime
 from terminal_session import default_terminal_backend, install_terminal, verify_vte_terminal
@@ -1345,6 +1346,7 @@ def launch_generation(parser, args, core_recovery=None):
             bus_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
             if args.with_x11_ime:
                 bus_env['XMODIFIERS'] = '@im=fcitx'
+        bus_services = ServiceFallback(session_profile.directory) if session_profile else None
         session_bus = launch(['setpriv', '--pdeathsig', 'TERM', 'dbus-daemon', '--session', '--nofork',
                               f'--address={bus_address}'],
                              'session-bus', bus_env, hold_application=True)
@@ -2286,6 +2288,8 @@ def launch_generation(parser, args, core_recovery=None):
             if appmenu:
                 appmenu.tick()
             now_ns = time.monotonic_ns()
+            if bus_services and not bus_services.tick(session_bus, now_ns):
+                bus_services = None
             if widget_host:
                 widget_host.poll(now_ns)
                 widget_state = widget_host.state()

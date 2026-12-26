@@ -66,7 +66,7 @@ def main():
     before = [path_identity(path) for path in references]
     source_paths = [Path(__file__), ROOT/'tests/clients/dbus_service_probe.py', ROOT/'dependencies/portal/source.json',
                     *[ROOT/'scripts'/name for name in ('run-session.sh', 'run-session.py', 'session_profile.py',
-                      'application_process.py', 'portal_documents.py', 'portal_runtime.py', 'verify-session-profile.py')]]
+                      'application_process.py', 'session_bus_services.py', 'portal_documents.py', 'portal_runtime.py', 'verify-session-profile.py')]]
     sources = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
     result = dict(passed=False, checks=[], xwayland=args.xwayland, crash=args.crash, source_sha256=sources)
     identities = {}
