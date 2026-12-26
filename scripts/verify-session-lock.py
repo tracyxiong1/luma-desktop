@@ -16,7 +16,7 @@ from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, source_digests, wait
 from validation_dock import activate_window_menu
 from validation_launch import build_fixture as build_window_fixture
 from validation_remote import RemoteInput
@@ -764,7 +764,7 @@ def main():
         parser.error('--launcher validates a single output')
     if args.display_preview and args.remote_input:
         parser.error('--display-preview validates the native Settings controls')
-    options, bundle = {}, {}
+    options, bundle, product = {}, {}, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
         releases = Releases(Path(store))
@@ -776,34 +776,35 @@ def main():
     scope = 'launcher-lock' if args.launcher else 'preview-shortcut-lock' if args.preview_shortcut else 'session-lock'
     base = Path(tempfile.mkdtemp(prefix=scope+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    files = [Path(__file__).resolve(), CLIENT, ROOT/'dependencies/smithay/0026-session-lock-lifecycle.patch',
-             ROOT/'dependencies/smithay/source.json', ROOT/'scripts/run-session.py']
-    files.extend(ROOT/'crates/luma-compositor/src'/name for name in (
-        'control.rs', 'focus.rs', 'handlers/mod.rs', 'handlers/text_input.rs', 'handlers/xdg_shell.rs',
-        'ime_gate.rs', 'input.rs', 'main.rs',
-        'remote_seat.rs', 'session_lock.rs', 'state.rs', 'switcher_input.rs', 'window_layout.rs',
-        'backend.rs', 'output.rs', 'render.rs', 'xwayland.rs',
-    ))
+    drivers = [str(Path(__file__).resolve().relative_to(ROOT)), str(CLIENT.relative_to(ROOT)),
+               'scripts/verify-session-profile.py', 'scripts/verify-menu-bar-material.py',
+               'scripts/validation.py', 'scripts/validation_remote.py', 'scripts/validation_dock.py',
+               'scripts/validation_launch.py']
+    runtime = ['dependencies/smithay/source.json', 'scripts/run-session.py']
+    lifecycle = 'dependencies/smithay/0026-session-lock-lifecycle.patch'
+    if (product/lifecycle).is_file():
+        runtime.append(lifecycle)
     if args.launcher:
-        files.extend(ROOT/name for name in ('shell/Shell.qml', 'shell/main.py', 'shell/system_actions.py',
-                                           'crates/luma-compositor/src/shell_actions.rs',
-                                           'crates/luma-compositor/src/shell_input/popup.rs'))
+        runtime.extend(('shell/Shell.qml', 'shell/main.py', 'shell/system_actions.py'))
     if args.display_preview:
-        files.extend(ROOT/name for name in ('settings/Displays.qml', 'settings/main.py',
-                                           'scripts/verify-display-profile.py', 'scripts/verify-virtual-output-rotation.py',
-                                           'scripts/verify-live-output-scale.py'))
-    if args.preview_shortcut:
-        files.extend(ROOT/name for name in ('crates/luma-compositor/src/switcher.rs',
-                                           'crates/luma-compositor/src/overview.rs'))
+        runtime.extend(('settings/Displays.qml', 'settings/main.py'))
+        drivers.extend(('scripts/verify-display-profile.py', 'scripts/verify-virtual-output-rotation.py',
+                        'scripts/verify-live-output-scale.py'))
     if args.withdrawn_focus:
-        files.append(ROOT/'tests/clients/modal_protocol.c')
+        drivers.append('tests/clients/modal_protocol.c')
+
+    def sources():
+        core = sorted(str(path.relative_to(product)) for path in (product/'crates/luma-compositor/src').rglob('*.rs'))
+        assert core
+        return source_digests(ROOT, product, drivers=drivers, runtime=[*runtime, *core])
+
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output, display_preview=args.display_preview,
                   startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
                   launcher=args.launcher, preview_shortcut=args.preview_shortcut, profile=bundle.get('profile', args.profile),
                   withdrawn_focus=args.withdrawn_focus,
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
                   bundle_profile=bundle.get('profile'),
-                  source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
+                  source_sha256=sources())
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')))
     original = tuple(map(path_identity, reference))
 
@@ -824,9 +825,12 @@ def main():
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
                      result=result, options=options, premature=True, profile=args.profile)
         assert original == tuple(map(path_identity, reference))
+        result['sources_unchanged'] = result['source_sha256'] == sources()
+        assert result['sources_unchanged']
         record('the reference display socket and lock retained their identity')
         if args.installed_bundle:
             assert releases.validate(name) == (product, bundle)
+            result['sealed_after_run'] = True
             result['bundle_payload_sha256'] = bundle['payload']['sha256']
             record('the installed bundle is still sealed after the run')
         result['passed'] = True
