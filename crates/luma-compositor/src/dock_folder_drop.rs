@@ -60,8 +60,7 @@ pub(crate) enum FilesWindowView {
 struct DockRelease {
     origin: InputOrigin,
     at: Instant,
-    // Bind the exact source generation as well as the target serial. A
-    // replacement XWayland can restart its serial counter during the TTL.
+    // Do not rely on offer IDs being unique across XWayland generations.
     unread_x11: Option<(u64, u64)>,
 }
 
