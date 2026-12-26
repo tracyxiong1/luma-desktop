@@ -1815,6 +1815,10 @@ class ApplicationService(NativeWindowOwners):
         self.poll_pending_window_owner()
         if self.worker_control is None or self.worker_failed:
             return
+        # Discovery still runs in bind_x11_window_owners. Only scan for
+        # retirements when there is an owner or retry to reconcile.
+        if not self.window_owners and not self.owner_failures:
+            return
         live_keys = self.live_owner_keys()
         self.owner_failures = {key: value for key, value in self.owner_failures.items() if key in live_keys}
         for key, owner in list(self.window_owners.items()):
