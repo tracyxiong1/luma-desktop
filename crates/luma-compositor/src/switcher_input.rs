@@ -44,6 +44,8 @@ fn prefix_modifier(key: Keycode) -> bool {
 enum PrefixScope {
     #[default]
     Ordinary,
+    // A live drag may be interrupted by Lock, never by a window action.
+    DragLock,
     ModalHandoff,
     LaunchShellEntry,
 }
@@ -85,6 +87,10 @@ impl SystemKeys {
 
     pub(crate) fn physical_idle(&self) -> bool {
         self.physical.is_empty()
+    }
+
+    pub(crate) fn drag_lock_pending(&self) -> bool {
+        self.prefix_scope == PrefixScope::DragLock
     }
 
     pub(crate) fn shift_held(&self) -> bool {
@@ -240,6 +246,7 @@ impl Luma {
 
     pub(crate) fn cancel_switcher_on_focus_change(&mut self, previous: Option<&Window>) {
         let modal_handoff = !self.system_keys.prefix.is_empty()
+            && !self.system_keys.drag_lock_pending()
             && previous
                 .zip(self.active_window.as_ref())
                 .is_some_and(|(previous, next)| {
@@ -254,7 +261,9 @@ impl Luma {
     }
 
     pub fn flush_system_prefix(&mut self) {
-        if self.system_keys.prefix_scope != PrefixScope::Ordinary {
+        if self.system_keys.drag_lock_pending() {
+            self.system_keys.prefix_scope = PrefixScope::Ordinary;
+        } else if self.system_keys.prefix_scope != PrefixScope::Ordinary {
             self.system_keys.cancel_prefix();
             return;
         }
@@ -671,6 +680,45 @@ impl Luma {
             }
         }
 
+        let origin = self.capture_shell_input_origin();
+        if configured == Some(Action::LockSession)
+            && !reverse
+            && self
+                .system_keys
+                .physical
+                .iter()
+                .all(|key| logo(*key) || *key == event.code)
+            && self.shell_input.fresh_key_press(event, origin)
+            && self
+                .system_keys
+                .prefix
+                .iter()
+                .all(|prefix| self.shell_input.fresh_key_press(*prefix, origin))
+            && self.start_session_lock()
+        {
+            return true;
+        }
+        if self.system_keys.drag_lock_pending() {
+            // No match. Forward the original Super before its release or
+            // another ordinary key. Focus changes cancel the prefix instead.
+            self.flush_system_prefix();
+            return false;
+        }
+        if pressed
+            && logo(event.code)
+            && self.system_keys.physical.len() == 1
+            && self.system_keys.prefix.is_empty()
+            && self.session_lock_available()
+            && self.pressed_pointer_buttons.contains(&FIRST_BUTTON_CODE)
+            && (self.client_pointer_drag_active()
+                || self.xwayland_file_drag_has_grab()
+                || self.xwayland_drop_target.is_some())
+            && self.shell_input.fresh_key_press(event, origin)
+        {
+            self.system_keys.prefix_scope = PrefixScope::DragLock;
+            self.system_keys.prefix.push(event);
+            return true;
+        }
         let control_down = self.system_keys.physical.iter().any(|&key| control(key));
         let fresh_logo = pressed
             && logo(event.code)
@@ -709,7 +757,6 @@ impl Luma {
             }
             return true;
         }
-        let origin = self.capture_shell_input_origin();
         if pressed
             && logo_down
             && control_down
@@ -742,24 +789,6 @@ impl Luma {
             return true;
         }
         let show_desktop = configured == Some(Action::ShowDesktop);
-        if configured == Some(Action::LockSession)
-            && !reverse
-            && self
-                .system_keys
-                .physical
-                .iter()
-                .all(|key| logo(*key) || *key == event.code)
-            && self
-                .shell_input
-                .fresh_key_press(event, self.capture_shell_input_origin())
-            && self.system_keys.prefix.iter().all(|prefix| {
-                self.shell_input
-                    .fresh_key_press(*prefix, self.capture_shell_input_origin())
-            })
-            && self.start_session_lock()
-        {
-            return true;
-        }
         if let Some(scope) = overview_scope.filter(|_| {
             !self.system_keys.prefix.is_empty()
                 && self

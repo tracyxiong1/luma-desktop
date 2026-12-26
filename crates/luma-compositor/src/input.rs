@@ -182,7 +182,7 @@ impl Luma {
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 self.cancel_file_drag_motion();
                 let button_held = !self.pressed_pointer_buttons.is_empty();
-                if button_held {
+                if button_held && !self.system_keys.drag_lock_pending() {
                     self.flush_system_prefix();
                 }
                 self.needs_redraw |= button_held || self.overview.scene.is_some();
@@ -461,6 +461,9 @@ impl Luma {
         // Keep ordinary X11 drags ordered if a second edge arrives before
         // the XWM confirms whether this is a file drag.
         self.flush_xwayland_crossing();
+        if self.system_keys.drag_lock_pending() {
+            self.flush_system_prefix();
+        }
         let gesture = self
             .shell_input
             .observe(origin, GestureKind::Button, button, pressed);
