@@ -14,7 +14,7 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, verification_root, wait
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -45,8 +45,17 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
             box = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
                        'real Launcher button')
             desk.click(wait(lambda: panel('dock'), 'real Dock'), box)
-        wait(lambda: shell()['catalog_popup_visible'] and ui()['search_focused']
-             and shell()['switcher_ui']['catalog_popup_native_focused'], 'Launcher search focus')
+
+        def search_ready():
+            # A replacement Shell can publish visibility before the Launcher
+            # delegates exist. Require both focus signals in the same snapshot.
+            snapshot = shell()
+            switcher = snapshot.get('switcher_ui', {})
+            return (snapshot.get('catalog_popup_visible')
+                    and switcher.get('catalog_actions', {}).get('search_focused')
+                    and switcher.get('catalog_popup_native_focused'))
+
+        wait(search_ready, 'Launcher search focus')
 
     def plan(status, steps, applied=0):
         def matching():
@@ -68,9 +77,12 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
                     f'exact draft {names}')
 
     def launcher_click(name):
-        box = wait(lambda: (geometry if (geometry := ui().get(name))
-                            and geometry['visible'] and geometry['enabled'] else None), f'Launcher {name} control')
-        desk.click(wait(lambda: panel('dock'), 'parent Dock'), box)
+        # Changing the plan can resize the popup before the next press.
+        def target():
+            box = ui().get(name)
+            return box if box and box.get('visible') and box.get('enabled') else None
+
+        desk.click_panel_control('dock', target, f'Launcher {name} control', popup=True)
 
     def screenshot(name):
         time.sleep(.25)
@@ -647,7 +659,7 @@ def main():
     modes.add_argument('--named-desktop-steps', action='store_true', help='verify quoted names and reviewed workspace identity')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='automation-', dir=verification_root(ROOT)))
     home, run, profile = base/'home', base/'session', base/'profile'
     home.mkdir(mode=0o700)
     storage = SessionProfile(profile)
@@ -663,18 +675,18 @@ def main():
     storage.close()
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
-    paths = [Path(__file__).resolve(), *(ROOT/'shell'/name for name in
-             ('automation.py', 'system_actions.py', 'main.py', 'Shell.qml', 'workspace_actions.py',
-              'launch_owners.py', 'switcher_actions.py', 'catalog_search.py', 'notifications.py')),
-             ROOT/'scripts/notification_service.py', ROOT/'scripts/profile_record.py', ROOT/'scripts/validation_shell_supervision.py',
-             ROOT/'crates/luma-compositor/src/shell_actions.rs', ROOT/'crates/luma-compositor/src/workspaces.rs']
+    drivers = [str(Path(__file__).resolve().relative_to(ROOT)), 'scripts/verify-session-profile.py',
+               'scripts/validation.py', 'scripts/validation_shell_supervision.py', 'scripts/validation_remote.py']
+    runtime = ['shell/' + name for name in (
+        'automation.py', 'system_actions.py', 'main.py', 'Shell.qml', 'workspace_actions.py',
+        'launch_owners.py', 'switcher_actions.py', 'catalog_search.py', 'notifications.py')]
+    runtime.extend(('scripts/notification_service.py', 'scripts/profile_record.py',
+                    'crates/luma-compositor/src/shell_actions.rs', 'crates/luma-compositor/src/workspaces.rs'))
     if args.lock_steps:
-        paths.extend(ROOT/name for name in ('scripts/verify-session-lock.py', 'scripts/run-session.py',
-                     'tests/clients/session-lock.c', 'crates/luma-compositor/src/session_lock.rs',
-                     'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'))
-    result = dict(passed=False, remote=args.remote_input, checks=[],
-                  short_output={} if args.short_output else None, source_sha256={
-        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+        drivers.extend(('scripts/verify-session-lock.py', 'tests/clients/session-lock.c',
+                        'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'))
+        runtime.extend(('scripts/run-session.py', 'crates/luma-compositor/src/session_lock.rs'))
+    result = dict(passed=False, remote=args.remote_input, checks=[], short_output={} if args.short_output else None)
 
     def record(check):
         result['checks'].append(check)
@@ -685,6 +697,9 @@ def main():
         if args.installed_bundle:
             product, bundle, launch = HELPERS['installed_launch'](*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        # When testing a sealed release, only the verification drivers come from this checkout.
+        result['source_sha256'] = {name: hashlib.sha256((base_dir/name).read_bytes()).hexdigest()
+                                   for base_dir, files in ((ROOT, drivers), (product, runtime)) for name in files}
         flags = ['--profile', bundle['profile'] if bundle else args.profile]
         lock_commands = None
         if args.lock_steps:
