@@ -1,4 +1,5 @@
 """Measure a live HD link upgrade without reopening the desktop or the microphone."""
+from contextlib import contextmanager
 import json
 from statistics import median
 import time
@@ -27,7 +28,7 @@ def _interval(before, after, frame_bytes):
                 meets_delivery=sent >= .95 * captured and wire >= .9 * captured * (frame_bytes + 8))
 
 
-def restore_shared_link(desk, proxy, channel, display_session, frame_bytes, window, report):
+def _resize(desk, proxy, channel, display_session, frame_bytes, report):
     page = desk.page
     with proxy.lock:
         desktop, = [c for c in proxy.connections if c['channel'] == '/websocket' and not c['closed']]
@@ -62,6 +63,45 @@ def restore_shared_link(desk, proxy, channel, display_session, frame_bytes, wind
         assert not desktop['closed'] and proxy.latest() is channel
     assert samples[-1]['size'] == samples[0]['size']
     report['resizing'] = _interval(samples[0], samples[-1], frame_bytes)
+    return desktop
+
+
+def _clock_offset_us():
+    return (time.time_ns() - time.monotonic_ns()) // 1000
+
+
+@contextmanager
+def _trace_resize(control, report):
+    previous = control.request('metrics')['frame_trace']
+    generation = previous['generation'] + int(not previous['enabled'])
+    baseline = previous['total'] if previous['enabled'] else 0
+    if not previous['enabled']:
+        assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+    before = _clock_offset_us()
+    try:
+        yield
+    finally:
+        # Read the bounded ring once, outside both measured intervals. Never
+        # reset a trace started by another observer or reuse its old samples.
+        trace = control.request('metrics')['frame_trace']
+        after = _clock_offset_us()
+        if trace['enabled'] and trace['generation'] == generation:
+            if not previous['enabled']:
+                assert control.request('trace_frames', enabled=False)['status'] == 'accepted'
+            frames = [row for row in trace['samples'] if row['index'] > baseline]
+            complete = (bool(frames) and len(frames) == trace['total'] - baseline and
+                        all(row['index'] == i for i, row in enumerate(frames, baseline + 1)))
+            report['frame_trace'] = dict(trace, samples=frames, complete=complete,
+                                         clock_offsets_us=[before, after],
+                                         session_monotonic_us=trace['session_epoch_us']-after)
+        else:
+            report['frame_trace'] = dict(complete=False, samples=[], reason='trace_generation_changed')
+
+
+def restore_shared_link(desk, proxy, channel, display_session, frame_bytes, window, report):
+    page = desk.page
+    with _trace_resize(desk.control, report):
+        desktop = _resize(desk, proxy, channel, display_session, frame_bytes, report)
     stable = _sample(page, desktop, channel)
     wait(lambda: page.evaluate('micMeasure().captured') >= stable['captured'] + 60,
          'sixty post-resize microphone frames', 6)

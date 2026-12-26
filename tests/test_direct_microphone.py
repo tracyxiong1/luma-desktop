@@ -9,17 +9,63 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     MIC = runpy.run_path(str(SCRIPTS/'verify-remote-microphone.py'))
-    from microphone_recovery import check_windows
+    from microphone_recovery import _trace_resize, check_windows
 AUDIO = MIC['AUDIO']
 BUNDLE = ['--installed-bundle', 'store', 'sealed']
 DIRECT = [*BUNDLE, '--direct-desktop']
 SHARED = ['--shape-desktop', '--shared-link', '--bits-per-second', '2000000']
+
+
+class ResizeTraceTests(unittest.TestCase):
+    def test_failed_resize_stops_its_own_trace_and_keeps_timing_evidence(self):
+        control = Mock()
+        control.request.side_effect = [
+            dict(frame_trace=dict(enabled=False, generation=4)), dict(status='accepted'),
+            dict(frame_trace=dict(enabled=True, generation=5, session_epoch_us=700, total=1,
+                                  samples=[dict(index=1)])), dict(status='accepted')]
+        report = {}
+        with patch('microphone_recovery._clock_offset_us', side_effect=[190, 200]), \
+                self.assertRaisesRegex(RuntimeError, 'resize'):
+            with _trace_resize(control, report):
+                raise RuntimeError('resize')
+        self.assertEqual(control.request.call_args_list, [call('metrics'), call('trace_frames', enabled=True),
+                                                         call('metrics'), call('trace_frames', enabled=False)])
+        self.assertTrue(report['frame_trace']['complete'])
+        self.assertEqual(report['frame_trace']['session_monotonic_us'], 500)
+        self.assertEqual(report['frame_trace']['clock_offsets_us'], [190, 200])
+
+    def test_existing_trace_excludes_old_frames_and_detects_gaps_without_resetting_it(self):
+        for indices, complete in (((4, 5, 6), True), ((6,), False), ((5, 5), False), ((), False)):
+            with self.subTest(indices=indices):
+                control = Mock()
+                control.request.side_effect = [
+                    dict(frame_trace=dict(enabled=True, generation=3, total=4)),
+                    dict(frame_trace=dict(enabled=True, generation=3, session_epoch_us=100, total=6,
+                                          samples=[dict(index=i) for i in indices]))]
+                report = {}
+                with _trace_resize(control, report):
+                    pass
+                self.assertEqual(control.request.call_args_list, [call('metrics'), call('metrics')])
+                self.assertEqual(report['frame_trace']['complete'], complete)
+                self.assertEqual(report['frame_trace']['samples'], [dict(index=i) for i in indices if i > 4])
+
+    def test_replaced_generation_is_neither_read_as_ours_nor_stopped(self):
+        control = Mock()
+        control.request.side_effect = [
+            dict(frame_trace=dict(enabled=False, generation=1)), dict(status='accepted'),
+            dict(frame_trace=dict(enabled=True, generation=3))]
+        report = {}
+        with _trace_resize(control, report):
+            pass
+        self.assertEqual(control.request.call_count, 3)
+        self.assertFalse(report['frame_trace']['complete'])
+        self.assertEqual(report['frame_trace']['samples'], [])
 
 
 class MicrophoneQueueTests(unittest.TestCase):
