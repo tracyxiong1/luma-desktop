@@ -1442,7 +1442,7 @@ def launch_generation(parser, args, core_recovery=None):
         # The first validation hashes every locked asset. Replacement Shells
         # can reuse it only while the exact on-disk profile still matches.
         with suppress(OSError, ValueError, KeyError, TypeError):
-            verified_fonts_fd = prepare_verified_profile(env['LUMA_FONT_PROFILE'])
+            verified_fonts_fd = prepare_verified_profile(env['LUMA_FONT_PROFILE'], session_stamp=run.stat())
 
         def launch_shell(name):
             nonlocal shell_health, shell_started_ns, shell_stop_reason

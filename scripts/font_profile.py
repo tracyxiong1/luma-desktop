@@ -77,12 +77,18 @@ def validate(directory, verified=None):
     return profile
 
 
-def prepare_verified_profile(directory):
+def prepare_verified_profile(directory, *, session_stamp):
     """Seal a fully validated profile record for the session's Shell children."""
     directory = Path(directory).resolve(strict=True)
     profile = _locked_profile(directory)
     paths = _asset_paths(directory, profile['files'])
     before = _profile_identities(directory, paths)
+    # A same-size rewrite can keep both ctime and a restored mtime in one
+    # filesystem clock tick. Only reuse files which predate this session's
+    # observation on the same filesystem. Otherwise each client hashes them.
+    if any(device != session_stamp.st_dev or changed_ns >= session_stamp.st_ctime_ns
+           for device, *_, changed_ns in before.values()):
+        return None
     if validate(directory) != profile or _profile_identities(directory, paths) != before:
         return None
     record = json.dumps(dict(profile=profile, identities=before)).encode()

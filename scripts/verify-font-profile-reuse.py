@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import font_profile
@@ -25,7 +27,23 @@ def main():
             manifest = directory / 'profile.json'
             manifest.write_text(json.dumps(dict(schema='luma.font-profile.v1',
                                 lock_sha256=digest, files={font.name: expected})))
-            fd = font_profile.prepare_verified_profile(directory)
+            # The session may only vouch for bytes older than a known tick.
+            latest = max((p.stat() for p in (lock, manifest, font)), key=lambda s: s.st_ctime_ns)
+            assert font_profile.prepare_verified_profile(directory, session_stamp=latest) is None
+            foreign = SimpleNamespace(st_dev=latest.st_dev + 1, st_ctime_ns=latest.st_ctime_ns + 1)
+            assert font_profile.prepare_verified_profile(directory, session_stamp=foreign) is None
+            print('same-tick and cross-filesystem profiles require independent validation')
+
+            # Only the fixture needs to create a strictly newer session.
+            session = root / 'session'
+            session.mkdir()
+            deadline = time.monotonic() + 3
+            while (stamp := session.stat()).st_ctime_ns <= latest.st_ctime_ns:
+                if time.monotonic() >= deadline:
+                    raise AssertionError('fixture did not reach a new filesystem tick')
+                time.sleep(.005)
+                os.utime(session)
+            fd = font_profile.prepare_verified_profile(directory, session_stamp=stamp)
             assert fd is not None
             try:
                 with patch.object(font_profile, 'file_info', side_effect=AssertionError('unexpected rehash')):
