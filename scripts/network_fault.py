@@ -65,10 +65,11 @@ class _StreamingRequest:
 
 class FaultProxy:
     def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False,
-                 watch_stream=None):
+                 watch_stream=None, observe_viewer=False):
         if shared_rate and not (bits_per_second and bits_per_second > 0):
             raise ValueError('a shared relay requires a positive bit rate')
         self.target_port = target_port
+        self.observe_viewer = observe_viewer
         self.delay = delay
         self.bits_per_second = bits_per_second
         self.path = path.encode('ascii') if path else None
@@ -144,6 +145,10 @@ class FaultProxy:
             request_line = request.split(b'\r\n', 1)[0].split()
             path = request_line[1].split(b'?', 1)[0] if len(request_line) == 3 else b''
             state['channel'] = path.decode('ascii', errors='replace')
+            if self.observe_viewer and state['websocket'] and path == b'/websocket':
+                from remote_measurement import negotiation
+                # Keep only the same non-sensitive flags as the headed viewer measurements.
+                state['viewer'] = negotiation(request_line[1].decode('ascii'))
             if self.path and path != self.path:
                 state['delay'], state['bits_per_second'] = 0, None
             # Tests can also blackhole new HTTP control requests while the

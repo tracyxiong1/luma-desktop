@@ -14,6 +14,22 @@ from network_fault import FaultProxy, viewer_url
 
 
 class ViewerRelayTests(unittest.TestCase):
+    def test_viewer_observation_is_opt_in_and_discards_private_fields(self):
+        for enabled, path in ((False, '/websocket'), (True, '/other'), (True, '/websocket')):
+            with self.subTest(enabled=enabled, path=path), closing(FaultProxy(1, observe_viewer=enabled)) as proxy:
+                proxy.reject_websocket = True
+                with closing(HTTPConnection('127.0.0.1', proxy.port, timeout=5)) as connection:
+                    connection.request('GET', path + '?lease=fixture-a&interactive=1&receipt=1&images=2&token=fixture-b',
+                                       headers={'Upgrade': 'websocket', 'Cookie': 'fixture-c'})
+                    self.assertEqual(connection.getresponse().status, 503)
+                record, = proxy.connections
+                self.assertEqual(record['channel'], path)
+                self.assertNotIn('fixture-', repr(record))
+                if enabled and path == '/websocket':
+                    self.assertEqual(record['viewer'], dict(interactive=True, receipt=True, images=2))
+                else:
+                    self.assertNotIn('viewer', record)
+
     def test_proxy_preserves_mode_path_and_auth_fragment(self):
         with closing(FaultProxy(1)) as proxy:
             origin = f'http://127.0.0.1:{proxy.port}'
