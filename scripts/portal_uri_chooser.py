@@ -7,6 +7,24 @@ import socket
 import sys
 
 from filename_jump import find_name_prefix
+from qt_runtime import preload_python_gui
+
+
+class ChoiceDecision:
+    """Keep the submitted application and offer generation together through shutdown."""
+
+    def __init__(self, app):
+        self.quit = app.quit
+        self.reply = None
+
+    def finish(self, offer, index, *, closing=False):
+        if self.reply is not None:
+            return
+        choices = offer['choices']
+        choice = choices[index]['choice'] if 0 <= index < len(choices) else None
+        self.reply = dict(choice=choice, generation=offer['generation'])
+        if not closing:
+            self.quit()
 
 
 def main():
@@ -19,6 +37,7 @@ def main():
     if len(raw) > 262144:
         return 2
     request = json.loads(raw)
+    preload_python_gui()
 
     from PySide6.QtCore import QObject, Property, QSocketNotifier, QUrl, Signal, Slot
     from PySide6.QtGui import QGuiApplication
@@ -29,13 +48,13 @@ def main():
     app = QGuiApplication(sys.argv)
     app.setApplicationName('Luma Open Link')
     app.setDesktopFileName('org.luma.OpenLink')
+    decision = ChoiceDecision(app)
     updates = socket.socket(fileno=int(os.environ.pop('LUMA_CHOOSER_UPDATE_FD')))
     updates.setblocking(False)
 
     class Review(QObject):
         offerChanged = Signal()
         offer = request
-        choice = None
 
         @Property(int, notify=offerChanged)
         def generation(self):
@@ -65,11 +84,10 @@ def main():
 
         @Slot(int)
         def finish(self, index):
-            choices = self.offer['choices']
-            self.choice = choices[index]['choice'] if 0 <= index < len(choices) else None
-            app.quit()
+            decision.finish(self.offer, index)
 
     review, appearance = Review(), Appearance(app)
+    app.lastWindowClosed.connect(lambda: decision.finish(review.offer, -1, closing=True))
     notifier = QSocketNotifier(updates.fileno(), QSocketNotifier.Type.Read, review)
     notifier.activated.connect(review.updateOffer)
     outputs = OutputObserver(app)
@@ -90,7 +108,9 @@ def main():
     status = app.exec()
     notifier.setEnabled(False)
     updates.close()
-    print(json.dumps(dict(choice=review.choice, generation=review.generation)), flush=True)
+    if status or decision.reply is None:
+        return status or 2
+    print(json.dumps(decision.reply), flush=True)
     return status
 
 

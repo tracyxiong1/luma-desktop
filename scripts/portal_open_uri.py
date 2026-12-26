@@ -17,7 +17,6 @@ from application_model import process_start
 from desktop_catalog import normalize_uri, read_entry, resolve_entry_path, scan_catalog
 from mime_associations import Associations
 from portal_launch_lifetime import PortalRequestClosed, require_live_request, reveal_activation_token, validate_reader
-from portal_qt import upstream_child_environment
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
 LAUNCH = 'org.luma.impl.portal.OpenURI'
@@ -522,7 +521,9 @@ class OpenURI:
                 await backend.screenshot.attach_application_chooser(server)
                 if value['cancelled']:
                     return Message.new_method_return(message, 'ua{sv}', [1, {}])
-                environment = upstream_child_environment(backend.environment)
+                # This decision grants a launch and, for OpenFile, access to a
+                # document. Keep the same ordered input path as capture consent.
+                environment = backend.environment.copy()
                 environment.update(WAYLAND_SOCKET=str(wayland.fileno()),
                                    LUMA_CHOOSER_UPDATE_FD=str(update_reader.fileno()))
                 child = await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),
