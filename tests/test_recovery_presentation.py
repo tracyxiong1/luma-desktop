@@ -7,7 +7,41 @@ import unittest
 from unittest.mock import Mock, patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from validation_shell_supervision import presented_shell
+    from validation_shell_supervision import activation_target, editor_dock_button, presented_shell
+
+
+class RecoveryEditorTests(unittest.TestCase):
+    def setUp(self):
+        self.original = dict(id=4, pid=17, window_generation=2, client_generation=8, application=6)
+        self.target = dict(self.original, application=7)
+        self.geometry = dict(x=25, y=10, width=55, height=72, visible=True, enabled=True)
+        self.window = dict(self.target, mapped=True, buffer=dict(scale=1))
+        self.app = dict(id=3, root_window_ids=[4], application_id=7)
+        self.button = dict(key='application:3', application=7)
+        self.control = dict(key='application:3', in_view=True, geometry=self.geometry)
+        self.diagnostic = dict(state=dict(windows=[self.window]), dock_applications=[self.app],
+                               switcher_ui=dict(dock_buttons=[self.button], dock_controls=[self.control]))
+
+    def test_catalog_resolution_changes_only_the_pre_fault_application_association(self):
+        baseline = activation_target(self.original, {'4': self.target})
+        self.assertEqual(baseline['application'], 7)
+        self.assertIsNone(editor_dock_button(self.diagnostic, self.original))
+        self.assertIs(editor_dock_button(self.diagnostic, baseline), self.geometry)
+        for key in ('id', 'pid', 'client_generation', 'window_generation'):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                activation_target(self.original, {'4': dict(self.target, **{key: 91})})
+
+    def test_wrong_or_not_yet_presented_dock_control_is_never_clicked(self):
+        for obj, changes in ((self.window, dict(id=1, pid=32, window_generation=5, client_generation=2,
+                                                application=6, mapped=False, buffer=None)),
+                             (self.app, dict(root_window_ids=[3], application_id=6, id=2)),
+                             (self.button, dict(key='application:9', application=6)),
+                             (self.control, dict(in_view=False, key='application:5')),
+                             (self.geometry, dict(visible=False, enabled=False))):
+            for key, value in changes.items():
+                with self.subTest(key=key), patch.dict(obj, {key: value}):
+                    self.assertIsNone(editor_dock_button(self.diagnostic, self.target))
+        self.assertIs(editor_dock_button(self.diagnostic, self.target), self.geometry)
 
 
 class PresentationAttempts(unittest.TestCase):

@@ -21,7 +21,7 @@ from validation import display_retired, path_identity, pin_paths, wait, x11_disp
 from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
-from validation_shell_supervision import pause_shell, presented_shell, send_owned
+from validation_shell_supervision import activation_target, editor_dock_button, pause_shell, presented_shell, send_owned
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -306,9 +306,12 @@ def main():
                 return found if {w['pid'] for w in found.values()} == pids else None
 
             expected = wait(all_apps, 'all original applications commit buffers', 25)
-            note = next(w for w in expected.values() if w['pid'] == session['demo_pid'])
-            activate_window_menu(control, run, note['id'], send)
+            initial_note = next(w for w in expected.values() if w['pid'] == session['demo_pid'])
+            activate_window_menu(control, run, initial_note['id'], send)
             expected = original_windows(state(), pids)
+            note = activation_target(initial_note, expected)
+            result['editor_application'] = dict(before_activation=initial_note['application'],
+                                                baseline=note['application'])
             result['original_windows'] = expected
             text_path = run/'input.txt'
             text = 'survives-shell-restart'
@@ -317,13 +320,15 @@ def main():
             record('original Shell panels, app identities and Notes input ready', app_count=len(pids))
 
             def open_pointer_window_menu():
-                _, panels, diagnostic, _ = wait(lambda: presented_shell(control, run), 'current Dock presentation')
-                dock = panels['dock']
-                ui = diagnostic['switcher_ui']
-                row = next(row for row in ui['dock_buttons'] if row['application'] == note['application'])
-                button = next(item for item in ui['dock_controls'] if item['key'] == row['key'])
-                assert button['in_view']
-                box = button['geometry']
+                def target():
+                    view = presented_shell(control, run)
+                    if view:
+                        _, panels, diagnostic, _ = view
+                        box = editor_dock_button(diagnostic, note)
+                        if box:
+                            return panels['dock'], box
+
+                dock, box = wait(target, 'the presented Dock has a visible button for the original Notes window')
                 scale = state()['outputs'][0]['scale']
                 x = round(scale * (dock['x'] + box['x'] + box['width'] / 2))
                 y = round(scale * (dock['y'] + box['y'] + box['height'] / 2))

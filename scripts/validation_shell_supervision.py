@@ -16,6 +16,32 @@ RESTART_GRACE_NS = 2_000_000_000
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def activation_target(original, windows):
+    """Startup can resolve an application's catalog identity during activation."""
+    current = windows[str(original['id'])]
+    for key in ('id', 'pid', 'client_generation', 'window_generation'):
+        assert original[key] == current[key], f'The original editor changed {key} during activation'
+    return current
+
+
+def editor_dock_button(diagnostic, editor):
+    """Require the exact root and its visible control in a single Shell snapshot."""
+    target = next((w for w in diagnostic['state']['windows'] if w['id'] == editor['id']), None)
+    if (not target or not target['mapped'] or not target['buffer'] or
+            any(target[key] != editor[key] for key in
+                ('pid', 'client_generation', 'window_generation', 'application'))):
+        return None
+    ui = diagnostic['switcher_ui']
+    keys = {f"application:{app['id']}" for app in diagnostic['dock_applications']
+            if app['application_id'] == editor['application'] and editor['id'] in app['root_window_ids']}
+    if len(keys) != 1:
+        return None
+    if not any(row['key'] in keys and row['application'] == editor['application'] for row in ui['dock_buttons']):
+        return None
+    return next((item['geometry'] for item in ui['dock_controls'] if item['key'] in keys
+                 and item['in_view'] and item['geometry']['visible'] and item['geometry']['enabled']), None)
+
+
 def presented_shell(control, run, *, previous=None, attempts=None):
     """Observe the acknowledged Shell and its own presented Dock and menu bar."""
     started = time.monotonic_ns() if attempts is not None else None
