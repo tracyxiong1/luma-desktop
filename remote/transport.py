@@ -252,10 +252,31 @@ def is_key_release(data):
             (len(data) == 12 and data[:4] == b'\xff\0\0\0'))
 
 
-def next_credit(credit, elapsed):
+INITIAL_WINDOW = 64 * 1024
+# At least one immediate browser receipt per full window, even while the
+# viewer's timer is throttled in the background.
+RECORDING_WINDOW = 32 * 1024
+RECORDING_BLOCK = 4096
+RECORDING_BYTES_PER_SECOND = 240_000
+
+
+def next_credit(credit, elapsed, *, microphone=False, recent_drain=0.0):
     """Limit in-flight bytes using the last busy window's receipt time."""
+    # Desktop bytes and microphone ACKs share the downlink. A busy window
+    # taking five 40 ms capture intervals leaves one of six credits spare.
+    # Back off one chunk, or halve after the full window. Keep at least
+    # the browser's 32 KiB receipt threshold, and probe growth on fast ACKs.
+    if microphone:
+        if elapsed > .20:
+            return max(RECORDING_WINDOW, credit // 2 if elapsed > .24 else credit - 16 * 1024)
+        # When paced, the last part of a slow window can appear fast.
+        # Require the preceding sample, if any, to agree before growth.
+        if credit < INITIAL_WINDOW and max(elapsed, recent_drain) >= .11:
+            return credit
+    elif credit < INITIAL_WINDOW:
+        return INITIAL_WINDOW
     if elapsed > .30:
-        return max(64 * 1024, credit // 2)
+        return max(INITIAL_WINDOW, credit // 2)
     # Cover delayed receipts on moderate links without allowing the
     # high-throughput growth policy until a window drains in 150 ms.
     if credit < 96 * 1024 and elapsed < .235:
@@ -268,6 +289,43 @@ def next_credit(credit, elapsed):
         # Keep the unsent queue bounded independently of this credit.
         return min(LIMITS['interactive_window_bytes'], credit + 32 * 1024)
     return credit
+
+
+class DesktopWindow:
+    """Per-viewer receipts and pacing for the interactive byte stream."""
+
+    def __init__(self):
+        self.credit = INITIAL_WINDOW
+        self.sample = None
+        self.recording = False
+        self.last_drain = 0.0
+        self.next_write = 0.0
+
+    def observe(self, now, received, recording):
+        if recording != self.recording:
+            # A pending receipt describes the previous media load. Give the
+            # first microphone ACK room without waiting for another window.
+            self.recording = recording
+            self.credit = RECORDING_WINDOW if recording else max(self.credit, INITIAL_WINDOW)
+            self.next_write = 0.0
+            self.sample = None
+        if self.sample and received >= self.sample[0]:
+            elapsed = now - self.sample[1]
+            self.credit = next_credit(self.credit, elapsed, microphone=recording, recent_drain=self.last_drain)
+            self.last_drain = elapsed
+            self.sample = None
+
+    @property
+    def paced(self):
+        # At 2 Mbps, a 32 KiB write can queue an audio ACK for 131 ms.
+        # Spread wire bytes only when the smallest window drains slowly.
+        return self.recording and self.credit == RECORDING_WINDOW and self.last_drain >= .16
+
+    def sent(self, now, sent, unconfirmed, wire_size):
+        if self.paced:
+            self.next_write = now + wire_size / RECORDING_BYTES_PER_SECOND
+        if self.sample is None and unconfirmed >= self.credit * 3 // 4:
+            self.sample = (sent, now)
 
 
 def _dimension_gap(data, left, scan):
@@ -544,7 +602,7 @@ class DeliveryTrace:
 
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
-          image_cache=0, delivery=None):
+          image_cache=0, delivery=None, microphone_active=lambda: False):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -559,9 +617,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     # wait for credit and the byte stream is never discarded or reordered.
     adaptive = interactive and receipts
     images = ImageCache(image_cache) if adaptive and image_cache else None
-    credit = 64 * 1024 if adaptive else LIMITS['receipt_window_bytes']
+    window = DesktopWindow() if adaptive else None
     chunk = 16 * 1024 if adaptive else CHUNK
-    sample = None
+    block_size = 0
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
     seat = SeatDelivery(capture_input, cancelled, delivery) if capture is not None else None
     websocket.batch_seat = capture is not None
@@ -616,19 +674,16 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
         while True:
             now = time.monotonic()
             check_deadlines(now)
-            if sample and websocket.received_bytes >= sample[0]:
-                elapsed = now - sample[1]
-                credit = next_credit(credit, elapsed)
-                # Once receipts support more than the minimum window,
-                # spare the CPU on both ends. v3 also accepts plain v2.
+            if window:
+                window.observe(now, websocket.received_bytes, microphone_active())
                 if images and images.version == 3:
-                    images.compress = credit == 64 * 1024
-                sample = None
+                    images.compress = window.credit <= INITIAL_WINDOW
             if websocket.expected_pong is None and pending_ping is None and now >= next_ping:
                 pending_ping = secrets.token_bytes(16)
                 websocket.expected_pong = pending_ping
                 websocket.ping_started = now
                 next_ping = now + LIMITS['heartbeat_interval_s']
+            timeout = .05
             if pending is None:
                 if pending_ping is not None:
                     pending = ('ping', pending_ping)
@@ -636,9 +691,19 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     pending = ('pong', websocket.pongs[0])
                 elif websocket.health_replies:
                     pending = ('health', websocket.health_replies[0][0])
-                elif outgoing and (not receipts or websocket.sent_bytes - websocket.received_bytes
-                                   + len(outgoing[0][0]) <= credit):
-                    pending = ('data', images.encode(outgoing[0][0]) if images else outgoing[0][0])
+                elif outgoing:
+                    block = outgoing[0][0]
+                    paced = window and window.paced
+                    if paced:
+                        block = block[:RECORDING_BLOCK]
+                    credit = window.credit if window else LIMITS['receipt_window_bytes']
+                    if not receipts or websocket.sent_bytes - websocket.received_bytes + len(block) <= credit:
+                        if paced and now < window.next_write:
+                            # Control frames, input and deadlines remain live.
+                            timeout = min(timeout, window.next_write - now)
+                        else:
+                            block_size = len(block)
+                            pending = ('data', images.encode(block) if images else block)
             waiting = seat is not None and seat.pending is not None
             read_browser = not waiting or (not incoming and seat.can_read())
             reads = [seat.signal] if waiting else []
@@ -665,7 +730,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                 reads.append(target)
             writes = ([websocket] if pending else []) + ([target] if incoming and not waiting else [])
             buffered = read_browser and websocket.pending()
-            readable, writable, _ = select.select(reads, writes, [], 0 if buffered else .05)
+            readable, writable, _ = select.select(reads, writes, [], 0 if buffered else timeout)
             check_deadlines(time.monotonic())
 
             if waiting and seat.signal in readable:
@@ -725,7 +790,14 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     {'data': websocket.sendmsg, 'ping': websocket.ping, 'pong': websocket.pong,
                      'health': websocket.send_health}[kind](data)
                     if kind == 'data':
-                        size = len(outgoing.popleft()[0])
+                        # Consume the exact plaintext prefix only after any
+                        # partial write retries, even across a recording change.
+                        size = block_size
+                        original, queued_at = outgoing[0]
+                        if len(original) == size:
+                            outgoing.popleft()
+                        else:
+                            outgoing[0] = (original[size:], queued_at)
                         if delivery is not None:
                             # Count the write once, after any partial WebSocket retries.
                             delivery.mark('sent', size, len(data))
@@ -733,8 +805,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         if receipts:
                             websocket.sent_bytes += size
                             pending_bytes = websocket.sent_bytes - websocket.received_bytes
-                            if adaptive and sample is None and pending_bytes >= credit * 3 // 4:
-                                sample = (websocket.sent_bytes, time.monotonic())
+                            if window:
+                                window.sent(time.monotonic(), websocket.sent_bytes, pending_bytes, len(data))
                             stats['peak_unconfirmed_bytes'] = max(stats['peak_unconfirmed_bytes'], pending_bytes)
                     elif kind == 'ping':
                         pending_ping = None

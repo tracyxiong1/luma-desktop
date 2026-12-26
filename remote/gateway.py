@@ -134,6 +134,7 @@ class Connection:
     lease: object = None
     socket: object = None
     video_sequence: int = 0
+    microphone_active: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass
@@ -904,6 +905,7 @@ class Handler(ProxyRequestHandler):
                             stats = proxy(self.request, target, lambda: connection.stop.is_set() or
                                           self.server.stopping.is_set() or not owner.pump_allowed(lease),
                                           receipts=connection.receipts, interactive=connection.interactive,
+                                          microphone_active=connection.microphone_active.is_set,
                                           image_cache=connection.image_cache, delivery=delivery,
                                           capture_input=(lambda events: owner.seat_input(lease, events))
                                           if control_input else None)
@@ -977,6 +979,7 @@ class Handler(ProxyRequestHandler):
                 fd = process.stdin.fileno()
                 fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, MICROPHONE_FRAME_BYTES)
                 os.set_blocking(fd, False)
+                connection.microphone_active.set()
                 ws.sendmsg(b'\x01')
                 last_frame = next_frame = time.monotonic()
                 frame_seconds = MICROPHONE_FORMAT['frame_samples'] / MICROPHONE_FORMAT['rate']
@@ -1026,6 +1029,8 @@ class Handler(ProxyRequestHandler):
             reason = str(error)
         except (AudioUnavailable, OSError, WebSocketWantWriteError):
             reason = 'microphone_unavailable'
+        finally:
+            connection.microphone_active.clear()
         self.server.record_event('microphone_stopped', reason=reason, frames=frames, dropped=dropped)
         if ws.socket is None:
             return
