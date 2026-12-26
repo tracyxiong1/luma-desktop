@@ -4711,7 +4711,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 inserted.write_text('new')
                 refreshed(before, lambda rows: [row['name'] for row in rows] == ['aa.txt', *original_paths])
                 assert {name: object_path(name) for name in original_paths} == original_paths
-                assert object_path(inserted.name) not in original_paths.values()
+                inserted_path = object_path(inserted.name)
+                assert inserted_path not in original_paths.values()
                 record('watcher inserts a file before the selection and keeps the original accessible rows')
 
                 before = files()['generation']
@@ -4720,10 +4721,31 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 assert object_path('m.txt', 7) == original_paths['m.txt']
                 record('watcher updates the size on the same selected accessible row')
 
+                def removal_failure(stale):
+                    # The first visible match already failed. Compare an event-discovered
+                    # object with the list's actual GetChildren reply in that same snapshot.
+                    paths = {inserted_path, stale['path'], *original_paths.values()}
+
+                    def rows(nodes):
+                        return [n for n in nodes if n['path'] in paths or n.get('name') == 'Files in this folder']
+
+                    evidence = result['scan_removal_failure'] = dict(
+                        inserted=inserted_path, original=original_paths, first=rows(actor.last))
+                    try:
+                        evidence['first_snapshot_after_event'] = actor.request('snapshot_after')
+                        evidence['direct'] = actor.request('node', path=stale['path'])
+                        evidence['second'] = rows(actor.snapshot())
+                        evidence['second_snapshot_after_event'] = actor.request('snapshot_after')
+                        evidence['events'] = [e for e in actor.request('events') if e['sender'] == stale['service']
+                                              and (e['path'] in paths or e['member'] == 'ChildrenChanged')]
+                    except Exception as error:
+                        evidence['diagnostic_error'] = str(error)
+                    return stale
+
                 before = files()['generation']
                 inserted.unlink()
                 refreshed(before, lambda rows: [row['name'] for row in rows] == list(original_paths))
-                assert not actor.find(scan_label('aa.txt'))
+                assert not (stale := actor.find(scan_label('aa.txt'))), removal_failure(stale)
                 assert {name: object_path(name, 7 if name == 'm.txt' else 3)
                         for name in original_paths} == original_paths
                 record('watcher removes a row and preserves the original accessible objects')

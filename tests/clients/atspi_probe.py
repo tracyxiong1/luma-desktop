@@ -41,6 +41,7 @@ class Probe:
         self.pid, self.service = pid, None
         self.events, self.paths = [], set()
         self.sequence = 0
+        self.snapshot_after = None
         self.event_log = event_log
         self.states = state_names()
         self.key_listener = None
@@ -186,12 +187,17 @@ class Probe:
         if command == 'retarget':
             self.pid = request['pid']
             self.service = None
+            self.snapshot_after = None
             self.paths.clear()
             return self.locate()
         if command == 'locate':
             return self.locate()
         if command == 'snapshot':
+            # Preserve the event boundary without adding a round trip before each snapshot.
+            self.snapshot_after = self.sequence
             return self.snapshot()
+        if command == 'snapshot_after':
+            return self.snapshot_after
         if command == 'node':
             return self.node(request['path'])
         if command == 'events':
