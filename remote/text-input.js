@@ -17,7 +17,10 @@ export class ViewerKeyGuard {
   consumes(event, canvas) {
     const key = event.code || event.key;
     // The canvas is a child of the local panning region.
-    const local = event.target !== canvas && event.target.closest?.('dialog, header, .preview-scroll');
+    let local = event.target !== canvas && event.target.closest?.('dialog, header, .preview-scroll');
+    // Enter activates on keydown. Disconnect and file selection can focus
+    // another button in the same toolbar or dialog before keyup.
+    if (local && (key === 'Enter' || key === 'NumpadEnter')) local = event.target;
     if (event.type === 'keydown' && !event.repeat) {
       // A fresh press also recovers from a missing release during focus loss.
       if (local) this.held.set(key, local);

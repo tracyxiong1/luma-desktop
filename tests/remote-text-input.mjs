@@ -90,3 +90,35 @@ test('a held local key cannot activate another dialog or repeat on the canvas af
   }
   assert.equal(guard.held.size, 0);
 });
+
+test('holding Enter cannot activate the next control in the same toolbar or dialog', () => {
+  for (const code of ['Enter', 'NumpadEnter']) {
+    const guard = new ViewerKeyGuard();
+    const group = {};
+    const first = {closest: () => group}, next = {closest: () => group};
+    const down = (target, repeat = false) => guard.consumes({type:'keydown', target, code, repeat});
+    const up = target => guard.consumes({type:'keyup', target, code});
+    assert.equal(down(first), false);
+    assert.equal(down(next, true), true);
+    assert.equal(down(next, true), true);
+    assert.equal(up(next), true);
+    assert.equal(down(next), false);
+    assert.equal(down(next, true), false);
+    assert.equal(up(next), false);
+  }
+});
+
+test('held Shift+Tab navigates between local controls and Space still repeats', () => {
+  const guard = new ViewerKeyGuard();
+  const panel = {};
+  const controls = Array.from({length: 5}, () => ({closest: () => panel}));
+  const key = (target, code, type, repeat = false) => guard.consumes({target, code, type, repeat});
+  assert.equal(key(controls[4], 'ShiftLeft', 'keydown'), false);
+  for (let i = 4; i > 0; i--) assert.equal(key(controls[i], 'Tab', 'keydown', i !== 4), false);
+  assert.equal(key(controls[0], 'Tab', 'keyup'), false);
+  assert.equal(key(controls[0], 'ShiftLeft', 'keyup'), false);
+  assert.equal(key(controls[0], 'Space', 'keydown'), false);
+  assert.equal(key(controls[0], 'Space', 'keydown', true), false);
+  assert.equal(key(controls[0], 'Space', 'keyup'), false);
+  assert.equal(guard.held.size, 0);
+});
