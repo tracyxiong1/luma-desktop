@@ -221,6 +221,7 @@ impl ClientDndGrabHandler for Luma {
             self.file_drag_entered = None;
             self.clear_dock_folder_release();
             self.set_dock_file_drag_source(source);
+            self.begin_outgoing();
             self.file_drag_start = self
                 .dock_file_drag_source
                 .as_ref()
@@ -231,6 +232,7 @@ impl ClientDndGrabHandler for Luma {
     fn dropped(&mut self, target: Option<WlSurface>, validated: bool, seat: Seat<Self>) {
         if seat == self.seat {
             self.cancel_file_drag_motion();
+            self.outgoing.clear_motion();
             self.file_drag_start = None;
             if self.dock_file_drag_source.is_some() {
                 // Smithay reports protocol validation, not consumption by the app.
@@ -261,6 +263,7 @@ impl ClientDndGrabHandler for Luma {
         location: Point<f64, Logical>,
         time: u32,
     ) -> bool {
+        self.outgoing.motion(None, location);
         let target = target.and_then(|target| {
             self.window_under(location)
                 .map(|(window, _)| window)
@@ -272,7 +275,12 @@ impl ClientDndGrabHandler for Luma {
             return false;
         };
         match xwm.update_xdnd(source, target.as_ref(), location, time, &self.loop_handle) {
-            Ok(handled) => handled,
+            Ok(handled) => {
+                if handled {
+                    self.outgoing.motion(target.as_ref(), location);
+                }
+                handled
+            }
             Err(error) => {
                 tracing::warn!(%error, "XWayland drag motion failed");
                 xwm.cancel_xdnd(&self.loop_handle);
@@ -282,13 +290,24 @@ impl ClientDndGrabHandler for Luma {
     }
 
     fn external_drag_finish(&mut self, source: &WlDataSource, released: bool) -> bool {
-        self.xwm.as_mut().is_some_and(|xwm| {
-            xwm.finish_xdnd(
-                source,
-                released && self.remote_input.allows_input(),
-                &self.loop_handle,
-            )
-        })
+        use crate::xwayland::OutgoingRelease;
+        let allowed = released && self.remote_input.allows_input();
+        let allowed = match self.take_outgoing_release(source, allowed) {
+            OutgoingRelease::Deferred => {
+                // The external bridge now owns the one terminal response.
+                // Smithay leaves its grab without calling dropped in this case.
+                self.cancel_file_drag_motion();
+                self.file_drag_start = None;
+                self.file_drag_entered = None;
+                self.dock_file_drag_source = None;
+                return true;
+            }
+            OutgoingRelease::Cancel => false,
+            OutgoingRelease::Immediate => allowed,
+        };
+        self.xwm
+            .as_mut()
+            .is_some_and(|xwm| xwm.finish_xdnd(source, allowed, &self.loop_handle))
     }
 }
 impl ServerDndGrabHandler for Luma {

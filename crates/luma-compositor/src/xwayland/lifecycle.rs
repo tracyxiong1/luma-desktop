@@ -302,6 +302,7 @@ impl Luma {
     }
 
     pub(crate) fn shutdown_xwayland(&mut self) {
+        self.cancel_pending_outgoing();
         // Tear down the reader and transfer callbacks before the loop goes away.
         if let Some(mut wm) = self.xwm.take() {
             wm.shutdown(&self.loop_handle);

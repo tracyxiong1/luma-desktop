@@ -39,6 +39,8 @@ pub(crate) use caption_touch::CaptionTouch;
 mod drag_icon;
 mod drop_site;
 pub(crate) use drop_site::DropSite;
+mod outgoing;
+pub(crate) use outgoing::{Outgoing, OutgoingRelease};
 mod lifecycle;
 pub(crate) use lifecycle::XwaylandRuntime;
 
@@ -326,6 +328,7 @@ impl Luma {
     }
 
     pub(crate) fn expire_xwayland_file_drag(&mut self) {
+        self.expire_pending_outgoing();
         self.expire_xwayland_crossing();
         let Some(wm) = self.xwm.as_mut() else {
             return;
@@ -353,6 +356,7 @@ impl Luma {
     }
 
     pub(crate) fn retire_xwayland_file_drag_input(&mut self, time: u32) -> bool {
+        self.cancel_pending_outgoing();
         let grabbed = self.xwayland_file_drag_has_grab();
         let pointer = self.seat.get_pointer().filter(|_| grabbed);
         let over_native_target = pointer.as_ref().is_some_and(|pointer| {
@@ -632,7 +636,9 @@ impl XwmHandler for Luma {
         id: u64,
         outcome: Result<(), smithay::xwayland::xwm::LifecycleFenceFailure>,
     ) {
-        if !self.finish_xwayland_drop_site(xwm, id, outcome.is_ok()) {
+        if !self.outgoing_fence(xwm, id, outcome.is_ok())
+            && !self.finish_xwayland_drop_site(xwm, id, outcome.is_ok())
+        {
             self.complete_window_owner_fence(xwm, id, outcome);
         }
     }
@@ -877,6 +883,7 @@ impl XwmHandler for Luma {
         self.insert_x11(surface, None);
     }
     fn unmapped_window(&mut self, _: XwmId, surface: X11Surface) {
+        self.retire_outgoing_window(&surface);
         if let Some(window) = self.x11_window(&surface) {
             self.remove_window(&window);
         }
@@ -885,6 +892,7 @@ impl XwmHandler for Luma {
         }
     }
     fn destroyed_window(&mut self, _: XwmId, surface: X11Surface) {
+        self.retire_outgoing_window(&surface);
         if let Some(window) = self.x11_window(&surface) {
             self.remove_window(&window);
         }
@@ -984,6 +992,7 @@ impl XwmHandler for Luma {
         self.begin_x11_resize(window, start_data, edges);
     }
     fn disconnected(&mut self, xwm: XwmId) {
+        self.cancel_pending_outgoing();
         self.external_startups = Default::default();
         self.cancel_xwayland_file_drag();
         if let Some(wm) = self.xwm.as_mut() {

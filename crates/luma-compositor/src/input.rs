@@ -442,6 +442,7 @@ impl Luma {
     ) {
         let pressed = button_state == ButtonState::Pressed;
         if pressed {
+            self.cancel_pending_outgoing();
             self.cancel_hot_corner_dwell();
             self.cancel_fullscreen_dock_dwell();
             self.clipboard_reads.end_menu_replay();
@@ -921,6 +922,9 @@ impl Luma {
     }
 
     pub(crate) fn cancel_client_drag(&mut self, time: u32) -> bool {
+        if self.cancel_pending_outgoing() {
+            return true;
+        }
         if !self.client_pointer_drag_active() {
             return false;
         }

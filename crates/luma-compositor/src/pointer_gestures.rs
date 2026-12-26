@@ -335,6 +335,7 @@ impl Luma {
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
+        self.cancel_pending_outgoing();
         // The release can reach the chooser before its control subscription
         // reports the new geometry. Keep the actual grab until button-up, but
         // withdraw the receipt that could confirm the old button position.

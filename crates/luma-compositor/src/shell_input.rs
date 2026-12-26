@@ -436,6 +436,20 @@ impl ShellInput {
         self.gestures.release_cancelled_key(key)
     }
 
+    pub(crate) fn valid_drag_release(
+        &self,
+        edge: GestureEdge<InputOrigin>,
+        origin: InputOrigin,
+    ) -> bool {
+        edge.kind() == GestureKind::Button
+            && edge.code() == 0x110
+            && edge.phase() == EdgePhase::Release
+            && self
+                .gestures
+                .inspect(edge, Some(origin), Instant::now())
+                .is_ok()
+    }
+
     pub(crate) fn last_order(&self) -> u64 {
         self.gestures.last_order()
     }
@@ -973,6 +987,29 @@ mod shortcut_tests {
         assert!(!input.latest_press(next));
         input.revoke();
         assert!(!input.latest_press(next));
+    }
+
+    #[test]
+    fn x11_drop_requires_the_live_primary_release_from_the_original_seat() {
+        let mut input = ShellInput::default();
+        let current = origin(1);
+        let button = |input: &mut ShellInput, code, pressed| {
+            input
+                .observe(Some(current), GestureKind::Button, code, pressed)
+                .unwrap()
+        };
+        let orphan = button(&mut input, 0x110, false);
+        assert!(!input.valid_drag_release(orphan, current));
+        let press = button(&mut input, 0x110, true);
+        assert!(!input.valid_drag_release(press, current));
+        let release = button(&mut input, 0x110, false);
+        assert!(input.valid_drag_release(release, current));
+        assert!(!input.valid_drag_release(release, origin(2)));
+        button(&mut input, 0x111, true);
+        let right = button(&mut input, 0x111, false);
+        assert!(!input.valid_drag_release(right, current));
+        input.revoke();
+        assert!(!input.valid_drag_release(release, current));
     }
 
     #[test]
