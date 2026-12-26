@@ -342,7 +342,7 @@ impl Luma {
                 .x11_surface()
                 .is_some_and(|window| window.alive() && !window.is_override_redirect()))
             && !self.is_shell(window)
-            && !self.window_parents.contains_key(window)
+            && self.window_store.parent(window).is_none()
     }
 
     pub fn can_tile(&self, window: &Window) -> bool {

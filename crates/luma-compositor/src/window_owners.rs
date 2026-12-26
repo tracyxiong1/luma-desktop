@@ -252,7 +252,7 @@ impl Luma {
             .collect();
         windows.sort_by_key(|w| self.window_ids.get(w).copied().unwrap_or(0));
         for w in windows {
-            let old = self.window_parents.get(&w).cloned();
+            let old = self.window_store.parent(&w).cloned();
             let parent = self.refresh_window_parent(&w);
             if let Some((worker, pid, start)) = self
                 .window_owners

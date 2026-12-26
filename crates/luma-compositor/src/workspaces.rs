@@ -531,8 +531,8 @@ impl Luma {
             return;
         }
         let parent = self
-            .window_parents
-            .get(window)
+            .window_store
+            .parent(window)
             .and_then(|parent| self.window_workspace(parent));
         let original = self.workspaces.pending_owner.remove(&id);
         let destination = parent.or_else(|| {

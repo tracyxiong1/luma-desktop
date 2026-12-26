@@ -1879,7 +1879,7 @@ impl Luma {
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
                 "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_switcher_preview(window) {Some("switcher_preview")} else if self.is_work_rail_status(window) {Some("work_rail_status")} else if self.is_notification(window) {Some("notification")} else if self.is_screencast_indicator(window) {Some("screen_sharing")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
-                "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
+                "parent":self.window_store.parent(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
                 "blocked_by": (modal_target != *window).then(|| self.window_ids.get(&modal_target)).flatten(),
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,

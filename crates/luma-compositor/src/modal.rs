@@ -63,7 +63,7 @@ impl Luma {
         let mut visited = vec![target.clone()];
         loop {
             let child = self.space.elements().rfind(|child| {
-                self.window_parents.get(*child) == Some(&target)
+                self.window_store.parent(*child) == Some(&target)
                     && self.trusted_transient_relation(child, &target)
                     && self.mapped_windows.contains(*child)
                     && self.window_workspace_admitted(child)
@@ -167,21 +167,10 @@ impl Luma {
                 })
         };
         let parent = parent.filter(|parent| self.trusted_transient_relation(window, parent));
-        // Defend against stale/cyclic X11 hints as well as parent replacement.
-        let mut ancestor = parent.clone();
-        let mut visited = vec![window.clone()];
-        while let Some(current) = ancestor {
-            if visited.contains(&current) {
-                self.window_parents.remove(window);
-                return None;
-            }
-            visited.push(current.clone());
-            ancestor = self.window_parents.get(&current).cloned();
+        if !self.window_store.set_parent(window, parent.clone()) {
+            return None;
         }
-        if let Some(parent) = parent.as_ref() {
-            self.window_parents.insert(window.clone(), parent.clone());
-        } else {
-            self.window_parents.remove(window);
+        if parent.is_none() {
             if let Some(top) = window.toplevel() {
                 with_states(top.wl_surface(), |states| {
                     states
@@ -298,7 +287,7 @@ impl Luma {
 
     pub fn raise_window_ancestors(&mut self, window: &Window) {
         let mut chain = vec![window.clone()];
-        while let Some(parent) = self.window_parents.get(chain.last().unwrap()) {
+        while let Some(parent) = self.window_store.parent(chain.last().unwrap()) {
             if chain.contains(parent) {
                 break;
             }
@@ -317,7 +306,7 @@ impl Luma {
             let mut children: Vec<_> = self
                 .space
                 .elements()
-                .filter(|child| self.window_parents.get(*child) == Some(&window))
+                .filter(|child| self.window_store.parent(*child) == Some(&window))
                 .cloned()
                 .collect();
             children.sort_by_key(|child| chain.contains(child));

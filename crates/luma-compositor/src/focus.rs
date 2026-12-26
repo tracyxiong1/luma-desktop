@@ -618,7 +618,6 @@ impl Luma {
             }
         }
         let take_focus = if let Some(parent) = parent {
-            self.window_parents.insert(window.clone(), parent.clone());
             self.center_transient(window, &parent);
             if self.sync_minimized_parent(window) {
                 return;
@@ -741,7 +740,7 @@ impl Luma {
         }
         let was_active = self.active_window.as_ref() == Some(window);
         self.screenshot.retire_file_chooser_parent(window);
-        let parent = self.window_parents.remove(window);
+        let parent = self.window_store.take_parent(window);
         let group_return = self.retire_group_modal_return(window);
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
@@ -760,17 +759,14 @@ impl Luma {
         }
         // xdg-shell transfers surviving children to the vanished parent's parent.
         // Update the protocol attributes too, so a later refresh cannot revive it.
-        let children: Vec<_> = self
-            .window_parents
-            .iter()
-            .filter(|(_, p)| *p == window)
-            .map(|(w, _)| w.clone())
-            .collect();
+        let children: Vec<_> = self.window_store.children(window).cloned().collect();
         for child in children {
             let inherited = parent.as_ref().filter(|candidate| {
                 self.mapped_windows.contains(*candidate)
                     && self.trusted_transient_relation(&child, candidate)
             });
+            self.window_store.set_parent(&child, inherited.cloned());
+            let inherited = self.window_store.parent(&child);
             if let Some(top) = child.toplevel() {
                 smithay::wayland::compositor::with_states(top.wl_surface(), |states| {
                     states
@@ -781,11 +777,6 @@ impl Luma {
                         .unwrap()
                         .parent = inherited.and_then(|p| p.wl_surface().map(|s| s.into_owned()));
                 });
-            }
-            if let Some(parent) = inherited {
-                self.window_parents.insert(child, parent.clone());
-            } else {
-                self.window_parents.remove(&child);
             }
         }
         self.cancel_window_interactions(window);

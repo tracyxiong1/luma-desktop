@@ -203,7 +203,7 @@ impl Luma {
             .is_some_and(|id| self.window_ids.get(target) == Some(&id))
             && self.mapped_windows.contains(target)
             && self.window_has_buffer(target)
-            && !self.window_parents.contains_key(target)
+            && self.window_store.parent(target).is_none()
             && !self.minimized_windows.contains_key(target)
             && self.take_presentation_focus(target)
         {

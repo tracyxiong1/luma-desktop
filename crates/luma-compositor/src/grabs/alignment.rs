@@ -94,7 +94,7 @@ impl WindowAlignment {
             return Point::default();
         };
         if state.is_shell(moving)
-            || state.window_parents.contains_key(moving)
+            || state.window_store.parent(moving).is_some()
             || (resize.is_none()
                 && (proposed.size.w > area.size.w || proposed.size.h > area.size.h))
         {
@@ -115,7 +115,7 @@ impl WindowAlignment {
         for neighbor in state.space.elements().rev() {
             if neighbor == moving
                 || state.is_shell(neighbor)
-                || state.window_parents.contains_key(neighbor)
+                || state.window_store.parent(neighbor).is_some()
                 || state.window_workspace(neighbor) != workspace
                 || state.window_output(neighbor) != Some(output)
                 || state.window_is_fullscreen(neighbor)

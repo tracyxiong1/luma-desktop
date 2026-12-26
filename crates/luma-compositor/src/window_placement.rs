@@ -955,9 +955,10 @@ impl Luma {
         };
         if self.space.element_location(window).is_none()
             || !self.window_has_buffer(window)
-            || self.window_parents.iter().any(|(child, parent)| {
-                parent == window && self.space.element_location(child).is_some()
-            })
+            || self
+                .window_store
+                .children(window)
+                .any(|child| self.space.element_location(child).is_some())
         {
             return;
         }

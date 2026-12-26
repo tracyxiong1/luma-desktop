@@ -18,12 +18,16 @@ enum Retained {
     Restoring,
 }
 
-struct Record {
+struct Record<W> {
+    parent: Option<W>,
+    // Reverse index for output eligibility and withdrawal. Looking up the
+    // children of each row in a snapshot must not rescan every window.
+    children: Vec<W>,
     retained: Option<(Retained, Origin)>,
 }
 
 pub(crate) struct WindowStore<W = Window> {
-    records: HashMap<W, Record>,
+    records: HashMap<W, Record<W>>,
 }
 
 impl<W> Default for WindowStore<W> {
@@ -43,7 +47,7 @@ impl Luma {
     }
 
     pub(crate) fn forget_window_identity(&mut self, window: &Window) -> Option<u64> {
-        self.window_store.records.remove(window);
+        self.window_store.remove(window);
         self.window_ids.remove(window)
     }
 }
@@ -53,9 +57,84 @@ impl<W: Eq + Hash> WindowStore<W> {
         self.records.insert(
             window,
             Record {
+                parent: None,
+                children: Vec::new(),
                 retained: unmapped.map(|p| (Retained::Unmapped, p)),
             },
         );
+    }
+
+    fn remove(&mut self, window: &W) {
+        // Withdrawal has already updated both the protocol attributes and the
+        // stored relations before the identity can disappear.
+        if let Some(record) = self.records.remove(window) {
+            debug_assert!(record.parent.is_none() && record.children.is_empty());
+        }
+    }
+
+    pub(crate) fn parent(&self, window: &W) -> Option<&W> {
+        self.records.get(window)?.parent.as_ref()
+    }
+
+    pub(crate) fn take_parent(&mut self, window: &W) -> Option<W> {
+        let parent = self.records.get_mut(window)?.parent.take()?;
+        if let Some(record) = self.records.get_mut(&parent) {
+            record.children.retain(|child| child != window);
+        }
+        Some(parent)
+    }
+
+    pub(crate) fn children(&self, parent: &W) -> impl Iterator<Item = &W> {
+        self.records
+            .get(parent)
+            .into_iter()
+            .flat_map(|r| &r.children)
+    }
+
+    fn can_attach(&self, child: &W, parent: &W) -> bool {
+        let mut ancestor = parent;
+        // No valid parent chain can be longer than the number of roles.
+        for _ in 0..self.records.len() {
+            if child == ancestor {
+                return false;
+            }
+            let Some(record) = self.records.get(ancestor) else {
+                return false;
+            };
+            match record.parent.as_ref() {
+                Some(next) => ancestor = next,
+                None => return true,
+            }
+        }
+        false
+    }
+
+    /// Callers check protocol identity, ownership and mapping. Refuse stale
+    /// or cyclic hints here, clearing the former link even on rejection.
+    pub(crate) fn set_parent(&mut self, child: &W, parent: Option<W>) -> bool
+    where
+        W: Clone,
+    {
+        let Some(record) = self.records.get(child) else {
+            return false;
+        };
+        if record.parent == parent {
+            return true;
+        }
+        self.take_parent(child);
+        let Some(parent) = parent else {
+            return true;
+        };
+        if !self.can_attach(child, &parent) {
+            return false;
+        }
+        self.records
+            .get_mut(&parent)
+            .unwrap()
+            .children
+            .push(child.clone());
+        self.records.get_mut(child).unwrap().parent = Some(parent);
+        true
     }
 
     fn position(&self, window: &W, kind: Retained) -> Option<&Origin> {
@@ -164,7 +243,7 @@ mod tests {
         store.register(3, None);
         store.begin_restore(&2, (40, 50).into());
         store.begin_restore(&3, (100, 100).into());
-        store.records.remove(&3);
+        store.remove(&3);
         assert_eq!(store.take_restoring(&3), None);
         assert_eq!(store.unmapped_windows().collect::<Vec<_>>(), [&1]);
         assert_eq!(store.restoring_windows().collect::<Vec<_>>(), [&2]);
@@ -175,5 +254,55 @@ mod tests {
         assert_eq!(store.take_restoring(&2), Some((60, 50).into()));
         assert_eq!(store.take_unmapped(&1), Some((40, 30).into()));
         assert_eq!(store.retained_positions().count(), 0);
+    }
+
+    #[test]
+    fn stale_or_cyclic_parent_hints_clear_the_old_link() {
+        let mut store = WindowStore::default();
+        for window in 1..=4 {
+            store.register(window, None);
+        }
+        assert!(store.set_parent(&2, Some(1)));
+        assert!(store.set_parent(&3, Some(2)));
+        assert!(store.set_parent(&4, Some(3)));
+        assert!(store.set_parent(&4, Some(3)));
+        assert_eq!(store.children(&3).count(), 1);
+        assert!(!store.set_parent(&2, Some(4)));
+        assert_eq!(store.parent(&2), None);
+        assert_eq!(store.children(&1).count(), 0);
+        assert_eq!(store.parent(&3), Some(&2));
+        assert!(!store.set_parent(&4, Some(4)));
+        assert_eq!(store.children(&3).count(), 0);
+        assert_eq!(store.parent(&4), None);
+        store.remove(&1);
+        assert!(!store.set_parent(&3, Some(1)));
+        assert!(!store.set_parent(&1, Some(3)));
+        assert_eq!(store.parent(&3), None);
+    }
+
+    #[test]
+    fn parent_transfer_is_independent_of_mapping_and_restore_state() {
+        let mut store = WindowStore::default();
+        for window in 1..=4 {
+            store.register(window, None);
+        }
+        assert!(store.set_parent(&2, Some(1)));
+        assert!(store.set_parent(&3, Some(2)));
+        assert!(store.set_parent(&4, Some(2)));
+        store.begin_restore(&3, (12, 34).into());
+        store.unmap(&2, (56, 78).into());
+        let ancestor = store.take_parent(&2);
+        let mut children = store.children(&2).copied().collect::<Vec<_>>();
+        children.sort_unstable();
+        assert_eq!(children, [3, 4]);
+        assert!(store.set_parent(&3, ancestor));
+        assert!(store.set_parent(&4, None));
+        assert_eq!(store.children(&2).count(), 0);
+        assert_eq!(store.children(&1).collect::<Vec<_>>(), [&3]);
+        assert_eq!(store.take_unmapped(&2), Some((56, 78).into()));
+        store.remove(&2);
+        assert_eq!(store.parent(&3), Some(&1));
+        assert_eq!(store.parent(&4), None);
+        assert_eq!(store.take_restoring(&3), Some((12, 34).into()));
     }
 }

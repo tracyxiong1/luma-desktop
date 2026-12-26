@@ -648,9 +648,9 @@ impl Luma {
                 .window_output(window)
                 .is_none_or(|source| source == destination)
             || self
-                .window_parents
-                .iter()
-                .any(|(child, parent)| parent == window && self.mapped_windows.contains(child))
+                .window_store
+                .children(window)
+                .any(|child| self.mapped_windows.contains(child))
         {
             return false;
         }
@@ -845,7 +845,7 @@ impl Luma {
         if !popup.is_override_redirect() || popup.window_type() == Some(WmWindowType::Dnd) {
             return None;
         }
-        let parent = self.window_parents.get(window)?;
+        let parent = self.window_store.parent(window)?;
         let surface = parent.x11_surface()?;
         // A shared Wayland connection does not establish X11 client identity.
         // Require the live, verified transient and the same X11 resource owner.
@@ -867,7 +867,7 @@ impl Luma {
         window.toplevel().is_some()
             && !self.is_shell(window)
             && !self.is_trusted_portal_window(window)
-            && !self.window_parents.contains_key(window)
+            && self.window_store.parent(window).is_none()
     }
 
     pub(crate) fn has_saved_floating_position(
@@ -1057,7 +1057,7 @@ impl Luma {
     pub(crate) fn fullscreen_ancestor<'a>(&'a self, mut window: &'a Window) -> Option<&'a Window> {
         let mut visited = Vec::new();
         while !self.window_is_fullscreen(window) {
-            let parent = self.window_parents.get(window)?;
+            let parent = self.window_store.parent(window)?;
             if visited.contains(&parent) || parent == window {
                 return None;
             }
@@ -1804,7 +1804,7 @@ impl Luma {
                 return false;
             }
             visited.push(current);
-            let Some(parent) = self.window_parents.get(current) else {
+            let Some(parent) = self.window_store.parent(current) else {
                 return false;
             };
             current = parent;

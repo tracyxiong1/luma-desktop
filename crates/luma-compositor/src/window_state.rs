@@ -32,7 +32,7 @@ impl Luma {
     pub(crate) fn window_group_root(&self, window: &Window) -> Window {
         let mut root = window.clone();
         let mut visited = vec![root.clone()];
-        while let Some(parent) = self.window_parents.get(&root) {
+        while let Some(parent) = self.window_store.parent(&root) {
             if visited.contains(parent) {
                 break;
             }
@@ -392,8 +392,8 @@ impl Luma {
 
     pub fn sync_minimized_parent(&mut self, window: &Window) -> bool {
         let hidden_parent = self
-            .window_parents
-            .get(window)
+            .window_store
+            .parent(window)
             .is_some_and(|parent| self.minimized_windows.contains_key(parent));
         hidden_parent && self.minimize_window_state(window)
     }
