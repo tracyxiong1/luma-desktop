@@ -410,6 +410,13 @@ impl Luma {
         if self.is_wallpaper(window) {
             return self.wallpaper_output(window);
         }
+        // Every remaining choice resolves to a mapped output. With just one,
+        // skip the layout lookups and overlap calculation for this window.
+        let mut outputs = self.space.outputs();
+        let first = outputs.next()?;
+        if outputs.next().is_none() {
+            return Some(first);
+        }
         self.window_layouts
             .get(window)
             .and_then(|layout| layout.output.as_ref())
@@ -424,7 +431,7 @@ impl Luma {
                 self.retained_geometry(window)
                     .and_then(|rect| self.output_for_window_rect(window, rect))
             })
-            .or_else(|| self.space.outputs().next())
+            .or(Some(first))
     }
 
     pub(crate) fn window_output_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
