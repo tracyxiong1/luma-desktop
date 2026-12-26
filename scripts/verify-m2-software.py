@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Run M2 visual, file workflow and idle resource checks on one installed bundle."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
 
 from releasectl import Releases
+from software_matrix import run_parallel_lanes
 from validation import run_bundle_cases
 
 
@@ -100,8 +100,6 @@ def main():
     complete_matrix = selected == matrix_names
     idle_cases = [case for case in IDLE_CASES if case[0] in selected]
     selected_lanes = [[case for case in lane if case[0] in selected] for lane in (*lanes, overview)]
-    selected_lanes = [lane for lane in selected_lanes if lane]
-    jobs_limit = min(args.jobs, len(selected_lanes)) if args.jobs is not None else len(selected_lanes)
 
     store, name = args.installed_bundle
     releases = Releases(Path(store))
@@ -117,10 +115,8 @@ def main():
         bundle = ('--installed-bundle', str(releases.store), name)
         # Measure idle processes while no other matrix lanes are running.
         cases = run_bundle_cases(report, bundle, idle_cases)
-        if selected_lanes:
-            with ThreadPoolExecutor(max_workers=jobs_limit) as pool:
-                jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
-                cases.extend(result for job in jobs for result in job.result())
+        parallel, jobs_limit = run_parallel_lanes(report, bundle, selected_lanes, args.jobs)
+        cases.extend(parallel)
         seal_error = None
         try:
             sealed = releases.validate(name) == (product, manifest)

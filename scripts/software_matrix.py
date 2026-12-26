@@ -12,6 +12,17 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def run_parallel_lanes(report, bundle, lanes, jobs):
+    """Limit simultaneous desktops and join every lane before the next serial phase."""
+    lanes = [lane for lane in lanes if lane]
+    if not lanes:
+        return [], 0
+    limit = min(jobs, len(lanes)) if jobs is not None else len(lanes)
+    with ThreadPoolExecutor(max_workers=limit) as pool:
+        pending = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes]
+        return [case for job in pending for case in job.result()], limit
+
+
 def run_matrix(milestone, script, parser, args, lanes):
     names = [case[0] for lane in lanes for case in lane]
     if len(names) != len(set(names)):
@@ -19,8 +30,6 @@ def run_matrix(milestone, script, parser, args, lanes):
     selected = set(args.case or names)
     complete = selected == set(names)
     lanes = [[case for case in lane if case[0] in selected] for lane in lanes]
-    lanes = [lane for lane in lanes if lane]
-    jobs_limit = min(args.jobs, len(lanes)) if args.jobs is not None else len(lanes)
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     with releases.use_bundle(name) as (_, product, manifest, _):
@@ -34,9 +43,7 @@ def run_matrix(milestone, script, parser, args, lanes):
         print(report, flush=True)
         bundle = ('--installed-bundle', str(releases.store), name)
         matrix_sha256 = hashlib.sha256(Path(script).read_bytes()).hexdigest()
-        with ThreadPoolExecutor(max_workers=jobs_limit) as pool:
-            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes]
-            cases = [case for job in jobs for case in job.result()]
+        cases, jobs_limit = run_parallel_lanes(report, bundle, lanes, args.jobs)
         seal_error = None
         try:
             sealed = releases.validate(name) == (product, manifest)

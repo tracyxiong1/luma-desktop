@@ -57,7 +57,7 @@ class MatrixTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 sources(product)
 
-    def run_m1(self, selected=()):
+    def run_m1(self, selected=(), *, jobs=None):
         with TemporaryDirectory() as directory, patch('releasectl.Releases') as releases:
             root = Path(directory)
             manifest = {'remote': {}, 'terminal': {}, 'ime': {}}
@@ -71,13 +71,16 @@ class MatrixTests(unittest.TestCase):
                 argv.extend(['--'+option, sys.executable])
             for name in selected:
                 argv.extend(['--case', name])
+            if jobs is not None:
+                argv.extend(['--jobs', str(jobs)])
             batches = []
 
             def run(report, bundle, lane):
                 batches.append([name for name, _, _ in lane])
                 return [dict(case=name, exit_code=int(name == 'rfb-recovery')) for name, _, _ in lane]
 
-            with patch.object(sys, 'argv', argv), patch('validation.run_bundle_cases', run):
+            with patch.object(sys, 'argv', argv), patch('validation.run_bundle_cases', run), \
+                    patch.object(software_matrix, 'run_bundle_cases', run):
                 main = runpy.run_path(str(SCRIPTS/argv[0]))['main']
                 code = main()
             result = json.loads((root/'report/result.json').read_text())
@@ -90,6 +93,7 @@ class MatrixTests(unittest.TestCase):
                                       'rfb-recovery', 'rfb-dock-recovery'])
         self.assertEqual(len({case['case'] for case in result['cases']}), 34)
         self.assertEqual(len(result['cases']), 34)
+        self.assertEqual(result['parallel_lanes'], 3)
         self.assertTrue(result['complete_matrix'])
         self.assertFalse(result['passed'])
 
@@ -97,8 +101,46 @@ class MatrixTests(unittest.TestCase):
         for case in ('native-recovery', 'rfb-window-state'):
             batches, result = self.run_m1([case])
             self.assertEqual(batches, [[case]])
+            self.assertEqual(result['parallel_lanes'], int(case != 'native-recovery'))
             self.assertFalse(result['complete_matrix'])
             self.assertTrue(result['passed'])
+
+    def test_m1_single_worker_preserves_case_order_and_recovery(self):
+        batches, result = self.run_m1(jobs=1)
+        self.assertEqual(result['parallel_lanes'], 1)
+        self.assertEqual(len(batches), 4)
+        self.assertEqual([name for batch in batches for name in batch], [case['case'] for case in result['cases']])
+        self.assertTrue(all(name.endswith('-recovery') for name in batches[-1]))
+
+    def test_m4_separates_functional_checks_from_latency(self):
+        with TemporaryDirectory() as directory, patch('releasectl.Releases') as releases:
+            root = Path(directory)
+            manifest = {'remote': {'headless_capture_sha256': 'fixture'}}
+            store = releases.return_value
+            store.store = root
+            store.use_bundle.return_value = nullcontext((None, root, manifest, None))
+            store.validate.return_value = root, manifest
+            argv = ['verify-m4-software.py', '--installed-bundle', directory, 'fixture', '--jobs', '1',
+                    '--report', str(root/'report'), '--firefox-executable', sys.executable,
+                    '--case', 'chromium-display', '--case', 'chromium-network', '--case', 'latency']
+            phases = []
+
+            def run(report, bundle, lane):
+                phases.extend(name for name, _, _ in lane)
+                return [dict(case=name, exit_code=0) for name, _, _ in lane]
+
+            def measure(*args):
+                phases.append('latency')
+                return []
+
+            with patch.object(sys, 'argv', argv), patch.object(software_matrix, 'run_bundle_cases', run):
+                main = runpy.run_path(str(SCRIPTS/argv[0]))['main']
+                with patch.dict(main.__globals__, measure_links=measure):
+                    self.assertEqual(main(), 0)
+            self.assertEqual(phases, ['chromium-display', 'chromium-network', 'latency'])
+            result = json.loads((root/'report/result.json').read_text())
+            self.assertEqual(result['parallel_lanes'], 1)
+            self.assertFalse(result['complete_software_matrix'])
 
     def test_all_verifiers_exist_and_names_are_unique(self):
         for milestone, size in [('m3', 43), ('m5', 19)]:

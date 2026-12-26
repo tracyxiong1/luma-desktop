@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run the M1 software matrix on one installed desktop bundle."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -9,6 +8,7 @@ from pathlib import Path
 import tempfile
 
 from releasectl import Releases
+from software_matrix import run_parallel_lanes
 from validation import run_bundle_cases
 
 
@@ -107,7 +107,10 @@ def main():
     parser.add_argument('--case', action='append', metavar='NAME',
                         help='run a named check from the enabled matrix; repeat to select multiple checks')
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
+    parser.add_argument('--jobs', type=int, help='limit concurrent lanes before the serial recovery checks')
     args = parser.parse_args()
+    if args.jobs is not None and args.jobs < 1:
+        parser.error('--jobs must be positive')
     if args.xwayland_drag_regressions and not args.interaction_regressions:
         parser.error('--xwayland-drag-regressions requires --interaction-regressions')
     electron = args.electron_executable.resolve(strict=True)
@@ -158,7 +161,6 @@ def main():
                     if case[0] in selected and case[1] == 'verify-recovery.py']
         selected_lanes = [[case for case in lane if case[0] in selected
                            and case[1] != 'verify-recovery.py'] for lane in lanes]
-        selected_lanes = [lane for lane in selected_lanes if lane]
         if args.report:
             report = args.report.absolute()
             report.mkdir(mode=0o700)
@@ -166,11 +168,7 @@ def main():
             report = Path(tempfile.mkdtemp(prefix='m1-software-', dir=ROOT/'.local/verification'))
         print(report, flush=True)
         bundle = ('--installed-bundle', str(releases.store), name)
-        cases = []
-        if selected_lanes:
-            with ThreadPoolExecutor(max_workers=len(selected_lanes)) as pool:
-                jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
-                cases.extend(result for job in jobs for result in job.result())
+        cases, jobs_limit = run_parallel_lanes(report, bundle, selected_lanes, args.jobs)
         if recovery:
             cases.extend(run_bundle_cases(report, bundle, recovery))
         assert sorted(case['case'] for case in cases) == sorted(selected)
@@ -183,7 +181,7 @@ def main():
     passed = sealed and all(case['exit_code'] == 0 for case in cases)
     scope = 'M1 software matrix' if complete_matrix else 'M1 selected software checks'
     result = dict(passed=passed, scope=scope, complete_matrix=complete_matrix, bundle=manifest, inputs=inputs, cases=cases,
-                  sealed_after_run=sealed,
+                  sealed_after_run=sealed, parallel_lanes=jobs_limit,
                   interaction_regressions=args.interaction_regressions,
                   xwayland_drag_regressions=args.xwayland_drag_regressions)
     if seal_error:

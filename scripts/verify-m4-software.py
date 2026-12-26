@@ -2,7 +2,6 @@
 """Verify the browser desktop against one sealed release and measure its shaped-link latency."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -13,6 +12,7 @@ import tempfile
 from orca_runtime import ORCA_RUNTIME
 from releasectl import CHROMIUM_RUNTIME, Releases
 from remote_measurement import MODES, check_viewer
+from software_matrix import run_parallel_lanes
 from validation import run_bundle_cases
 
 
@@ -199,12 +199,15 @@ def main():
                                     help='use the system Firefox and WebDriver BiDi for native tab switching')
     parser.add_argument('--orca-runtime', type=Path, help='override the bundled Orca runtime for Firefox audio playback')
     parser.add_argument('--report', type=Path, help='new directory for the summary, logs and latency samples')
+    parser.add_argument('--jobs', type=int, help='limit concurrent lanes before screen reader and latency checks')
     parser.add_argument('--latency-mode', choices=(*MODES, 'x11-rfb'),
                         help='default to headless HD when supported, otherwise X11 compatibility only')
     latency_choices = ('latency', 'packet-loss')
     parser.add_argument('--case', action='append', choices=(*names, *latency_choices),
                         help='select specific checks (packet-loss compares isolated 0%% and 1%% TCP loss)')
     args = parser.parse_args()
+    if args.jobs is not None and args.jobs < 1:
+        parser.error('--jobs must be positive')
 
     selected = set(args.case or (*names, *latency_choices))
     full = selected == {*names, *latency_choices}
@@ -272,9 +275,7 @@ def main():
         chromium = ('--chromium-executable', str(product/CHROMIUM_RUNTIME/'chrome')) if 'chromium' in manifest else ()
         *parallel, screen_reader = case_lanes(firefox, native_firefox, chromium, orca)
         lanes = [[case for case in lane if case[0] in selected] for lane in parallel]
-        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes if lane]
-            cases = [case for job in jobs for case in job.result()]
+        cases, jobs_limit = run_parallel_lanes(report, bundle, lanes, args.jobs)
         # Keep the speech and waveform checks clear of concurrent functional cases.
         cases.extend(run_bundle_cases(report, bundle, [case for case in screen_reader if case[0] in selected]))
         latency = [measurement for loss in losses for measurement in measure_links(report, bundle, firefox, manifest, selected_mode, loss)]
@@ -293,7 +294,7 @@ def main():
                   complete_software_matrix=full, bundle=manifest, inputs=inputs, cases=cases,
                   matrix_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   latency=latency, devbox_budget_ms=LATENCY_BUDGET_MS, devbox_budget_met=budget_met,
-                  sealed_after_run=sealed)
+                  sealed_after_run=sealed, parallel_lanes=jobs_limit)
     if seal_error:
         result['seal_error'] = seal_error
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
