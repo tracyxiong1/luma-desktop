@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
-    hover = runpy.run_path(str(SCRIPTS / 'verify-window-state-withdrawal.py'))['hover_launcher']
+    from validation_launch import hover_launcher as hover
     display = runpy.run_path(str(SCRIPTS / 'verify-display-settings.py'))
     snapshot = display['launcher_snapshot']
 

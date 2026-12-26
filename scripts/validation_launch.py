@@ -8,6 +8,7 @@ import subprocess
 
 from application_model import install_fixture_entry, process_start
 from validation import wait
+from validation_shell_supervision import presented_shell
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -76,6 +77,39 @@ class LaunchedFixture:
         return wait(claimed,'actual worker claims all original fixture windows')
 
 
+def hover_launcher(control, run, send, evidence):
+    """Recheck the presented Dock after host focus and each pointer move."""
+    previous = None
+
+    def hovered():
+        nonlocal previous
+        shown = presented_shell(control, run)
+        if not shown:
+            previous = None
+            return False
+        _, panels, shell, _ = shown
+        dock, ui = panels['dock'], shell['switcher_ui']
+        button = ui.get('buttons', {}).get('launcher')
+        if (not button or not button['visible'] or not button['enabled'] or ui['active']
+                or dock.get('layout_pending')
+                or (ui['dock_width'], ui['dock_height']) != (dock['width'], dock['height'])):
+            previous = None
+            return False
+        scale = shell['state']['outputs'][0]['scale']
+        point = tuple(round((dock[k] - dock['geometry_offset'][k] + button[k] + button[size] / 2) * scale)
+                      for k, size in (('x', 'width'), ('y', 'height')))
+        target = (dock['id'], dock['x'], dock['y'], button, point)
+        evidence.update(window=dock['id'], dock_x=dock['x'], dock_y=dock['y'],
+                        launcher=button, point=point, hovered=ui['launcher_hovered'])
+        if previous != target:
+            previous = target
+            send('mousemove', *point)
+            return False
+        return ui['launcher_hovered'] and control.request('metrics')['pointer_window'] == dock['id']
+
+    wait(hovered, 'the pointer enters the Launcher on the settled Dock')
+
+
 def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,app_ids,environment=None,data_home=None):
     fifo=run/(desktop_id+'.stdin')
     os.mkfifo(fifo,0o600)
@@ -85,18 +119,11 @@ def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,ap
     def diagnostic():
         path=run/'shell-state.json'
         return json.loads(path.read_text())if path.exists()else{}
-    wait(lambda:diagnostic().get('application_service_ready'),'application service ready for fixture')
-    def ready():
-        root=next((w for w in control.state()['state']['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None)
-        button=diagnostic().get('switcher_ui',{}).get('buttons',{}).get('launcher')
-        return(root,button)if root and button and button['visible']and button['enabled']else None
-    root,button=wait(ready,'presented actual Launcher button')
     if session.get('remote')is None:
         send_input('windowfocus','--sync',session['host_window'])
         wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual native host focus')
-    scale=control.state()['state']['outputs'][0]['scale']
-    send_input('mousemove',round((root['x']+button['x']+button['width']/2)*scale),
-        round((root['y']+button['y']+button['height']/2)*scale),'click',1)
+    hover_launcher(control, run, send_input, {})
+    send_input('click', 1)
     wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
          'actual Launcher receives native focus')
     send_input('key','ctrl+a');send_input('type','--clearmodifiers',name)

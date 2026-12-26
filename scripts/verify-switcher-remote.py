@@ -90,7 +90,8 @@ def main():
                ROOT / 'scripts/application_process.py', ROOT / 'scripts/desktop_catalog.py',
                ROOT / 'scripts/display_lease.py', ROOT / 'scripts/validation.py',
                ROOT / 'scripts/validation_remote.py', ROOT / 'scripts/verify-remote-input-integration.py',
-               ROOT / 'scripts/validation_launch.py', ROOT / 'tests/clients/stdin_fixture.py',
+               ROOT / 'scripts/validation_launch.py', ROOT / 'scripts/validation_shell_supervision.py',
+               ROOT / 'tests/clients/stdin_fixture.py',
                ROOT / 'scripts/validation_switcher.py', ROOT / 'scripts/verify-window-overview.py',
                ROOT / 'scripts/verify-session-profile.py',
                ROOT / 'scripts/verify-switcher-input.py', ROOT / 'scripts/x11_test_client.py',
@@ -331,9 +332,15 @@ def main():
                     wait(lambda: window(session['demo_pid'])['active'], 'Dock restores Notes focus')
                 page.mouse.click(*point(target['x'] + 100, target['y'] + 180))
                 wait(lambda: qt().get('focused') and window(session['demo_pid'])['active'], 'actual Qt editor focus')
+            def without_preview():
+                current = state()
+                if not current['switcher']['active'] and not any(
+                        w.get('shell_panel') == 'switcher_preview' for w in current['windows']):
+                    return current
+
             def preview():
                 start = len(frames)
-                before = state()
+                before = wait(without_preview, 'the previous switcher surface retires')
                 page.keyboard.down('Meta')
                 page.keyboard.press('Tab')
                 preview_state = wait(lambda: (s if (s := state()['switcher'])['active'] else None), 'keyboard switcher preview')
@@ -350,15 +357,23 @@ def main():
                     if len(data) == 8 and data[0] == 4:
                         events.append(dict(down=bool(data[1]), keysym=struct.unpack('>I', data[4:])[0], time=frame['time']))
                 return events
-            def cancellation(start, before, before_text, request_start, reason):
+            def cancellation(start, before, before_text, request_start, reason, *, foreground=None):
                 observed_browser = wait(lambda: (s if not (s := page.evaluate('({focus:document.hasFocus(),hidden:document.hidden})'))['focus'] else None),
                                         reason + ' real browser focus loss')
                 wait(lambda: not state()['switcher']['active'], reason + ' cancels preview')
                 metrics = clean()
-                after = state()
+                # The Shell unmaps its transient surface after the Core cancels.
+                # Check the applications immediately and the entire stack on retirement.
+                def applications(view):
+                    return [(w['id'], w['minimized'], w['active']) for w in view['windows']
+                            if w['role'] == 'application']
+                assert applications(state()) == applications(before)
+                after = wait(without_preview, reason + ' retires the switcher surface')
                 assert [w['id'] for w in after['windows'] if w['active']] == [w['id'] for w in before['windows'] if w['active']]
                 # Preview/cancel must preserve window order and app activity.
-                assert [(w['id'], w['minimized']) for w in after['windows']] == [(w['id'], w['minimized']) for w in before['windows']]
+                def order(view):
+                    return [(w['id'], w['role'], w['minimized']) for w in view['windows']]
+                assert order(after) == order(before), (reason, order(before), order(after))
                 assert [(a['id'], a['active']) for a in after['applications']] == [(a['id'], a['active']) for a in before['applications']]
                 assert qt()['text'] == before_text['text'] and qt()['preedit'] == before_text['preedit'] and qt()['focused']
                 def observed_releases():
@@ -375,7 +390,14 @@ def main():
                 assert marker_down < super_up < marker_up, events
                 assert all(r['path'] != '/release' for r in requests[request_start:])
                 assert page.locator('body').get_attribute('data-state') == 'connected'
-                page.screenshot(path=str(run / (reason + '.png')))
+                assert observed_browser['hidden'] == (foreground is not None)
+                if foreground is not None:
+                    # A hidden tab cannot produce a compositor frame. Record
+                    # the foreground tab without refocusing the remote viewer.
+                    foreground.screenshot(path=str(run / (reason + '-foreground.png')))
+                    assert page.evaluate('document.hidden')
+                else:
+                    page.screenshot(path=str(run / (reason + '.png')))
                 record(reason + ': F24 encloses synthetic Super release; focus, text and preview state are preserved',
                        keys=events, metrics=metrics, browser=observed_browser,
                        before=before_text, after=qt())
@@ -413,9 +435,10 @@ def main():
                 start, before, _ = preview()
                 other.bring_to_front(); focus('Luma Switcher Hidden Target')
                 wait(lambda: page.evaluate('document.hidden'), 'real hidden tab')
-                cancellation(start, before, before_text, request_start, 'hidden-tab')
+                cancellation(start, before, before_text, request_start, 'hidden-tab', foreground=other)
 
                 editor()
+                page.screenshot(path=str(run / 'hidden-tab-return.png'))
                 page.locator('#ime').click()
                 page.keyboard.type('nihao', delay=90)
                 wait(lambda: qt()['preedit'].replace(' ', '') == 'nihao', 'native Chinese preedit')
@@ -439,11 +462,24 @@ def main():
 
                 # Current /release retires the whole producer lease. It must not
                 # use an independent XTest writer to synthesize old key releases.
-                editor(); preview()
-                held = x_state()['keys']; assert 133 in held
+                editor()
+                start, _, _ = preview()
+                def held_super():
+                    page.evaluate('0')
+                    keys = key_sequence(start)
+                    super_events = [k['down'] for k in keys if k['keysym'] in (0xffeb, 0xffec)]
+                    system = control.request('metrics')['system_keys']
+                    if super_events == [True] and system['gesture'] and system['physical_keys'] == 1:
+                        return system
+                system = wait(held_super, 'the remote seat holds Super alone during preview')
+                held = x_state()['keys']
                 active_lease = leases[-1]
                 before_retire = control.request('metrics')['remote_input']
                 assert before_retire['phase'] == 'active' and before_retire['browser_lease'] == active_lease
+                if before_retire.get('delivery') == 'control':
+                    assert not held, 'direct seat input leaked to the X11 host'
+                else:
+                    assert 133 in held
                 before_retire_text = qt()['text']
                 def post(path, connection_lease):
                     return page.evaluate('''async ({path,lease}) => {
@@ -463,7 +499,7 @@ def main():
                 assert not state()['switcher']['active'] and not any(w['active'] for w in state()['windows'])
                 assert qt()['text'] == before_retire_text
                 record('release retires the held-Super lease and real exporter terminal fences it before reconnect',
-                       held_before_retire=held, reply=reply, before=before_retire,
+                       held_before_retire=held, system_before_retire=system, reply=reply, before=before_retire,
                        after=after_retire, metrics=clean())
                 page.keyboard.up('Meta')
 
@@ -488,8 +524,11 @@ def main():
                 # its wl_keyboard listener records the resulting native focus.
                 def launch_input(command, *args):
                     if command == 'mousemove':
-                        assert args[2:] == ('click', 1)
-                        page.mouse.click(*point(*args[:2]))
+                        page.mouse.move(*point(*args))
+                    elif command == 'click':
+                        assert args == (1,)
+                        page.mouse.down()
+                        page.mouse.up()
                     elif command == 'key':
                         key, = args
                         page.keyboard.press({'ctrl+a': 'Control+a', 'Return': 'Enter'}[key])
@@ -624,7 +663,8 @@ def main():
                 def workspace_fixture(command):
                     fixture.stdin.write((command+'\n').encode()); fixture.stdin.flush()
 
-                desktop = SimpleNamespace(run=run, state=state, send=workspace_keys, click=workspace_click)
+                desktop = SimpleNamespace(run=run, control=control, state=state,
+                                          send=workspace_keys, click=workspace_click)
                 workspace = cross_workspace_focus(desktop, workspace_fixture, native, first_id, second_id)
                 record('browser cross-desktop confirmation sends focus and real keyboard input only to the selected root',
                        **workspace, metrics=clean())

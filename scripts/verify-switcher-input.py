@@ -51,7 +51,8 @@ def source_hashes():
              ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/desktop_catalog.py',
              ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
-             ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_launch.py', ROOT/'tests/clients/stdin_fixture.py',
+             ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_launch.py',
+             ROOT/'scripts/validation_shell_supervision.py', ROOT/'tests/clients/stdin_fixture.py',
              ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
              ROOT/'scripts/verify-remote-input.py',
              ROOT/'scripts/x11_test_client.py', ROOT/'scripts/capture.py',
@@ -546,18 +547,17 @@ def main():
         record('ordinary Shift text keeps the existing application input path', text='A')
         ev('type', '--delay', 30, '--', 'bcdef')
         wait(lambda: read_json(run/'qt-ime.json').get('text') == 'Abcdef', 'ordinary test string')
-        # The first line lies around y+160. y+180 is below its baseline and
-        # selects the end of this single-line document even at the left inset.
-        # Prove the exact click position with an ordinary click before testing
-        # the modifier; a bad coordinate must not masquerade as lost Shift.
-        ev('mousemove', note['x']+30, note['y']+160, 'click', 1)
+        # Probe.qml places the first line just under the integrated title bar.
+        # Prove the unmodified click hits the start before testing Shift.
+        first_line = (note['x'] + 25, note['y'] + 75)
+        ev('mousemove', *first_line, 'click', 1)
         wait(lambda: read_json(run/'qt-ime.json').get('selection') == [0, 0], 'known first-line click position')
         ev('key', 'End')
         wait(lambda: read_json(run/'qt-ime.json').get('selection') == [6, 6], 'selection anchor at document end')
         down('Shift_L')
         # Click close to the left text inset. The exact selected glyph count is
         # toolkit/font dependent; a non-empty range ending at 6 proves Shift.
-        ev('mousemove', note['x']+30, note['y']+160, 'click', 1)
+        ev('mousemove', *first_line, 'click', 1)
         up('Shift_L')
         selection = wait(lambda: (s := read_json(run/'qt-ime.json').get('selection', []))
                          and s[0] < s[1] and s[1] == 6 and s, 'ordinary Shift-click selection')

@@ -19,6 +19,7 @@ from control_client import ControlClient
 from qt_runtime import PREFIX_ENV, prepare
 from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu, hover_window_control, open_window_menu, window_control_point
+from validation_launch import hover_launcher
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
 
@@ -29,39 +30,6 @@ def pointer_evidence(control):
     metrics = control.request('metrics')
     return {key: metrics.get(key) for key in ('pointer_window', 'pointer_buttons_pressed',
                                              'pointer_grabbed', 'shell_popup_geometry')}
-
-
-def hover_launcher(control, run, send, evidence):
-    """Recheck the presented Dock after host focus and each pointer move."""
-    previous = None
-
-    def hovered():
-        nonlocal previous
-        shown = presented_shell(control, run)
-        if not shown:
-            previous = None
-            return False
-        _, panels, shell, _ = shown
-        dock, ui = panels['dock'], shell['switcher_ui']
-        button = ui.get('buttons', {}).get('launcher')
-        if (not button or not button['visible'] or not button['enabled'] or ui['active']
-                or dock.get('layout_pending')
-                or (ui['dock_width'], ui['dock_height']) != (dock['width'], dock['height'])):
-            previous = None
-            return False
-        scale = shell['state']['outputs'][0]['scale']
-        point = tuple(round((dock[k] - dock['geometry_offset'][k] + button[k] + button[size] / 2) * scale)
-                      for k, size in (('x', 'width'), ('y', 'height')))
-        target = (dock['id'], dock['x'], dock['y'], button, point)
-        evidence.update(window=dock['id'], dock_x=dock['x'], dock_y=dock['y'],
-                        launcher=button, point=point, hovered=ui['launcher_hovered'])
-        if previous != target:
-            previous = target
-            send('mousemove', *point)
-            return False
-        return ui['launcher_hovered'] and control.request('metrics')['pointer_window'] == dock['id']
-
-    wait(hovered, 'the pointer enters the Launcher on the settled Dock')
 
 
 def main():
@@ -81,7 +49,7 @@ def main():
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
                ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/qt_runtime.py', ROOT/'scripts/capture.py', ROOT/'tests/clients/qt_bootstrap.py',
                ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh',
-               ROOT/'scripts/validation_shell_supervision.py',
+               ROOT/'scripts/validation_shell_supervision.py', ROOT/'scripts/validation_launch.py',
                ROOT/'scripts/application_model.py', ROOT/'scripts/desktop_catalog.py',
                ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
