@@ -28,7 +28,7 @@ helpers = application.helpers
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
              location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False, trace_x11_drop=False,
-             x11_status=None):
+             x11_status=None, delayed_window=None):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -113,6 +113,36 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             desk.send(*motions)
             wait(lambda: control.request('metrics')['pointer_window'] == gtk_id,
                  'pointer reaches GTK before the Files client resumes')
+
+    def cross_files_windows(src, dest, target_id, ready):
+        # Both windows belong to this Files process. Neither can negotiate
+        # until the compositor has dispatched the final motion.
+        pid = window(files_id)['pid']
+        assert files_id != target_id and window(target_id)['pid'] == pid
+        delayed_window.update(source=files_id, target=target_id, pid=pid, destination=dest)
+        with pause_files_for_drag(pid):
+            desk.send('mousemove', src[0]+25, src[1], 'sleep', .1, 'mousemove', *dest)
+
+            def crossed():
+                state = control.request('metrics')
+                return (state['pointer_window'] == target_id and state['pointer_grabbed']
+                        and state['pointer_buttons_pressed'] == 1)
+
+            wait(crossed, 'the held pointer reaches the second window while Files is paused')
+            delayed_window['crossed_ns'] = time.monotonic_ns()
+        try:
+            wait(ready, 'the second Files window accepts a stationary cross-window drag')
+            delayed_window['ready_ns'] = time.monotonic_ns()
+        except AssertionError as error:
+            try:
+                metrics = control.request('metrics')
+                delayed_window.update(held=metrics['pointer_grabbed'], window=metrics['pointer_window'],
+                                      buttons=metrics['pointer_buttons_pressed'],
+                                      source_active=files()['ui']['fileDragActive'],
+                                      destination_active=files(2)['ui']['fileDropActive'])
+            except Exception as diagnostic:
+                error.add_note(f'Could not observe the held drag: {type(diagnostic).__name__}')
+            raise
 
     def drag(src, dest, ready, start_count=None):
         mode = (x11_status or {}).get('source_mode')
@@ -1111,8 +1141,15 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         activate(files_id)
         # Release as soon as the second window highlights the link. No
         # follow-up motion or dwell should be needed to complete the offer.
-        move_drag(row_point('Shortcut', second['id'], 2),
-                  lambda: files(2)['ui'].get('fileDropMode') == 'move', single=True)
+        target = row_point('Shortcut', second['id'], 2)
+
+        def can_move():
+            return files(2)['ui'].get('fileDropMode') == 'move'
+
+        if delayed_window is not None:
+            cross_files_windows(press_drag(), target, second['id'], can_move)
+        else:
+            move_drag(target, can_move, single=True)
         end_move()
         wait(lambda: (folder/first.name).exists() and layout_ready(2), 'move through a link in another Files window')
         assert not first.exists() and (folder/first.name).stat().st_ino == originals[first.name][0]
@@ -1693,7 +1730,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
     first = source/'a #%.txt'
     assert files()['rows'][0]['name'] == first.name
     target_point = list_point(window_id=second['id'], slot=2)
-    drag(list_point(24), target_point, lambda: files(2)['ui']['fileDropActive'])
+    if delayed_window is not None:
+        src = list_point(24)
+        desk.send('mousemove', *src, 'mousedown', 1)
+        cross_files_windows(src, target_point, second['id'], lambda: files(2)['ui']['fileDropActive'])
+    else:
+        drag(list_point(24), target_point, lambda: files(2)['ui']['fileDropActive'])
     first.rename(source.parent/'moved-original.txt')
     first.write_bytes(b'replacement created during the active drag')
     desk.send('mouseup', 1)
@@ -1722,6 +1764,8 @@ def main():
     backend.add_argument('--xwayland-incremental', action='store_true', help='exercise large X11 source transfers into Files')
     parser.add_argument('--assert-x11-drag-icon', action='store_true',
                         help='check the actual GTK drag icon input shape during a folder-row copy')
+    parser.add_argument('--delay-window-crossing', action='store_true',
+                        help='Pause the source and destination Files windows until the final motion arrives')
     parser.add_argument('--trace-x11-frames', action='store_true',
                         help='Save frame timing at completed drag checkpoints for comparison with XWM session_us')
     parser.add_argument('--trace-x11-drop', action='store_true',
@@ -1731,6 +1775,10 @@ def main():
     parser.add_argument('--trace-x11-source', choices=('immediate', 'entry', 'active', 'both', 'delayed'),
                         help='Trace normal, synchronized or deliberately late Files drag starts')
     args = parser.parse_args()
+    if args.delay_window_crossing and (args.folder_row or args.tab_drop or args.restored_tab_drop
+                                       or args.location_drop or args.favorite_drop or args.breadcrumb_drop
+                                       or args.xwayland_incremental or (args.xwayland and not args.move)):
+        parser.error('--delay-window-crossing requires a two-window Files test')
     if args.trace_x11_frames and not args.trace_x11_drop:
         parser.error('--trace-x11-frames requires --trace-x11-drop')
     if args.trace_x11_source and args.trace_x11_status != 'confirmed':
@@ -1888,6 +1936,8 @@ if sys.argv[0].endswith('/files/scan.py'):
     if bundle:
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.delay_window_crossing:
+        result['delayed_window'] = {}
     if args.trace_x11_status:
         result['x11_status'] = dict(mode=args.trace_x11_status, releases=[])
         if args.trace_x11_source:
@@ -1923,7 +1973,11 @@ if sys.argv[0].endswith('/files/scan.py'):
                     exercise(desk, source, external, checkpoint, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
                              args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon,
-                             args.trace_x11_drop, result.get('x11_status'))
+                             args.trace_x11_drop, result.get('x11_status'), result.get('delayed_window'))
+                    if args.delay_window_crossing:
+                        evidence = result['delayed_window']
+                        assert evidence['crossed_ns'] < evidence['ready_ns']
+                        record('two Files windows negotiate after the held pointer has stopped at the destination')
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')
