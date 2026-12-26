@@ -429,7 +429,11 @@ def main():
                     if args.late_lock == 'control':
                         passed = reply['response'] == 0 and reply['results'].get('uris') == [target.as_uri()]
                     else:
-                        passed = reply['response'] == (2 if args.late_replace else 1) and not reply['results']
+                        # The public FileChooser frontend supplies an empty URI
+                        # array for both cancellation and failure. Refuse any
+                        # selected URI or extra field in the caller's response.
+                        passed = (reply['response'] == (2 if args.late_replace else 1)
+                                  and reply['results'] == {'uris': []})
                     record(f'{method} returns the expected response after {args.late_lock or "replacement"}', passed)
                     if args.late_lock == 'locked':
                         unlock_choice(desk, commands)
