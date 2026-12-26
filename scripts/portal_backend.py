@@ -294,10 +294,9 @@ class Backend:
                 await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:
                 return epoch, None
-            # Only PickColor's second window selects a pixel on an approved snapshot.
-            # Keep the consent window, region selection and OCR on their existing Qt build.
-            environment = (upstream_child_environment(self.environment)
-                           if frame is not None and request['mode'] == 'color' else self.environment.copy())
+            # Screen text reuses the region UI with its own purpose and display controls.
+            standard_picker = frame is not None and request['mode'] in ('color', 'region') and 'purpose' not in request
+            environment = upstream_child_environment(self.environment) if standard_picker else self.environment.copy()
             environment['WAYLAND_SOCKET'] = str(child.fileno())
             passed = (child.fileno(),)
             if frame is not None:
