@@ -18,7 +18,7 @@ from PIL import Image
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 from control_client import ControlClient
-from validation import verification_path, verification_root, wait
+from validation import paused_process, verification_path, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
 from validation_shell_supervision import presented_shell
@@ -128,7 +128,11 @@ raise SystemExit(app.exec())
     if bundle:
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = sha(Path(__file__))
-    drivers = [Path(__file__)]
+    drivers = [Path(__file__), ROOT/'scripts/validation.py', ROOT/'scripts/validation_remote.py',
+               ROOT/'scripts/control_client.py', ROOT/'scripts/validation_dock.py',
+               ROOT/'scripts/validation_shell_supervision.py']
+    if args.context_menu or args.chooser_keyboard or args.default_resize:
+        drivers.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.settings_defaults:
         drivers.append(ROOT/'scripts/default_applications_validation.py')
     result['driver_sha256'] = {str(p.relative_to(ROOT)): sha(p) for p in drivers}
@@ -345,12 +349,12 @@ builtins.__import__=importing
             subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width), str(height)],
                            env=environment, check=True, timeout=10)
 
-            def presented():
+            def applied():
                 output, = state()['outputs']
                 return ((output['width'], output['height']) == (width, height)
                         and output['configuration_id'] == output['presented_configuration_id'])
 
-            wait(presented, 'the isolated display presents the requested output size')
+            wait(applied, 'Core applies the requested host size')
 
         def compact_controls(request):
             current, window = chooser(), dialog()
@@ -893,31 +897,65 @@ builtins.__import__=importing
                 focus_report.mkdir()
                 access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = access(session, focus_report)
-                try:
-                    ev('mousemove', *first, 'mousedown', 1)
-                    try:
-                        actor.node('Set as Default', 'push button', focused=True)
-                        if 'pressed' in chooser()['ui']['defaults']:
+
+                def stale_press(*, paused):
+                    # The registered Shell normally races the control snapshot.
+                    # Also queue the release while it cannot observe the resize.
+                    with ExitStack() as held:
+                        ev('mousemove', *first, 'mousedown', 1)
+                        try:
+                            actor.node('Set as Default', 'push button', focused=True)
                             wait(lambda: chooser()['ui']['defaults'].get('pressed'), 'the chooser receives the held pointer')
-                        resize_output(original[0] - 40, original[1])
-                        moved = wait(lambda: point if (point := default_point()) and point != first else None,
-                                     'Set as Default moves with the same chooser and selection')
-                        ev('mousemove', *moved)
-                    finally:
-                        ev('mouseup', 1)
+                            down = control.request('metrics')
+                            assert down['pointer_buttons_pressed'] == down['pointer_internal_pressed_count'] == 1
+                            edge = down['shell_input']['last']
+                            assert (edge['kind'], edge['code'], edge['state']) == ('button', 0x110, 1)
+                            assert down['shell_registration']['pid'] == session['shell_pid']
+                            evidence = dict(original=first, shell_paused=paused, issued_at_press=down['shell_input']['issued'],
+                                            revoked_before=down['shell_input']['revoked'])
+                            result.setdefault('default_resize', []).append(evidence)
+                            if paused:
+                                held.enter_context(paused_process(session['shell_pid']))
+                            resize_output(original[0] - 40, original[1])
+                            moved = wait(lambda: point if (point := default_point()) and point != first else None,
+                                         'Set as Default moves with the same chooser and selection')
+                            evidence['moved'] = moved
+                            ev('mousemove', *moved)
+                        finally:
+                            ev('mouseup', 1)
+
+                        def released():
+                            m = control.request('metrics')
+                            if not (m['pointer_buttons_pressed'] or m['pointer_internal_pressed_count']
+                                    or m['shell_input']['held_gestures']):
+                                return m
+
+                        up = wait(released, 'the original pointer grab drains', 2)
+                        evidence.update(issued_at_release=up['shell_input']['issued'], revoked_after=up['shell_input']['revoked'])
+                        assert up['shell_registration'] == down['shell_registration']
+                        if paused:
+                            assert chooser()['ui']['defaults']['pressed']
+                    wait(lambda: not chooser()['ui']['defaults']['pressed'], 'the original button is released')
+                    try:
+                        wait(lambda: prefs.read_bytes() != old_preferences or chooser()['defaults']['busy'],
+                             'stale pointer release starts a default preference write', timeout=2)
+                    except AssertionError:
+                        pass
+                    else:
+                        raise AssertionError('releasing the stale pointer on the moved button started a default preference write')
+                    assert chooser()['request'] == request and prefs.read_bytes() == old_preferences
+                    assert evidence['issued_at_press'] == evidence['issued_at_release'], (
+                        'the old release still received a Shell input receipt', evidence)
+                    assert evidence['revoked_after'] > evidence['revoked_before'] and up['shell_input']['last'] != edge
+                    resize_output(*original)
+                    wait(lambda: default_point() == first, 'Set as Default returns to its initial position')
+
+                try:
+                    stale_press(paused=False)
+                    stale_press(paused=True)
                 finally:
                     actor.close()
-                try:
-                    wait(lambda: prefs.read_bytes() != old_preferences or chooser()['defaults']['busy'],
-                         'stale pointer release starts a default preference write', timeout=2)
-                except AssertionError:
-                    pass
-                else:
-                    raise AssertionError('releasing the stale pointer on the moved button started a default preference write')
-                assert chooser()['request'] == request and prefs.read_bytes() == old_preferences
-                check('releasing a held Set as Default pointer after the button moves preserves the original preference bytes')
-                resize_output(*original)
-                wait(lambda: default_point() == first, 'Set as Default returns to its initial position')
+                check('Set as Default rejects a moved press even when Core receives button-up before Shell can react')
             click_dialog('defaults')
             wait(lambda:chooser().get('defaults',{}).get('message')=='Default application saved.'and not chooser().get('busy'),'actual preference save reply',15)
             capture(session['display'],session['xauthority'],run/'default-saved.png',session['host_window'])
