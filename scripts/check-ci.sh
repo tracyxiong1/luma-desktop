@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The hosted job never needs a desktop, a display socket or browser credentials.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+case "$*" in
+    --portable)
+        scanner=wayland-scanner
+        ;;
+    ""|--devbox)
+        source scripts/env.sh
+        export CARGO_NET_OFFLINE=true
+        scanner=.local/sysroot/usr/bin/wayland-scanner
+        (cd .local/debs && sha256sum --check --quiet ../../dependencies/native-packages.sha256)
+        ;;
+    *)
+        echo 'usage: scripts/check-ci.sh [--portable | --devbox]' >&2
+        exit 2
+        ;;
+esac
+
+git rev-parse HEAD
+sha256sum Cargo.lock rust-toolchain.toml dependencies/{smithay,smithay-client-toolkit,winit,portal}/source.json
+rustc --version
+python --version
+node --version
+python scripts/bootstrap-smithay.py --check
+python scripts/bootstrap-portal.py --check
+for protocol in protocols/*.xml; do
+    echo "Checking $protocol"
+    "$scanner" --strict server-header < "$protocol" > /dev/null
+    "$scanner" --strict client-header < "$protocol" > /dev/null
+done
+
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo build --locked --workspace
+cargo test --locked --workspace --all-targets
+python -m unittest discover -s tests -v
+node --test tests/*.mjs
+
+if [[ ${1:-} == --devbox ]]; then
+    # Only on a trusted checkout with the project's isolated dependencies.
+    # Keep generated links and browser state in each verifier's private directory.
+    umask 077
+    mkdir -p .local/verification
+    (cd .local/remote-debs && sha256sum --check --quiet ../../dependencies/remote-packages.sha256)
+    scripts/build.sh --release --offline
+    /usr/bin/python3 scripts/build-headless-capture.py
+    python scripts/verify-headless.py --profile release
+    python scripts/verify-headless-remote.py --profile release
+    python scripts/verify-files.py --profile release --remote-input --list-navigation
+    python scripts/verify-preview-recovery.py
+fi
