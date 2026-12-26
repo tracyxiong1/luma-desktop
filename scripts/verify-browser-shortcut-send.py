@@ -116,6 +116,16 @@ def exercise(base, session, run, home, result, record, extended):
                 link = (run/'remote-url').read_text().strip()
                 if direct:
                     assert link_mode(link) == 'hd' and urlsplit(link).port == session['remote']['port']
+                    # Observe trusted events before the viewer can stop a repeat
+                    # at window capture. Record only the explicit held-key test.
+                    page.add_init_script("""(() => {
+                        for (const type of ['keydown', 'keyup']) {
+                            window.addEventListener(type, e => {
+                                if (e.code === 'Enter') window.lumaTestEnter?.push(
+                                    [type, e.target.id, document.activeElement.id, e.repeat, e.isTrusted]);
+                            }, {capture: true, passive: true});
+                        }
+                    })()""")
                     measure = ViewerMeasurement(page)
                 page.goto(link)
                 desk.ready()
@@ -389,6 +399,59 @@ def exercise(base, session, run, home, result, record, extended):
                 assert not any(symbol in (ord('t'), ord('w')) for symbol, _ in frames[start:])
                 assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
                 record('a closed connection dismisses the dialog and keyboard reconnect keeps the original remote tab')
+
+                if direct:
+                    # Keep the physical Return check above. Playwright marks
+                    # the second down without an intervening up as a repeat.
+                    before = desk.owner()
+                    sockets = len(desk.leases)
+                    start = len(frames)
+                    measure = ViewerMeasurement(page)
+                    disconnect.focus()
+                    expect(disconnect).to_be_focused()
+                    page.evaluate('() => { window.lumaTestEnter = []; }')
+                    held = result['held_disconnect'] = dict(lease_generation=before['lease_generation'])
+                    body = page.locator('body')
+                    page.keyboard.down('Enter')
+                    try:
+                        expect(body).to_have_attribute('data-state', 'disconnected')
+                        expect(page.locator('#reconnect')).to_be_focused()
+                        fenced = wait(lambda: owner if (owner := desk.owner())['phase'] == 'fenced' else None,
+                                      'HD disconnect retires the previous lease while Enter is held')
+                        assert not fenced['allows_input'] and fenced['lease_generation'] == before['lease_generation']
+                        assert fenced['terminal_count'] == before['expected_terminal']
+                        page.keyboard.down('Enter')
+                        held['while_held'] = body.get_attribute('data-state')
+                    finally:
+                        page.keyboard.up('Enter')
+                        held['events'] = page.evaluate('window.lumaTestEnter')
+                    held['after_release'] = body.get_attribute('data-state')
+                    assert held['events'] == [
+                        ['keydown', 'disconnect', 'disconnect', False, True],
+                        ['keydown', 'reconnect', 'reconnect', True, True],
+                        ['keyup', 'reconnect', 'reconnect', False, True],
+                    ], held
+                    assert held['while_held'] == held['after_release'] == 'disconnected', held
+                    expect(page.locator('#reconnect')).to_be_focused()
+                    current = desk.owner()
+                    assert current['phase'] == 'fenced' and current['lease_generation'] == before['lease_generation']
+                    assert len(desk.leases) == sockets
+                    page.keyboard.press('Enter')
+                    held['fresh_press'] = page.evaluate("""() => {
+                        const press = window.lumaTestEnter[3];
+                        delete window.lumaTestEnter;
+                        return press;
+                    }""")
+                    assert held['fresh_press'] == ['keydown', 'reconnect', 'reconnect', False, True], held
+                    desk.ready()
+                    owner = desk.owner()
+                    result['held_reconnected'] = measure.hd_connection(session, control, owner, desk.leases[-1], scale=2)
+                    measure.close()
+                    assert len(desk.leases) == sockets + 1 and owner['browser_lease'] != before['browser_lease']
+                    assert owner['lease_generation'] == before['lease_generation'] + 1
+                    assert all(sym == CANCEL for sym, _ in frames[start:]) and clean()
+                    assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
+                    record('HD stays disconnected through held Enter and its release, then one new press reconnects')
             finally:
                 viewer.close()
                 remote.close()
