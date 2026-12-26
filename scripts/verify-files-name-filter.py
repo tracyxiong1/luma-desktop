@@ -11,6 +11,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_remote import RemoteInput
 
@@ -103,9 +104,23 @@ def exercise(desk, home, record, *, screenshot, worktree):
     if screenshot:
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-name-filter.png',
                 desk.session['host_window'])
-    desk.click(desk.window(FILES), box('descending'))
+    # The view flag changes before Qt repositions the inline toolbar. The
+    # old center can hit the adjacent sort picker. Click exactly once.
+    before, arrow = desk.window(FILES), box('descending')
+    desk.click_settled(FILES, lambda: view().get('descending'), 'the list sort arrow settles')
     desc = (REVIEW[0], REVIEW[2], REVIEW[1])
-    wait(lambda: state()['descending'] and names(state()) == desc, 'descending order updates the filtered view')
+    try:
+        wait(lambda: state()['descending'] and names(state()) == desc, 'descending order updates the filtered view')
+    except AssertionError:
+        metrics = desk.control.request('metrics')
+        (desk.run/'sort-failure.json').write_text(json.dumps(dict(
+            before=before, arrow=arrow, after=desk.window(FILES), ui=view(), rows=names(state()),
+            descending=state()['descending'], outputs=desk.state()['outputs'],
+            pointer={k:v for k,v in metrics.items() if k.startswith('pointer_')},
+        ), indent=2)+'\n')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'sort-failure.png',
+                desk.session['host_window'])
+        raise
     desk.send('key', 'ctrl+t')
     APP['expect_tabs'](desk.run, [home, home], 1)
     assert len(ready('')['rows']) == len(initial['rows']) and not view()['nameFilterOpen']
@@ -320,8 +335,12 @@ def main():
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     paths = [(product, name) for name in ('files/main.py', 'files/Files.qml', 'scripts/filename_jump.py')]
-    paths.append((ROOT, 'scripts/verify-files-name-filter.py'))
-    result['sources'] = {name: hashlib.sha256((folder/name).read_bytes()).hexdigest() for folder, name in paths}
+    paths.extend((ROOT, 'scripts/'+name) for name in ('verify-files-name-filter.py', 'verify-session-profile.py'))
+
+    def hashes():
+        return {name: hashlib.sha256((folder/name).read_bytes()).hexdigest() for folder, name in paths}
+
+    result['sources'] = hashes()
 
     def record(name):
         result['checks'].append(name)
@@ -340,6 +359,12 @@ def main():
             finally:
                 if remote:
                     remote.close(control)
+        result['sources_unchanged'] = result['sources'] == hashes()
+        assert result['sources_unchanged']
+        if bundle:
+            store, name = args.installed_bundle
+            assert Releases(Path(store)).validate(name) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

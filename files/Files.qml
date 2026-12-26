@@ -5333,6 +5333,7 @@ ApplicationWindow {
                         positionViewAtIndex(currentIndex, GridView.Contain)
                     }
                     onIconViewChanged: {
+                        if (browser.diagnostics) uiDiagnostics.layoutPending = true
                         fileDrop.resetDrag()
                         fileMenu.close()
                         Qt.callLater(revealCurrent)
@@ -6448,7 +6449,7 @@ ApplicationWindow {
             }
         }
     }
-    // Resizing and inserting Undo both move toolbar targets. Publish the new
+    // Resizing, switching views and inserting Undo move toolbar targets. Publish the new
     // bounds only after Qt has laid out and presented the controls.
     Connections {
         target: browser.diagnostics ? undoTask : null
