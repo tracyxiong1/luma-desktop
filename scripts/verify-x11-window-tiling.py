@@ -391,14 +391,16 @@ def main():
                 layout(None, floating)
                 record(f'{reason} refuses the actual X11 drop and restores X server geometry',
                        rgb=rgb, hints=hints, explanation=message)
-            # This base leaves a 620x620 content region inside a 640x652
-            # slot. The whole slot would fail the declared 1:1 ratio.
-            compatible = dict(base=(20, 32), increments=(10, 20), aspect=(1, 1, 1, 1))
+            # Keep the 620x620 grid inside the actual, non-square work area.
+            # The client uses its own decorations, so the tile is its X11 size.
+            assert half_w > 620 and height > 620 and half_w != height
+            base = (half_w - 620, height - 620)
+            compatible = dict(base=base, increments=(10, 20), aspect=(1, 1, 1, 1))
             valid_hints = set_hints(**compatible)
             wait(lambda: window()['tile_left_refusal'] is None, 'explicit base makes the tile eligible')
             begin()
             initial_rgb = preview(*targets[0])
-            rejected_hints = set_hints(base=(21, 32), increments=(10, 20))
+            rejected_hints = set_hints(base=(base[0] + 1, base[1]), increments=(10, 20))
             refused_rgb = preview('left', None, targets[0][2], refusal='size_increment')
             set_hints(**compatible)
             corrected_rgb = preview('left', None, targets[0][2])
@@ -439,12 +441,14 @@ def main():
                 physical = f'{round(width * scale)}, {round(height * scale)},'
                 wait(lambda: re.search(r'rfbNewFramebuffer\([^,]+, [^,]+, ' + physical, log.read_text()),
                      'actual RFB exporter resize completed')
-            # At 1.5x the half tile is still 500x604 X11 client pixels.
-            # A grid aligned to those pixels would fail in output pixels.
-            rejected = set_hints(base=(21, 124), increments=(20, 16))
+            # Keep a 480x480 grid in X11 client pixels at 1.5x. A width
+            # measured in output pixels instead must fail the same grid.
+            assert scaled_left[2] == scaled_right[2] == 500 and work['height'] > 480
+            base = (20, work['height'] - 480)
+            rejected = set_hints(base=(base[0] + 1, base[1]), increments=(20, 16))
             wait(lambda: window()['tile_right_refusal'] == 'size_increment', 'changed scaled X11 grid was read')
             layout(None, floating)
-            accepted = set_hints(base=(20, 124), increments=(20, 16), aspect=(1, 1, 1, 1))
+            accepted = set_hints(base=base, increments=(20, 16), aspect=(1, 1, 1, 1))
             wait(lambda: window()['tile_right_refusal'] is None, 'half tile is aligned in X11 client pixels')
             action('tile_right')
             layout('right', scaled_right)
