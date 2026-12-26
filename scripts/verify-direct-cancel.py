@@ -67,7 +67,49 @@ def process_identities(session, browser_pid):
     return identities
 
 
-def exercise(run, session, browser, control, measurement, result):
+def focus_away(browser, canvas, toolbar):
+    page = browser.page
+    if toolbar:
+        # The Playwright Firefox fixture can retain document focus after X11
+        # FocusOut. Check an actual element change separately from window blur.
+        fit = page.locator('#fit')
+        assert canvas.evaluate('e => document.activeElement === e') and fit.is_visible() and fit.is_enabled()
+        fit.focus()
+        return lambda: fit.evaluate('e => document.activeElement === e && document.hasFocus() && !document.hidden')
+    browser.focus(FOCUS_TARGET)
+    return lambda: page.evaluate('!document.hasFocus() && !document.hidden')
+
+
+def release_outside(browser, presented, connection, check):
+    # XTEST only on BrowserFixture's private display. The key goes up in a
+    # different application, so returning to the viewer cannot deliver keyup.
+    assert browser.env['DISPLAY'] == f':{browser.display_lease.number}'
+
+    def x(*args):
+        return subprocess.check_output(['xdotool', *args], env=browser.env, timeout=5, text=True).strip()
+
+    viewer = x('getwindowfocus')
+    assert int(x('getwindowpid', viewer)) == check['browser_pid']
+    try:
+        x('keydown', 'Super_L', 'key', 'Tab')
+        wait(presented, 'presented switcher before external key release')
+        browser.focus(FOCUS_TARGET)
+        outside = x('getwindowfocus')
+        assert viewer != outside and x('getwindowname', outside) == FOCUS_TARGET
+    finally:
+        x('keyup', 'Super_L')
+    # Give the browser the same two-second observation interval as the X11
+    # missed-blur control. A delivered blur cannot satisfy this distinct case.
+    browser.page.wait_for_timeout(2000)
+    assert x('getwindowfocus') == outside and browser.page.evaluate('document.hasFocus() && !document.hidden')
+    assert presented()
+    check['outside'] = connection()
+    browser.focus()
+    assert x('getwindowfocus') == viewer and presented()
+    x('key', 'b')
+
+
+def exercise(run, session, browser, control, measurement, result, *, toolbar):
     page = browser.page
     events, leases, errors = [], [], []
 
@@ -119,6 +161,9 @@ def exercise(run, session, browser, control, measurement, result):
     def focus():
         page.bring_to_front()
         browser.focus()
+        if toolbar:
+            canvas.focus()
+            assert canvas.evaluate('e => document.activeElement === e')
         wait(lambda: page.evaluate('document.hasFocus() && !document.hidden'), 'visible browser focus')
 
     def blur(start, drag):
@@ -126,12 +171,12 @@ def exercise(run, session, browser, control, measurement, result):
         m = metrics()
         check['held'] = dict(keys=m['system_keys']['physical_keys'], buttons=m['pointer_buttons_pressed'],
                              moving=m['pointer_move_window'], gesture=m['system_keys']['gesture'])
-        browser.focus(FOCUS_TARGET)
-        wait(lambda: page.evaluate('!document.hasFocus() && !document.hidden'), 'native external blur')
+        away = focus_away(browser, canvas, toolbar)
         try:
-            wait(lambda: page.evaluate('!document.hasFocus()') and 'F24-' in events[start:], 'cleanup on the live socket')
+            wait(away, 'visible toolbar focus' if toolbar else 'native external blur')
+            wait(lambda: away() and 'F24-' in events[start:], 'cleanup on the live socket')
             wait(neutral, 'held input drained before local release')
-            assert page.evaluate('!document.hasFocus() && !document.hidden')
+            assert away()
             check['connection'] = connection()
             assert check['connection'] == result['connection']
         finally:
@@ -218,7 +263,20 @@ def exercise(run, session, browser, control, measurement, result):
     assert [(a['id'], a['active']) for a in after['applications']] == [(a['id'], a['active']) for a in before['applications']]
     focus()
     page.keyboard.up('Meta')
-    page.keyboard.press('b')
+    if result['test_missed_blur']:
+        check = result['external_reentry'] = dict(browser_pid=result['browser']['pid'])
+        start = len(events)
+        try:
+            release_outside(browser, presented, connection, check)
+            wait(lambda: page.evaluate('document.hasFocus()') and 'F24-' in events[start:],
+                 'cleanup on first input after returning to Firefox')
+        finally:
+            check['events'] = events[start:]
+        check_release(check['events'], False)
+        assert check['outside'] == connection() == result['connection']
+        assert order(wait(retired, 'external switcher retires without confirmation')) == order(before)
+    else:
+        page.keyboard.press('b')
     wait(lambda: notes()['active'] and qt()['text'] == 'ab' and neutral(), 'fresh input in original Notes')
 
     initial = result['original'] = rect()
@@ -247,7 +305,24 @@ def exercise(run, session, browser, control, measurement, result):
         assert all(original[key] == current[key] for key in ('pid', 'id', 'window_generation'))
 
 
-def verify(target, base, result):
+def identify_browser(browser, firefox):
+    pid = browser_window_pid(browser)
+    exe = Path('/proc', str(pid), 'exe')
+    binary = exe.resolve(strict=True)
+    kind = browser.browser.browser_type.name
+    assert kind == ('firefox' if firefox else 'chromium')
+    with exe.open('rb') as stream:
+        sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if firefox:
+        assert binary in (firefox, firefox.with_name('firefox-bin'))
+        with firefox.open('rb') as expected:
+            assert sha == hashlib.file_digest(expected, 'sha256').hexdigest()
+    else:
+        assert pid == browser.children[-1].pid and binary.name == 'chromium'
+    return dict(name=kind, version=browser.browser.version, pid=pid, sha256=sha)
+
+
+def verify(target, base, result, firefox, toolbar):
     run = base/'session'
     home = base/'home'
     home.mkdir()
@@ -265,24 +340,25 @@ def verify(target, base, result):
             driver = stack.enter_context(sync_playwright())
             environment = dict(HOME=str(browser_home), XDG_CONFIG_HOME=str(browser_home/'config'),
                                XDG_CACHE_HOME=str(browser_home/'cache'), XDG_RUNTIME_DIR=str(browser_home))
-            browser = stack.enter_context(closing(BrowserFixture(base, driver, size=(1280, 900), environment=environment)))
-            pid = browser_window_pid(browser)
-            assert pid == browser.children[-1].pid and Path('/proc', str(pid), 'exe').resolve().name == 'chromium'
-            result['browser'] = dict(name=browser.browser.browser_type.name, version=browser.browser.version, pid=pid)
-            with Path('/proc', str(pid), 'exe').open('rb') as executable:
-                result['browser']['sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
-            assert result['browser']['name'] == 'chromium'
-            # Use the original headed tab for native focus events. Change only the pixel ratio.
-            cdp = browser.page.context.new_cdp_session(browser.page)
-            cdp.send('Emulation.setDeviceMetricsOverride', dict(width=1280, height=900, deviceScaleFactor=2, mobile=False))
-            stack.enter_context(owned_process(['/usr/bin/xmessage', '-title', FOCUS_TARGET, 'Independent focus target'],
-                                               env=browser.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            browser = stack.enter_context(closing(BrowserFixture(
+                base, driver, size=(1280, 900), environment=environment, firefox=bool(firefox),
+                firefox_executable=firefox, device_scale_factor=2 if firefox else 1)))
+            result['browser'] = identify_browser(browser, firefox)
+            pid = result['browser']['pid']
+            if not firefox:
+                # Keep Chromium's original headed tab for native focus events.
+                cdp = browser.page.context.new_cdp_session(browser.page)
+                cdp.send('Emulation.setDeviceMetricsOverride',
+                         dict(width=1280, height=900, deviceScaleFactor=2, mobile=False))
+            if not toolbar or result['test_missed_blur']:
+                stack.enter_context(owned_process(['/usr/bin/xmessage', '-title', FOCUS_TARGET, 'Independent focus target'],
+                                                   env=browser.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             identities = result['start_ticks'] = process_identities(session, pid)
             exporter = session['remote_exporter']
             assert identities[exporter['pid']] == exporter['start_ticks']
             assert exporter['source_epoch'] == session['remote_input_source']
             measurement = stack.enter_context(closing(ViewerMeasurement(browser.page)))
-            exercise(run, session, browser, control, measurement, result)
+            exercise(run, session, browser, control, measurement, result, toolbar=toolbar)
             current = SESSION['read'](run/'session.json')
             assert current['remote_exporter'] == exporter and identities == process_identities(current, pid)
             assert control.request('metrics')['system_keys']['remote_cancel_key'] == 202
@@ -294,7 +370,17 @@ def verify(target, base, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, required=True, metavar=('STORE', 'NAME'))
+    parser.add_argument('--firefox-executable', type=Path, help='Playwright Firefox fixture')
+    parser.add_argument('--firefox-canvas-blur', action='store_true',
+                        help='test Firefox canvas-to-toolbar focus only, excluding external window blur')
+    parser.add_argument('--firefox-missed-blur', action='store_true',
+                        help='also require missed external blur and recovery on first input after X11 focus returns')
     args = parser.parse_args()
+    if args.firefox_missed_blur and not args.firefox_canvas_blur:
+        parser.error('--firefox-missed-blur requires --firefox-canvas-blur')
+    if args.firefox_canvas_blur and not args.firefox_executable:
+        parser.error('--firefox-canvas-blur requires --firefox-executable')
+    firefox = args.firefox_executable.resolve(strict=True) if args.firefox_executable else None
     if not __debug__:
         parser.error('assertions required')
     root = verification_root(ROOT)
@@ -302,10 +388,11 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='direct-cancel-', dir=root))
     print(base, flush=True)
     target = DesktopTarget(SESSION, args.installed_bundle)
-    result = dict(passed=False, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    result = dict(passed=False, focus_scope='canvas-to-toolbar' if args.firefox_canvas_blur else 'external-window',
+                  test_missed_blur=args.firefox_missed_blur, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     try:
         try:
-            verify(target, base, result)
+            verify(target, base, result, firefox, args.firefox_canvas_blur)
         finally:
             target.check_seal(result)
         result['passed'] = True
