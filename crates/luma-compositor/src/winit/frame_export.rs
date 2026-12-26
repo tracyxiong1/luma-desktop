@@ -7,7 +7,7 @@ use std::{
     mem::MaybeUninit,
     os::{
         fd::{AsFd, FromRawFd, OwnedFd, RawFd},
-        unix::fs::FileTypeExt,
+        unix::fs::{FileTypeExt, MetadataExt},
     },
     rc::Rc,
 };
@@ -28,7 +28,7 @@ use smithay::{
         },
     },
     reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction},
-    utils::{Physical, Rectangle, Size},
+    utils::{Clock, Monotonic, Physical, Rectangle, Size},
 };
 
 use crate::{
@@ -44,6 +44,7 @@ pub(super) struct FrameExport {
     request: Rc<Cell<Option<u8>>>,
     pending_damage: Rc<Cell<Option<Rectangle<i32, Physical>>>>,
     last_size: Cell<Option<Size<i32, Physical>>>,
+    trace_delivery: bool,
 }
 
 impl FrameExport {
@@ -97,6 +98,8 @@ impl FrameExport {
             request: pending,
             pending_damage,
             last_size: Cell::new(None),
+            trace_delivery: std::env::var_os("LUMA_TRACE_DELIVERY")
+                .is_some_and(|v| v == "segments"),
         }))
     }
 
@@ -169,14 +172,19 @@ impl FrameExport {
         request: u8,
         trace: bool,
     ) -> Result<Option<ExportTiming>, Error> {
-        let start = trace.then(Instant::now);
+        // A sealed memfd has the same inode at both ends of the channel.
+        // Keep the wire header and normal metrics unchanged for diagnostic runs.
+        let trace_start = self
+            .trace_delivery
+            .then(|| Clock::<Monotonic>::new().now().as_micros());
+        let start = (trace || self.trace_delivery).then(Instant::now);
         let mut pixels = File::from(memfd_create(
             "luma-output",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?);
         let (mut copied, mut readback, mut count, mut reversed) = (0, 0, 0, false);
         for (index, region) in regions.iter().enumerate() {
-            let begin = trace.then(Instant::now);
+            let begin = start.is_some().then(Instant::now);
             let mapping = renderer.copy_framebuffer(
                 target,
                 Rectangle::new(
@@ -229,12 +237,22 @@ impl FrameExport {
             &mut ancillary,
             SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
         )?;
-        Ok(start.map(|start| ExportTiming {
+        let timing = start.map(|start| ExportTiming {
             readback_us: readback,
             copy_framebuffer_us: copied,
             publish_us: micros(start.elapsed()).saturating_sub(readback),
             reversed,
             pixels: count,
-        }))
+        });
+        if let Some(begin) = trace_start {
+            let end = Clock::<Monotonic>::new().now().as_micros();
+            if let Ok(info) = pixels.metadata() {
+                eprintln!(
+                    "delivery_export {} {begin} {end} {copied} {readback} {count}",
+                    info.ino()
+                );
+            }
+        }
+        Ok(timing.filter(|_| trace))
     }
 }

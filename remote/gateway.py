@@ -40,7 +40,7 @@ from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BY
                           MAX_NAME_BYTES, MAX_OUTBOX_LIST_REQUEST, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
                           blocks, check_name, check_offer, check_upload_offer, read_directory_manifest)
 from remote_origin import https_origin
-from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
+from transport import BoundedWebSocket, BROWSER_LIMITS, DeliveryTrace, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
@@ -843,6 +843,7 @@ class Handler(ProxyRequestHandler):
         lease = None
         retirement_started = False
         stats = {'reason': 'client_disconnect'}
+        delivery = DeliveryTrace() if os.getenv('LUMA_TRACE_DELIVERY') == 'segments' else None
         try:
             with self.server.state_lock:
                 connection.socket = raw_socket
@@ -885,7 +886,7 @@ class Handler(ProxyRequestHandler):
                             stats = proxy(self.request, target, lambda: connection.stop.is_set() or
                                           self.server.stopping.is_set() or not owner.pump_allowed(lease),
                                           receipts=connection.receipts, interactive=connection.interactive,
-                                          image_cache=connection.image_cache,
+                                          image_cache=connection.image_cache, delivery=delivery,
                                           capture_input=(lambda events: owner.seat_input(lease, events))
                                           if control_input else None)
                     else:
@@ -929,6 +930,15 @@ class Handler(ProxyRequestHandler):
                 # The stop flag already invalidates media. Reap its process
                 # after the compositor has quarantined the old input lease.
                 stop_video(self.server, connection)
+        if delivery is not None:
+            # Publish only in the session directory, after input retirement.
+            # The browser-facing transport status stays small.
+            try:
+                temporary = self.server.run / 'remote-delivery.json.tmp'
+                temporary.write_text(json.dumps(dict(events=delivery.events, truncated=delivery.truncated)))
+                temporary.replace(self.server.run / 'remote-delivery.json')
+            except OSError:
+                stats['delivery_trace_error'] = True
         with self.server.state_lock:
             self.server.last_transport = stats
         temporary = self.server.run / 'remote-transport.json.tmp'

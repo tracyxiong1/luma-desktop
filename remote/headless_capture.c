@@ -84,6 +84,12 @@ static int64_t monotonic_ms(void) {
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
+static int64_t monotonic_us(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+
 static void forget_focus(void) {
     if (scroll_focus) sraRgnDestroy(scroll_focus);
     scroll_focus = NULL;
@@ -118,6 +124,11 @@ static void clear_refinement(void) {
 // keeping the negotiated quality for photographs and the following update.
 static sraRegion *lossless_popup;
 static int trace_enabled, saved_jpeg_quality = -1, saved_tight_compression;
+static int trace_segments;
+static int64_t encode_started;
+static unsigned encode_initial_bytes;
+static unsigned long long latest_export;
+static unsigned captures_since_encode;
 static int flat_scroll_strips(rfbClientPtr client) {
     int level = client->tightQualityLevel;
     if (client->turboQualityLevel < 0) return 0;
@@ -187,6 +198,14 @@ static void finish_delivery(rfbClientPtr client, int result) {
         client->tightCompressLevel = saved_tight_compression;
         saved_jpeg_quality = -1;
         if (trace_enabled) fprintf(stderr, "flat strips %d\n", result);
+    }
+    if (trace_segments) {
+        // An update may contain several captures or no new desktop pixels.
+        // Preserve those distinctions for the offline correlation.
+        const unsigned encoded = (unsigned)rfbStatGetSentBytes(client) - encode_initial_bytes;
+        fprintf(stderr, "delivery_encode %llu %lld %lld %u %d %u\n", latest_export,
+                (long long)encode_started, (long long)monotonic_us(), captures_since_encode, !!result, encoded);
+        captures_since_encode = 0;
     }
     if (!trace_enabled) return;
     struct timespec t;
@@ -415,6 +434,10 @@ static void trace_pull(rfbClientPtr client, rfbFramebufferUpdateRequestMsg *requ
 }
 
 static void track_scroll_damage(rfbClientPtr client) {
+    if (trace_segments) {
+        encode_initial_bytes = (unsigned)rfbStatGetSentBytes(client);
+        encode_started = monotonic_us();
+    }
     if (trace_enabled) fprintf(stderr, "encode_start %lld\n", (long long)monotonic_ms());
     if (strip.staged) {
         // This hook runs before the first intervening framebuffer update.
@@ -1889,6 +1912,7 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         }
         return 0;
     }
+    int64_t received = trace_segments ? monotonic_us() : 0;
     int fd = receive_fd(channel, header, sizeof(header));
     if (fd < 0) return -1;
     // A previous viewer may have left a next-frame request in flight. Never
@@ -1959,6 +1983,8 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
         return -1;
     }
     rfbClientPtr current = screen->clientHead;
+    int previous_damage = trace_segments && current &&
+        (!sraRgnEmpty(current->copyRegion) || !sraRgnEmpty(current->modifiedRegion));
     strip.pending = 0;
     if (current) save_strip(current);
     if (current && trace_enabled) {
@@ -1970,12 +1996,20 @@ static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
             !sraRgnEmpty(current->requestedRegion));
     }
     int64_t refresh_start = trace_enabled ? monotonic_ms() : 0;
+    int64_t refresh_begin = trace_segments ? monotonic_us() : 0;
     if (first_height) {
         refresh(screen, pixels, width, first_height, 0, y, FRAME_BAND);
         refresh(screen, (const char *)pixels + (size_t)width * first_height * 4,
                 width, height - first_height, 0, second_y, FRAME_BAND);
     } else {
         refresh(screen, pixels, width, height, x, y, partial ? PARTIAL_FRAME : FULL_FRAME);
+    }
+    if (trace_segments) {
+        latest_export = (unsigned long long)st.st_ino;
+        ++captures_since_encode;
+        fprintf(stderr, "delivery_capture %llu %lld %lld %lld %zu %d\n",
+                latest_export, (long long)received, (long long)refresh_begin,
+                (long long)monotonic_us(), bytes, previous_damage);
     }
     if (current && trace_enabled) {
         fprintf(stderr, "refresh_ms %lld %lld\n", (long long)refresh_start, (long long)monotonic_ms());
@@ -2067,7 +2101,9 @@ int main(int argc, char **argv) {
     screen->frameBuffer = calloc(3200 * 2400, 4);
     if (!screen->frameBuffer) return 1;
     screen->displayHook = track_scroll_damage;
-    trace_enabled = getenv("LUMA_TRACE_DELIVERY") != NULL;
+    const char *trace = getenv("LUMA_TRACE_DELIVERY");
+    trace_segments = trace && !strcmp(trace, "segments");
+    trace_enabled = trace && !trace_segments;
     screen->displayFinishedHook = finish_delivery;
     screen->desktopName = "Luma Desktop";
     screen->port = screen->ipv6port = screen->httpPort = screen->http6Port = 0;

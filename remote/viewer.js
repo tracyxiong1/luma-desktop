@@ -485,6 +485,16 @@ class ClearRFB extends RFB {
   }
 
   _framebufferUpdate() {
+    // Only the private measurement fixture subscribes. The health counter
+    // and rQlen both count reconstructed RFB bytes, including cached images.
+    // The message type has already been consumed at the first invocation.
+    if (!this._FBU.rects && !this.deliveryFrame && this.health &&
+        this._canvas.hasAttribute('data-luma-delivery-trace')) {
+      this.deliveryFrame = {start_ms: performance.now(), start_byte: this.health.receivedBytes - this._sock.rQlen - 1,
+        active_ms: 0, calls: 0, rectangles: [], truncated: false};
+    }
+    const trace = this.deliveryFrame;
+    const entered = trace ? performance.now() : 0;
     if (this.deferredPull && !this._FBU.rects) {
       clearTimeout(this.deferredPull);
       this.deferredPull = null;
@@ -666,9 +676,31 @@ class ClearRFB extends RFB {
       }
       this.health?.frameFragment();
     }
+    if (trace) {
+      const now = performance.now();
+      trace.active_ms += now - entered;
+      trace.calls++;
+      if (complete) {
+        trace.complete_ms = now;
+        trace.end_byte = this.health.receivedBytes - this._sock.rQlen;
+        trace.pending = this._display.pending();
+        this.deliveryFrame = null;
+        this._canvas.dispatchEvent(new CustomEvent('luma-delivery', {detail: trace}));
+      }
+    }
     return complete;
   }
   _handleRect() {
+    if (this.deliveryFrame && this._FBU.encoding >= 0) {
+      const {x, y, width, height} = this._FBU;
+      const {rectangles} = this.deliveryFrame;
+      // A rectangle can re-enter the handler until all fragments arrive.
+      const last = rectangles.at(-1);
+      if (!last || last[0] !== x || last[1] !== y || last[2] !== width || last[3] !== height) {
+        if (rectangles.length < 128) rectangles.push([x, y, width, height]);
+        else this.deliveryFrame.truncated = true;
+      }
+    }
     // The sweep marker is a separate RFB update. Queue its pixels only
     // once the following rectangle starts, so both share a display flip.
     if (this.sweepEdge) {

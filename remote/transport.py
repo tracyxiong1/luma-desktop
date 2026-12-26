@@ -415,7 +415,26 @@ class ImageCache:
         return encoded
 
 
-def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None, image_cache=0):
+class DeliveryTrace:
+    """Bounded metadata for one private diagnostic connection, without message contents."""
+
+    LIMIT = 16384
+
+    def __init__(self):
+        self.events = []
+        self.truncated = False
+
+    def mark(self, kind, size, payload=None):
+        if len(self.events) >= self.LIMIT:
+            self.truncated = True
+            return
+        # size counts reconstructed RFB bytes. A data frame's WebSocket
+        # payload can be shorter after image reuse, or longer on a cache miss.
+        self.events.append((kind, time.monotonic_ns() // 1000, time.thread_time_ns() // 1000, size, payload))
+
+
+def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
+          image_cache=0, delivery=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -586,6 +605,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                      'health': websocket.send_health}[kind](data)
                     if kind == 'data':
                         size = len(outgoing.popleft()[0])
+                        if delivery is not None:
+                            # Count the write once, after any partial WebSocket retries.
+                            delivery.mark('sent', size, len(data))
                         output_size -= size
                         if receipts:
                             websocket.sent_bytes += size
@@ -611,6 +633,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                     data = target.recv(min(2 * chunk if pair else chunk, output_limit - output_size))
                     if not data:
                         raise Expired('target_closed')
+                    if delivery is not None:
+                        delivery.mark('read', len(data))
                     if capture is not None:
                         capture.observe_capture(data)
                     now = time.monotonic()

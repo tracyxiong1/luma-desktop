@@ -144,7 +144,7 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, motionPoints, inputKind, windowPixelsOnly}) => {
+OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, deliveryTiming, motionPoints, inputKind, windowPixelsOnly}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = windowPixelsOnly ? null : canvas.getContext('2d');
@@ -169,9 +169,24 @@ OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, motionPoints, 
   if (initial !== sequence) return initial;
   const state = {samples: [], error: null, sequence, initial};
 
-  // Hook the pinned noVNC parser only inside this benchmark. An update must
-  // touch the marker, finish decoding, and show the exact numbered pixels.
   let restoreRfb = () => {};
+  if (deliveryTiming) {
+    // Luma reports the exact RFB byte range. Only credit an update when it
+    // intersects the marker and its completed pixels identify this click.
+    const delivered = ({detail}) => {
+      if (!pending || pending.rfb || detail.pending || detail.truncated || detail.start_ms < pending.start_ms) return;
+      if (!detail.rectangles.some(([x,y,w,h]) => y <= top && top < y+h && x < left+width && left < x+w)) return;
+      if (barcode() !== pending.sequence) return;
+      const {rectangles, ...matched} = detail;
+      pending.rfb = matched;
+    };
+    canvas.addEventListener('luma-delivery', delivered);
+    canvas.dataset.lumaDeliveryTrace = '1';
+    restoreRfb = () => {
+      canvas.removeEventListener('luma-delivery', delivered);
+      delete canvas.dataset.lumaDeliveryTrace;
+    };
+  }
   if (rfbTiming) {
     const {default: RFB} = await import('/novnc/core/rfb.js');
     const update = RFB.prototype._framebufferUpdate;
@@ -606,6 +621,8 @@ def main():
                         help='also observe numbered pixels on the browser window in its private Xvfb')
     parser.add_argument('--window-pixels-only', action='store_true',
                         help='measure the browser window without reading the browser canvas or instrumenting RFB')
+    parser.add_argument('--delivery-timing', action='store_true',
+                        help='trace one Headless pointer case across export, capture, gateway and browser')
     args = parser.parse_args()
     explicit_mode = bool(args.backend or args.viewer_mode)
     backend = args.backend or 'x11'
@@ -622,10 +639,15 @@ def main():
     if explicit_mode and not args.bandwidth_saving:
         args.automatic_bandwidth = True
     args.rfb_timing = args.rfb_timing or args.rfb_rectangles
+    if args.delivery_timing:
+        if (backend != 'headless' or args.input_kind != 'pointer' or args.window_pixels_only or args.rfb_timing
+                or args.bounding_canvas or len(args.links) != 1 or len(args.scales) != 1):
+            parser.error('--delivery-timing needs one headless pointer case without window-only or legacy RFB probes')
+        args.browser_window_timing = True
     if args.window_pixels_only and args.rfb_timing:
         parser.error('--window-pixels-only cannot be combined with --rfb-timing or --rfb-rectangles')
     args.browser_window_timing = args.browser_window_timing or args.window_pixels_only
-    if not args.window_pixels_only:
+    if not args.window_pixels_only and not args.delivery_timing:
         args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
     event = 'pointer' if args.input_kind == 'pointer' else 'key'
     if not 20 <= args.samples <= 1000:
@@ -690,6 +712,10 @@ def main():
                'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
                'tests/clients/x11_frame_marker.c')
     source_files = {path: ROOT/path for path in harness}
+    if args.delivery_timing:
+        source_files['scripts/delivery_measurement.py'] = ROOT/'scripts/delivery_measurement.py'
+        for path in ('crates/luma-compositor/src/winit/frame_export.rs', 'remote/headless_capture.c'):
+            source_files[path] = product_root/path
     source_files.update((path, product_root/path) for path in runtime)
     canvas_module = 'remote/canvas-damage.js'
     if (product_root/canvas_module).is_file():
@@ -709,6 +735,7 @@ def main():
               'bandwidth_mode': 'automatic' if args.automatic_bandwidth else 'manual',
               'expected_framebuffer_updates': args.expect_framebuffer_updates,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
+              'delivery_timing': args.delivery_timing,
               'rfb_rectangles': args.rfb_rectangles,
               'bounding_canvas_override': args.bounding_canvas,
               'browser_window_timing': args.browser_window_timing,
@@ -747,6 +774,7 @@ def main():
         if args.mixed_dpi_dual_output:
             flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', str(SECONDARY_SCALE)))
         process = subprocess.Popen([*launcher, *remote_flags, '--output-dir', str(run), *flags], cwd=product_root,
+                                   env=dict(os.environ, LUMA_TRACE_DELIVERY='segments') if args.delivery_timing else None,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -996,6 +1024,7 @@ def main():
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
                                                        sequence=sequence, rfbTiming=args.rfb_timing, inputKind=args.input_kind,
                                                        rfbRectangles=args.rfb_rectangles,
+                                                       deliveryTiming=args.delivery_timing,
                                                        windowPixelsOnly=args.window_pixels_only,
                                                        motionPoints=load_before['points'] if args.mixed_dpi_dual_output else []))
                 assert initial == sequence, (initial, sequence)
@@ -1165,6 +1194,13 @@ def main():
                     value = page.evaluate("fetch('/session').then(r => r.json())")
                     return value if not value['busy'] else None
                 case['server_transport'] = wait(released, 'lease release after measurement')['transport']['last']
+                if args.delivery_timing:
+                    from delivery_measurement import correlate
+                    wait(lambda: (run/'remote-delivery.json').exists(), 'gateway publishes private delivery trace')
+                    case['delivery'] = correlate(case, run, summarize)
+                    print('matched delivery samples', case['delivery']['complete_matches'], 'of', len(measured), flush=True)
+                    if not case['delivery']['complete_matches']:
+                        raise ValueError('No complete delivery sample could be attributed')
                 if proxy:
                     proxy.close()
                     proxy = None
