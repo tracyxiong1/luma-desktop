@@ -28,6 +28,14 @@ def verification_path(repo_root, path):
     return str(Path('.local/verification') / path.relative_to(verification_root(repo_root)))
 
 
+def source_digests(checkout, product, *, drivers, runtime):
+    """Record the verifier that ran and the product it actually launched."""
+    if set(drivers).intersection(runtime):
+        raise ValueError('Ambiguous verification and product source paths')
+    return {name: hashlib.sha256((root/name).read_bytes()).hexdigest()
+            for root, names in ((checkout, drivers), (product, runtime)) for name in names}
+
+
 def _identity(value):
     return [value.st_dev, value.st_ino, value.st_uid]
 

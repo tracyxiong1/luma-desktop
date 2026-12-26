@@ -12,10 +12,26 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import software_matrix
-from validation import verification_path, verification_root
+from validation import source_digests, verification_path, verification_root
 
 
 class MatrixTests(unittest.TestCase):
+    def test_verifier_and_product_are_hashed_from_separate_trees(self):
+        with TemporaryDirectory() as directory:
+            checkout, bundle = Path(directory), Path(directory)/'bundle'
+            bundle.mkdir()
+            (checkout/'driver').write_bytes(b'test')
+            (checkout/'runtime').write_bytes(b'new code')
+            (bundle/'runtime').write_bytes(b'installed')
+            result = source_digests(checkout, bundle, drivers=['driver'], runtime=['runtime'])
+            self.assertEqual(result['driver'], hashlib.sha256(b'test').hexdigest())
+            self.assertEqual(result['runtime'], hashlib.sha256(b'installed').hexdigest())
+            with self.assertRaises(ValueError):
+                source_digests(checkout, bundle, drivers=['runtime'], runtime=['runtime'])
+            (bundle/'runtime').unlink()
+            with self.assertRaises(FileNotFoundError):
+                source_digests(checkout, bundle, drivers=['driver'], runtime=['runtime'])
+
     def test_shared_run_parent_preserves_fixture_links(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

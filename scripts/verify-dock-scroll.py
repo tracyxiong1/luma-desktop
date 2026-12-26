@@ -16,7 +16,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, source_digests, verification_root, wait
 from validation_dock import bottom_dock_width, side_dock_height, activate_window, drag_bottom_thumb
 from validation_remote import RemoteInput
 
@@ -781,17 +781,13 @@ def main():
     args = parser.parse_args()
     if args.medium and args.keyboard_pages != 'bottom':
         parser.error('--medium requires --keyboard-pages bottom')
-    base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=ROOT / '.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=verification_root(ROOT)))
     print(base, flush=True)
     home, run = base / 'home', base / 'live'
     home.mkdir(mode=0o700)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
-    files = [Path(__file__), *(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py',
-             'scripts/capture.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/run-session.py'))]
-    result = dict(passed=False, remote_input=args.remote_input, sidebar=args.short_sidebar, checks=[],
-                  source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                 for path in files})
+    result = dict(passed=False, remote_input=args.remote_input, sidebar=args.short_sidebar, checks=[])
 
     def record(name, **details):
         print(name, flush=True)
@@ -810,7 +806,12 @@ def main():
             product, result['bundle'] = release.validate(name)
             launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                         'launch', '--bundle', name, '--']
-        result['product_shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+        result['source_sha256'] = source_digests(
+            ROOT, product, drivers=('scripts/verify-dock-scroll.py', 'scripts/verify-session-profile.py',
+                                    'scripts/capture.py', 'scripts/validation.py', 'scripts/validation_dock.py',
+                                    'scripts/validation_remote.py'),
+            runtime=('shell/Shell.qml', 'shell/main.py', 'scripts/run-session.py'))
+        result['product_shell_sha256'] = result['source_sha256']['shell/Shell.qml']
         profile = None
         if args.short_sidebar or args.keyboard_pages or args.compact_switcher:
             profile = base/'profile'
