@@ -31,18 +31,19 @@ struct Barrier {
 impl DropSite {
     // This identity also guards cleanup after the input lease is fenced.
     // The caller checks input permission separately for normal dispatch.
+    fn grabbed_location(&self, state: &Luma) -> Option<Point<f64, Logical>> {
+        let wm = state.xwm.as_ref()?;
+        if wm.id() != self.xwm || (self.published && wm.xdnd_import_held() != Some(self.grab)) {
+            return None;
+        }
+        let (source, grab, point) = state.xwayland_click_origin()?;
+        (grab == self.grab && source.wl_surface().as_ref() == Some(&self.source)).then_some(point)
+    }
+
     fn still_over(&self, state: &Luma) -> bool {
-        state.xwm.as_ref().is_some_and(|wm| {
-            wm.id() == self.xwm && (!self.published || wm.xdnd_import_held() == Some(self.grab))
-        }) && state
-            .xwayland_click_origin()
-            .is_some_and(|(source, grab, point)| {
-                grab == self.grab
-                    && source.wl_surface().as_ref() == Some(&self.source)
-                    && state
-                        .xwayland_drop_site(point)
-                        .is_some_and(|(site, _)| site == self.target)
-            })
+        self.grabbed_location(state)
+            .and_then(|point| state.xwayland_drop_site(point))
+            .is_some_and(|(site, _)| site == self.target)
     }
 
     fn deliver(&mut self, state: &mut Luma) {
@@ -216,12 +217,35 @@ impl Luma {
             "finished X11 drag barrier"
         );
         // A failure only resumes ordinary delivery. It cannot accept a drop.
-        if !self.session_locked()
-            && self.remote_input.input_source() == Some(site.input)
-            && site.still_over(self)
+        if self.session_locked() || self.remote_input.input_source() != Some(site.input) {
+            return true;
+        }
+        let Some(point) = site.grabbed_location(self) else {
+            return true;
+        };
+        if self
+            .xwayland_drop_site(point)
+            .is_some_and(|(target, _)| target == site.target)
         {
             site.deliver(self);
             self.xwayland_drop_target = Some(site);
+        } else if site.motion.is_some()
+            && !site.published
+            && self
+                .xwm
+                .as_ref()
+                .is_some_and(|wm| wm.xdnd_import_held().is_none())
+            && self
+                .seat
+                .get_pointer()
+                .and_then(|p| p.current_focus())
+                .is_some_and(|focus| focus.surface == site.source)
+        {
+            // A disappearing target invalidates the drop site, not the
+            // ordinary motion already addressed to this exact ClickGrab.
+            // An up at the previous location could click the source widget.
+            tracing::debug!("resuming ordinary X11 motion after target changed");
+            site.deliver(self);
         }
         true
     }
