@@ -113,3 +113,92 @@ class FirefoxViewportTests(unittest.TestCase):
                 churn(desk, None, Mock(), ['lease'], 1.25, None, result)
         self.assertEqual(result['churn_cycles'], [])
         self.assertEqual(result['last_churn_attempt']['presented_configuration_id'], 12)
+
+
+class ChurnDockTests(unittest.TestCase):
+    def test_artwork_requires_both_sides_of_the_binding_and_paper_at_the_hit_point(self):
+        desk = Mock()
+        gold, paper, empty = (255, 190, 21), (250, 250, 250), (36, 74, 127)
+        for scale in (1, 1.25, 1.5, 2):
+            top = round(100 - 12*scale)
+            line = [[i, gold, gold] for i in range(top, top+round(5*scale))]
+            below = [[i, paper, paper] for i in range(95, 106)]
+            desk.canvas.evaluate.return_value = line + below
+            self.assertTrue(DRIVER['notes_artwork'](desk, 150, 100, scale))
+            for missing in (below, line, [[i, gold, empty] for i, *_ in line] + below,
+                            line + [[i+50, paper, paper] for i, *_ in below]):
+                desk.canvas.evaluate.return_value = missing
+                self.assertIsNone(DRIVER['notes_artwork'](desk, 150, 100, scale))
+
+    def test_churn_click_uses_browser_mapping_and_requires_the_same_window_and_output(self):
+        activate = DRIVER['click_notes_pin']
+        note = dict(id=5, pid=55, window_generation='2', app_id='org.luma.Probe', role='application')
+        desk = Mock()
+        desk.point.return_value = (42, 48)
+        desk.window.return_value = dict(note, active=True)
+        canvas = dict(configuration_id=17, presented_configuration_id=17, scale=2)
+        active = dict(id=4, active=True, app_id='org.luma.OutputProbe', role='application')
+        desk.state.return_value = dict(output_canvas=canvas, windows=[active])
+
+        def input_event(control, run, target, click):
+            self.assertEqual(target, 5)
+            click('mousemove', 87, 94, 'click', 1)
+            return dict(clicks=1, drags=[])
+
+        with patch.dict(activate.__globals__, activate_window=input_event, notes_artwork=Mock(return_value=True)):
+            result = {}
+            activate(desk, note, 17, result)
+            desk.point.assert_called_once_with(87, 94)
+            desk.mouse_click.assert_called_once_with(42, 48)
+            self.assertEqual(result['activated'], 5)
+            for mutation in (dict(active=False), dict(window_generation='3'), dict(pid=56)):
+                desk.window.return_value = {**note, 'active': True, **mutation}
+                with self.assertRaises(AssertionError):
+                    activate(desk, note, 17, {})
+            desk.mouse_click.reset_mock()
+            canvas['presented_configuration_id'] = 16
+            with self.assertRaises(AssertionError):
+                activate(desk, note, 17, {})
+            desk.mouse_click.assert_not_called()
+
+
+class ChurnTextTests(unittest.TestCase):
+    def test_detects_lost_or_extra_ink_and_subtle_edge_changes(self):
+        from PIL import Image
+        compare = DRIVER['text_difference']
+        source = Image.frombytes('RGB', (3, 1), bytes([0, 0, 0, 255, 255, 255, 130, 130, 130]))
+        decoded = Image.frombytes('RGB', (3, 1), bytes([255, 255, 255, 0, 0, 0, 130, 130, 131]))
+        self.assertEqual(compare(source, source)['different_pixels'], 0)
+        self.assertEqual(compare(source, decoded), dict(ink=1, lost_ink=1, added_ink=1,
+                                                        different_pixels=3, max_channel_error=255))
+        with self.assertRaisesRegex(AssertionError, 'no text'):
+            compare(Image.new('RGB', (3, 1), 'white'), decoded)
+
+    def test_checks_native_density_and_both_settled_samples(self):
+        import base64
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        compare = DRIVER['check_static_text']
+        for scale in (1, 2):
+            with self.subTest(scale=scale), TemporaryDirectory() as directory:
+                report = Path(directory)/'probe.json'
+                source = Image.new('RGB', (210*scale, 32*scale), 'black')
+                source.save(Path(directory)/f'probe-text-{scale}x.png')
+                data = dict(width=1400*scale, height=600*scale, css=[1400, 600], dpr=scale,
+                            pixels=base64.b64encode(source.convert('RGBA').tobytes()))
+                canvas = dict(scale=scale, physical_width=data['width'], physical_height=data['height'])
+                right = dict(scale=scale, rotation=0, width=700, height=600)
+                qt = dict(fullscreen=True, dpr=scale, surface_size=[700, 600], content_origin=[0, 0])
+                desk = Mock()
+                read = compare.__globals__['helpers']
+                with patch.object(read, 'read', return_value=qt):
+                    desk.canvas.evaluate.side_effect = [data, data]
+                    row = {}
+                    compare(desk, report, canvas, right, row)
+                    self.assertEqual(row['region'], [920*scale, 180*scale, *source.size])
+                    self.assertEqual(row['source_sha256'], row['decoded_sha256'])
+                    altered = dict(data, pixels=base64.b64encode(bytes([255])*4*source.width*source.height))
+                    for invalid in (altered, dict(data, css=[1399, 600])):
+                        desk.canvas.evaluate.side_effect = [data, invalid]
+                        with self.assertRaises(AssertionError):
+                            compare(desk, report, canvas, right, {})

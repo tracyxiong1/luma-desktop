@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise virtual dual output through an authenticated Chromium or Firefox viewer."""
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -23,6 +24,7 @@ from releasectl import Releases
 from remote_measurement import ViewerMeasurement, check_capture, link_mode
 from session_profile import SessionProfile
 from validation import wait
+from validation_dock import activate_window
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -273,6 +275,108 @@ def qt_output_geometry(report, *outputs, window_dpr=None):
     return wait(matched, f'Qt output geometry matches the compositor: {expected}')
 
 
+def notes_artwork(desk, x, y, scale):
+    # Read the decoded pixels at the actual hit point. Both sides must show
+    # the Notes gold binding above its white paper, not just the Dock glass.
+    rows = desk.canvas.evaluate("""(canvas, [x, y, scale]) => {
+        const dx = Math.round(5 * scale), width = 2*dx + 1;
+        const top = y - Math.round(30 * scale), height = Math.round(39 * scale);
+        const pixels = canvas.getContext('2d').getImageData(x-dx, top, width, height).data;
+        const rgb = offset => Array.from(pixels.subarray(offset, offset+3));
+        return Array.from({length: height}, (_, i) =>
+            [top+i, rgb(4*i*width), rgb(4*((i+1)*width-1))]);
+    }""", [x, y, scale])
+    binding = [py for py, *pair in rows if py < y and all(r >= 220 and g >= 130 and b <= 120
+                                                           for r, g, b in pair)]
+    paper = [py for py, *pair in rows if abs(py-y) <= 5*scale and all(min(rgb) >= 225 for rgb in pair)]
+    if len(binding) >= 2*scale and len(paper) >= 3*scale and binding[-1] < paper[0]:
+        return dict(binding=[binding[0], binding[-1]], paper=[paper[0], paper[-1]])
+
+
+def click_notes_pin(desk, note, serial, evidence):
+    def click(*command):
+        move, x, y, action, button = command
+        assert (move, action, button) == ('mousemove', 'click', 1)
+        state = desk.state()
+        canvas = state['output_canvas']
+        assert canvas['configuration_id'] == canvas['presented_configuration_id'] == serial
+        active, = (w for w in state['windows'] if w['active'] and w['role'] == 'application')
+        assert active['app_id'] == dual.APP and active['id'] != note['id']
+        evidence.update(configuration_id=serial, from_window=active['id'], target=note['id'], physical=[x, y])
+        evidence['artwork'] = wait(lambda: notes_artwork(desk, x, y, canvas['scale']),
+                                   'Notes artwork at the Dock activation point in the browser')
+        evidence['css'] = desk.point(x, y)
+        desk.mouse_click(*evidence['css'])
+
+    # Reuse the Shell's visible activation span, excluding its pin drag grip.
+    hit = activate_window(desk.control, desk.run, note['id'], click)
+    assert hit['clicks'] == 1 and not hit['drags']
+    current = desk.window(note['app_id'])
+    assert current['active'] and all(current[key] == note[key] for key in ('id', 'pid', 'window_generation'))
+    assert desk.state()['output_canvas']['configuration_id'] == serial
+    evidence.update(activated=current['id'], window_generation=current['window_generation'])
+
+
+def text_difference(source, decoded):
+    from PIL import ImageChops
+    assert source.size == decoded.size and source.mode == decoded.mode == 'RGB'
+    red, green, blue = ImageChops.difference(source, decoded).split()
+    delta = ImageChops.lighter(red, ImageChops.lighter(green, blue))
+    # Same dark-ink cutoff as x11_scroll_pixels.c. Also compare every RGB
+    # channel to catch changes to antialiasing or subpixel edges.
+    src = source.getchannel('G').point(lambda value: 255 if value < 128 else 0)
+    dst = decoded.getchannel('G').point(lambda value: 255 if value < 128 else 0)
+    ink = src.histogram()[255]
+    assert ink, 'the source contains no text'
+    return dict(ink=ink, lost_ink=ImageChops.subtract(src, dst).histogram()[255],
+                added_ink=ImageChops.subtract(dst, src).histogram()[255],
+                different_pixels=delta.width * delta.height - delta.histogram()[0],
+                max_channel_error=delta.getextrema()[1])
+
+
+def check_static_text(desk, report, canvas, right, row):
+    from PIL import Image
+    scale = int(canvas['scale'])
+    assert scale in (1, 2) and right['scale'] == scale and not right['rotation']
+    path = report.with_name(f'probe-text-{scale}x.png')
+    def ready():
+        current = helpers.read(report)
+        return (current.get('fullscreen') and current.get('dpr') == scale and path.is_file()
+                and current.get('surface_size') == [right['width'], right['height']]
+                and current.get('content_origin') == [0, 0])
+
+    wait(ready, 'unrotated fullscreen Qt text sample at the requested density')
+    with Image.open(path) as original:
+        source = original.convert('RGB')
+    assert source.size == (210 * scale, 32 * scale)
+    x = canvas['physical_width']//2 + 220*scale
+    y = 180*scale
+    region = [x, y, *source.size]
+    row.update(scale=scale, source_sha256=hashlib.sha256(source.tobytes()).hexdigest(), region=region)
+
+    def sample():
+        data = desk.canvas.evaluate("""(canvas, region) => {
+            const bytes = canvas.getContext('2d').getImageData(...region).data;
+            let raw = '';
+            for (let i=0; i<bytes.length; i+=8192) raw += String.fromCharCode(...bytes.subarray(i,i+8192));
+            const box = canvas.getBoundingClientRect();
+            return {pixels: btoa(raw), dpr: devicePixelRatio, width: canvas.width, height: canvas.height,
+                    css: [box.width, box.height]};
+        }""", region)
+        assert data['dpr'] == scale
+        assert [data['width'], data['height']] == [canvas['physical_width'], canvas['physical_height']]
+        row.update(css=data['css'], css_to_frame=[extent * scale / data[key]
+                                                for extent, key in zip(data['css'], ('width', 'height'))])
+        decoded = Image.frombytes('RGBA', source.size, base64.b64decode(data['pixels'])).convert('RGB')
+        row.update(decoded_sha256=hashlib.sha256(decoded.tobytes()).hexdigest(), **text_difference(source, decoded))
+        return row['different_pixels'] == 0
+
+    # Wait for the new buffer, then require a second exact sample at rest.
+    wait(sample, 'lossless Qt text in browser', 5)
+    desk.page.wait_for_timeout(200)
+    assert sample() and row['css_to_frame'] == [1, 1], row
+
+
 def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result):
     page = desk.page
     state = desk.state()
@@ -379,8 +483,18 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
 
         wait(colors_visible, 'both current screen colors in the decoded browser canvas')
 
+        if result['check_churn_text'] and target_rotation == 0 and dpr in (1, 2):
+            check['step'] = 'static text'
+            check['text'] = {}
+            check_static_text(desk, report, canvas, right, check['text'])
+
         check['step'] = 'input'
         check['right_click'] = click_probe(right, 95 + (index % 7) * 6, 130)
+        if result['check_churn_dock']:
+            check['step'] = 'Dock activation'
+            check['dock_click'] = {}
+            click_notes_pin(desk, note, serial, check['dock_click'])
+            check['step'] = 'Notes input'
         desk.mouse_click(*desk.window_point(note, left, 100, 180))
         notes_report = desk.run/'qt-ime.json'
         wait(lambda: helpers.read(notes_report).get('focused'), 'browser click focuses Notes on the primary output')
@@ -398,6 +512,9 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
 
     if right['rotation'] != 0:
         rotate(0)
+    if result['check_churn_text']:
+        assert {c['text']['scale'] for c in records if 'text' in c} == {1, 2}
+    return original_note
 
 
 def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record, result):
@@ -1476,7 +1593,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     desk.browser_checked(page.locator('#resize'), True)
 
     if result['requested_churn_cycles']:
-        exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result)
+        original_note = exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result)
         record('repeated dual-output dimensions, DPR, rotation, layouts and browser input remain consistent',
                cycles=len(result['churn_cycles']))
     viewport(1132, 825, 1.5)
@@ -1492,6 +1609,11 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     stale = page.evaluate('async lease => (await fetch("/output?lease=" + lease)).status', leases[0])
     assert stale == 409
     position = click_probe(after_right, 170, 180)
+    if result['check_churn_dock']:
+        serial = desk.state()['output_canvas']['configuration_id']
+        result['reconnected_dock_click'] = {}
+        click_notes_pin(desk, original_note, serial, result['reconnected_dock_click'])
+        click_probe(after_right, 170, 180)
     await_restore = desk.window(dual.APP)['id']
     assert await_restore == original['id']
     page.keyboard.press('F11')
@@ -1533,6 +1655,10 @@ def main():
                         help='hold the fresh RFB SetEncodings briefly before releasing it in order')
     parser.add_argument('--reconnect-before-replug-presents', action='store_true',
                         help='reconnect at the same framebuffer size while the accepted replug is still pending')
+    parser.add_argument('--check-churn-text', action='store_true',
+                        help='compare fine Qt text with decoded pixels at native 1x and 2x in unrotated cycles')
+    parser.add_argument('--check-churn-dock', action='store_true',
+                        help='activate the original Notes via its visible Dock icon every cycle and after reconnect')
     parser.add_argument('--churn-cycles', type=int, default=0,
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--foreground-rotation', action='store_true',
@@ -1557,6 +1683,10 @@ def main():
         parser.error('--delay-replug-encodings requires --interrupt-replug')
     if args.reconnect_before_replug_presents and (not args.interrupt_replug or args.delay_replug_encodings):
         parser.error('--reconnect-before-replug-presents requires --interrupt-replug without --delay-replug-encodings')
+    if args.check_churn_text and (args.secondary_scale is not None or args.churn_cycles < 19):
+        parser.error('--check-churn-text needs 1x and 2x on the unrotated secondary (at least 19 cycles, no fixed scale)')
+    if args.check_churn_dock and not args.churn_cycles:
+        parser.error('--check-churn-dock requires --churn-cycles')
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
     if args.foreground_rotation and args.firefox_executable is not None:
@@ -1580,7 +1710,8 @@ def main():
                   delay_replug_encodings=args.delay_replug_encodings,
                   reconnect_before_replug_presents=args.reconnect_before_replug_presents,
                   seam_drag_loss=args.seam_drag_loss,
-                  requested_churn_cycles=args.churn_cycles,
+                  check_churn_text=args.check_churn_text,
+                  requested_churn_cycles=args.churn_cycles, check_churn_dock=args.check_churn_dock,
                   requested_hotplug_cycles=args.hotplug_cycles if args.hotplug else 0,
                   profile=args.profile)
 
@@ -1628,7 +1759,8 @@ def main():
             trace = base/'output-probe-wayland.log' if args.trace_probe_wayland else None
             if trace is not None:
                 result['probe_wayland_trace'] = trace.name
-            report = dual.install_probe(base, profile, run, session_root=product, wayland_trace=trace)
+            report = dual.install_probe(base, profile, run, session_root=product, wayland_trace=trace,
+                                        text_reference=args.check_churn_text)
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
                 result['installed_bundle']['runtime'] = checks['check_release'](session, product, bundle)

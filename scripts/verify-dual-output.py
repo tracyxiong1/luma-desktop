@@ -26,7 +26,7 @@ COLOR = (204, 40, 64)
 
 
 def install_probe(base, profile, run, *, paint_switch=False, close_marker=None, session_root=ROOT,
-                  wayland_trace=None):
+                  wayland_trace=None, text_reference=False):
     state = run/'output-probe.json'
     script = base/'output-probe.py'
     script.write_text('''import json, os, sys, time
@@ -46,12 +46,44 @@ class Probe(QWidget):
     last_click = None
     click_count = 0
 
+    if TEXT_REFERENCE:
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            scale = self.devicePixelRatioF()
+            if self.isFullScreen() and scale in (1, 2):
+                sample = text_image(int(scale))
+                painter = QPainter(self)
+                painter.drawImage(220, 180, sample)
+                painter.end()
+
     def mousePressEvent(self, event):
         if event.position().y() < 30:
             self.windowHandle().startSystemMove()
         else:
             self.last_click = [event.position().x(), event.position().y()]
             self.click_count += 1
+
+if TEXT_REFERENCE:
+    from functools import lru_cache
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    @lru_cache(maxsize=2)
+    def text_image(scale):
+        image = QImage(210*scale, 32*scale, QImage.Format_RGB32)
+        image.fill(QColor('white'))
+        pen = QPainter(image)
+        font = pen.font()
+        font.setPixelSize(11*scale)
+        pen.setFont(font)
+        pen.setPen(QColor('black'))
+        pen.drawText(8*scale, 20*scale, 'Luma 1Il| 0123456789 文本细节 i.f.')
+        pen.end()
+        image.setDevicePixelRatio(scale)
+        path = Path(REPORT).with_name(f'probe-text-{scale}x.png')
+        temporary = path.with_suffix('.tmp')
+        assert image.save(str(temporary), 'PNG')
+        temporary.replace(path)
+        return image
 
 app = QApplication(sys.argv)
 app.setDesktopFileName(APP_ID)
@@ -85,6 +117,7 @@ timer.start()
 raise SystemExit(app.exec())
 '''.replace('SCRIPTS', repr(str(session_root/'scripts'))).replace('APP_ID', repr(APP))
        .replace('REPORT', repr(str(state))).replace('PAINT_SWITCH', repr(paint_switch))
+       .replace('TEXT_REFERENCE', repr(text_reference))
        .replace('CLOSE_MARKER', repr(str(close_marker) if close_marker else None))
        .replace('WAYLAND_TRACE', repr(str(wayland_trace) if wayland_trace else None)))
     data = profile/'data'
