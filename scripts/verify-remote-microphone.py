@@ -2,6 +2,7 @@
 """Record a browser microphone through the remote desktop's private PulseAudio source."""
 import argparse
 from array import array
+import base64
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -26,7 +28,8 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
-from validation import path_identity, wait
+from remote_measurement import SOLID_CANVAS
+from validation import path_identity, verification_root, wait
 from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,8 +153,41 @@ def exercise_system_firefox(root, browser, binary, url, destination, control, lo
         connection.unlink(missing_ok=True)
 
 
-def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility):
+def check_direct_capture(desk):
+    """Only a browser recording from our private virtual source counts."""
+    if desk.direct is None:
+        return
+    assert AUDIO['direct_connection'](desk) == desk.direct['connections'][-1]
+    index, = (entry['index'] for entry in AUDIO['audio_call'](desk.speaker, 'list', 'sources')
+              if entry['name'] == MICROPHONE_SOURCE)
+    stream, = (entry for entry in AUDIO['audio_call'](desk.speaker, 'list', 'source-outputs')
+               if entry['source'] == index)
+    pid = AUDIO['browser_audio_pid'](stream, desk.direct['browser']['pid'])
+    desk.direct.setdefault('recordings', []).append(dict(connection=len(desk.leases), stream_pid=pid))
+
+
+def check_direct_connections(desk, expected):
+    if desk.direct is None:
+        return
+    assert AUDIO['direct_connection'](desk) == desk.direct['connections'][-1] and not desk.errors
+    assert len(desk.leases) == len(set(desk.leases)) == len(desk.direct['connections']) == expected
+    assert {row['connection'] for row in desk.direct['recordings']} == set(range(1, expected+1))
+    desk.measurement.close()
+
+
+def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility,
+             *, display_session=None):
     page = browser.page
+
+    def screenshot(name):
+        if display_session is None:
+            page.screenshot(path=str(root/name))
+            return
+        # page.screenshot() restores the original tab's default 1x viewport.
+        # Capture directly so the 2x viewer never negotiates a smaller output.
+        png = display_session.send('Page.captureScreenshot', {'format': 'png'})
+        (root/name).write_bytes(base64.b64decode(png['data'], validate=True))
+
     button = page.locator('#microphone')
     status = page.locator('#microphone-status')
     assert page.request.get(desk.base+'/session').json()['microphone'] == MICROPHONE_FORMAT
@@ -171,7 +207,9 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     def start():
         button.click()
         expect(button).to_have_attribute('aria-pressed', 'true', timeout=7000)
-        return record_level(destination, log, True)
+        peak = record_level(destination, log, True)
+        check_direct_capture(desk)
+        return peak
 
     assert page.evaluate('micRequests') == 0
     assert not sink_input()
@@ -195,7 +233,7 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     assert record_level(destination, log, False, device=SINK+'.monitor') == 0
     record('browser permission and explicit start deliver the 617 Hz tone to the default remote source only',
            sample_rate=RATE, tone_peak=peak)
-    page.screenshot(path=str(root/'microphone-toolbar.png'))
+    screenshot('microphone-toolbar.png')
 
     tone = root/'desktop-output.raw'
     AUDIO['generate_tone'](tone)
@@ -221,6 +259,9 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     wait(lambda: (commands/'locked').exists(), 'real lock')
     (commands/'draw').touch()
     wait(lambda: (commands/'keyboard').exists(), 'locker focused')
+    if desk.direct is not None:
+        wait(lambda: page.locator('#desktop canvas').evaluate(SOLID_CANVAS, AUDIO['LOCK']['LOCK_COLOR']),
+             'the browser presents the entire lock surface')
     stopped()
     expect(status).to_contain_text('桌面已锁定')
     locked_close = page.evaluate('window.micClose')
@@ -229,7 +270,12 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     expect(status).to_contain_text('桌面已锁定')
     stopped()
     page.locator('canvas').focus()
+    if desk.direct is not None:
+        assert not (commands/'credential-started').exists()
+        assert AUDIO['direct_connection'](desk) == desk.direct['connections'][-1]
     page.keyboard.press('a')
+    if desk.direct is not None:
+        wait(lambda: (commands/'credential-started').exists(), 'the original locker receives the first key')
     page.keyboard.press('Enter')
     wait(lambda: (commands/'unlocked').exists(), 'real unlock')
     assert not sink_input()
@@ -267,15 +313,18 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
         expect(button).to_have_attribute('aria-pressed', 'false')
         assert not sink_input() and page.evaluate('micRequests') == requested
         assert desk.leases[-1] == current_lease and desk.owner()['browser_lease'] == current_lease
-        page.screenshot(path=str(root/'microphone-tab-return.png'))
+        screenshot('microphone-tab-return.png')
         peak = start()
         assert page.evaluate('micRequests') == requested + 1
         record('real tab switching stops the microphone, explains why and requires another click on the same lease',
                visibility=visibility, silent_level=silence, microphone_peak=peak, same_lease=True)
 
+    check_direct_connections(desk, 2)
     page.goto('about:blank')
     wait(lambda: not sink_input(), 'page exit retires the microphone writer')
     wait(lambda: desk.owner()['phase'] == 'fenced', 'page exit fences the desktop lease')
+    if desk.direct is not None:
+        assert desk.owner()['terminal_count'] == desk.direct['connections'][-1]['expected_terminal']
     record('leaving the page closes capture and fences the old browser lease')
     assert not desk.errors, desk.errors
 
@@ -296,6 +345,10 @@ def check_desktop_input(desk, value, dpr, logical_size=(1280, 800)):
     output = state['outputs'][0]
     scale = output['scale']
     assert scale == dpr
+    if desk.direct is not None:
+        # HD follows the viewport. Match the frame actually presented at negotiation.
+        viewer = desk.direct['connections'][-1]['viewer']
+        logical_size = (viewer['width']/dpr, viewer['height']/dpr)
     assert (output['width'], output['height']) == logical_size
     # The first line starts below the 44 px title bar and 20 px editor
     # padding. A stacked title adds 20 px, still inside this same strip.
@@ -412,6 +465,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
         else:
             record('the delayed RFB handshake selects lossless Tight before the first framebuffer request')
     pcm_peak = record_level(destination, log, True)
+    check_direct_capture(desk)
     channel = proxy.latest()
     assert channel['channel'] == '/microphone'
     original_lease = desk.leases[-1]
@@ -462,6 +516,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     record_level(destination, log, True)
     assert proxy.latest() is channel and page.evaluate('micRequests') == original_requests
     assert desk.leases[-1] == original_lease and desk.owner()['browser_lease'] == original_lease
+    check_direct_capture(desk)
     record('a brief microphone-only upstream pause recovers on the same capture and lease')
 
     channel['blocked'] = {'up'}
@@ -471,6 +526,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     expect(page.locator('body')).to_have_attribute('data-state', 'connected')
     assert record_level(destination, log, False) == 0
     assert desk.leases[-1] == original_lease and desk.owner()['phase'] == 'active'
+    check_direct_connections(desk, 1)
     record('a microphone-only upstream stall releases the real capture while the desktop remains connected')
     if expect_bandwidth:
         wait(lambda: page.evaluate('performance.now()') >= 18000, 'startup assets are older than the original connection')
@@ -490,12 +546,14 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
             check_firefox_resize(desk, result, record, dpr)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     product = parser.add_mutually_exclusive_group()
     product.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     product.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                          help='launch and verify an installed sealed bundle')
+    parser.add_argument('--direct-desktop', action='store_true',
+                        help='verify Headless HD at 2x on a sealed release, optionally over a shaped link')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path)
     visibility = parser.add_mutually_exclusive_group()
@@ -512,9 +570,29 @@ def main():
     mode.add_argument('--expect-automatic', action='store_true', help='require Tight on a delayed RFB handshake')
     mode.add_argument('--expect-bandwidth', action='store_true', help='require Tight on slow startup downloads')
     parser.add_argument('--degrade-desktop', action='store_true', help='apply the profile after the direct desktop connects')
-    parser.add_argument('--dpr', type=float, choices=(1,1.25,1.5,2), default=1)
+    parser.add_argument('--dpr', type=float, choices=(1,1.25,1.5,2), help='default 1 for X11 and 2 for HD')
     parser.add_argument('--resize-bits-per-second', type=int, help='change the shared bit rate immediately before the Firefox 2x resize')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not __debug__:
+        parser.error('assertions are required')
+    if args.dpr is None:
+        args.dpr = 2 if args.direct_desktop else 1
+    if args.direct_desktop:
+        if not args.installed_bundle:
+            parser.error('--direct-desktop requires --installed-bundle STORE NAME')
+        if args.dpr != 2:
+            parser.error('--direct-desktop requires --dpr 2')
+        if (args.bandwidth_saving or args.degrade_desktop or args.expect_automatic or args.expect_bandwidth
+                or args.resize_bits_per_second is not None):
+            parser.error('manual encoding, automatic Tight selection tests and fixed-size resize require X11')
+        if args.system_firefox_executable:
+            parser.error('the separate system Firefox tab test requires X11')
+        if args.shape_desktop and not (args.one_way_delay_ms or args.bits_per_second):
+            parser.error('--shape-desktop requires an impairment')
+        if args.native_tab_visibility and (args.one_way_delay_ms or args.bits_per_second):
+            parser.error('tab switching requires the unshaped scenario')
+        if args.firefox_executable:
+            args.firefox_executable = args.firefox_executable.resolve(strict=True)
     if args.native_tab_visibility and not args.firefox_executable:
         parser.error('--native-tab-visibility requires --firefox-executable')
     if args.system_firefox_executable:
@@ -530,6 +608,21 @@ def main():
                                                 and args.firefox_executable and args.dpr == 2)
     ):
         parser.error('--resize-bits-per-second must be positive and requires a shared link, slow startup and Firefox at 2x')
+    return args
+
+
+def session_flags(args, profile, locker, session_root):
+    flags = ['--profile', profile, '--with-remote-audio', '--with-remote-microphone',
+             '--session-locker', str(locker)]
+    if args.direct_desktop:
+        flags.append('--direct-desktop')
+    elif supports_remote_fixed_size(session_root):
+        flags.append('--remote-fixed-size')
+    return flags
+
+
+def main():
+    args = parse_args()
     session_root = args.session_root.resolve(strict=True)
     launcher = None
     check_release = None
@@ -542,13 +635,26 @@ def main():
         check_release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))['check_release']
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', bundle_name, '--']
-    root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=ROOT/'.local'))
+    base = verification_root(ROOT) if args.direct_desktop else ROOT/'.local'
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=base))
     print(root, flush=True)
     paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/connection-health.js',
              'remote/transport.py', 'remote/index.html',
              'remote/style.css', 'remote/viewer.js', 'remote/microphone.js', 'remote/microphone-processor.js']
     result = dict(passed=False, checks=[], source_sha256={
         name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in paths})
+    if check_release:
+        result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'],
+                                          payload_sha256=manifest['payload']['sha256'], sealed_after_run=False)
+    direct = None
+    if args.direct_desktop:
+        selection = releases.state()
+        direct = result['direct_desktop'] = {}
+        drivers = ('verify-remote-microphone.py', 'verify-remote-audio.py', 'verify-remote-release-bundle.py',
+                   'verify-headless.py', 'remote_measurement.py', 'measurement_window.py', 'browser_fixture.py',
+                   'remote_audio.py', 'verify-session-profile.py', 'verify-session-lock.py', 'validation_remote.py')
+        result['driver_sha256'] = {path: AUDIO['digest'](ROOT/'scripts'/path) for path in drivers}
 
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
@@ -561,16 +667,13 @@ def main():
     locker = root/'locker'
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(fixture), str(commands)])+'\n')
     locker.chmod(0o700)
-    flags = ['--profile', profile, '--with-remote-audio', '--with-remote-microphone',
-             '--session-locker', str(locker)]
-    if supports_remote_fixed_size(session_root):
-        flags.append('--remote-fixed-size')
+    flags = session_flags(args, profile, locker, session_root)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     try:
         with sync_playwright() as playwright, AUDIO['LAUNCH'](
-            run, home, None, remote=True, extra_args=flags, session_root=session_root, launcher=launcher
-        ) as (_, session), ControlClient(session['runtime']) as control, browser_input(root) as source, ExitStack() as cleanup:
+            run, home, None, remote=not args.direct_desktop, extra_args=flags, session_root=session_root, launcher=launcher
+        ) as (proc, session), ControlClient(session['runtime']) as control, browser_input(root) as source, ExitStack() as cleanup:
             if check_release:
                 runtime = runpy.run_path(str(session_root/'scripts/remote_audio.py'))['AudioRuntime']
                 destination = runtime(session['runtime'])
@@ -594,16 +697,25 @@ def main():
                 link = proxy.url((run/'remote-url').read_text().strip())
                 result['relay_sha256'] = hashlib.sha256((ROOT/'scripts/network_fault.py').read_bytes()).hexdigest()
                 result['desktop_shaped'] = args.shape_desktop
-            browser = BrowserFixture(run, playwright, firefox=bool(firefox), firefox_executable=firefox,
+            size = (1024, 768) if args.direct_desktop else (1440, 1040)
+            # Playwright's extra Chromium context keeps background tabs visible.
+            # Use the original headed tab and override only its display metrics.
+            browser = BrowserFixture(run, playwright, size=size, firefox=bool(firefox), firefox_executable=firefox,
                 firefox_prefs={'media.navigator.permission.disabled': True} if firefox else None,
-                device_scale_factor=args.dpr,
+                device_scale_factor=args.dpr if firefox else 1,
                 environment=dict(source.client_environment(), HOME=str(browser_home), PULSE_SOURCE=MICROPHONE_SOURCE))
             desk = None
             try:
+                cdp = None
                 if not firefox and args.dpr != 1:
                     cdp = browser.page.context.new_cdp_session(browser.page)
                     cdp.send('Emulation.setDeviceMetricsOverride',
-                             {'width':1440, 'height':1040, 'deviceScaleFactor':args.dpr, 'mobile':False})
+                             dict(width=size[0], height=size[1], deviceScaleFactor=args.dpr, mobile=False))
+                if args.direct_desktop:
+                    assert proc.pid == session['session_pid']
+                    assert browser.env['PULSE_SOURCE'] == MICROPHONE_SOURCE
+                    AUDIO['verify_direct_desktop'](direct, run, session, control, session_root, manifest,
+                                                   browser, firefox, source)
                 digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
                 assert digest == session['compositor_build']['sha256']
                 result.update(browser=browser.browser.version, running_core_sha256=digest,
@@ -711,7 +823,7 @@ def main():
                 try:
                     ready_timeout_ms = AUDIO['SHARED_LINK_READY_TIMEOUT_MS'] if args.shared_link else 15000
                     desk = AUDIO['Viewer'](browser.page, run, session, control, link=link,
-                                           ready_timeout_ms=ready_timeout_ms)
+                                           ready_timeout_ms=ready_timeout_ms, direct=direct, speaker=source)
                 except Exception:
                     result['startup_failure'] = browser.page.evaluate('''() => ({
                         state: document.body.dataset.state,
@@ -762,7 +874,7 @@ def main():
                                 close=browser.page.evaluate('window.micClose ?? null'))
                     else:
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox,
-                                 args.native_tab_visibility)
+                                 args.native_tab_visibility, display_session=cdp)
                         if args.system_firefox_executable:
                             browser.browser.close()
                             exercise_system_firefox(root, browser, args.system_firefox_executable,
@@ -772,6 +884,10 @@ def main():
                 if desk is not None:
                     result['browser_connection_events'] = list(desk.connection_events)
                 browser.close()
+        if args.direct_desktop:
+            assert proc.returncode == 0 and not (run/'remote-url').exists()
+            assert releases.state() == selection
+            assert result['driver_sha256'] == {path: AUDIO['digest'](ROOT/'scripts'/path) for path in drivers}
         if proxy and args.shape_desktop:
             last = json.loads((run/'remote-transport.json').read_text())
             result['transport'] = {key: last[key] for key in ('pong_count', 'max_pong_rtt_ms',
@@ -781,10 +897,15 @@ def main():
         assert [path_identity(path) for path in refs] == before
         if check_release:
             assert releases.validate(bundle_name) == (session_root, manifest)
-            result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'],
-                                              payload_sha256=manifest['payload']['sha256'], sealed_after_run=True)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
+        if args.direct_desktop:
+            # Browser exceptions can contain an authenticated URL.
+            result['error'] = dict(kind=type(error).__name__, frames=[
+                f'{Path(frame.filename).name}:{frame.lineno}' for frame in traceback.extract_tb(error.__traceback__)
+            ])
+            raise SystemExit(1) from None
         result['error'] = str(error) or repr(error)
         raise
     finally:

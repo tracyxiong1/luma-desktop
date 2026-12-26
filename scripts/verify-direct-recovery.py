@@ -19,7 +19,7 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from network_fault import FaultProxy
-from remote_measurement import ViewerMeasurement, check_capture, link_mode
+from remote_measurement import SOLID_CANVAS as SOLID, ViewerMeasurement, check_capture, link_mode
 from validation import wait
 from validation_remote import wait_for_frame_encoding
 
@@ -29,13 +29,6 @@ SESSION = HEADLESS['SESSION']
 LOCK = HEADLESS['PORTAL']['LOCK']
 RECOVERY = runpy.run_path(str(ROOT/'scripts/verify-core-recovery.py'))
 read = SESSION['read']
-SOLID = """(c, [r, g, b]) => {
-    const p = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-    for (let i = 0; i < p.length; i += 4) {
-        if (p[i] !== r || p[i+1] !== g || p[i+2] !== b || p[i+3] !== 255) return false;
-    }
-    return p.length > 0;
-}"""
 
 
 def elapsed(start, now=None):

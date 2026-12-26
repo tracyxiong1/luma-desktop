@@ -14,6 +14,14 @@ NETWORK_PROFILES = {
 }
 FRAME_ENCODING_LOG = re.compile(rb'(?:Using (hextile|tight) encoding| to (hextile|tight) Encoding) for client')
 
+SOLID_CANVAS = """(c, [r, g, b]) => {
+    const p = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    for (let i = 0; i < p.length; i += 4) {
+        if (p[i] !== r || p[i+1] !== g || p[i+2] !== b || p[i+3] !== 255) return false;
+    }
+    return p.length > 0;
+}"""
+
 
 def launch_flags(backend, mode):
     if backend == 'headless' and mode in ('hd', 'low-bandwidth'):

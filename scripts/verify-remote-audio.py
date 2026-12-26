@@ -143,6 +143,11 @@ def browser_stream(speaker, browser_pid):
     """Bind playback on the private sink to the browser or its audio process."""
     index, = (sink['index'] for sink in audio_call(speaker, 'list', 'sinks') if sink['name'] == SINK)
     stream, = (stream for stream in audio_call(speaker, 'list', 'sink-inputs') if stream['sink'] == index)
+    return browser_audio_pid(stream, browser_pid)
+
+
+def browser_audio_pid(stream, browser_pid):
+    """Bind a PulseAudio recording or playback stream to the browser process tree."""
     pid = int(stream['properties']['application.process.id'])
     owner = pid
     for _ in range(8):
@@ -153,7 +158,7 @@ def browser_stream(speaker, browser_pid):
         # Parent PID follows the state field. comm may contain spaces and ')'.
         stat = Path('/proc', str(owner), 'stat').read_text()
         owner = int(stat.rsplit(') ', 1)[1].split()[1])
-    raise AssertionError('Playback on the private sink belongs to a different process')
+    raise AssertionError('Private audio stream belongs to a different process')
 
 
 def verify_direct_desktop(report, run, session, control, product, manifest, browser, firefox, speaker):
