@@ -50,13 +50,27 @@ def launch_probe(desk, backend):
                   key=lambda w: w['title'])
 
 
-def create_workspace(desk):
+def create_workspace(desk, *, after_activation=None):
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
-    desk.click(bar, wait(lambda: panel().get('desktop_button'), 'native Desktops button'))
+    if after_activation is None:
+        desk.click(bar, wait(lambda: panel().get('desktop_button'), 'native Desktops button'))
+    else:
+        # A new application title can move Desktops under the previous
+        # Window button. Wait for that app's actual frame before clicking.
+        def presented_header():
+            ui = panel()
+            swapped = ui.get('swapped_header', {})
+            if str(swapped.get('window')) == str(after_activation) and (
+                    swapped.get('x') == ui['window_button']['x']):
+                return ui.get('desktop_button')
+
+        wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'], 'previous Dock popup closes')
+        desk.click_panel_control('menu_bar', presented_header, 'Desktops in the activated window header')
     wait(lambda: panel().get('menu', {}).get('native_focused'), 'actual workspace menu focus')
+
     def presented_action():
         bounds = desk.control.request('metrics').get('shell_popup_geometry')
         if not bounds:
@@ -69,8 +83,17 @@ def create_workspace(desk):
                    bar[k] + box[k] + box[size] <= bounds[k] + bounds[size]
                    for k, size in [('x', 'width'), ('y', 'height')]):
                 return box
-    action = wait(presented_action, 'new desktop item inside the committed popup')
-    desk.click(bar, action)
+    if after_activation is None:
+        action = wait(presented_action, 'new desktop item inside the committed popup')
+        desk.click(bar, action)
+    else:
+        def hovered():
+            menu = panel()['menu']
+            return menu['native_focused'] and menu['page'] == 'desktops' and any(
+                row['name'] == 'New Desktop' and row['hovered'] for row in menu['actions'])
+
+        desk.click_panel_control('menu_bar', presented_action, 'pointer over the presented New Desktop item',
+                                 popup=True, hovered=hovered)
     wait(lambda: not panel()['menu']['visible'] and desk.state()['workspaces']['active'] == '2',
          'new Desktop 2 becomes active')
 

@@ -418,7 +418,7 @@ def exercise_workspace_focus(desk, client, result, record, *, delayed=False, she
     activate(target, focused_dialog)
     activate(saved)
     activate(origin)
-    create_workspace(desk)
+    create_workspace(desk, after_activation=window(origin)['id'])
     desk.send('key', 'Super_L+Left')
     wait(lambda: active(origin, '1'), 'the origin regains focus on its first desktop')
     desk.send('key', 'Super_L+Shift_L+Right')
