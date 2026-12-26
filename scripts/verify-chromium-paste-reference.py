@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import signal
 import subprocess
 import tempfile
 import time
@@ -27,6 +28,29 @@ COPIED = 'Text from reference Wayland'
 WIDTH, HEIGHT = 800, 600
 
 
+def pending_read_result(trace, offer, popup, current, selected, require_events):
+    """Only classify the edit after a native command actually read the selected offer."""
+    request = f'{offer}.receive("{paste["MIME"]}",'
+    assert request in trace, 'the menu did not read the held plain-text offer'
+    assert f'{popup}.destroy()' in trace, 'the menu never closed'
+    events = [dict(type=event['type'], inputType=event.get('inputType'),
+                   entryFocused=event.get('entryFocused'), documentFocused=event.get('documentFocused'))
+              for event in chromium_input_events(trace.splitlines())
+              if event.get('target') == 'entry' and
+              (event['type'] == 'paste' or event.get('inputType') == 'insertFromPaste')]
+    actions = [(event['type'], event['inputType']) for event in events]
+    skipped = ('input', 'insertFromPaste') not in actions
+    expected = (actions == [('paste', None), ('beforeinput', 'insertFromPaste')]
+                if require_events else ('paste', None) in actions)
+    preserved = current == ORIGINAL and selected
+    return dict(outcome='selection_preserved' if preserved else 'selection_changed',
+                editor_text_length=len(current), selection_preserved=preserved,
+                browser_requests=trace.count(request), paste_events=events,
+                menu_closed_before_request=trace.index(f'{popup}.destroy()') < trace.index(request),
+                selection_updates=paste['OFFER'].findall(trace), default_edit_skipped=skipped,
+                passed=preserved and skipped and expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runtime', type=Path, help='extracted Debian compositor and library packages')
@@ -35,9 +59,13 @@ def main():
     parser.add_argument('--editor', choices=('input', 'rich'), default='input')
     parser.add_argument('--require-paste-events', action='store_true',
                         help='require Paste and beforeinput without an edit after a real clipboard withdrawal')
+    parser.add_argument('--pending-reads', action='store_true',
+                        help='also check empty EOF, focus loss and source exit after Paste starts reading on Sway')
     parser.add_argument('browser', type=Path)
     parser.add_argument('output', type=Path, help='new directory for the result and private traces')
     args = parser.parse_args()
+    if args.pending_reads and args.compositor != 'sway':
+        parser.error('--pending-reads requires the isolated Sway workspace bindings')
     prefix = args.runtime.resolve()/'usr'
     libraries = prefix/'lib/x86_64-linux-gnu'
     compositor = prefix/'bin'/args.compositor
@@ -50,7 +78,6 @@ def main():
     proof = {'compositor': args.compositor, 'menu_trigger': args.menu_trigger,
              'editor': args.editor, 'required_paste_events': args.require_paste_events, 'passed': False}
     try:
-        proof['browser'] = subprocess.check_output([browser, '--version'], text=True, timeout=10).strip()
         with browser.open('rb') as binary:
             proof['browser_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
         with tempfile.TemporaryDirectory(prefix='luma-paste-reference-') as temporary, ExitStack() as stack:
@@ -64,6 +91,7 @@ def main():
                            check=True, capture_output=True)
             env = dict(host['environment'](runtime), DISPLAY=display, XAUTHORITY=str(auth),
                        HOME=str(home), LANG='C.UTF-8', LC_ALL='C.UTF-8', WAYLAND_DISPLAY='wayland-reference')
+            proof['browser'] = subprocess.check_output([browser, '--version'], env=env, text=True, timeout=10).strip()
             xvfb = host['launch'](stack, base/'xvfb.log',
                                   ['Xvfb', display, '-screen', '0', f'{WIDTH}x{HEIGHT}x24',
                                    '-nolisten', 'tcp', '-auth', auth, '-noreset'],
@@ -92,6 +120,9 @@ def main():
                 config = runtime/'sway.conf'
                 config.write_text('xwayland disable\noutput * mode 800x600\ndefault_border none\n'
                                   'focus_follows_mouse no\nfor_window [app_id=".*"] fullscreen enable\n')
+                if args.pending_reads:
+                    with config.open('a') as bindings:
+                        bindings.write('bindsym F6 workspace number 1\nbindsym F7 workspace number 2\n')
                 command = [compositor, '--config', config]
             log = base/f'{args.compositor}.log'
             proof['version'] = subprocess.check_output([compositor, '--version'], env=server_env,
@@ -120,12 +151,17 @@ def main():
             send('windowmove', window, 0, 0, 'windowfocus', window)
             client = build_client(runtime/'build')
             session = dict(runtime=str(runtime), wayland_display=socket.name)
-            source = stack.enter_context(SelectionFixture(client, session, base))
+            source = stack.enter_context(SelectionFixture(client, session, base, debug=args.pending_reads))
             focused = source.wait(lambda state: state.get('keyboard_focus') and state, 'source has Wayland focus')
             send('key', 'F8')
             source.wait(lambda state: state['input_serial'] != focused['input_serial'], 'source has real key serial')
             source.command('offer', 'text/plain;charset=utf-8', copied, 'text/plain', copied)
             source.command('sync')
+            if args.pending_reads:
+                # Keep each full-screen window on its own workspace. Only Sway's
+                # real keyboard bindings change focus, including during a read.
+                send('key', 'F7')
+                source.wait(lambda s: not s['keyboard_focus'], 'switch to the browser workspace')
 
             browser_env = dict(env, WAYLAND_DEBUG='client')
             child = host['launch'](stack, trace, [
@@ -253,7 +289,105 @@ def main():
                     and [(event['type'], event['inputType']) for event in edits] ==
                     [('paste', None), ('beforeinput', 'insertFromPaste')])
                 proof['passed'] = bool(proof['passed'] and withdrawal['default_edit_skipped'])
+
+            if args.pending_reads:
+                proof['withdrawn_offer_passed'] = proof['passed']
+                proof['passed'] = False
+                cases = proof['pending_reads'] = {}
+                empty = base/'empty.txt'
+                empty.touch()
+
+                def pending_case(name):
+                    case = cases[name] = dict(outcome='incomplete', passed=False)
+                    send('key', 'F6')
+                    old = source.wait(lambda s: s if s['keyboard_focus'] else None, 'focus the source')
+                    send('key', 'F8')
+                    serial = source.wait(lambda s: s['input_serial'] if s['keyboard_focus']
+                                         and s['input_serial'] != old['input_serial'] else None,
+                                         'a new key press authorizes the source')
+                    contents = copied if name == 'source_exit' else empty
+                    source.command('hold-send', paste['MIME'])
+                    generation = source.command('offer', paste['MIME'], contents,
+                                                'application/x-luma-sensitive', contents)['source']['generation']
+                    assert source.command('sync')['source']['offered']
+                    case.update(input_serial=serial, generation=generation)
+
+                    def transfers(state):
+                        return [job for job in state['send']['transfers'] if job['source_generation'] == generation]
+
+                    offset = trace.stat().st_size
+                    send('key', 'F7')
+                    selected_offer = wait(lambda: (value := offered(offset)) and value != 'nil' and value,
+                                          'the browser receives the held source')
+                    source.wait(lambda s: not s['keyboard_focus'], 'the browser workspace is active')
+                    seed()
+                    item = menu()
+                    assert not transfers(source.state()) and not paste['REQUEST'].search(text_since(offset)), \
+                        'the source was read before the menu choice'
+                    start = trace.stat().st_size
+                    click_paste(item)
+                    source.wait(lambda s: any(job['active'] for job in transfers(s)), 'the source holds a real read')
+                    assert f'{selected_offer}.receive(' in text_since(start)
+                    held = time.monotonic()
+                    if name == 'focus_changed_before_eof':
+                        focus_offset = trace.stat().st_size
+                        send('key', 'F6')
+                        source.wait(lambda s: s['keyboard_focus'], 'the source regains keyboard focus')
+                        wait(lambda: paste['KEYBOARD_LEAVE'].search(text_since(focus_offset)), 'browser loses focus')
+                    time.sleep(.30)
+                    state = source.state()
+                    pending = transfers(state)
+                    assert state['source']['offered'] and state['source']['generation'] == generation
+                    assert state['keyboard_focus'] == (name == 'focus_changed_before_eof')
+                    assert pending and all(job['active'] and job['bytes'] == 0
+                                           and job['mime'] == paste['MIME'] for job in pending)
+                    case.update(pending_sends=pending, source_focused_before_eof=state['keyboard_focus'],
+                                hold_ms=round((time.monotonic() - held) * 1000))
+                    if name == 'source_exit':
+                        source.process.terminate()
+                        case['returncode'] = source.process.wait(timeout=3)
+                        assert case['returncode'] == -signal.SIGTERM
+                        wait(lambda: offered(start) == 'nil' and f'{selected_offer}.destroy()' in text_since(start),
+                             'the departed source is withdrawn')
+                    else:
+                        source.command('resume-send')
+                        finished = source.wait(lambda s: s if all(not row['active'] for row in transfers(s))
+                                               else None, 'the held source closes its pipes')
+                        assert finished['source']['offered'] and finished['source']['generation'] == generation
+                        case['finished_sends'] = transfers(finished)
+                        assert case['finished_sends'] and all(row['done'] and row['bytes'] == row['size'] == 0
+                                                              for row in case['finished_sends'])
+                        if name == 'focus_changed_before_eof':
+                            time.sleep(.35)
+                            assert source.state()['keyboard_focus']
+                            case['events_before_refocus'] = [ev['type'] for ev in chromium_input_events(
+                                text_since(start).splitlines()) if ev['type'] == 'paste'
+                                or ev.get('inputType') == 'insertFromPaste']
+                            offset = trace.stat().st_size
+                            send('key', 'F7')
+                            wait(lambda: re.search(r'wl_keyboard[@#]\d+\.enter\(', text_since(offset)),
+                                 'browser regains keyboard focus')
+                    time.sleep(.35)
+                    observed = text_since(start)
+                    current = last_input()['value']
+                    selected = False
+                    if current == ORIGINAL:
+                        offset = trace.stat().st_size
+                        send('key', 'v')
+                        wait(lambda: any(ev['type'] == 'input' and ev['target'] == 'entry'
+                                         and ev.get('inputType') == 'insertText'
+                                         for ev in chromium_input_events(text_since(offset).splitlines())),
+                             'the editor receives the key that checks the selection')
+                        selected = last_input()['value'] == 'v'
+                    case.update(pending_read_result(observed, selected_offer, item[1], current, selected,
+                                                    args.require_paste_events))
+
+                for name in ('live_empty', 'focus_changed_before_eof', 'source_exit'):
+                    pending_case(name)
+                proof['pending_read_failures'] = [name for name, case in cases.items() if not case['passed']]
+                proof['passed'] = proof['withdrawn_offer_passed'] and not proof['pending_read_failures']
     except Exception as error:
+        proof['passed'] = False
         proof['error'] = repr(error)
         raise
     finally:
