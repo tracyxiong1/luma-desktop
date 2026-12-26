@@ -93,6 +93,8 @@ def source_hashes(with_orca=False, product=ROOT):
              'dependencies/qt-build-packages.txt', 'dependencies/qt-build-packages.sha256',
              'dependencies/build-tools.txt', 'shell/requirements.txt',
              'dependencies/smithay/source.json', 'Cargo.toml', 'Cargo.lock']
+    if (product/'shell/AccessibleAnnouncement.qml').is_file():
+        paths.append('shell/AccessibleAnnouncement.qml')
     paths += [str(p.relative_to(product)) for p in sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
     paths += [str(p.relative_to(product)) for p in sorted((product/'dependencies/smithay').glob('*.patch'))]
     paths += [str(p.relative_to(product)) for p in sorted((product/'dependencies/qt-wayland').iterdir()) if p.is_file()]
@@ -473,11 +475,11 @@ def main():
     def exercise_orca_catalog_feedback():
         nonlocal stage
         stage = 'Orca reports empty results and an unavailable launch without losing search focus'
-        checkpoint = orca.checkpoint()
+        empty_mark = orca.checkpoint()
         event_mark = catalog_event_mark()
         search('Private fixture with no application match')
         wait(lambda: not diagnostic()['filtered_catalog'], 'actual empty search')
-        empty = orca.hear(checkpoint, 'No applications found')
+        empty = orca.hear(empty_mark, 'No applications found')
         empty_event = catalog_feedback('No applications found', event_mark)
         accessibility.node('Search applications', 'text', focused=True)
         search('A11y Retry')
@@ -489,6 +491,9 @@ def main():
         failure = 'A11y Retry. Unavailable. '+failed['detail']
         unavailable = orca.hear(checkpoint, failed['detail'])
         failure_event = catalog_feedback(failure, event_mark)
+        # An Announcement and a cached notification role can both cause
+        # speech even when AT-SPI sent just one Announcement.
+        empty['synthesis'] = orca.single_synthesis(empty_mark, 'No applications found')
         assert launch() is None
         accessibility.node('Search applications', 'text', focused=True)
         record('Orca speaks no-results and failed launch status while the query remains editable',

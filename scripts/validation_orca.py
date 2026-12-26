@@ -143,6 +143,14 @@ Gio.Settings.sync()
             for speech, events in self._speech_records_since(checkpoint) if phrase in speech
         ]
 
+    def single_synthesis(self, checkpoint, phrase):
+        """Check after a later utterance, so a duplicate cannot pass on the first END."""
+        matches = self.synthesis_events_since(checkpoint, phrase)
+        sequences = [[event['stage'] for event in match['events']] for match in matches]
+        if sequences != [['begin', 'end']]:
+            raise AssertionError(f'Expected one complete synthesis of {phrase!r}, got {sequences}')
+        return matches[0]
+
     def hear(self, checkpoint, phrase, timeout=8, *, exact=False):
         """Require the spoken text, its synthesis END and PCM in the same observation."""
         log_start, pcm_start = checkpoint
