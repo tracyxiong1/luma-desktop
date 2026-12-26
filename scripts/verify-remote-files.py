@@ -310,17 +310,57 @@ def hold_download_prefix(page, endpoint, limit=64 * 1024):
         const probe = {requests: [], interrupt: false, waiting: false, prefix: 0,
                        restore: () => { window.fetch = fetchFile; }};
         window.downloadProbe = probe;
+        // Observe the existing read promise, without an extra read or a body clone.
+        const counted = (reader, attempt) => !attempt ? reader : ({
+            read() {
+                const result = reader.read();
+                result.then(chunk => {
+                    if (chunk.done) attempt.complete = true;
+                    else attempt.bytes += chunk.value.byteLength;
+                }, () => { attempt.read_failed = true; });
+                return result;
+            },
+            releaseLock() { reader.releaseLock(); },
+        });
         window.fetch = async (path, options) => {
             if (path !== endpoint) return fetchFile(path, options);
             probe.requests.push(JSON.parse(options.body));
+            const resizing = () => document.body.dataset.state === 'resizing';
+            const attempt = probe.attempts && {bytes: 0, complete: false, status: null,
+                resizing: resizing(), aborted: false, abort_resizing: false, busy: false};
+            if (attempt) {
+                probe.attempts.push(attempt);
+                options.signal.addEventListener('abort', () => {
+                    attempt.aborted = true;
+                    attempt.abort_resizing = resizing();
+                }, {once: true});
+            }
             const response = await fetchFile(path, options);
+            if (attempt) {
+                attempt.status = response.status;
+                if (!response.ok) return {ok: false, async json() {
+                    const error = await response.json();
+                    attempt.busy = response.status === 409 && error.error === 'files_busy';
+                    return error;
+                }};
+                const header = key => {
+                    const text = response.headers.get(key);
+                    const value = Number(text);
+                    return Number.isSafeInteger(value) && String(value) === text ? value : null;
+                };
+                attempt.start = header('X-Luma-Download-Offset');
+                attempt.length = header('Content-Length');
+                if (!probe.interrupt) return {ok: true, headers: response.headers, body: {
+                    getReader: () => counted(response.body.getReader(), attempt),
+                }};
+            }
             if (!probe.interrupt || !response.ok) return response;
             probe.interrupt = false;
             const body = response.body.getReader();
             let first = true;
             let held = false;
             let remainder;
-            return {ok: true, headers: response.headers, body: {getReader: () => ({
+            return {ok: true, headers: response.headers, body: {getReader: () => counted({
                 async read() {
                     if (first) {
                         first = false;
@@ -362,9 +402,33 @@ def hold_download_prefix(page, endpoint, limit=64 * 1024):
                     void body.cancel().catch(() => {});
                     body.releaseLock();
                 },
-            })}};
+            }, attempt)}};
         };
     }""", [endpoint, limit])
+
+
+def pause_download_attempts(page, lease, name):
+    # Only numeric counters and equality flags leave the page.
+    return page.evaluate("""([lease, name]) => {
+        const {attempts, requests} = window.downloadProbe;
+        if (attempts.length !== requests.length) throw new Error('Incomplete pause probe');
+        return attempts.map((attempt, i) => {
+            const part = requests[i];
+            return {...attempt, offset: Number.isSafeInteger(part.offset) ? part.offset : null,
+                same_lease: part.lease === lease, same_file: part.name === name,
+                same_revision: typeof part.revision === 'string' && part.revision === requests[0].revision};
+        });
+    }""", [lease, name])
+
+
+def check_paused_download(attempts, prefix, size):
+    # Count all attempts, including rejected and aborted fetches.
+    assert [part['offset'] for part in attempts] == [0, prefix]
+    assert all(part['same_lease'] and part['same_file'] and part['same_revision'] for part in attempts)
+    assert all(part['status'] == 200 and part['start'] == part['offset'] and
+               part['length'] == size - part['offset'] for part in attempts)
+    assert [part['bytes'] for part in attempts] == [prefix, size - prefix]
+    assert not attempts[0]['complete'] and attempts[1]['complete']
 
 
 def exercise_background_transfer(desk, inbox, outbox, downloads, record):
@@ -999,7 +1063,7 @@ def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, *
             action = desk.panel.get_by_role('button', name=name, exact=True)
             expect(action).to_be_enabled()
             expect(pause).to_be_hidden()
-            page.evaluate('() => { window.downloadProbe.interrupt = true; }')
+            page.evaluate('() => { window.downloadProbe.attempts = []; window.downloadProbe.interrupt = true; }')
             action.click()
             wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'download retains delivered bytes')
             download_offset = page.evaluate('() => window.downloadProbe.prefix')
@@ -1026,9 +1090,10 @@ def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, *
             finally:
                 page.set_viewport_size(viewport)
             wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'same-panel retry saves the exact file')
-            requests = page.evaluate('() => window.downloadProbe.requests')
-            assert [part['offset'] for part in requests] == [0, download_offset]
-            assert all(part['lease'] == lease for part in requests)
+            attempts = pause_download_attempts(page, lease, name)
+            (desk.run/'file-pause-attempts.json').write_text(json.dumps(dict(
+                size=len(payload), prefix=download_offset, attempts=attempts), indent=2)+'\n')
+            check_paused_download(attempts, download_offset, len(payload))
             desk.close_panel()
         finally:
             page.evaluate('() => window.downloadProbe.restore()')
