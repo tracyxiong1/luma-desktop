@@ -4,7 +4,6 @@ from time import monotonic_ns
 # Take the sample before the standard library and Qt startup imports.
 _STARTUP_ENTRY_NS = monotonic_ns()
 
-import argparse
 from collections import Counter
 from dataclasses import replace
 import hashlib
@@ -17,14 +16,18 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from qt_runtime import preload_python_gui
+from desktop_package import activate
 
 preload_python_gui()
+activate()
+
+from luma.shell.startup import ShellHealth, parse_args, trace_startup
 
 from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QLocale, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QTimer, Qt
 from PySide6.QtGui import QCursor, QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
@@ -56,51 +59,6 @@ from file_search import FileSearch
 from gtk_menu import ApplicationMenu
 from menu_label import application_label, external_browser_entry, launcher_entry, menu_label
 from output_observer import OutputObserver
-
-
-def trace_startup(stage, timestamp=None):
-    if os.environ.get('LUMA_SHELL_STARTUP_TRACE') == '1':
-        print(f'Shell startup {stage} {timestamp if timestamp is not None else monotonic_ns()}', flush=True)
-
-
-class ShellHealth(QObject):
-    """Answer the session supervisor on the same event loop as the UI."""
-
-    def __init__(self, channel, parent):
-        super().__init__(parent)
-        self.channel = channel
-        self.notifier = QSocketNotifier(channel.fileno(), QSocketNotifier.Type.Read, self)
-        self.notifier.activated.connect(self.answer_probe)
-
-    def send(self, message):
-        if self.channel is None:
-            return
-        try:
-            self.channel.send(message)
-        except BlockingIOError:
-            pass
-        except ConnectionError:
-            self.close()
-
-    @Slot()
-    def answer_probe(self):
-        if self.channel is None:
-            return
-        try:
-            request = self.channel.recv(2)
-        except BlockingIOError:
-            return
-        except ConnectionError:
-            request = b''
-        if request == b'P':
-            self.send(b'A')
-        elif not request:
-            self.close()
-
-    def close(self):
-        self.notifier.setEnabled(False)
-        self.channel.close()
-        self.channel = None
 
 
 class WindowModel(QAbstractListModel):
@@ -3278,9 +3236,7 @@ class Probe(QObject):
 
 def main():
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--demo", action="store_true")
-    args = parser.parse_args()
+    args = parse_args()
     if not args.demo:
         trace_startup('entry', _STARTUP_ENTRY_NS)
         trace_startup('imports')

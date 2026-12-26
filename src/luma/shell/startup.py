@@ -1,0 +1,57 @@
+"""Startup diagnostics and the Shell supervisor's Qt event-loop probe."""
+import argparse
+import os
+from time import monotonic_ns
+
+from PySide6.QtCore import QObject, QSocketNotifier, Slot
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--demo', action='store_true')
+    return parser.parse_args(argv)
+
+
+def trace_startup(stage, timestamp=None):
+    if os.environ.get('LUMA_SHELL_STARTUP_TRACE') == '1':
+        print(f'Shell startup {stage} {timestamp if timestamp is not None else monotonic_ns()}', flush=True)
+
+
+class ShellHealth(QObject):
+    """Answer the session supervisor on the same event loop as the UI."""
+
+    def __init__(self, channel, parent):
+        super().__init__(parent)
+        self.channel = channel
+        self.notifier = QSocketNotifier(channel.fileno(), QSocketNotifier.Type.Read, self)
+        self.notifier.activated.connect(self.answer_probe)
+
+    def send(self, message):
+        if self.channel is None:
+            return
+        try:
+            self.channel.send(message)
+        except BlockingIOError:
+            pass
+        except ConnectionError:
+            self.close()
+
+    @Slot()
+    def answer_probe(self):
+        if self.channel is None:
+            return
+        try:
+            request = self.channel.recv(2)
+        except BlockingIOError:
+            return
+        except ConnectionError:
+            request = b''
+        if request == b'P':
+            self.send(b'A')
+        elif not request:
+            self.close()
+
+    def close(self):
+        self.notifier.setEnabled(False)
+        self.channel.close()
+        self.channel = None

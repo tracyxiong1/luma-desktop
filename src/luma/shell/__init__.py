@@ -1,0 +1,1 @@
+"""Shell lifecycle and presentation."""

@@ -389,7 +389,11 @@ def python_runtime_ignore(source, exclusions, python_cache):
                     raise ValueError(f'Invalid desktop Python exclusion: {package}')
                 packages.add(package)
     modules = {package.replace('-', '_') for package in packages}
-    package_files = shutil.ignore_patterns(*(
+    # Never import an installed copy or editable checkout from the producer,
+    # including when staging a revision that predates the application package.
+    application_files = ('luma', 'luma_desktop-*.dist-info', 'luma_desktop-*.egg-info',
+                         '__editable__.luma_desktop-*.pth', '__editable___luma_desktop_*_finder.py')
+    package_files = shutil.ignore_patterns(*application_files, *(
         pattern for module in modules for pattern in (
             module, f'{module}.py', f'{module}.libs', f'{module}-*.dist-info', f'{module}-*.egg-info',
         )
@@ -659,6 +663,14 @@ def build(candidate, profile, work, upstream_portal_version=None):
     for cache in candidate.rglob('__pycache__'):
         if cache.is_dir() and not cache.is_symlink():
             shutil.rmtree(cache)
+    # Install only the archived revision's own application package.
+    app_install = candidate/'scripts/desktop_package.py'
+    modules = [candidate/'shell', candidate/'scripts']
+    if app_install.is_file():
+        work.run([str(local/'venv/bin/python'), '-IB', str(app_install)], cwd=candidate,
+                 env=bundle_environment(), check=True, stdout=sys.stderr)
+        package, = (local/'venv/lib').glob('python*/site-packages/luma')
+        modules.append(package)
     # Older revisions lack the staging helper and retain their original layout.
     qml_build = candidate/'scripts/compile_release_qml.py'
     if profile == 'release' and qml_build.is_file():
@@ -669,7 +681,7 @@ def build(candidate, profile, work, upstream_portal_version=None):
     work.run([str(local/'venv/bin/python'), '-IB', '-m', 'compileall', '-q',
               '--invalidation-mode', 'checked-hash', '-s', str(candidate),
               '-x', r'/(?:verify|test)[-_][^/]+\.py$',
-              str(candidate/'shell'), str(candidate/'scripts')],
+              *map(str, modules)],
              cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
 
 
