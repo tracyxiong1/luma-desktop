@@ -8,6 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
 from delivery_measurement import capture_interval, correlate, gateway_interval, scroll_delivery, streams
+from measurement_clock import CLOCK_GUARD_NS, clock_bounds
 
 
 def connection(*events):
@@ -42,6 +43,41 @@ class ScrollDeliveryTests(unittest.TestCase):
         self.assertEqual([row['start_us'] for row in server['encodes']], [2000])
         self.assertIsNone(server['requests'])
         self.assertNotIn('capture', first)
+        self.assertNotIn('settling_server', self.burst)
+        self.assertNotIn('complete_from_release_ms', first)
+
+    def test_settling_is_separate_and_clock_uncertainty_survives_every_edge(self):
+        self.burst.update(clock_offset_bounds_ns=[900_000, 1_100_000], settle_end_ns=2_001_000,
+                          events=[dict(ms=1)])
+        for update in self.burst['updates']:
+            update.update(start_ms=1.4, complete_ms=2.1)
+        with (self.run/'compositor.log').open('a') as output:
+            output.write('delivery_export 21 2002 2301 80 190 77\n')
+        scroll_delivery([self.burst], self.run)
+        active, settling = self.burst['server'], self.burst['settling_server']
+        self.assertEqual([row['inode'] for row in active['exports']], [19])
+        self.assertEqual([row['inode'] for row in settling['exports']], [20])
+        self.assertEqual([row['start_us'] for row in active['encodes']], [2000])
+        self.assertFalse(settling['encodes'])
+        self.assertEqual([row['events'] for row in settling['seat']], [4])
+        self.assertEqual(self.burst['events'][0]['from_release_ms'], [-.1, .1])
+        for row in self.burst['updates']:
+            self.assertEqual(row['first_write_to_viewer_entry_ms'], [.1, .3])
+            self.assertEqual(row['last_write_to_viewer_complete_ms'], [.8, 1])
+            self.assertEqual(row['complete_from_release_ms'], [1, 1.2])
+
+    def test_invalid_intervals_do_not_yield_cross_clock_estimates(self):
+        for stop, bounds in [(2_000_000, [1, 2]), (3_000_000, [1, 1]), (3_000_000, [3, 1])]:
+            with self.subTest(stop=stop, bounds=bounds), self.assertRaisesRegex(ValueError, 'interval or clock'):
+                scroll_delivery([dict(self.burst, settle_end_ns=stop, clock_offset_bounds_ns=bounds)], self.run)
+
+    def test_before_and_after_clock_samples_must_agree_including_coarsening(self):
+        anchors = [dict(before_ns=9_000_000, browser_ns=1_000_000, after_ns=9_400_000),
+                   dict(before_ns=19_200_000, browser_ns=11_000_000, after_ns=19_700_000)]
+        self.assertEqual(clock_bounds(anchors), (8_200_000-CLOCK_GUARD_NS, 8_400_000+CLOCK_GUARD_NS))
+        anchors[1]['browser_ns'] -= 4_000_000
+        with self.assertRaisesRegex(AssertionError, 'do not intersect'):
+            clock_bounds(anchors)
 
     def test_damage_tracks_request_quality_at_capture_even_when_inodes_repeat(self):
         with (self.run/'remote-exporter-1.log').open('a') as output:

@@ -116,26 +116,9 @@ def scroll_delivery(bursts, run):
     requests = []
     damage = {}
     exports, captures, encodes = stages(run, requests=requests, damage=damage)
-    previous_end = 0
-    for burst in bursts:
-        if burst['trace_overflow']:
-            raise ValueError('Viewer delivery trace overflow')
-        if not burst['updates']:
-            raise ValueError('No viewer updates recorded during scroll and settling')
-        for update in burst['updates']:
-            start, end = update['start_byte'], update['end_byte']
-            if start < previous_end:
-                raise ValueError('Overlapping scroll updates')
-            update['gateway'] = gateway_interval(blocks, start, end)
-            previous_end = end
-        # Use only the local monotonic clock here. The DOM times above use
-        # performance.now(), with a different origin and resolution.
-        start_ns, end_ns = burst['commands_ns'][0], burst['release_ns']
 
-        def during(at_us):
-            return start_ns <= at_us*1000 <= end_ns
-
-        burst['server'] = dict(
+    def activity(during):
+        return dict(
             seat=[dict(start_us=a, response_us=b, events=n) for a, b, n in trace['seat'] if during(a)],
             exports=sorted((dict(inode=i, start_us=a, sent_us=b, copy_us=c, readback_us=d, pixels=n)
                             for i, rows in exports.items() for a, b, c, d, n in rows if during(a)),
@@ -149,6 +132,41 @@ def scroll_delivery(bursts, run):
             # Old bundles do not report requests. Distinguish that from
             # an instrumented session with no requests in this interval.
             requests=[r for r in requests if during(r['start_us'])] if requests else None)
+
+    previous_end = 0
+    for burst in bursts:
+        if burst['trace_overflow']:
+            raise ValueError('Viewer delivery trace overflow')
+        if not burst['updates']:
+            raise ValueError('No viewer updates recorded during scroll and settling')
+        for update in burst['updates']:
+            start, end = update['start_byte'], update['end_byte']
+            if start < previous_end:
+                raise ValueError('Overlapping scroll updates')
+            update['gateway'] = gateway_interval(blocks, start, end)
+            previous_end = end
+        start_ns, end_ns = burst['commands_ns'][0], burst['release_ns']
+        burst['server'] = activity(lambda at: start_ns <= at*1000 <= end_ns)
+        if 'clock_offset_bounds_ns' in burst:
+            stop_ns = burst['settle_end_ns']
+            lower, upper = burst['clock_offset_bounds_ns']
+            if not start_ns < end_ns < stop_ns or not lower < upper:
+                raise ValueError('Invalid scrolling interval or clock bounds')
+            # Keep the input-only series stable for earlier measurements. A
+            # transaction belongs to the interval where it began, exactly once.
+            burst['settling_server'] = activity(lambda at: end_ns < at*1000 <= stop_ns)
+
+            def relative(ms, base_ns):
+                delta = round(ms * 1_000_000) - base_ns
+                return [(delta + offset) / 1e6 for offset in (lower, upper)]
+
+            for event in burst['events']:
+                event['from_release_ms'] = relative(event['ms'], end_ns)
+            for update in burst['updates']:
+                gateway = update['gateway']
+                update['complete_from_release_ms'] = relative(update['complete_ms'], end_ns)
+                update['first_write_to_viewer_entry_ms'] = relative(update['start_ms'], gateway['first_write_us']*1000)
+                update['last_write_to_viewer_complete_ms'] = relative(update['complete_ms'], gateway['last_write_us']*1000)
 
 
 def capture_interval(logs, gateway, marks):

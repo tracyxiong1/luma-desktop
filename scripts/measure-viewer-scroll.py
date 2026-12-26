@@ -14,6 +14,7 @@ import time
 
 from control_client import ControlClient
 from delivery_measurement import scroll_delivery
+from measurement_clock import CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_anchors, clock_bounds
 from network_fault import FaultProxy
 from remote_measurement import (MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
                                 framebuffer_update_mode, frame_encoding_history, launch_flags,
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 STEPS = 120
 INTERVAL_NS = 17_000_000
+SETTLE_MS = 2200
 INPUT = runpy.run_path(str(ROOT/'scripts/verify-remote-input.py'))['Input']
 
 
@@ -54,6 +56,9 @@ def check_inputs(events, direction):
 
 
 def wheel(page, live, pointer, direction, timing=False):
+    # Keep automation round trips out of the input and settling intervals.
+    if timing:
+        before = clock_anchors(page)
     trace = page.evaluate_handle("""timing => {
         const events = [], updates = [];
         let overflow = false;
@@ -90,16 +95,22 @@ def wheel(page, live, pointer, direction, timing=False):
             starts.append(time.monotonic_ns())
             pointer.button(5 if direction > 0 else 4)
         end = time.monotonic_ns()
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(SETTLE_MS)
         events = trace.evaluate('t => t.events')
         delivery = trace.evaluate('t => ({updates:t.updates, trace_overflow:t.overflow})') if timing else {}
     finally:
         trace.evaluate('t => t.stop()')
         trace.dispose()
+    up, down = live['sent_up']-sent, live['sent_down']-received
+    if timing:
+        anchors = before + clock_anchors(page)
+        delivery.update(clock_anchors=anchors, before_anchor_count=len(before),
+                        clock_offset_bounds_ns=clock_bounds(anchors), clock_guard_ns=CLOCK_GUARD_NS,
+                        clock_max_width_ns=CLOCK_MAX_WIDTH_NS, settle_end_ns=end + SETTLE_MS*1_000_000)
     return dict(direction=direction, commands_ns=starts, release_ns=end, events=events,
                 browser_events=len(events), delta_sum=sum(e['delta'] for e in events),
                 input_duration_ms=(end - starts[0])/1e6,
-                bytes_up=live['sent_up']-sent, bytes_down=live['sent_down']-received, **delivery)
+                bytes_up=up, bytes_down=down, **delivery)
 
 
 def exercise(browser, run, live, control, report, proxy, probe, base):
@@ -163,7 +174,7 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
         raise ValueError('The observation region did not contain enough text')
     for burst in report['runs']:
         stop = burst['release_ns']
-        span = [s for s in samples if s['ns'] <= stop + 2_200_000_000]
+        span = [s for s in samples if s['ns'] <= stop + SETTLE_MS*1_000_000]
         burst.update(movement(span, burst['commands_ns'][0], stop))
         print(burst['direction'], burst['offset'], burst['visible_changes'], burst['p95_ms'], burst['longest_ms'], flush=True)
     report['initial_ink'] = samples[0]['ink']
@@ -180,7 +191,7 @@ def sources(product):
     paths = [Path(__file__).resolve(), ROOT/'tests/clients/x11_scroll_pixels.c',
              *(ROOT/'scripts'/name for name in ('measurement_window.py', 'remote_measurement.py', 'network_fault.py',
                  'validation.py', 'validation_remote.py', 'verify-session-profile.py', 'browser_fixture.py',
-                 'delivery_measurement.py',
+                 'delivery_measurement.py', 'measurement_clock.py',
                  'control_client.py', 'display_lease.py', 'capture.py', 'verify-remote-input.py',
                  'verify-remote-input-integration.py', 'releasectl.py'))]
     runtime = [product/path for path in ('remote/viewer.js', 'remote/gateway.py', 'remote/transport.py',
@@ -267,7 +278,8 @@ def measure(args, flags, base, report):
         if transport.is_file():
             stats = json.loads(transport.read_bytes())
             report['transport'] = {key: stats[key] for key in
-                ('reason', 'joined_wheel_messages', 'peak_input_bytes', 'peak_output_bytes') if key in stats}
+                ('reason', 'joined_wheel_messages', 'peak_input_bytes', 'peak_output_bytes',
+                 'peak_unconfirmed_bytes') if key in stats}
         target.check_seal(report)
         report['sources_unchanged'] = report['sources'] == sources(target.root)
         assert report['sources_unchanged']

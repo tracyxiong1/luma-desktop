@@ -25,6 +25,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
+from measurement_clock import CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_anchors, clock_bounds
 from measurement_window import browser_pixel, build_host_marker, calibrate_browser_window, browser_window_pid
 from network_fault import FaultProxy
 from remote_measurement import (DEFAULT_LINKS, MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
@@ -37,10 +38,6 @@ from validation_dock import activate_window_menu
 from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
-CLOCK_GUARD_NS = 1_000_000
-CLOCK_MAX_WIDTH_NS = 6_000_000
-CLOCK_ANCHOR_BATCH = 12
-CLOCK_ANCHOR_BATCHES = 4
 LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 Probe',
                'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DUAL_SIZE = (2400, 1000)
@@ -436,29 +433,6 @@ def summarize(values):
             'mean_ms': sum(values) / len(values), 'percentile_method': 'nearest rank'}
 
 
-def clock_anchors(page):
-    anchors = []
-    for _ in range(CLOCK_ANCHOR_BATCHES):
-        for _ in range(CLOCK_ANCHOR_BATCH):
-            before = time.monotonic_ns()
-            browser = round(page.evaluate('performance.now()') * 1_000_000)
-            after = time.monotonic_ns()
-            anchors.append(dict(before_ns=before, browser_ns=browser, after_ns=after))
-        lower, upper = clock_bounds(anchors)
-        if upper - lower < CLOCK_MAX_WIDTH_NS:
-            return anchors
-    raise AssertionError(f'Clock calibration remained {upper - lower} ns wide after {len(anchors)} anchors')
-
-
-def clock_bounds(anchors):
-    # Bracket each browser timestamp by the local automation round trip. Pad for
-    # browser clock coarsening rather than assuming its exact timer resolution.
-    lower = max(anchor['before_ns'] - anchor['browser_ns'] - CLOCK_GUARD_NS for anchor in anchors)
-    upper = min(anchor['after_ns'] - anchor['browser_ns'] + CLOCK_GUARD_NS for anchor in anchors)
-    assert lower < upper, f'Clock anchors do not intersect: lower={lower}, upper={upper}'
-    return lower, upper
-
-
 def attach_segments(samples, qt_marks, bounds, event):
     lower, upper = bounds
     for sample in samples:
@@ -704,7 +678,7 @@ def main():
     if event == 'pointer' and b'--pointer-latency' not in client_script.read_bytes():
         parser.error('the selected release does not include the pointer latency fixture')
     harness = ('scripts/measure-latency.py', 'scripts/remote_measurement.py', 'scripts/network_fault.py',
-               'scripts/browser_fixture.py', 'scripts/measurement_window.py',
+               'scripts/browser_fixture.py', 'scripts/measurement_window.py', 'scripts/measurement_clock.py',
                'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/validation.py',
                'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/capture.py',
                'tests/clients/x11_frame_marker.c', 'tests/clients/marker_pixels.h')
