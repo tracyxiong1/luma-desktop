@@ -4,7 +4,7 @@ import argparse
 from array import array
 import base64
 from collections import deque
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -32,12 +32,11 @@ from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from remote_measurement import SOLID_CANVAS
 from validation import path_identity, verification_root, wait
+from validation_duplex import DuplexCheck, FREQUENCY, RATE, microphone_level
 from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIO = runpy.run_path(str(ROOT/'scripts/verify-remote-audio.py'))
-RATE = MICROPHONE_FORMAT['rate']
-FREQUENCY = 617
 
 
 @contextmanager
@@ -82,10 +81,7 @@ def record_level(audio, log, audible, *, device='@DEFAULT_SOURCE@'):
             if len(raw) == RATE//5:
                 samples = array('h')
                 samples.frombytes(raw)
-                phase = math.tau*FREQUENCY/RATE
-                sine = sum(value*math.sin(phase*i) for i, value in enumerate(samples))
-                cosine = sum(value*math.cos(phase*i) for i, value in enumerate(samples))
-                level = round(2*math.hypot(sine, cosine)/len(samples))
+                level = microphone_level(samples)
                 if (audible and level > 1500) or (not audible and max(map(abs, samples)) < 20):
                     return level
                 raw.clear()
@@ -178,8 +174,9 @@ def check_direct_connections(desk, expected):
 
 
 def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility,
-             *, display_session=None):
+             *, display_session=None, duplex=None, live_reference=False):
     page = browser.page
+    probe = None
 
     def screenshot(name):
         if display_session is None:
@@ -206,9 +203,12 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
              'browser microphone tracks stopped')
         wait(lambda: not sink_input(), 'remote microphone playback client has exited')
 
-    def start():
-        button.click()
-        expect(button).to_have_attribute('aria-pressed', 'true', timeout=7000)
+    def start(*, restart=False):
+        if probe:
+            probe.microphone_click()
+        with probe.silent_restart(microphone=True) if probe and restart else nullcontext():
+            button.click()
+            expect(button).to_have_attribute('aria-pressed', 'true', timeout=7000)
         peak = record_level(destination, log, True)
         check_direct_capture(desk)
         return peak
@@ -255,7 +255,13 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     record_level(destination, log, False)
     record('explicit stop ends the browser track, closes the PulseAudio writer and returns the source to silence')
 
-    start()
+    if duplex is not None:
+        probe = DuplexCheck(desk, source, destination, log, sink_input, AUDIO, live_reference=live_reference)
+        duplex.enter_context(AUDIO['playing_tone'](destination, tone, log))
+        before_lock = probe.play(microphone_off=True)
+    lock_peak = start()
+    if probe:
+        locked_owner = probe.active()
     page.locator('canvas').focus()
     page.keyboard.press('Meta+l')
     wait(lambda: (commands/'locked').exists(), 'real lock')
@@ -268,6 +274,10 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     expect(status).to_contain_text('桌面已锁定')
     locked_close = page.evaluate('window.micClose')
     assert locked_close == dict(code=4001, reason='microphone_locked', clean=True), locked_close
+    if probe:
+        locked = probe.retired(locked_owner, reconnect=False)
+        assert desk.post() == (409, {'error': 'audio_locked'})
+        probe.microphone_click()
     button.click()
     expect(status).to_contain_text('桌面已锁定')
     stopped()
@@ -281,16 +291,44 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     page.keyboard.press('Enter')
     wait(lambda: (commands/'unlocked').exists(), 'real unlock')
     assert not sink_input()
-    start()
+    if probe:
+        probe.retired(locked_owner, reconnect=False)
+    unlock_peak = start(restart=True)
+    if probe:
+        probe.speaker_silent()
+        before_disconnect = probe.play(microphone_off=False)
+        previous = probe.active()
+        record('locking stops both live channels and unlocking grants neither without a separate click',
+               before_lock=before_lock, microphone_peak=lock_peak, locked=locked,
+               resumed_stereo=before_disconnect, resumed_microphone=unlock_peak)
     record('lock retires input with a clean close and rejects a new stream until unlock and another click',
            locked_close=locked_close)
 
     former = desk.leases[-1]
     desk.reconnect()
     stopped()
+    if probe:
+        retired = probe.retired(previous, reconnect=True)
+        assert desk.post(lease=former) == (409, {'error': 'stale_connection'})
     assert desk.leases[-1] != former
     assert not upgrade(page, former)
-    start()
+    if probe:
+        resumed = probe.play(microphone_off=True)
+        assert not sink_input()
+    reconnect_peak = start(restart=True)
+    if probe:
+        probe.active()
+        if desk.direct is not None:
+            assert {row['connection'] for row in desk.direct['playback']} == {1, 2}
+        desk.button.click()
+        desk.stopped()
+        wait(lambda: not AUDIO['remote_capture'](destination), 'new desktop monitor exits after explicit stop')
+        probe.speaker_silent()
+        duplex.close()
+        assert [r['channel'] for r in probe.restarts] == ['microphone', 'speaker', 'speaker', 'microphone']
+        record('reconnecting ends both live channels and the new lease requires separate playback and capture clicks',
+               retired=retired, resumed_stereo=resumed, resumed_microphone=reconnect_peak,
+               silent_restarts=probe.restarts)
     record('disconnect retires input, the old lease is rejected and reconnect needs another click')
 
     if not firefox or native_tab_visibility:
@@ -583,6 +621,10 @@ def parse_args(argv=None):
                          help='launch and verify an installed sealed bundle')
     parser.add_argument('--direct-desktop', action='store_true',
                         help='verify Headless HD at 2x on a sealed release, optionally over a shaped link')
+    parser.add_argument('--duplex-retirement', action='store_true',
+                        help='keep playback and microphone active across lock and disconnect on the unshaped path')
+    parser.add_argument('--duplex-live-reference', action='store_true',
+                        help='keep the test playback audible during microphone restart, with the same silence checks')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path)
     visibility = parser.add_mutually_exclusive_group()
@@ -608,6 +650,10 @@ def parse_args(argv=None):
         parser.error('assertions are required')
     if args.dpr is None:
         args.dpr = 2 if args.direct_desktop else 1
+    if args.duplex_live_reference and not args.duplex_retirement:
+        parser.error('--duplex-live-reference requires --duplex-retirement')
+    if args.duplex_retirement and (args.one_way_delay_ms or args.bits_per_second is not None):
+        parser.error('--duplex-retirement requires the unshaped lock and reconnect scenario')
     if args.direct_desktop:
         if not args.installed_bundle:
             parser.error('--direct-desktop requires --installed-bundle STORE NAME')
@@ -655,6 +701,18 @@ def session_flags(args, profile, locker, session_root):
     return flags
 
 
+def driver_hashes():
+    # These inputs come from the verification checkout, not the selected bundle.
+    drivers = ('verify-remote-microphone.py', 'verify-remote-audio.py', 'verify-remote-release-bundle.py',
+               'verify-headless.py', 'remote_measurement.py', 'measurement_window.py', 'browser_fixture.py',
+               'remote_audio.py', 'verify-session-profile.py', 'verify-session-lock.py', 'validation_remote.py',
+               'microphone_recovery.py', 'network_fault.py', 'validation_duplex.py', 'validation.py',
+               'control_client.py', 'control_frames.py', 'releasectl.py', 'verify-release-bundle.py')
+    hashes = {name: AUDIO['digest'](ROOT/'scripts'/name) for name in drivers}
+    hashes['tests/clients/session-lock.c'] = AUDIO['digest'](AUDIO['LOCK']['CLIENT'])
+    return hashes
+
+
 def main():
     args = parse_args()
     session_root = args.session_root.resolve(strict=True)
@@ -676,8 +734,12 @@ def main():
     paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/connection-health.js',
              'remote/transport.py', 'remote/index.html',
              'remote/style.css', 'remote/viewer.js', 'remote/microphone.js', 'remote/microphone-processor.js']
+    if args.duplex_retirement:
+        paths += ['remote/audio.js', 'remote/input_owner.py']
     result = dict(passed=False, checks=[], source_sha256={
         name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in paths})
+    if args.duplex_retirement:
+        result.update(duplex_retirement=True, duplex_live_reference=args.duplex_live_reference)
     if check_release:
         result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'],
                                           payload_sha256=manifest['payload']['sha256'], sealed_after_run=False)
@@ -685,11 +747,8 @@ def main():
     if args.direct_desktop:
         selection = releases.state()
         direct = result['direct_desktop'] = {}
-        drivers = ('verify-remote-microphone.py', 'verify-remote-audio.py', 'verify-remote-release-bundle.py',
-                   'verify-headless.py', 'remote_measurement.py', 'measurement_window.py', 'browser_fixture.py',
-                   'remote_audio.py', 'verify-session-profile.py', 'verify-session-lock.py', 'validation_remote.py',
-                   'microphone_recovery.py', 'network_fault.py')
-        result['driver_sha256'] = {path: AUDIO['digest'](ROOT/'scripts'/path) for path in drivers}
+    if args.direct_desktop or args.duplex_retirement:
+        result['driver_sha256'] = driver_hashes()
 
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
@@ -926,7 +985,9 @@ def main():
                                 result['browser_timing'] = browser.page.evaluate('micTiming')
                     else:
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox,
-                                 args.native_tab_visibility, display_session=cdp)
+                                 args.native_tab_visibility, display_session=cdp,
+                                 duplex=cleanup.enter_context(ExitStack()) if args.duplex_retirement else None,
+                                 live_reference=args.duplex_live_reference)
                         if args.system_firefox_executable:
                             browser.browser.close()
                             exercise_system_firefox(root, browser, args.system_firefox_executable,
@@ -936,10 +997,19 @@ def main():
                 if desk is not None:
                     result['browser_connection_events'] = list(desk.connection_events)
                 browser.close()
+                if args.duplex_retirement:
+                    # Failed reference runs need the same generated-input provenance.
+                    result['signal_sha256'] = {name: AUDIO['digest'](root/name)
+                                               for name in ('microphone.raw', 'desktop-output.raw')
+                                               if (root/name).is_file()}
         if args.direct_desktop:
             assert proc.returncode == 0 and not (run/'remote-url').exists()
             assert releases.state() == selection
-            assert result['driver_sha256'] == {path: AUDIO['digest'](ROOT/'scripts'/path) for path in drivers}
+        if args.direct_desktop or args.duplex_retirement:
+            assert result['driver_sha256'] == driver_hashes()
+        if args.duplex_retirement:
+            assert len(result['signal_sha256']) == 2
+            assert result['source_sha256'] == {name: AUDIO['digest'](session_root/name) for name in paths}
         if proxy and args.shape_desktop:
             last = json.loads((run/'remote-transport.json').read_text())
             result['transport'] = {key: last[key] for key in ('pong_count', 'max_pong_rtt_ms',

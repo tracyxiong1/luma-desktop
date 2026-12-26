@@ -3,6 +3,7 @@ from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from collections import deque
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -15,6 +16,7 @@ from unittest.mock import Mock, call, patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     MIC = runpy.run_path(str(SCRIPTS/'verify-remote-microphone.py'))
+    import validation_duplex as duplex
     from microphone_recovery import _gateway_interval, _trace_resize, check_windows
 AUDIO = MIC['AUDIO']
 BUNDLE = ['--installed-bundle', 'store', 'sealed']
@@ -178,6 +180,214 @@ class MicrophoneOptionsTests(unittest.TestCase):
             with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                 MIC['parse_args'](options)
             self.assertEqual(error.exception.code, 2)
+
+
+class DuplexFixture(unittest.TestCase):
+    def setUp(self):
+        self.desk = Mock(leases=['first'], direct=None)
+        self.page = self.desk.page
+        self.requests = 1
+        self.page.evaluate.side_effect = lambda key: self.requests if key == 'micRequests' else 'live'
+        self.owner = dict(phase='active', source_epoch=5, owner_generation=2, lease_generation=8,
+                          browser_lease='first', terminal_count=7, expected_terminal=8)
+        self.new = dict(self.owner, lease_generation=9, browser_lease='next', terminal_count=8, expected_terminal=9)
+        self.desk.owner.return_value = self.owner
+        self.writer, self.monitor = Mock(return_value=True), Mock(return_value=True)
+        self.source, self.remote = Mock(), Mock()
+        self.source.client_environment.return_value = self.remote.client_environment.return_value = {}
+        log = SimpleNamespace(name=Path(self.enterContext(TemporaryDirectory()))/'recording.log')
+        self.command = Mock()
+        helpers = dict(AUDIO, command=self.command, remote_capture=self.monitor, wait_for_stereo=Mock())
+        self.probe = duplex.DuplexCheck(self.desk, self.source, self.remote, log, self.writer, helpers)
+        self.audio = Mock(url='http://fixture/audio', post_data_json={'lease': 'first'})
+        self.socket = Mock(url='ws://fixture/microphone?lease=first')
+        self.socket.is_closed.return_value = False
+        self.handlers = {name: fn for name, fn in (c.args for c in self.page.on.call_args_list)}
+        self.handlers['request'](self.audio)
+        self.handlers['websocket'](self.socket)
+        self.probe.playbacks = 1
+        self.prefix = b''
+        self.process = Mock()
+        self.process.poll.return_value = None
+        self.recorder = self.enterContext(patch.object(duplex, 'owned_process', return_value=nullcontext(self.process)))
+        self.enterContext(patch.object(duplex, 'wait', self.fill))
+
+    def fill(self, check, description, timeout=None):
+        # Write into the same files as the external PCM monitors would.
+        for event in self.recorder.call_args_list:
+            pcm = event.kwargs['stdout']
+            if not pcm.closed:
+                channels = 1 if '--channels=1' in event.args[0] else 2
+                os.write(pcm.fileno(), self.prefix + bytes(3 * duplex.WINDOW * channels * 2))
+        self.assertTrue(check(), description)
+
+
+class DuplexRetirementTests(DuplexFixture):
+    def test_optional_both_desktops_without_bypassing_the_shaped_scenario(self):
+        self.assertFalse(MIC['parse_args']([]).duplex_retirement)
+        for options in ([], DIRECT):
+            self.assertTrue(MIC['parse_args']([*options, '--duplex-retirement']).duplex_retirement)
+            args = MIC['parse_args']([*options, '--duplex-retirement', '--duplex-live-reference'])
+            self.assertTrue(args.duplex_live_reference)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MIC['parse_args'](['--duplex-live-reference'])
+        for options in (SHARED, ['--one-way-delay-ms', '1']):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                MIC['parse_args']([*options, '--duplex-retirement'])
+
+    def test_active_channels_must_both_match_the_current_lease(self):
+        self.assertEqual(self.probe.active(), self.owner)
+        for target, changes in ((self.audio, dict(post_data_json={'lease': 'former'})),
+                                (self.socket, dict(url='ws://fixture/microphone?lease=former'))):
+            with patch.multiple(target, **changes), self.assertRaises(AssertionError):
+                self.probe.active()
+        self.page.evaluate.side_effect = None
+        self.page.evaluate.return_value = 2
+        with self.assertRaises(AssertionError):
+            self.probe.check_clicks()
+
+    def retire(self, event='requestfinished'):
+        self.socket.is_closed.return_value = True
+        self.handlers[event](self.audio)
+        self.monitor.return_value = self.writer.return_value = False
+
+    def test_lock_waits_for_both_old_channels_and_rejects_a_new_unsolicited_playback(self):
+        self.monitor.return_value = self.writer.return_value = False
+        with self.assertRaises(AssertionError):
+            self.probe.retired(self.owner, reconnect=False)
+        self.socket.is_closed.return_value = True
+        with self.assertRaises(AssertionError):
+            self.probe.retired(self.owner, reconnect=False)
+        self.retire()
+        self.assertEqual(self.probe.retired(self.owner, reconnect=False)['terminal_count'], 7)
+        self.handlers['request'](self.audio)
+        with self.assertRaises(AssertionError):
+            self.probe.check_clicks()
+
+    def test_reconnect_needs_a_new_grant_after_exactly_one_terminal(self):
+        self.retire('requestfailed')
+        self.desk.leases.append('next')
+        self.desk.owner.return_value = self.new
+        self.assertEqual(self.probe.retired(self.owner, reconnect=True)['lease_generation'], 9)
+        for change in (dict(browser_lease='first'), dict(lease_generation=8), dict(terminal_count=7),
+                       dict(expected_terminal=10), dict(owner_generation=3), dict(source_epoch=6)):
+            self.desk.owner.return_value = dict(self.new, **change)
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.probe.retired(self.owner, reconnect=True)
+
+    def test_residual_audio_cannot_wait_for_a_later_silent_window(self):
+        self.retire()
+        self.prefix = b'\x14\0'
+        for observe in (self.probe.microphone_silent, self.probe.speaker_silent):
+            with self.assertRaisesRegex(AssertionError, 'before consent'):
+                observe()
+        self.prefix = b''
+        with patch.dict(self.probe.audio, tone_powers=lambda data: [[0, 0], [0, 40]]), \
+                self.assertRaisesRegex(AssertionError, 'desktop tone'):
+            self.probe.speaker_silent()
+
+    def test_duplex_drivers_include_the_actual_validator_and_locker(self):
+        hashes = MIC['driver_hashes']()
+        for filename in ('validation_duplex.py', 'validation.py', 'verify-remote-microphone.py', 'verify-remote-audio.py'):
+            self.assertEqual(hashes[filename], AUDIO['digest'](SCRIPTS/filename))
+        self.assertEqual(hashes['tests/clients/session-lock.c'], AUDIO['digest'](AUDIO['LOCK']['CLIENT']))
+
+
+class DuplexRestartTests(DuplexFixture):
+    def restart(self, microphone=True, *, wire=duplex.ZERO_FRAME, change=None):
+        if microphone:
+            self.socket.is_closed.return_value = True
+            self.writer.return_value = False
+            self.probe.microphone_click()
+        else:
+            self.handlers['requestfinished'](self.audio)
+            self.monitor.return_value = False
+            self.probe.playbacks += 1
+        with self.probe.silent_restart(microphone=microphone):
+            if microphone:
+                self.requests += 1
+                self.socket = Mock(url=self.socket.url)
+                self.socket.is_closed.return_value = False
+                self.handlers['websocket'](self.socket)
+                self.writer.return_value = True
+                if wire is not None:
+                    self.socket.on.call_args.args[1](wire)
+            else:
+                self.audio = Mock(url=self.audio.url, post_data_json={'lease': 'first'})
+                self.handlers['request'](self.audio)
+                self.monitor.return_value = True
+            if change:
+                change()
+        return self.probe.restarts[-1]
+
+    def test_reference_tracks_the_live_request_instead_of_a_playback_count(self):
+        report = self.restart()
+        self.assertTrue(report['playback_muted'])
+        self.assertEqual(report['wire'], dict(frames=1, peak=0, tone=0))
+        self.assertEqual(self.command.call_args_list, [
+            call(self.source, 'set-sink-mute', duplex.MICROPHONE_SINK, '1'),
+            call(self.remote, 'set-sink-mute', duplex.SINK, '1'),
+            call(self.remote, 'set-sink-mute', duplex.SINK, '0'),
+            call(self.source, 'set-sink-mute', duplex.MICROPHONE_SINK, '0')])
+        self.socket.remove_listener.assert_called_once_with(*self.socket.on.call_args.args)
+        self.handlers['requestfailed'](self.audio)
+        self.monitor.return_value = False
+        self.assertFalse(self.restart()['playback_muted'])
+        self.assertEqual(self.command.call_count, 6)
+        self.assertTrue(all(event.kwargs['stdout'].closed for event in self.recorder.call_args_list))
+
+    def test_live_reference_control_still_rejects_the_575_peak_even_without_the_617_hz_tone(self):
+        self.desk.direct = {}
+        self.probe.live_reference = True
+        with self.assertRaisesRegex(AssertionError, 'wire'):
+            self.restart(wire=b'\x3f\x02' + duplex.ZERO_FRAME[2:])
+        report, = self.desk.direct['restart_observations']
+        self.assertEqual((report['sent']['peak'], report['peak'], report['wire']['peak']), (0, 0, 575))
+        self.assertFalse(report['playback_muted'])
+        self.assertEqual(self.command.call_count, 2)
+
+    def test_both_monitors_cover_the_click_and_reject_one_nonzero_sample_at_the_limit(self):
+        self.desk.direct = {}
+        for microphone in (True, False):
+            for offset in (-2, -1):
+                with self.subTest(microphone=microphone, offset=offset):
+                    def inject():
+                        fd = self.recorder.call_args_list[offset].kwargs['stdout'].fileno()
+                        os.write(fd, b'\xec\xff' + bytes(2))
+                    message = 'signal source' if offset == -2 else 'old audio'
+                    with self.assertRaisesRegex(AssertionError, message):
+                        self.restart(microphone, change=inject)
+                    report = self.desk.direct['restart_observations'][-1]
+                    point = report['sent'] if offset == -2 else report
+                    self.assertEqual(point['before_peak'], 0)
+                    self.assertEqual(point['first'], point['before'])
+                    self.assertEqual(point['first'], point['last'])
+                    self.assertLess(point['last'], point['ready'])
+                    self.assertEqual(self.command.call_args.args[-1], '0')
+                    self.assertIsNone(self.probe.observe_wire)
+        self.assertFalse(self.probe.restarts)
+
+    def test_silence_needs_an_open_transport_and_real_frames(self):
+        for frame in (None, b'', b'bad'):
+            with self.subTest(frame=frame), self.assertRaisesRegex(AssertionError, 'microphone frames'):
+                self.restart(wire=frame)
+        with self.assertRaisesRegex(AssertionError, 'playback changed'):
+            self.restart(change=lambda: self.handlers['requestfinished'](self.audio))
+        with self.assertRaisesRegex(AssertionError, 'microphone changed'):
+            self.restart(False, change=lambda: setattr(self.socket.is_closed, 'return_value', True))
+
+    def test_speaker_restart_preserves_the_microphone_and_needs_the_desktop_monitor(self):
+        self.assertEqual(self.restart(False)['channel'], 'speaker')
+        with self.assertRaises(AssertionError):
+            self.restart(False, change=lambda: setattr(self.monitor, 'return_value', False))
+        self.assertEqual(len(self.probe.restarts), 1)
+
+    def test_failed_monitor_restores_both_sinks_before_the_click(self):
+        self.process.poll.return_value = 1
+        with self.assertRaisesRegex(AssertionError, 'monitor exited'):
+            self.restart()
+        self.assertEqual([c.args[-1] for c in self.command.call_args_list], ['1', '1', '0', '0'])
+        self.assertFalse(self.probe.restarts)
 
 
 class MicrophoneCaptureTests(unittest.TestCase):
