@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import select as event_poll
 import shlex
 import subprocess
 import tempfile
@@ -60,7 +61,8 @@ def profile_with_handlers(profile, output, *, product=ROOT):
         f'[Default Applications]\n{MIME_SINGLE}={APP_A}.desktop;\n')
 
 
-async def exercise(desk, source, output, sandbox, result, record, *, application_choice=False, qt_libraries=None):
+async def exercise(desk, source, output, sandbox, result, record, *, application_choice=False, qt_libraries=None,
+                   late_lock=None, commands=None):
     Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -311,6 +313,56 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         wait(lambda: not desk.window('org.luma.OpenLink'), 'closed file chooser is gone')
         assert len(rows()) == 2
         record('closing the original request dismisses file choice without an application launch')
+        if late_lock:
+            document = source/'late-lock.luma-file'
+            document.write_bytes(b'private choice spanning a lock transition\n')
+            handle = await request(document, ask=True)
+            window = chooser()
+            assert holds_original(document)
+            pid = wait(lambda: next((r['pid'] for r in HELPERS['read'](desk.run/'portal-state.json')['requests']
+                                     if r['handle'] == handle and r['pid']), None), 'chooser pid before lock')
+            evidence = result['late_lock'] = dict(mode=late_lock, chooser=pid)
+            # Pause only this fixture's own backend. The independent chooser
+            # must have fully exited before the compositor locks the session.
+            with os.fdopen(os.pidfd_open(pid), 'rb') as child, paused_process(desk.session['portal_backend_pid']):
+                select(handle, window, 'File Handler B')
+                wait(lambda: event_poll.select([child], [], [], 0)[0], 'the real chooser exits after approval')
+                wait(lambda: not desk.window('org.luma.OpenLink'), 'chooser no longer owns a surface')
+                assert handle not in caller.replies and len(rows()) == 2
+                evidence['exited_before_lock'] = True
+                if late_lock != 'control':
+                    desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+                    wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'private desktop locked')
+                if late_lock == 'round-trip':
+                    (commands/'draw').touch()
+                    wait(lambda: (commands/'keyboard').exists(), 'private locker receives the keyboard')
+                    desk.send('key', 'a', 'Return')
+                    wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked',
+                         'private desktop unlocked before the backend resumes')
+                evidence['resume_state'] = desk.control.request('metrics')['session_lock']
+            reply = await caller.response(handle)
+            evidence.update(status=reply[0], outputs=list(reply[1]))
+            if reply[0] == 0:
+                wait(lambda: any(row.get('file_path') == str(document) and row['app_id'] == APP_B
+                                 and row['file_sha256'] == sha(document) for row in rows()), 'recipient read the file')
+            wait(lambda: not holds_original(document), 'the original descriptor is released after the lock transition')
+            evidence['launches'] = len(rows())-2
+            if late_lock == 'control':
+                assert reply == [0, {}] and len(rows()) == 3, evidence
+                arrived(APP_B, document, sha(document))
+                record('without a lock the delayed choice opens the exact file once in the selected application')
+                return
+            assert reply == [2, {}] and len(rows()) == 2, evidence
+            record('locking after the chooser exited invalidates its submitted choice before a file is delivered')
+            if late_lock == 'round-trip':
+                fresh = source/'fresh.luma-file'
+                fresh.write_bytes(b'new selection after unlock\n')
+                handle = await request(fresh, ask=True)
+                select(handle, chooser(), 'File Handler B')
+                await response(handle, 0)
+                arrived(APP_B, fresh, sha(fresh))
+                assert len(rows()) == 3
+                record('after unlocking a new request and fresh approval open only the new file')
         if application_choice:
             return
 
@@ -386,12 +438,16 @@ def main():
     runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
     parser.add_argument('--application-choice', action='store_true',
                         help='exercise desktop file handler launch, choice and cancellation')
+    parser.add_argument('--late-lock', choices=('locked', 'round-trip', 'control'),
+                        help='delay the private backend until after approval, optionally locking the desktop')
     args = parser.parse_args()
     if args.flatpak_fixture:
         args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
         args.sandbox = True
     if args.application_choice and args.sandbox:
         parser.error('--application-choice uses a native file caller')
+    if args.late_lock and (not args.application_choice or args.chooser_order):
+        parser.error('--late-lock requires --application-choice without --chooser-order')
     if args.chooser_order and (args.sandbox or not args.remote_input):
         parser.error('--chooser-order requires --remote-input and the native file caller')
     if args.sandbox:
@@ -487,7 +543,8 @@ def main():
                             wait(lambda: any(output['width'] == 640 and output['height'] == 480 and output['scale'] == 1.5
                                              for output in desk.state()['outputs']), 'actual 1.5x RFB output')
                         asyncio.run(exercise(desk, home, output, sandbox, result, record,
-                                             application_choice=args.application_choice, qt_libraries=qt_libraries))
+                                             application_choice=args.application_choice, qt_libraries=qt_libraries,
+                                             late_lock=args.late_lock, commands=commands))
                         if qt_libraries is not None:
                             assert result.get('chooser_qt'), 'missing chooser runtime evidence'
                     finally:
