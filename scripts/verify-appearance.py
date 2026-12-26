@@ -28,6 +28,27 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def launcher_grid_errors(frame, texture, x, y, scale):
+    """Compare the nine regular Launcher cells, including their glyphs, to DockArtwork's 2x tile."""
+    from PIL import Image, ImageChops, ImageStat
+    with Image.open(texture) as icon:
+        assert icon.size == (120, 120), icon.size
+        # 48 logical pixels plus the symmetric shadow margins. QML centers
+        # the icon on the logical grid before presentation at output scale.
+        side = round(60 * scale)
+        expected = icon.convert('RGB').resize((side, side), Image.Resampling.BOX)
+    cx, cy = (int(int(v + .5) * scale + .5) for v in (x, y))
+    radius = round(15 * scale)
+    center = side // 2
+    actual = frame.crop((cx-radius, cy-radius, cx+radius, cy+radius)).convert('RGB')
+    tile = expected.crop((center-radius, center-radius, center+radius, center+radius))
+    delta = ImageChops.difference(actual, tile)
+    bounds = [round(i * 2 * radius / 3) for i in range(4)]
+    return [max(ImageStat.Stat(delta.crop((left, top, right, bottom))).mean)
+            for top, bottom in zip(bounds, bounds[1:])
+            for left, right in zip(bounds, bounds[1:])]
+
+
 def measured_sources(workspace, product, portal_settings):
     """Test drivers run from the workspace, desktop components from the selected installation."""
     drivers = ['verify-appearance.py', 'verify-shell-accessibility.py', 'validation_motion.py',
@@ -36,6 +57,7 @@ def measured_sources(workspace, product, portal_settings):
     if workspace != product:
         drivers.extend(['verify-release-bundle.py', 'releasectl.py'])
     runtime = [product/'dependencies/fonts/source.json', product/'ui/tokens.json',
+               product/'ui/icons/dock-launcher.png',
                *sorted((product/'settings').glob('*.*')), *sorted((product/'ui/Luma').glob('*')),
                *sorted((product/'shell').glob('*.py')), *sorted((product/'shell').glob('*.qml')),
                *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
@@ -510,6 +532,34 @@ def main():
                 measured = {scheme: contrast_minima(palette) for scheme,palette in tokens['highContrastColors'].items()}
                 assert all(row['text'] >= 7 and row['controls'] >= 3 for row in measured.values()), measured
                 record('high contrast palettes meet the declared text and control pair ratios', minima=measured)
+                def settled_controls(error_visible, original=None):
+                    # The error signal can arrive before the following frame lays
+                    # out the banner. Track both toggles in content coordinates,
+                    # independent of the current scroll offset.
+                    previous = None
+
+                    def sample():
+                        nonlocal previous
+                        ui = settings()['ui']
+                        if ui['scrolling'] or bool(ui['theme_error']) != error_visible:
+                            previous = None
+                            return None
+                        positions = [ui[key]['y'] + ui['content_y'] for key in ('contrast_control', 'motion_control')]
+                        if original is not None:
+                            moved = all(y > base for y, base in zip(positions, original))
+                            if (error_visible and not moved) or (not error_visible and positions != original):
+                                previous = None
+                                return None
+                        settled = previous == positions
+                        previous = positions
+                        return positions if settled else None
+
+                    positions = wait(sample, 'both appearance controls settle after the error banner changes')
+                    result.setdefault('contrast_layout', []).append(dict(error=error_visible, y=positions))
+                    return positions
+
+                if args.interaction == 'pointer':
+                    original_controls = settled_controls(False)
                 with preference.with_name('appearance.lock').open('rb') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     before = preference.read_bytes()
@@ -520,9 +570,13 @@ def main():
                         assert 'checked' not in actor.node('Increase contrast', 'check box')['states']
                 record('a locked preference leaves the real contrast control and saved bytes unchanged')
 
+                if args.interaction == 'pointer':
+                    settled_controls(True, original_controls)
                 click('contrast_control')
                 contrast_expected = True
                 wait(lambda: theme_states('dark'), 'three live processes apply high contrast')
+                if args.interaction == 'pointer':
+                    settled_controls(False, original_controls)
                 assert json.loads(preference.read_text())['high_contrast'] is True
                 if actor:
                     assert 'checked' in actor.node('Increase contrast', 'check box')['states']
@@ -621,8 +675,9 @@ def main():
                         ev('mousemove', round((w['x'] + dot['x'] + dot['width']/2)*scale),
                            round((w['y'] + dot['y'] + dot['height']/2)*scale), 'click', 1)
                         accent_expected = name
-                        wait(lambda: theme_states('dark'), 'swatch updates the live accent')
-                        assert settings()['ui']['accent_displayed'] == name
+                        # Palette and visible selection use separate diagnostic snapshots.
+                        wait(lambda: theme_states('dark') and settings()['ui']['accent_displayed'] == name,
+                             'swatch updates both the live accent and the visible selection')
                         assert not settings()['ui']['accent_popup']
                         assert json.loads(preference.read_text()).get('accent', 'default') == name
                         if name == 'graphite':
@@ -639,7 +694,10 @@ def main():
                                  and w['visible'] and w['buffer']), None)
                     if not dock:
                         return None
-                    return dock['x'], dock['width'], shell()['switcher_ui']['buttons']['desktops']
+                    ui = shell()['switcher_ui']
+                    if (dock['width'], dock['height']) != (ui['dock_width'], ui['dock_height']):
+                        return None
+                    return dock['x'], dock['width'], ui['buttons']['desktops']
                 original_target = wait(desktop_target, 'visible Dock before changing contrast')
                 was_contrast = contrast_expected
                 for variant in tokens['accents']:
@@ -650,10 +708,13 @@ def main():
                         mark = len(portal.changes)
                     select_accent(variant)
                     accent_expected = variant
-                    wait(lambda: theme_states(settings()['ui']['scheme']), 'all three processes apply the selected accent')
+                    wait(lambda: theme_states(settings()['ui']['scheme'])
+                         and settings()['ui']['accent_displayed'] == variant,
+                         'all three processes and the Settings control apply the selected accent')
                     assert json.loads(preference.read_text())['accent'] == variant
-                    assert settings()['ui']['accent_displayed'] == variant
                     if variant == 'teal':
+                        if args.interaction == 'pointer' and args.contrast:
+                            settled_controls(False, original_controls)
                         if portal:
                             previous = portal_change(mark, previous, 'dark', 'real accent choice changes the standard accent signal')
                             mark = len(portal.changes)
@@ -667,6 +728,31 @@ def main():
                         wait(lambda: theme_states('light'), 'light mode keeps the chosen high contrast accent')
                         if portal:
                             portal_change(mark, previous, 'light', 'light choice signals the changed scheme and effective accent')
+                    if not contrast_expected:
+                        # An ordinary Launcher paints the fixed grid on a transparent
+                        # button. Check all nine cells before switching to the solid
+                        # high-contrast button for the original exact accent test.
+                        wait(lambda: (target := desktop_target()) and target != original_target,
+                             'ordinary Dock replaces the high-contrast layout')
+                        current = app()
+                        nav = settings()['ui']['appearance']
+                        dock = next(w for w in state()['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+                        launcher = shell()['switcher_ui']['buttons']['launcher']
+                        assert settings()['ui']['scheme'] == 'light'
+                        shot = pixels('launcher-grid-' + variant, dict(
+                            settings_selection=(current['x'] + nav['x'] + nav['width'] - 12,
+                                                current['y'] + nav['y'] + nav['height']/2, 'accent')), 'light')
+                        errors = launcher_grid_errors(shot, product/'ui/icons/dock-launcher.png',
+                            dock['x'] + launcher['x'] + launcher['width']/2,
+                            dock['y'] + launcher['y'] + launcher['height']/2, state()['outputs'][0]['scale'])
+                        result.setdefault('launcher_grid_errors', {})[variant] = errors
+                        # 1x and fractional scaling use different texture filters.
+                        # Bound every cell's worst mean RGB channel error independently.
+                        assert max(errors) <= 10, (variant, errors)
+                        click('contrast_control')
+                        contrast_expected = True
+                        wait(lambda: theme_states('light') and desktop_target() == original_target,
+                             'the solid Launcher has the selected high-contrast accent layout')
                     current = app()
                     nav = settings()['ui']['appearance']
                     dock = next(w for w in state()['windows'] if w['shell_panel'] == 'dock' and w['visible'])
@@ -676,6 +762,11 @@ def main():
                         settings_selection=(current['x'] + nav['x'] + nav['width'] - 12,
                                             current['y'] + nav['y'] + nav['height']/2, 'accent')),
                         settings()['ui']['scheme'])
+                    if was_contrast:
+                        click('contrast_control')
+                        contrast_expected = False
+                        wait(lambda: theme_states('light') and (target := desktop_target()) and target != original_target,
+                             'ordinary Dock returns with the selected accent')
                 click('dark')
                 wait(lambda: theme_states('dark'), 'dark mode keeps the selected accent')
                 click('contrast_control')
@@ -703,11 +794,24 @@ def main():
                    round((root['y']+desktop_button['y']+desktop_button['height']/2)*scale),'click',1)
             else:
                 ev('keydown','Super_L','key','F6','keyup','Super_L')
-                wait(lambda:shell()['switcher_ui']['root_focused']and shell()['switcher_ui']['dock_focus']=='launcher','new actual Dock keyboard entry')
+                def focused_control():
+                    ui = shell()['switcher_ui']
+                    return ui['dock_focus'] if ui['root_focused'] else None
+
+                wait(lambda: focused_control() == 'launcher', 'new actual Dock keyboard entry')
+                visited = result['workspace_focus_steps'] = ['launcher']
                 for _ in range(40):
-                    if shell()['switcher_ui']['dock_focus']=='desktops':break
-                    ev('key','Right');time.sleep(.04)
-                else:raise AssertionError('actual keyboard cannot reach desktop menu')
+                    previous = visited[-1]
+                    if previous == 'desktops':
+                        break
+                    ev('key', 'Right')
+                    # A second Right can otherwise arrive after focus reaches Desktops.
+                    current = wait(lambda: key if (key := focused_control()) and key != previous else None,
+                                   'each real Right advances the focused Dock control')
+                    assert current not in visited, ('Dock traversal cycled before Desktops', visited, current)
+                    visited.append(current)
+                else:
+                    raise AssertionError('actual keyboard cannot reach desktop menu')
                 ev('key','space')
             wait(lambda:shell()['switcher_ui']['workspace_menu']['native_focused'],'actual dark workspace popup receives native focus')
             first=shell()['switcher_ui']['workspace_menu']['actions'][0]['geometry']
