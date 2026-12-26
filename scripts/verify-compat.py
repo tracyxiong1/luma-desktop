@@ -277,8 +277,8 @@ try:
         def window(title):
             return next((w for w in windows() if w['title'] == title and w['buffer'] and w['width'] > 0), None)
 
-        def activate(w):
-            action = activate_window(control, run, w['id'], ev)
+        def activate(w, *, settle=False):
+            action = activate_window(control, run, w['id'], ev, settle=settle)
             action['input'] = result['input']
             result.setdefault('dock_input', []).append(action)
 
@@ -395,7 +395,8 @@ try:
             if args.gtk_paste_trace:
                 paste_progress['offsets'] = {client: (run/f'{client}.log').stat().st_size
                                              for client in ('gtk','chromium')}
-            activate(gtk)
+            # New application rows can still recenter the Dock at startup.
+            activate(gtk, settle=index == 0)
             click_widget('gtk', 'Luma GTK Probe', 'entry')
             if args.gtk_paste_trace and args.with_ime and index+1 == args.gtk_paste_rounds:
                 ev('key', 'ctrl+a', 'BackSpace', 'ctrl+space')
