@@ -488,8 +488,8 @@ class ClearRFB extends RFB {
     // Only the private measurement fixture subscribes. The health counter
     // and rQlen both count reconstructed RFB bytes, including cached images.
     // The message type has already been consumed at the first invocation.
-    if (!this._FBU.rects && !this.deliveryFrame && this.health &&
-        this._canvas.hasAttribute('data-luma-delivery-trace')) {
+    if (!this.deliveryFrame && this._canvas?.dataset?.lumaDeliveryTrace === '1' &&
+        this.health && !this._FBU.rects) {
       this.deliveryFrame = {start_ms: performance.now(), start_byte: this.health.receivedBytes - this._sock.rQlen - 1,
         active_ms: 0, calls: 0, rectangles: [], truncated: false};
     }

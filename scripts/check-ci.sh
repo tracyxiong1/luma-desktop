@@ -49,6 +49,7 @@ if [[ ${1:-} == --devbox ]]; then
     (cd .local/remote-debs && sha256sum --check --quiet ../../dependencies/remote-packages.sha256)
     scripts/build.sh --release --offline
     /usr/bin/python3 scripts/build-headless-capture.py
+    python scripts/verify-image-cache.py
     python scripts/verify-headless.py --profile release
     python scripts/verify-headless-remote.py --profile release
     python scripts/verify-files.py --profile release --remote-input --list-navigation
