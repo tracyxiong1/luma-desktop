@@ -122,6 +122,11 @@ pub fn init_output(
     let retain_host = capabilities.damage_policy == target::DamagePolicy::RetainedScene;
     let export_cursor = std::env::var_os("LUMA_HEADLESS_CURSOR").is_some();
     let exporter = frame_export::FrameExport::install(state, capabilities.frame_export)?;
+    // External locks and supervisor retire/EOF use separate event sources.
+    // Let the ordinary loop order those transitions before audio queries.
+    let audio_progress = state.remote_input.uses_control_events()
+        && std::env::var_os("LUMA_LOGIND_LOCK_FD").is_none()
+        && std::env::var_os("LUMA_HEADLESS_RECOVERY_FD").is_none();
     state.render_backend = backend.report(&capabilities);
     initial.map(state, backend.size(), capabilities.model);
     let presenter = backend
@@ -406,6 +411,7 @@ pub fn init_output(
                                 &mut framebuffer,
                                 size,
                                 render::HostFrame {
+                                    between_passes: None,
                                     trace: false,
                                     copy_to_egl: true,
                                     force_upload: false,
@@ -438,25 +444,32 @@ pub fn init_output(
                             } else {
                                 &presented
                             };
-                        let mut frame_render = canvas.render(
+                        let mut frame_render = draw_with_progress(
                             state,
-                            render::Scene {
-                                windows: drawn,
-                                omitted_clients: &[],
-                            },
-                            renderer,
-                            &mut framebuffer,
-                            size,
-                            render::HostFrame {
-                                trace: trace.is_some(),
-                                copy_to_egl: screenshot.is_some(),
-                                // The capture pass may have updated the retained scene
-                                // without publishing any of those pixels to the host.
-                                force_upload: force_upload || capture.is_some(),
-                                draw_cursor: true,
-                                previous_frame: previous_frame
-                                    && !force_upload
-                                    && capture.is_none(),
+                            exporter.as_deref().filter(|_| audio_progress),
+                            |state, between_passes| {
+                                canvas.render(
+                                    state,
+                                    render::Scene {
+                                        windows: drawn,
+                                        omitted_clients: &[],
+                                    },
+                                    renderer,
+                                    &mut framebuffer,
+                                    size,
+                                    render::HostFrame {
+                                        between_passes,
+                                        trace: trace.is_some(),
+                                        copy_to_egl: screenshot.is_some(),
+                                        // The capture pass may have updated the retained scene
+                                        // without publishing any of those pixels to the host.
+                                        force_upload: force_upload || capture.is_some(),
+                                        draw_cursor: true,
+                                        previous_frame: previous_frame
+                                            && !force_upload
+                                            && capture.is_none(),
+                                    },
+                                )
                             },
                         );
                         if let Some(exporter) = &exporter {
@@ -723,4 +736,31 @@ pub fn init_output(
             redraw.schedule(state, INPUT_REDRAW_MIN_INTERVAL);
         }
     })
+}
+
+// The canvas only sees an immutable scene. Temporarily take the control
+// transport, as in the ordinary pump, without dispatching any mutations.
+fn draw_with_progress<T>(
+    state: &mut Luma,
+    exporter: Option<&frame_export::FrameExport>,
+    draw: impl FnOnce(&Luma, Option<&mut dyn FnMut()>) -> T,
+) -> T {
+    let Some(exporter) =
+        exporter.filter(|_| !state.session_locked() && state.remote_input.allows_input())
+    else {
+        return draw(state, None);
+    };
+    let Some(mut control) = state.control.take_if(|c| c.recent_audio()) else {
+        return draw(state, None);
+    };
+    let mut progress = || {
+        control.try_audio(&state.remote_input, state.session_lock.generation, || {
+            exporter.channel_quiet()
+        })
+    };
+    progress();
+    let result = draw(state, Some(&mut progress));
+    progress();
+    state.control = Some(control);
+    result
 }

@@ -115,7 +115,8 @@ struct RotatedTarget {
     tracker: OutputDamageTracker,
 }
 
-pub(crate) struct HostFrame {
+pub(crate) struct HostFrame<'a> {
+    pub between_passes: Option<&'a mut dyn FnMut()>,
     pub trace: bool,
     pub copy_to_egl: bool,
     pub force_upload: bool,
@@ -169,7 +170,7 @@ impl Canvas {
         renderer: &mut GlesRenderer,
         framebuffer: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
-        host: HostFrame,
+        mut host: HostFrame<'_>,
     ) -> FrameRender {
         let mut elements = Vec::new();
         let host_region = Rectangle::from_size(size);
@@ -353,6 +354,9 @@ impl Canvas {
         // damage tracker invalidates both their old and new bounds, including
         // transitions to and from the cached texture.
         let reuse = host.previous_frame && ordinary;
+        if let Some(progress) = host.between_passes.take() {
+            progress();
+        }
         let trace_damage = host.trace && reuse;
         if self.retain_host && ordinary && backdrop_filters.is_none() {
             let split = state
@@ -435,7 +439,7 @@ impl Canvas {
         framebuffer: &mut GlesTarget<'_>,
         elements: &[CropRenderElement<DesktopElement>],
         size: Size<i32, Physical>,
-        host: HostFrame,
+        host: HostFrame<'_>,
         split: Option<i32>,
     ) -> Result<(Option<DamagePixels>, Option<u64>), DamageError<GlesError>> {
         if self

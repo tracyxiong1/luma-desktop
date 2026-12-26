@@ -182,6 +182,17 @@ impl FrameExport {
         self.last_size.set(None);
     }
 
+    // Leave pending capture control, errors and EOF to the normal loop.
+    pub(super) fn channel_quiet(&self) -> bool {
+        use rustix::event::{poll, PollFd, PollFlags};
+        self.socket.borrow().as_deref().is_some_and(|socket| {
+            poll(
+                &mut [PollFd::new(socket, PollFlags::IN | PollFlags::RDHUP)],
+                Some(&Default::default()),
+            ) == Ok(0)
+        })
+    }
+
     pub fn full_requested(&self) -> bool {
         self.request.get() == Some(b'F')
     }

@@ -146,6 +146,13 @@ impl RemoteInput {
         Ok(input)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_control_source(source: &str) -> Self {
+        let mut input = Self::from_source(source.to_owned()).unwrap();
+        input.control_delivery = true;
+        input
+    }
+
     fn from_source(source: String) -> Result<Self, &'static str> {
         if source.len() != 32 || !source.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("invalid_remote_input_source");

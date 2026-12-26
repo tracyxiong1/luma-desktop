@@ -29,6 +29,7 @@ use smithay::wayland::input_method::InputMethodSeat;
 #[cfg(test)]
 mod contract_tests;
 mod diagnostics;
+mod frame_audio;
 mod protocol;
 
 /// These mutation RPCs carried no original input authority. Standard client
@@ -459,6 +460,7 @@ pub struct Control {
     diagnostics: bool,
     peers: Vec<Peer>,
     next_peer_id: u64,
+    recent_audio: Option<(u64, Instant)>,
     epoch: String,
     revision: u64,
     model: Value,
@@ -486,6 +488,7 @@ impl Control {
             diagnostics: std::env::var("LUMA_CONTROL_DIAGNOSTICS").as_deref() != Ok("0"),
             peers: Vec::new(),
             next_peer_id: 1,
+            recent_audio: None,
             epoch: format!(
                 "{}-{}",
                 std::process::id(),
@@ -596,7 +599,6 @@ impl Control {
                     || matches!(
                         command,
                         "remote_clipboard"
-                            | "remote_audio"
                             | "remote_files"
                             | "remote_text_input"
                             | "remote_video"
@@ -945,7 +947,24 @@ impl Control {
                             }
                             Err(reason) => reply["reason"] = json!(reason),
                         },
-                        "remote_audio" | "remote_files" | "remote_video" => {
+                        "remote_audio" => {
+                            let unlocked =
+                                (!state.session_locked()).then_some(state.session_lock.generation);
+                            match peer.audio_generation(
+                                &request,
+                                &self.epoch,
+                                &state.remote_input,
+                                unlocked,
+                            ) {
+                                Ok(generation) => {
+                                    self.recent_audio = Some((peer.id, Instant::now()));
+                                    reply["status"] = json!("accepted");
+                                    reply["lock_generation"] = json!(generation);
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
+                        "remote_files" | "remote_video" => {
                             let kind = command.trim_start_matches("remote_");
                             if !state.remote_input.enabled() {
                                 reply["reason"] = json!(format!("{kind}_disabled"));
