@@ -50,7 +50,7 @@ def launch_probe(desk, backend):
                   key=lambda w: w['title'])
 
 
-def create_workspace(desk, *, after_activation=None):
+def create_workspace(desk, *, after_activation=None, indicator=None):
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
@@ -82,6 +82,21 @@ def create_workspace(desk, *, after_activation=None):
             if all(bounds[k] <= bar[k] + box[k] and
                    bar[k] + box[k] + box[size] <= bounds[k] + bounds[size]
                    for k, size in [('x', 'width'), ('y', 'height')]):
+                if indicator is not None:
+                    # The trusted sharing indicator is above even grabbed
+                    # menus. Aim at the widest exposed span of the row.
+                    banner = indicator()
+                    if not banner:
+                        return None
+                    y = bar['y'] + box['y'] + box['height']/2 - bar['geometry_offset']['y']
+                    if banner['y'] <= y < banner['y'] + banner['height']:
+                        left, right = box['x'], box['x'] + box['width']
+                        x = banner['x'] - bar['x'] + bar['geometry_offset']['x']
+                        start, end = max(((left, min(x, right)), (max(left, x + banner['width']), right)),
+                                         key=lambda span: span[1] - span[0])
+                        if end - start < 2:
+                            return None
+                        return dict(box, x=start, width=end-start)
                 return box
     if after_activation is None:
         action = wait(presented_action, 'new desktop item inside the committed popup')

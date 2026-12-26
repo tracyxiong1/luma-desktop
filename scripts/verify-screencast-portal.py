@@ -433,7 +433,13 @@ async def exercise(desktop, base, work, runtime, result, record):
             wait(visible_indicator, 'the new fullscreen share is visible')
             open_sharing_controls(desktop)
             desktop.send('key', 'Tab')
-            stop = a11y.node('Stop screen sharing', 'push button', focused=True)
+            try:
+                stop = a11y.node('Stop screen sharing', 'push button', focused=True)
+            finally:
+                result['sharing_controls'] = [
+                    {key: item.get(key) for key in ('name', 'role', 'states', 'rect')}
+                    for item in a11y.last if item.get('name') == 'Stop screen sharing'
+                    or 'focused' in item.get('states', [])]
             assert stop['description'] == 'Super+F7', stop
             desktop.send('key', 'space')
             await client.wait_closed(share)
@@ -1063,7 +1069,7 @@ async def exercise_window(desk, base, work, runtime, result, record):
         create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
         share, _, original = await approve(3, 1)
         with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
-            create_workspace(desk)
+            create_workspace(desk, after_activation=original['id'], indicator=indicator)
             await revoked(share, granted.fileno())
         desk.send('key', 'Super_L+Left')
         wait(lambda: desk.state()['workspaces']['active'] == '1', 'return to the original desktop')
