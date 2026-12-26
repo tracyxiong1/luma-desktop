@@ -52,7 +52,10 @@ impl Luma {
         let Some(top) = window.toplevel() else {
             return false;
         };
-        if !self.unmapped_windows.contains_key(window) || !self.window_has_buffer(window) {
+        let Some(&origin) = self.window_store.unmapped(window) else {
+            return false;
+        };
+        if !self.window_has_buffer(window) {
             return false;
         }
         let other_layout = top.parent().is_some() || self.window_layouts.contains_key(window);
@@ -77,7 +80,7 @@ impl Luma {
             }
             if !other_layout && fit.requested != fit.target {
                 let layout = self.window_layouts.entry(window.clone()).or_default();
-                layout.floating = Some(Rectangle::new(self.unmapped_windows[window], geometry));
+                layout.floating = Some(Rectangle::new(origin, geometry));
                 layout.before_output_fit = Some(fit.requested);
             }
             self.cancel_startup_fit(window);

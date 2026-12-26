@@ -542,7 +542,7 @@ impl Luma {
         if self.mapped_windows.contains(window) {
             return;
         }
-        if let Some(location) = self.unmapped_windows.remove(window) {
+        if let Some(location) = self.window_store.take_unmapped(window) {
             self.space.map_element(window.clone(), location, false);
         }
         self.send_scale(&surface);
@@ -662,7 +662,7 @@ impl Luma {
             .element_location(window)
             .or_else(|| self.minimized_windows.get(window).copied())
         {
-            self.unmapped_windows.insert(window.clone(), location);
+            self.window_store.unmap(window, location);
         }
         self.withdraw_window(window);
         if let Some(top) = window.toplevel() {
@@ -688,10 +688,9 @@ impl Luma {
         self.window_placements.forget(window);
         self.window_owners.remove(window);
         self.withdraw_window(window);
-        if let Some(id) = self.window_ids.remove(window) {
+        if let Some(id) = self.forget_window_identity(window) {
             self.workspaces.forget(id);
         }
-        self.unmapped_windows.remove(window);
         self.remove_launch_activation_target(window);
     }
 

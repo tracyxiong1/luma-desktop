@@ -112,8 +112,7 @@ pub struct Luma {
     pub(crate) remote_pointer_redraw: crate::backend::RemoteInputRedraw,
     pub remote_return_target: Option<Window>,
     pub mapped_windows: HashSet<Window>,
-    /// Retain roles and IDs across native unmap, outside the visible Space.
-    pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
+    pub(crate) window_store: crate::window_state::WindowStore,
     pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
     pub(crate) resize_outputs: HashMap<Window, Output>,
@@ -327,7 +326,7 @@ impl Luma {
             remote_pointer_redraw: Default::default(),
             remote_return_target: None,
             mapped_windows: HashSet::new(),
-            unmapped_windows: HashMap::new(),
+            window_store: Default::default(),
             startup_fits: HashMap::new(),
             minimized_windows: IndexMap::new(),
             window_layouts: HashMap::new(),

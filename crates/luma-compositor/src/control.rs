@@ -1796,14 +1796,14 @@ impl Luma {
         let mut windows: Vec<_> = self
             .space
             .elements()
-            .chain(self.unmapped_windows.keys())
+            .chain(self.window_store.unmapped_positions().map(|(window, _)| window))
             .chain(self.minimized_windows.keys())
             .chain(self.restoring_windows.keys())
             .filter_map(|window| {
                 let surface = window.wl_surface();
                 let id = self.window_ids.get(window)?;
                 let location = self.space.element_location(window)
-                    .or_else(|| self.unmapped_windows.get(window).copied())
+                    .or_else(|| self.window_store.unmapped(window).copied())
                     .or_else(|| self.minimized_windows.get(window).copied())
                     .or_else(|| self.restoring_windows.get(window).copied())?;
             let geometry = window.geometry();

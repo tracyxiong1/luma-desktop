@@ -130,7 +130,7 @@ impl Luma {
                     && held_window.as_ref() != Some(*window)
                     && right.as_ref().is_none_or(|output| {
                         self.window_output(window) == Some(output)
-                            || self.unmapped_windows.get(window).is_some_and(|location| {
+                            || self.window_store.unmapped(window).is_some_and(|location| {
                                 self.output_for_window_rect(
                                     window,
                                     Rectangle::new(*location, window.geometry().size),
@@ -237,8 +237,8 @@ impl Luma {
             }
         }
         for (window, position) in self
-            .unmapped_windows
-            .iter_mut()
+            .window_store
+            .unmapped_positions_mut()
             .chain(self.restoring_windows.iter_mut())
         {
             if self

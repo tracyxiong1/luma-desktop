@@ -51,10 +51,7 @@ impl XdgShellHandler for Luma {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let count = (self.window_ids.len() % 4) as i32;
         let window = Window::new_wayland_window(surface);
-        self.window_ids.insert(window.clone(), self.next_window_id);
-        self.next_window_id += 1;
-        self.unmapped_windows
-            .insert(window, (80 + count * 60, 70 + count * 50).into());
+        self.register_window(&window, Some((80 + count * 60, 70 + count * 50).into()));
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

@@ -1737,7 +1737,7 @@ impl Luma {
             if let Some(retained) = self
                 .minimized_windows
                 .get_mut(window)
-                .or_else(|| self.unmapped_windows.get_mut(window))
+                .or_else(|| self.window_store.unmapped_mut(window))
             {
                 *retained = location;
             } else if self.space.element_location(window).is_some() {

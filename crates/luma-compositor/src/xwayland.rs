@@ -377,8 +377,7 @@ impl Luma {
             layout.floating = Some(geometry);
             layout.before_output_fit = Some(preferred);
         }
-        self.window_ids.insert(window.clone(), self.next_window_id);
-        self.next_window_id += 1;
+        self.register_window(&window, None);
         self.space.map_element(window.clone(), geometry.loc, false);
         self.handle_first_map(&window);
         self.needs_redraw = true;

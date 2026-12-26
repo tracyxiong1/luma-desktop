@@ -8,6 +8,9 @@ use smithay::{
 
 use crate::{shell_actions::ActionState, Luma};
 
+mod store;
+pub(crate) use store::WindowStore;
+
 pub(crate) fn fit_window_origin(
     window: Rectangle<i32, Logical>,
     area: Rectangle<i32, Logical>,
