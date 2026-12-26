@@ -6,13 +6,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import time
 
 from control_client import ControlClient
-from qt_runtime import prepare
-from validation import path_identity, wait
+from qt_runtime import PREFIX_ENV, prepare
+from validation import path_identity, record_bundle_seal, verification_root, wait
 from validation_dock import activate_window_menu, bottom_dock_width
 from validation_remote import RemoteInput
 
@@ -26,7 +27,7 @@ APP = 'org.luma.Files'
 
 def inputs(product):
     paths = [path.relative_to(product) for path in (product/'crates/luma-compositor/src').rglob('*.rs')]
-    paths += [Path(name) for name in ('Cargo.lock', 'files/Files.qml', 'shell/WorkspaceMenu.qml',
+    paths += [Path(name) for name in ('Cargo.lock', 'files/main.py', 'files/Files.qml', 'shell/WorkspaceMenu.qml',
               'scripts/run-session.py', 'scripts/session_profile.py', 'scripts/application_service.py')]
     harness = [Path(__file__).resolve(), *[ROOT/'scripts'/name for name in (
         'verify-session-profile.py', 'verify-workspace-profile.py', 'validation.py',
@@ -58,13 +59,16 @@ def folder_heading(desk):
         return view['tabTargets'][0]['geometry']
 
 
-def drag(desk, frame, dx, dy, *, window=None):
+def drag(desk, frame, dx, dy, *, window=None, resize=False):
     w = window if window is not None else current(desk)
     scale = desk.state()['outputs'][0]['scale']
     x = round((w['x'] - w['geometry_offset']['x'] + frame['x'] + frame['width']/2)*scale)
     y = round((w['y'] - w['geometry_offset']['y'] + frame['y'] + frame['height']/2)*scale)
     desk.send('mousemove', x, y, 'mousedown', 1)
     try:
+        if resize:
+            wait(lambda: desk.control.request('metrics')['pointer_resize_window'] == w['id'],
+                 'Files accepts the resize before the first motion')
         for i in range(1, 5):
             desk.send('sleep', .06, 'mousemove', x+round(dx*scale*i/4), y+round(dy*scale*i/4))
     finally:
@@ -82,19 +86,25 @@ def saved(desk, path, predicate):
 def unmanaged_files(desk, home, product):
     state = desk.run/'unmanaged-state'
     state.mkdir(mode=0o700)
-    env, _ = prepare(dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=desk.session['runtime'],
-                          WAYLAND_DISPLAY=desk.session['wayland_display'], QT_QPA_PLATFORM='wayland',
-                          DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address'],
-                          XDG_CONFIG_HOME=str(desk.run/'unmanaged-config'),
-                          XDG_DATA_HOME=str(desk.run/'unmanaged-data'),
-                          XDG_STATE_HOME=str(state), LUMA_MANAGED_FILES_TABS='save',
-                          XDG_CACHE_HOME=str(desk.run/'unmanaged-cache'),
-                          QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1'),
-                     desk.session['qt_wayland'])
+    env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=desk.session['runtime'],
+               WAYLAND_DISPLAY=desk.session['wayland_display'], QT_QPA_PLATFORM='wayland',
+               DBUS_SESSION_BUS_ADDRESS=desk.session['dbus_address'],
+               XDG_CONFIG_HOME=str(desk.run/'unmanaged-config'), XDG_DATA_HOME=str(desk.run/'unmanaged-data'),
+               XDG_STATE_HOME=str(state), LUMA_MANAGED_FILES_TABS='save',
+               XDG_CACHE_HOME=str(desk.run/'unmanaged-cache'),
+               QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1')
+    prepare_qt = prepare
+    if product != ROOT:
+        env[PREFIX_ENV] = str(product/'.local/qt-wayland')
+        prepare_qt = runpy.run_path(str(product/'scripts/qt_runtime.py'))['prepare']
+    env, qt = prepare_qt(env, desk.session['qt_wayland'])
+    if qt['mode'] == 'luma':
+        assert qt['build_manifest_sha256'] == desk.session['qt_build']['build_manifest_sha256']
     for name in ('DISPLAY', 'LUMA_CONTROL_TOKEN', 'LUMA_APPLICATION_INSTANCE', 'LUMA_FILES_STATE_LOG'):
         env.pop(name, None)
-    return subprocess.Popen([str(ROOT/'.local/venv/bin/python'), str(product/'files/main.py')],
-                            cwd=product, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with (desk.run/'unmanaged-files.log').open('xb') as log:
+        return subprocess.Popen([str(product/'.local/venv/bin/python'), str(product/'files/main.py')],
+                                cwd=product, env=env, stdout=log, stderr=log)
 
 
 def main():
@@ -108,8 +118,9 @@ def main():
         product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
     selected_profile = bundle['profile'] if bundle else args.profile
     flags = ('--profile', selected_profile)
-    base = ROOT/'.local/verification'/f'window-placement-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    base = verification_root(ROOT)/f'window-placement-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True)
+    print(base, flush=True)
     home = base/'home'
     home.mkdir(mode=0o700)
     (home/'document.txt').write_text('a saved local document\n')
@@ -163,6 +174,14 @@ def main():
                 epoch = control.epoch
                 desk = helpers.Desktop(run, session, control)
                 original_output = desk.state()['outputs'][0]
+                if args.resize_reflow:
+                    # A demo Notes window can align its bottom edge at y=620,
+                    # one pixel from the desired free resize. Keep the exact
+                    # size assertions independent of the window snapping test.
+                    notes = wait(lambda: desk.window('org.luma.Probe'), 'demo Notes before the resize')
+                    activate_window_menu(control, run, notes['id'], desk.send, operation='minimize')
+                    wait(lambda: any(w['id'] == notes['id'] and w['minimized'] for w in desk.state()['windows']),
+                         'demo Notes is no longer a snap target')
                 original = open_files(desk)
                 activate_window_menu(control, run, original['id'], desk.send)
                 title = wait(lambda: diagnostic(desk).get('chrome', {}).get('drag'), 'real Files titlebar')
@@ -180,7 +199,7 @@ def main():
                     item = next((h for h in frame.get('handles', [])
                                  if h['name'] == 'bottomRight'), None)
                     return dict(x=item['x'], y=item['y'], width=item['w'], height=item['h']) if item else None
-                drag(desk, wait(corner, 'real Files resize handle'), -112, -58)
+                drag(desk, wait(corner, 'real Files resize handle'), -112, -58, resize=True)
                 resized = wait(lambda: w if (w := current(desk)) and w['width'] == moved['width']-112
                                and w['height'] == moved['height']-58 else None,
                                'Files commits the final released size')
@@ -296,7 +315,11 @@ def main():
                     assert current(desk) is None
                     other = unmanaged_files(desk, home, product)
                     try:
-                        unmanaged = wait(lambda: current(desk, other.pid), 'same application ID from unmanaged process')
+                        def unmanaged_window():
+                            if other.poll() is not None:
+                                raise AssertionError('unmanaged Files exited early, see unmanaged-files.log')
+                            return current(desk, other.pid)
+                        unmanaged = wait(unmanaged_window, 'same application ID from unmanaged process')
                         assert unmanaged['workspace'] == '1' and rect(unmanaged) != rect(old)
                         assert helpers.read(path)['windows']['files'] == placement
                         record('an unmanaged Files window sending the standard slot hint does not claim the stored placement')
@@ -374,8 +397,11 @@ def main():
         result['reference_unchanged'] = True
         result['passed'] = True
     finally:
+        if bundle:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
-        print(base, flush=True)
+    if not result['passed']:
+        raise SystemExit('Window placement acceptance failed. See result.json.')
 
 
 if __name__ == '__main__':
