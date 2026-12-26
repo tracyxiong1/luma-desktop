@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -158,6 +159,8 @@ class Probe(Gtk.Application):
         self.file_drop_active = False
         self.file_drop_ready = False
         self.file_drop_data = ''
+        self.x11_status = ([] if os.environ.get('LUMA_GTK_X11_STATUS') == '1'
+                           and os.environ.get('GDK_BACKEND') == 'x11' else None)
         targets = [Gtk.TargetEntry.new('text/uri-list', 0, 0)]
         for attribute, label in (('file_drag_source', 'Drag local files'), ('file_drop_target', 'Drop local files')):
             area = Gtk.EventBox()
@@ -205,6 +208,26 @@ class Probe(Gtk.Application):
 
     def file_drag_motion(self, widget, context, _x, _y, _time):
         self.file_drop_active = True
+        if self.x11_status is not None:
+            # Observe GTK's own action. Never request data or send drag_status.
+            row = dict(motion_ns=time.monotonic_ns(), initial_copy=context.get_selected_action() == Gdk.DragAction.COPY)
+            self.x11_status.append(row)
+            del self.x11_status[:-32]
+
+            def after_motion():
+                if not self.file_drop_active or self.x11_status[-1] is not row:
+                    return False
+                _, left, top = widget.get_window().get_origin()
+                widget.get_display().sync()
+                # The round trip covers this client's requests, not XWM dispatch.
+                if self.file_drop_active and self.x11_status[-1] is row:
+                    action = context.get_selected_action()
+                    row.update(sync_ns=time.monotonic_ns(), point=[left+_x, top+_y],
+                               copy=action == Gdk.DragAction.COPY, action=int(action))
+                    self.record()
+                return False
+
+            GLib.idle_add(after_motion)
         self.record()
         if self.file_drops and os.environ.get('LUMA_GTK_CHECK_ENTRY') == '1':
             # drag-motion runs before GTK's default handler. Let that
@@ -221,6 +244,8 @@ class Probe(Gtk.Application):
         return False
 
     def file_drag_leave(self, *_):
+        if self.x11_status:
+            self.x11_status[-1]['leave_ns'] = time.monotonic_ns()
         self.file_drop_ready = False
         self.file_drop_active = False
         self.record()
@@ -266,6 +291,8 @@ class Probe(Gtk.Application):
                         file_drag_accepted=self.file_drag_accepted, file_drag_reads=self.file_drag_reads,
                         file_drop_active=self.file_drop_active, file_drop_ready=self.file_drop_ready,
                         file_drop_data=self.file_drop_data)
+        if getattr(self, 'x11_status', None) is not None:
+            data['x11_status'] = self.x11_status
         if hasattr(self, 'file_drag_icon'):
             data['file_drag_icon'] = self.file_drag_icon
         return data

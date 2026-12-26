@@ -25,9 +25,16 @@ spec.loader.exec_module(application)
 helpers = application.helpers
 
 
+def confirmed_x11_copy(status, start_ns, destination):
+    return (status.get('copy') is True and status.get('point') == destination and
+            start_ns <= status.get('motion_ns', -1) <= status.get('sync_ns', -1) <= time.monotonic_ns() and
+            'leave_ns' not in status)
+
+
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
-             location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False):
+             location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False, trace_x11_drop=False,
+             x11_status=None):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -1380,10 +1387,59 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
     application.expect_tabs(run, [source], 0)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(files()['selected_rows']) == 2, 'both original Files rows selected')
-    generation = control.request('metrics')['clipboard_generation']
-    drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
-    desk.send('mouseup', 1)
-    wait(lambda: gtk_state().get('file_drops') == 1, 'real GTK receives the dropped URI list')
+
+    def drop_on_gtk():
+        origin = list_point(24)
+        target = gtk_point('file_drop_target')
+        if x11_status is None:
+            drag(origin, target, lambda: gtk_state().get('file_drop_active'))
+        else:
+            destination = [target[0]+2, target[1]]
+            report = dict(start_ns=time.monotonic_ns(), destination=destination)
+            x11_status['releases'].append(report)
+
+            def ready():
+                probe = gtk_state()
+                current = (probe['x11_status'] or [{}])[-1]
+                report.update(active=probe.get('file_drop_active'), latest=current)
+                if not report['active'] or x11_status['mode'] == 'observe':
+                    return report['active']
+                return confirmed_x11_copy(current, report['start_ns'], destination)
+
+            drag(origin, target, ready)
+            report['release_ns'] = time.monotonic_ns()
+        desk.send('mouseup', 1)
+
+    def wait_outgoing(check, description, before):
+        try:
+            wait(check, description)
+        except AssertionError as error:
+            if trace_x11_drop:
+                try:
+                    # Read existing probe state before teardown. No URI contents or window titles.
+                    status = gtk_state()
+                    metrics = control.request('metrics')
+                    selected = files()
+                    visible = desk.state()['windows']
+                    snapshot = dict(
+                        before=before.get('file_drag_outcome'),
+                        after=metrics.get('file_drag_outcome'),
+                        pointer={k: metrics.get(k) for k in ('pointer_window', 'pointer_grabbed',
+                            'pointer_buttons_pressed', 'pointer_internal_pressed_count', 'file_drag_motion_pending')},
+                        source=dict(selected=len(selected['selected_rows']), active=selected['ui']['fileDragActive']),
+                        receiver=dict(active=status.get('file_drop_active'), drops=status.get('file_drops'),
+                                      bytes=len(status.get('file_drop_data', '').encode('utf-8'))),
+                        windows=[{k: w.get(k) for k in ('id', 'backend', 'x', 'y', 'width', 'height',
+                                  'tile', 'layout_pending')} for w in visible if w['id'] in (files_id, gtk_id)])
+                    (run.parent/'x11-drop-timeout.json').write_text(json.dumps(snapshot, indent=2)+'\n')
+                except Exception as diagnostic_error:
+                    error.add_note(f'Could not capture outgoing state: {type(diagnostic_error).__name__}')
+            raise
+
+    before_drop = control.request('metrics')
+    generation = before_drop['clipboard_generation']
+    drop_on_gtk()
+    wait_outgoing(lambda: gtk_state().get('file_drops') == 1, 'real GTK receives the dropped URI list', before_drop)
     assert set(gtk_state()['file_drop_data'].splitlines()) == {path.as_uri() for path in source.iterdir()}
     assert control.request('metrics')['clipboard_generation'] == generation
     assert len(files()['selected_rows']) == 2
@@ -1405,9 +1461,10 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             record('lease retirement retracts the X11 offer before releasing the held button')
         activate(files_id)
         desk.send('key', 'Home')
-        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
-        desk.send('mouseup', 1)
-        wait(lambda: gtk_state()['file_drops'] == 2, 'a later XDND drop completes')
+        if trace_x11_drop:
+            before_drop = control.request('metrics')
+        drop_on_gtk()
+        wait_outgoing(lambda: gtk_state()['file_drops'] == 2, 'a later XDND drop completes', before_drop)
         assert control.request('metrics')['clipboard_generation'] == generation
         record('a fresh XDND drag works after cancellation and leaves CLIPBOARD unchanged')
 
@@ -1429,9 +1486,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         application.expect_tabs(run, [large], 0)
         desk.send('key', 'ctrl+a')
         wait(lambda: len(files()['selected_rows']) == len(uris), 'all large-batch files selected')
-        drag(list_point(24), gtk_point('file_drop_target'), lambda: gtk_state().get('file_drop_active'))
-        desk.send('mouseup', 1)
-        wait(lambda: gtk_state()['file_drops'] == 3, 'GTK receives the completed INCR transfer')
+        if trace_x11_drop:
+            before_drop = control.request('metrics')
+        drop_on_gtk()
+        wait_outgoing(lambda: gtk_state()['file_drops'] == 3, 'GTK receives the completed INCR transfer',
+                      before_drop)
         assert set(gtk_state()['file_drop_data'].splitlines()) == uris
         record('an incremental X11 transfer delivers every URI in a batch above 64 KiB')
 
@@ -1641,7 +1700,15 @@ def main():
     backend.add_argument('--xwayland-incremental', action='store_true', help='exercise large X11 source transfers into Files')
     parser.add_argument('--assert-x11-drag-icon', action='store_true',
                         help='check the actual GTK drag icon input shape during a folder-row copy')
+    parser.add_argument('--trace-x11-drop', action='store_true',
+                        help='Preserve existing drag metrics and probe state on a Files to X11 timeout')
+    parser.add_argument('--trace-x11-status', choices=('observe', 'confirmed'),
+                        help='Log GTK status or require a synchronized COPY for positive drops')
     args = parser.parse_args()
+    if args.trace_x11_status and not args.trace_x11_drop:
+        parser.error('--trace-x11-status requires --trace-x11-drop')
+    if args.trace_x11_drop and (not args.xwayland or args.move):
+        parser.error('--trace-x11-drop requires --xwayland without --move')
     if args.assert_x11_drag_icon and not (args.xwayland_source and args.folder_row):
         parser.error('--assert-x11-drag-icon requires --folder-row and --xwayland-source')
     if args.folder_row and (args.xwayland or args.xwayland_incremental):
@@ -1730,6 +1797,7 @@ def main():
             'LUMA_COMPOSITOR_LOG', 'info,smithay::xwayland::xwm::xdnd_import=debug')
     if args.move and not xwayland:
         file_drag_env['LUMA_GTK_CHECK_ENTRY'] = '1'
+    file_drag_env['LUMA_GTK_X11_STATUS'] = '1' if args.trace_x11_status else '0'
     if args.assert_x11_drag_icon:
         file_drag_env['LUMA_GTK_REPORT_DRAG_ICON'] = '1'
     probe_gate = None
@@ -1790,6 +1858,8 @@ if sys.argv[0].endswith('/files/scan.py'):
     if bundle:
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.trace_x11_status:
+        result['x11_status'] = dict(mode=args.trace_x11_status, releases=[])
     if probe_gate:
         result['private_probe_hook_sha256'] = hashlib.sha256(hook.read_bytes()).hexdigest()
 
@@ -1809,7 +1879,8 @@ if sys.argv[0].endswith('/files/scan.py'):
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
-                             args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon)
+                             args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon,
+                             args.trace_x11_drop, result.get('x11_status'))
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')
