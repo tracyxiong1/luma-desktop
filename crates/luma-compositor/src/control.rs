@@ -179,13 +179,18 @@ struct SnapshotWrite {
 }
 
 impl SnapshotWrite {
-    fn write(&self, stream: &mut UnixStream) -> io::Result<usize> {
+    fn write(&self, stream: &mut UnixStream, suffix: &[u8]) -> io::Result<usize> {
         let header = &self.wire.header[self.sent.min(self.wire.header.len())..];
         let start = self.sent.saturating_sub(self.wire.header.len());
         let end = (start + MAX_QUEUE - header.len()).min(self.wire.body.len());
+        let body = &self.wire.body[start..end];
+        // Send queued replies with the tail instead of waiting for another
+        // event-loop turn. Keep a single bounded write, even for a short tail.
+        let room = MAX_QUEUE - header.len() - body.len();
         stream.write_vectored(&[
             IoSlice::new(header),
-            IoSlice::new(&self.wire.body[start..end]),
+            IoSlice::new(body),
+            IoSlice::new(&suffix[..room.min(suffix.len())]),
         ])
     }
 }
@@ -348,7 +353,7 @@ impl Peer {
         let written = if prefix > 0 {
             self.stream.write(&self.output[..prefix])
         } else if let Some(snapshot) = &self.snapshot_write {
-            snapshot.write(&mut self.stream)
+            snapshot.write(&mut self.stream, &self.output)
         } else {
             return;
         };
@@ -361,8 +366,12 @@ impl Peer {
                         snapshot.prefix -= size;
                     }
                 } else if let Some(snapshot) = &mut self.snapshot_write {
-                    snapshot.sent += size;
-                    if snapshot.sent == snapshot.wire.header.len() + snapshot.wire.body.len() {
+                    let remaining =
+                        snapshot.wire.header.len() + snapshot.wire.body.len() - snapshot.sent;
+                    if size < remaining {
+                        snapshot.sent += size;
+                    } else {
+                        self.output.drain(..size - remaining);
                         self.snapshot_write = None;
                     }
                 }

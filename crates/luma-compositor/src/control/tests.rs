@@ -274,3 +274,37 @@ fn legacy_subscriber_recovers_while_a_streaming_peer_is_backpressured() {
         assert!(!peer.closed && !peer.wants_snapshot(5));
     }
 }
+
+#[test]
+fn streamed_snapshot_shares_its_last_write_budget_with_queued_replies() {
+    let state = json!({"title":"x".repeat(82_000)});
+    let wire = SnapshotWire::encode("epoch", 5, &state).unwrap();
+    for padding in [0, MAX_QUEUE - 256] {
+        let (mut peer, mut reader) = local_peer();
+        rustix::net::sockopt::set_socket_send_buffer_size(&peer.stream, MAX_QUEUE * 2).unwrap();
+        reader.set_nonblocking(true).unwrap();
+        peer.queue_snapshot(Some(&wire)).unwrap();
+        let reply = json!({"event":"reply","id":7,"data":"y".repeat(padding)});
+        peer.queue(&reply);
+        let expected = [
+            &wire.header[..],
+            &wire.body,
+            format!("{reply}\n").as_bytes(),
+        ]
+        .concat();
+
+        // A short reply fits in the second write. A long reply straddles
+        // that boundary and must resume at exactly the first unsent byte.
+        for chunk in expected.chunks(MAX_QUEUE) {
+            peer.flush();
+            let mut received = vec![0; chunk.len()];
+            reader.read_exact(&mut received).unwrap();
+            assert_eq!(received, chunk);
+            assert_eq!(
+                reader.read(&mut [0]).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        assert!(peer.wants_snapshot(6));
+    }
+}
