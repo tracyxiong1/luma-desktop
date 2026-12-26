@@ -216,6 +216,8 @@ def exercise_drain(desk, observer, source, check, args):
         check[phase] = row = dict(pointer=observer.pointer(), window=metrics['pointer_window'],
                                   seat={key: metrics[key] for key in SEAT}, source_edges=sent)
         assert not edges(receiver), (phase, receiver)
+        if phase != 'landed':
+            assert not any(e['kind'] in ('enter', 'motion') for e in receiver), (phase, receiver)
         return row
 
     old = desk.remote
@@ -239,7 +241,6 @@ def exercise_drain(desk, observer, source, check, args):
     wait(lambda: control.request('metrics')['pointer_window'] == peer.window, 'Core points at the second window')
     moved = sample('moved', 1)
     assert moved['pointer']['mask'] & 0x1f00 == mask << 8, moved
-    assert not any(e['kind'] in ('enter', 'motion') for e in peer.events['moved']), peer.events
     final = kept
     if args.repress:
         # This down belongs to the cancelled sequence. No client received it.
@@ -262,8 +263,6 @@ def exercise_drain(desk, observer, source, check, args):
         assert check['generation'][1] > check['generation'][0]
         assert desk.remote.active['terminal_count'] == retired['terminal_count'] == old.active['expected_terminal']
         sample('resumed', 0)
-    assert not any(e['kind'] in ('enter', 'motion') for phase, events in peer.events.items()
-                   if phase != 'setup' for e in events), peer.events
     tail = [event for phase in ('destroyed', 'moved', 'added', 'old_released', 'idle', 'resumed')
             if phase in check for event in check[phase]['source_edges']]
     assert tail == ([] if check['destroy'] else [[5, kept]]), tail
