@@ -55,7 +55,7 @@ impl SurfaceCommits {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct FrameRender {
     #[serde(skip)]
     pub output_damage: Option<smithay::utils::Rectangle<i32, smithay::utils::Physical>>,
@@ -111,6 +111,8 @@ pub struct FrameTrace {
     enabled: bool,
     generation: u64,
     total: u64,
+    exported_frames: u64,
+    exported_pixels: u64,
     samples: VecDeque<FrameSample>,
     first_dock_enter: Option<Instant>,
     first_dock_commit: Option<Instant>,
@@ -218,6 +220,12 @@ impl FrameTrace {
     ) {
         let done = Instant::now();
         self.total += 1;
+        // A long measurement can outlive the per-frame ring. These totals
+        // cover the entire trace generation, including evicted samples.
+        if let Some(export) = &render.headless_export {
+            self.exported_frames += 1;
+            self.exported_pixels += export.pixels;
+        }
         if self.samples.len() == CAPACITY {
             self.samples.pop_front();
         }
@@ -241,6 +249,7 @@ impl FrameTrace {
     pub fn snapshot(&self, session_start: Instant) -> serde_json::Value {
         let mut snapshot = serde_json::json!({"enabled":self.enabled, "generation":self.generation,
             "capacity":CAPACITY, "total":self.total,
+            "headless_totals":{"frames":self.exported_frames, "pixels":self.exported_pixels},
             "overwritten":self.total - self.samples.len() as u64, "samples":self.samples});
         // Keep the bounded control reply small even with a full trace ring.
         let mut damage = DamageSummary::default();
@@ -268,5 +277,43 @@ impl FrameTrace {
             }
         }
         snapshot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_totals_survive_eviction_and_reset_with_the_trace() {
+        let mut trace = FrameTrace::default();
+        let start = Instant::now();
+        trace.configure(true);
+        for index in 0..=CAPACITY {
+            let frame = trace.begin().unwrap();
+            let now = Instant::now();
+            let render = FrameRender {
+                headless_export: (index != 1).then_some(ExportTiming {
+                    readback_us: 1,
+                    copy_framebuffer_us: 1,
+                    publish_us: 1,
+                    reversed: false,
+                    pixels: 42,
+                }),
+                ..Default::default()
+            };
+            trace.finish(frame, start, now, now, [7, 6], render);
+        }
+        let snapshot = trace.snapshot(start);
+        assert_eq!(snapshot["overwritten"], 1);
+        assert_eq!(snapshot["samples"][0]["index"], 2);
+        assert_eq!(snapshot["headless_totals"]["frames"], CAPACITY);
+        assert_eq!(snapshot["headless_totals"]["pixels"], 42 * CAPACITY);
+        trace.configure(true);
+        let reset = trace.snapshot(start);
+        assert_eq!(reset["generation"], 2);
+        assert_eq!(reset["headless_totals"]["frames"], 0);
+        assert_eq!(reset["headless_totals"]["pixels"], 0);
+        assert_eq!(reset["total"], 0);
     }
 }

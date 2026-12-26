@@ -766,6 +766,9 @@ def main():
                   chromium_trace=args.chromium_trace,
                   driver_start_ticks=RESOURCE['process_stat'](os.getpid())['start_ticks'],
                   driver_sha256=RESOURCE['digest'](Path(__file__)))
+    if args.input == 'hd':
+        result['hd_driver_sha256'] = RESOURCE['digest'](ROOT/'scripts/endurance_hd.py')
+        result['resource_driver_sha256'] = RESOURCE['digest'](ROOT/'scripts/measure-idle-resources.py')
     if bundle:
         result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'],
                                           payload_sha256=bundle['payload']['sha256'], store=str(releases.store))
@@ -774,7 +777,6 @@ def main():
     try:
         if args.input == 'hd':
             from endurance_hd import run_direct
-            result['hd_driver_sha256'] = RESOURCE['digest'](ROOT/'scripts/endurance_hd.py')
             run_direct(args, run, home, result, product, launch_options, bundle, SESSION, RESOURCE, log_sample)
         else:
             exercise(args, run, home, result, product, launch_options)

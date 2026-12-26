@@ -100,7 +100,8 @@ class ConnectionTests(unittest.TestCase):
             dict(websocket=False, closed=False)])
         self.remote = dict(phase='active', browser_lease='one', allows_input=True,
                            lease_generation=1, terminal_count=0)
-        self.trace = dict(enabled=True, overwritten=0, samples=[{}, dict(headless_export=dict(pixels=42))])
+        self.trace = dict(enabled=True, generation=3, total=2, overwritten=0,
+                          samples=[{}, dict(headless_export=dict(pixels=42))])
 
     def observe(self, lease):
         return IDLE['remote_counters'](dict(remote_input=self.remote, frame_trace=self.trace), self.proxy, lease)
@@ -112,7 +113,29 @@ class ConnectionTests(unittest.TestCase):
         self.assertNotIn('browser_lease', result)
         with self.assertRaises(ValueError):
             self.observe('two')
-        self.trace['overwritten'] = 1
+        self.trace.update(overwritten=1, total=3)
+        with self.assertRaises(ValueError):
+            self.observe('one')
+
+    def test_evicted_exports_are_counted_once_in_the_same_generation(self):
+        self.trace.update(headless_totals=dict(frames=1, pixels=42))
+        before = self.observe('one')
+        self.trace.update(overwritten=200, total=202, headless_totals=dict(frames=51, pixels=442))
+        after = self.observe('one')
+        delta = IDLE['remote_delta']([before, after])
+        self.assertEqual((delta['exported_frames'], delta['readback_bytes']), (50, 1600))
+        for frames, pixels in ((0, 42), (202, 442), (1, 43), (51, 43), (1.0, 42), (1, False)):
+            with self.subTest(frames=frames, pixels=pixels), self.assertRaises(ValueError):
+                self.trace.update(headless_totals=dict(frames=frames, pixels=pixels))
+                self.observe('one')
+
+    def test_resets_and_missing_samples_are_rejected(self):
+        before = self.observe('one')
+        for change in (dict(trace_generation=5), dict(trace_total=1), dict(sent_up=0),
+                       dict(exported_frames=0), dict(readback_bytes=0)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                IDLE['remote_delta']([before, dict(before, **change), before])
+        self.trace.update(total=5, headless_totals=dict(frames=1, pixels=42))
         with self.assertRaises(ValueError):
             self.observe('one')
 

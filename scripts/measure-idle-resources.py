@@ -214,8 +214,7 @@ def summarize(samples):
     if any('wakeups' in values for values in result.values()):
         summary['wakeups_unavailable'] = [name for name, values in result.items() if values.get('wakeups') is None]
     if 'remote' in before:
-        summary['remote'] = {key: after['remote'][key] - before['remote'][key]
-                             for key in ('sent_up', 'sent_down', 'exported_frames', 'readback_bytes')}
+        summary['remote'] = remote_delta([row['remote'] for row in samples])
     return summary
 
 
@@ -273,6 +272,37 @@ def browser_dock_focus(stack, run, control, resources, chromium_executable=None)
     return settle, browser.browser.version
 
 
+def trace_exports(trace):
+    """Prefer generation totals. Old bundles need a complete sample window."""
+    dropped = trace['overwritten']
+    if (not trace['enabled'] or type(dropped) is not int or dropped < 0
+            or trace['total'] != dropped + len(trace['samples'])):
+        raise ValueError('Incomplete compositor frame trace')
+    tail = [item['headless_export']['pixels'] for item in trace['samples'] if 'headless_export' in item]
+    if 'headless_totals' not in trace:
+        if dropped:
+            raise ValueError('Missing export totals for overwritten samples')
+        return len(tail), sum(tail)
+    totals = trace['headless_totals']
+    frames, pixels = totals['frames'], totals['pixels']
+    if type(frames) is not int or type(pixels) is not int:
+        raise ValueError('Invalid compositor export totals')
+    evicted = frames - len(tail)
+    extra_pixels = pixels - sum(tail)
+    if not 0 <= evicted <= dropped or extra_pixels < evicted or (not evicted and extra_pixels):
+        raise ValueError('Export totals disagree with retained frame samples')
+    return frames, pixels
+
+
+def remote_delta(counters):
+    fields = ('sent_up', 'sent_down', 'exported_frames', 'readback_bytes')
+    for first, last in zip(counters, counters[1:]):
+        if (first['trace_generation'] != last['trace_generation']
+                or any(last[key] < first[key] for key in (*fields, 'trace_total'))):
+            raise ValueError('Connection or frame trace reset during measurement')
+    return {key: counters[-1][key] - counters[0][key] for key in fields}
+
+
 def remote_counters(metrics, proxy, expected_lease):
     remote = metrics['remote_input']
     with proxy.lock:
@@ -285,13 +315,12 @@ def remote_counters(metrics, proxy, expected_lease):
           or remote['browser_lease'] != expected_lease):
         raise ValueError('Viewer socket or lease changed during measurement')
     trace = metrics['frame_trace']
-    if not trace['enabled'] or trace['overwritten']:
-        raise ValueError('Incomplete compositor frame trace')
-    exports = [sample['headless_export'] for sample in trace['samples'] if 'headless_export' in sample]
+    frames, pixels = trace_exports(trace)
     # The Luma exporter reads packed ABGR8888 pixels before RFB encoding.
     return dict(connections=len(streams), phase=remote['phase'], lease_generation=remote['lease_generation'],
-                terminal_count=remote['terminal_count'], exported_frames=len(exports),
-                readback_bytes=4 * sum(entry['pixels'] for entry in exports),
+                terminal_count=remote['terminal_count'], exported_frames=frames, readback_bytes=4 * pixels,
+                trace_generation=trace['generation'], trace_total=trace['total'],
+                trace_overwritten=trace['overwritten'],
                 sent_down=sum(s['sent_down'] for s in streams), sent_up=sum(s['sent_up'] for s in streams))
 
 

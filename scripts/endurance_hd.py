@@ -61,6 +61,7 @@ def audit_direct(data, result, memory_summary, memory_trends):
     original = result.get('roots')
     scene = result.get('scene')
     times = []
+    generation = 0
     for cycle, line in enumerate(data.splitlines(), 1):
         row = json.loads(line)
         expected = 'warmup' if cycle <= warmup else 'steady'
@@ -83,6 +84,14 @@ def audit_direct(data, result, memory_summary, memory_trends):
             raise ValueError('Viewer differs from desktop output')
         for name in STATES:
             observation = validate_interval(row, name, period)
+            if 'resource_driver_sha256' in result:
+                interval = row[name]
+                trace = interval['frame_trace']
+                if (any(type(trace[k]) is not int for k in ('generation', 'start', 'end', 'overwritten'))
+                        or trace['generation'] <= generation or not 0 <= trace['overwritten'] <= trace['end']
+                        or not 0 <= trace['start'] <= trace['end'] - interval['remote']['exported_frames']):
+                    raise ValueError(f'Inconsistent {name} frame counts at cycle {cycle}')
+                generation = trace['generation']
             if expected == 'steady':
                 phases[name].append(observation)
         if expected == 'steady':
@@ -261,6 +270,9 @@ def run_direct(args, run, home, result, product, launch_options, bundle, session
                 page.wait_for_timeout(seconds*1000)
                 after = wait(observed, 'complete PSS at interval end', 5)
                 report = resources['summarize']([before, after])
+                report['frame_trace'] = dict(generation=after['remote']['trace_generation'],
+                                             start=before['remote']['trace_total'], end=after['remote']['trace_total'],
+                                             overwritten=after['remote']['trace_overwritten'])
                 report['connection'] = {k: after['remote'][k] for k in
                                         ('connections', 'phase', 'lease_generation', 'terminal_count')}
                 return report

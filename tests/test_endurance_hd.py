@@ -72,6 +72,18 @@ class DirectEndurance(unittest.TestCase):
         row['desktop_totals']['pss_final_kib'] += 140000
         self.assertFalse(self.audit()['checks']['growth_budget'])
 
+    def test_evicted_samples_require_distinct_traces_and_consistent_counts(self):
+        self.report['resource_driver_sha256'] = 'c'*64
+        for row in self.rows:
+            for index, name in enumerate(hd.STATES):
+                row[name]['frame_trace'] = dict(generation=2*row['cycle']+index, start=1, end=155, overwritten=27)
+        self.assertEqual(self.audit()['status'], 'short_run')
+        for change in (dict(generation=6), dict(start=154), dict(overwritten=156), dict(start=-1)):
+            rows = deepcopy(self.rows)
+            rows[-1]['disconnected']['frame_trace'].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.audit(rows)
+
     def test_incomplete_pss_bad_handshake_or_replaced_controller_cannot_pass(self):
         for path, value in (
             (('connected', 'components', 'demo', 'pss_final_kib'), None),
