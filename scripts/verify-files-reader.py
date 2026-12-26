@@ -158,11 +158,16 @@ def check_fallback(run, processes, result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--watch-faults', action='store_true', help='inject watcher setup failures in isolated readers with strace')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--watch-faults', action='store_true', help='inject watcher setup failures in isolated readers with strace')
+    modes.add_argument('--expect-watch-limit', action='store_true',
+                       help='require a real inotify resource shortage and check sustained polling separately')
     args = parser.parse_args()
     run=ROOT/'.local/verification'/f'files-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True,exist_ok=False)
     result=dict(scope='actual scan.py process and Linux inotify/parent-death, no GUI or Core acceptance',checks=[])
+    if args.expect_watch_limit:
+        result['scope'] = 'actual scan.py polling under a live watch limit and parent death, no inotify acceptance'
     processes=[]
     reader_pid=None
     try:
@@ -178,11 +183,31 @@ def main():
             process.stdin.write(json.dumps(request).encode()+b'\n');process.stdin.close()
             message = event_reader(process)
             events = initial_listing(message)
-            assert events[-1]['watch_mode'] == 'inotify'
+            initial = events[-1]
+            if args.expect_watch_limit:
+                assert initial['watching'] and initial['watch_mode'] == 'poll'
+                assert initial['watch_errno'] in (errno.EMFILE, errno.ENFILE, errno.ENOSPC)
+            else:
+                assert initial['watch_mode'] == 'inotify'
             assert any(row['name']=='original.txt'for e in events if e['event']=='rows'for row in e['rows'])
             (folder/'created.txt').write_text('created')
             assert message()['event']=='changed'
             result['checks'].append(dict(name='actual live reader emits a real filesystem change after its completed listing',passed=True,identity=identity(process.pid),events=events))
+            if args.expect_watch_limit:
+                # Each change must arrive before any watch_restored event.
+                created = folder/'created.txt'
+                renamed = folder/'renamed.txt'
+                created.rename(renamed)
+                assert message()['event'] == 'changed'
+                renamed.write_text('updated through the same reader')
+                assert message()['event'] == 'changed'
+                renamed.unlink()
+                assert message()['event'] == 'changed'
+                assert process.poll() is None
+                assert not any(os.readlink(fd) == 'anon_inode:inotify'
+                               for fd in Path('/proc', str(process.pid), 'fd').iterdir())
+                result['checks'].append(dict(name='the same polling reader observes rename, edit and removal',
+                                             passed=True, watch_errno=initial['watch_errno']))
             process.terminate();assert process.wait(timeout=5)==-signal.SIGTERM
             # A separate actual parent owns the next reader. This verifier
             # adopts and reaps the orphan to verify its exact exit signal.
