@@ -118,7 +118,7 @@ def damage_events(lines, size):
     return events
 
 
-def exercise_damage(desk, binary, cases):
+def exercise_damage(desk, binary, cases, *, alpha=False):
     session = desk.session
     blue, green, red = RGB[:3]
     with probe(desk, binary, 2) as send, (desk.run/'compositor.log').open() as log:
@@ -126,13 +126,17 @@ def exercise_damage(desk, binary, cases):
         swatches(desk, 'initial', remote=bool(desk.remote))
         original = desk.window(APP)['id']
         log.seek(0, os.SEEK_END)
-        for surface, size in [('direct', (192, 120)), ('synchronized', (160, 96))]:
+        surfaces = [('alpha', (160, 48))] if alpha else [('direct', (192, 120)), ('synchronized', (160, 96))]
+        for surface, size in surfaces:
             commands = [('partial', red, green), ('full', blue, blue), ('stripe', red, blue)]
-            if surface == 'synchronized':
+            if alpha:
+                commands = [('start', red, blue), ('swap', green, red), ('hold', RGB[4], red),
+                            ('return', red, red), ('stripe', green, red)]
+            elif surface == 'synchronized':
                 commands.insert(0, ('subsurface', blue, blue))
             for command, left, rest in commands:
                 name = surface+'-'+command
-                send(command)
+                send(name if alpha else command)
 
                 def rendered():
                     window = desk.window(APP)
@@ -163,6 +167,10 @@ def exercise_damage(desk, binary, cases):
                 errors = [line[line.index('GL_INVALID_VALUE'):] for line in lines.splitlines()
                           if 'GL_INVALID_VALUE' in line]
                 expected = [left, rest, rest]*2
+                if alpha:
+                    # The transparent row reveals its own original swatch through the child.
+                    black = (0, 0, 0)
+                    expected[2], expected[5] = (RGB[2], black) if command in ('swap', 'hold') else (black, RGB[5])
                 resized = command in ('partial', 'full')
                 passed = (pixels == expected and (not desk.remote or remote_pixels == expected)
                           and not errors and len(events) == int(resized))
@@ -255,11 +263,15 @@ def exercise(desk, binary, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--shm-damage', action='store_true',
-                        help='test rapid SHM resizes with a synchronized child and inspect native pixels')
+    shm = parser.add_mutually_exclusive_group()
+    shm.add_argument('--shm-damage', action='store_true',
+                     help='test rapid SHM resizes with a synchronized child and inspect native pixels')
+    shm.add_argument('--shm-alpha', action='store_true',
+                     help='switch both ways between ARGB and XRGB on same-size synchronized children')
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    case_key = 'alpha_cases' if args.shm_alpha else 'damage_cases'
     target = DesktopTarget(HELPERS, args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='sdr-color-', dir=verification_root(ROOT)))
     home, run = base/'home', base/'live'
@@ -268,7 +280,7 @@ def main():
         'tests/clients/sdr-color.c', 'crates/luma-compositor/src/color_management.rs',
         'crates/luma-compositor/src/main.rs', 'crates/luma-compositor/src/control.rs',
         *presentation_sources(target.root), 'settings/Displays.qml', 'Cargo.lock'))]
-    if args.shm_damage:
+    if args.shm_damage or args.shm_alpha:
         sources.extend([ROOT/'scripts/verify-menu-bar-material.py', ROOT/'scripts/verify-session-profile.py'])
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=target.sources(sources))
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -284,9 +296,9 @@ def main():
         env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
         if args.profile:
             options += ['--profile', args.profile]
-        if args.shm_damage:
+        if args.shm_damage or args.shm_alpha:
             env['LUMA_COMPOSITOR_LOG'] = 'info,luma_compositor::backend::scene_renderer=debug'
-            result['damage_cases'] = []
+            result[case_key] = []
         with target.launch(run, home, None, remote=args.remote_input, demo=False, extra_args=options,
                            extra_env=env) as (process, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
@@ -294,8 +306,8 @@ def main():
                 device = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = HELPERS['Desktop'](run, session, control, device)
-                    if args.shm_damage:
-                        exercise_damage(desk, binary, result['damage_cases'])
+                    if args.shm_damage or args.shm_alpha:
+                        exercise_damage(desk, binary, result[case_key], alpha=args.shm_alpha)
                     else:
                         exercise(desk, binary, record)
                 finally:
@@ -310,6 +322,10 @@ def main():
             cases = result['damage_cases']
             assert len(cases) == 7 and all(case['passed'] for case in cases), 'see damage_cases'
             record('direct and synchronized SHM retain intermediate pixels and refresh only after resizing')
+        if args.shm_alpha:
+            cases = result['alpha_cases']
+            assert len(cases) == 5 and all(case['passed'] for case in cases), 'see alpha_cases'
+            record('same-size XRGB and ARGB transitions preserve opaque and transparent SHM pixels')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

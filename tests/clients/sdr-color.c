@@ -245,7 +245,8 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .configure = configure_toplevel, .close = close_toplevel,
 };
 
-static struct wl_buffer *swatch_buffer(int width, int height, int left, int rest) {
+static struct wl_buffer *paint_buffer(int width, int height, int left, int rest,
+                                      enum wl_shm_format format, bool alpha_test) {
     const uint32_t samples[] = {0x115dc9, 0x32b647, 0xda462b, 0x040404, 0x808080, 0xf4e9de};
     size_t length = width * height * 4;
     int fd = memfd_create("luma-sdr-swatches", MFD_CLOEXEC);
@@ -253,14 +254,21 @@ static struct wl_buffer *swatch_buffer(int width, int height, int left, int rest
     uint32_t *pixels = mmap(NULL, length, PROT_WRITE, MAP_SHARED, fd, 0);
     assert(pixels != MAP_FAILED);
     for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++)
-            pixels[y*width+x] = samples[left < 0 ? 3*(y/60)+x/64 : (x < 48 ? left : rest)];
+        for (int x = 0; x < width; x++) {
+            uint32_t rgb = samples[left < 0 ? 3*(y/60)+x/64 : (x < 48 ? left : rest)];
+            // Zero represents transparent black in ARGB, opaque black in XRGB.
+            pixels[y*width+x] = alpha_test ? (x < 96 ? 0xff000000 | rgb : 0) : rgb;
+        }
     munmap(pixels, length);
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int)length);
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width*4, WL_SHM_FORMAT_XRGB8888);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width*4, format);
     wl_shm_pool_destroy(pool);
     close(fd);
     return buffer;
+}
+
+static struct wl_buffer *swatch_buffer(int width, int height, int left, int rest) {
+    return paint_buffer(width, height, left, rest, WL_SHM_FORMAT_XRGB8888, false);
 }
 
 static void map_swatches(void) {
@@ -314,6 +322,40 @@ static void resize_burst(const char *command) {
     if (big)
         present(big, bw, bh);
     present(last, stripe ? 48 : w, h);
+}
+
+static void alpha_pair(const char *command) {
+    static struct wl_surface *rows[2];
+    static struct wl_subsurface *subs[2];
+    enum { BLUE, GREEN, RED, GRAY = 4 };
+    bool start = !strcmp(command, "alpha-start");
+    bool swap = !strcmp(command, "alpha-swap");
+    bool hold = !strcmp(command, "alpha-hold");
+    bool back = !strcmp(command, "alpha-return");
+    assert(start || swap || hold || back || !strcmp(command, "alpha-stripe"));
+    for (int i = 0; i < 2; i++) {
+        if (start) {
+            rows[i] = wl_compositor_create_surface(compositor);
+            subs[i] = wl_subcompositor_get_subsurface(subcompositor, rows[i], window);
+            wl_subsurface_set_sync(subs[i]);
+            wl_subsurface_set_position(subs[i], 16, 12+48*i);
+        }
+        // Opposite initial formats exercise both cache directions in the same frame.
+        enum wl_shm_format format = (i == 0) == (swap || hold) ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
+        int stripe = hold ? GRAY : (start || back ? RED : GREEN);
+        struct wl_buffer *buffer = paint_buffer(160, 48, stripe, start ? BLUE : RED, format, true);
+        wl_surface_attach(rows[i], buffer, 0, 0);
+        wl_surface_damage_buffer(rows[i], 0, 0, start || swap ? 160 : 48, 48);
+        // On return the opaque middle keeps the color from the swap, not the first frame.
+        if (back) {
+            // Require a redraw of the unchanged middle from texture storage.
+            // Otherwise the previous on-screen red could hide a stale blue upload.
+            wl_subsurface_set_position(subs[i], 24, 12+48*i);
+            wl_surface_damage_buffer(rows[i], 96, 0, 64, 48);
+        }
+        wl_surface_commit(rows[i]);
+    }
+    wl_surface_commit(window);
 }
 
 static void protocol_error(const char *scenario) {
@@ -416,6 +458,9 @@ int main(int argc, char **argv) {
             assert(right && right->removed && lookup(true, false) != right);
             check_output(right, WP_IMAGE_DESCRIPTION_V1_CAUSE_NO_OUTPUT);
             check_output(lookup(true, false), -1);
+        } else if (!strncmp(command, "alpha-", 6)) {
+            assert(subcompositor);
+            alpha_pair(command);
         } else
             resize_burst(command);
         sync_display();
