@@ -69,7 +69,16 @@ def exported(session, document, path):
 
 def stock_store_child(bridge_pid, binary):
     children = Path('/proc', str(bridge_pid), 'task', str(bridge_pid), 'children').read_text().split()
-    matches = [int(pid) for pid in children if Path('/proc', pid, 'exe').resolve() == binary]
+    matches = []
+    for pid in children:
+        try:
+            executable = Path('/proc', pid, 'exe').resolve(strict=True)
+        except (FileNotFoundError, ProcessLookupError):
+            # A failed writer can exit between the child list and the exe link.
+            # The caller still needs to observe a distinct, live replacement.
+            continue
+        if executable == binary:
+            matches.append(int(pid))
     assert len(matches) <= 1, matches
     return matches[0] if matches else None
 
