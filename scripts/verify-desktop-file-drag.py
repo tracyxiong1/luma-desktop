@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise file drags between the desktop, Files and the running Files Dock entry."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import traceback
 
 from control_client import ControlClient
 from session_profile import SessionProfile
-from validation import wait
+from validation import record_bundle_seal, source_digests, upstream_qt_mappings, verification_root, wait
 from validation_remote import RemoteInput
 
 
@@ -22,7 +21,55 @@ DESKTOP = ICONS['desktop_items']
 FILES = COPY['FILES']
 
 
-def exercise(home, desktop, desk, record, *, multi=False, files_focused_selection=False):
+def modified_move(desk, surface, files, start, target, key, drag_visible):
+    """Selection modifiers belong to the original desktop press, even with Files focused."""
+    modifier = {'Control_L': 'ctrl', 'Shift_L': 'shift'}[key]
+
+    def sample(window, down, held):
+        state = desk.control.request('metrics')
+        mods = state['keyboard_modifiers']
+        if (state['pointer_window'] == window['id']
+                and state['pointer_buttons_pressed'] == state['pointer_internal_pressed_count'] == int(down)
+                and all(mods[name] == (held and name == modifier) for name in ('ctrl', 'shift', 'alt', 'logo'))):
+            return state
+
+    def focused():
+        window = desk.window(FILES)
+        return window and window['active'] and (window['id'], window['pid']) == (files['id'], files['pid'])
+
+    desk.send('mousemove', *start)
+    before = wait(lambda: sample(surface, False, False), 'pointer over the desktop icon without modifiers')
+    assert focused() and not drag_visible()
+    try:
+        desk.send('keydown', key)
+        wait(lambda: sample(surface, False, True), f'{key} held with Files focused')
+        try:
+            desk.send('mousedown', 1)
+            pressed = wait(lambda: sample(surface, True, True), 'the modified primary press reaches the desktop')
+            press = pressed['shell_input']['last']
+            assert press and press['gesture'] and pressed['shell_input']['issued'] > before['shell_input']['issued']
+            desk.send('mousemove', start[0] - 25, start[1], 'mousemove', *target)
+            wait(lambda: sample(files, True, True), 'held motion crosses the drag threshold into the Files list')
+            assert focused() and not drag_visible(), f'{key} unexpectedly started a desktop drag'
+        finally:
+            desk.send('mouseup', 1)
+        lifted = wait(lambda: sample(files, False, True), 'the pointer is up while the modifier is still held')
+        assert lifted.get('file_drag_outcome') == before.get('file_drag_outcome'), f'{key} reached native drop'
+        release = lifted['shell_input']['last']
+        assert release and int(press['receipt']) < int(release['receipt'])
+        assert all(edge['kind'] == 'button' and edge['code'] == 0x110 and edge['state'] == bit
+                   for edge, bit in ((press, 1), (release, 0)))
+        assert all(press[field] == release[field]
+                   for field in ('gesture', 'feed', 'surface', 'source', 'shell_generation'))
+    finally:
+        desk.send('keyup', key)
+    after = wait(lambda: sample(files, False, False), 'the original modifier and primary button are released')
+    assert focused() and not drag_visible() and not after['pointer_grabbed']
+    assert after.get('file_drag_outcome') == before.get('file_drag_outcome')
+    assert after['clipboard_generation'] == before['clipboard_generation']
+
+
+def exercise(home, desktop, desk, record, *, multi=False, files_focused_selection=False, modified_drag=False):
     destination = home/'Destination'
     raw = desktop/os.fsdecode(b'raw-\xff.txt')
     raw.write_bytes(b'native desktop drag\x00\n')
@@ -179,6 +226,23 @@ def exercise(home, desktop, desk, record, *, multi=False, files_focused_selectio
         APPLICATION['expect_tabs'](desk.run, [destination], 0)
         record('two rapid Control clicks remove and re-add the item without opening it')
 
+        if modified_drag:
+            build = desk.session['shell_qt_build']
+            mapped = upstream_qt_mappings(surface['pid'], Path(build['receipt_library']).parent)
+            record('the desktop icon process uses the selected Shell Qt libraries',
+                   pid=surface['pid'], libraries=sorted(mapped), build_manifest_sha256=build['build_manifest_sha256'],
+                   source_lock_sha256=build['source_lock_sha256'], protocol_sha256=build['protocol_sha256'])
+            before = batches()
+            contents = set(destination.iterdir())
+            for key in ('Control_L', 'Shift_L'):
+                current = wait(lambda: DESKTOP.panel(desk, 'desktop_items'), 'the desktop is mapped')
+                assert (current['id'], current['pid']) == (surface['id'], surface['pid'])
+                row = wait(lambda: DESKTOP.row(desk, raw_name), 'the original source icon is still visible')
+                modified_move(desk, current, files_window, point(current, row), list_point(), key,
+                              lambda: drag_active() or ui().get('fileDropActive'))
+                assert batches() == before and set(destination.iterdir()) == contents
+                record(f'{key} held over the desktop icon does not start a file drop into the focused Files list')
+
         DESKTOP.click_item(desk, album.name, repeat=1)
         expect_selection([album])
         modified_click('Control_L', raw_name)
@@ -212,12 +276,17 @@ def exercise(home, desktop, desk, record, *, multi=False, files_focused_selectio
         wait(lambda: not ICONS['pane'](desk)['active'] and desk.window(FILES)['active']
              and ICONS['grid'](desk).get('selection') == [album.as_uri(), raw.as_uri()],
              'the desktop group stays selected while keyboard focus returns to Files')
+    if modified_drag:
+        sequence = metrics().get('file_drag_outcome', {}).get('sequence', 0)
     if files_focused_selection:
         select_with_files_focused()
     if multi or files_focused_selection:
         clipboard = metrics()['clipboard_generation']
         start_drag(raw, list_point(), copy_highlighted)
         batch = finish({'completed': 2})
+        if modified_drag:
+            outcome = metrics()['file_drag_outcome']
+            assert outcome['sequence'] == sequence + 1 and outcome['validated']
         assert (destination/album.name/'picture.txt').read_bytes() == (album/'picture.txt').read_bytes()
         assert (destination/raw.name).read_bytes() == raw.read_bytes()
         assert not (destination/alias.name).exists() and not (destination/stale.name).exists()
@@ -371,9 +440,13 @@ def main():
     selection.add_argument('--multi', action='store_true', help='drag the selected group to the actual Files list')
     selection.add_argument('--files-focused-selection', action='store_true',
                            help='select and drag from the desktop while Files retains keyboard focus')
+    parser.add_argument('--modified-drag', action='store_true',
+                        help='check that Ctrl and Shift suppress a desktop drag before the normal group copy')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'desktop-file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    if args.modified_drag and not args.files_focused_selection:
+        parser.error('--modified-drag requires --files-focused-selection')
+    base = verification_root(ROOT)/f'desktop-file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     (home/'Desktop').mkdir(mode=0o700, parents=True)
     desktop = home/'Workspace Desk'
@@ -383,6 +456,8 @@ def main():
                   checks=[])
     if args.files_focused_selection:
         result['files_focused_selection'] = True
+    if args.modified_drag:
+        result['modified_drag'] = True
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
@@ -403,8 +478,10 @@ def main():
         sources = ('shell/DesktopItemsWindow.qml', 'shell/desktop_items.py', 'shell/Shell.qml', 'shell/content_open.py',
                    'files/Files.qml', 'files/main.py', 'files/scan.py', 'files/tasks.py', 'files/file_queue.py',
                    'scripts/file_clipboard_formats.py',
-                   'scripts/content_open_worker.py', 'scripts/verify-desktop-file-drag.py')
-        result['sources'] = {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources}
+                   'scripts/content_open_worker.py')
+        result['sources'] = source_digests(ROOT, product, runtime=sources,
+            drivers=('scripts/verify-desktop-file-drag.py', 'scripts/validation.py',
+                     'scripts/verify-desktop-file-copy.py', 'scripts/validation_remote.py'))
         with launch(run, home, profile, remote=args.remote_input, demo=False,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             result['core'] = session['compositor_build']['sha256']
@@ -415,7 +492,7 @@ def main():
             desk = HELPERS.Desktop(run, session, control, client)
             try:
                 exercise(home, desktop, desk, record, multi=args.multi,
-                         files_focused_selection=args.files_focused_selection)
+                         files_focused_selection=args.files_focused_selection, modified_drag=args.modified_drag)
             finally:
                 if desk.remote:
                     desk.remote.close(control)
@@ -424,6 +501,8 @@ def main():
         result['error'] = traceback.format_exc()
         print(result['error'], flush=True)
     finally:
+        if args.installed_bundle and args.modified_drag:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
         print(base, flush=True)
     return 0 if result['passed'] else 1
