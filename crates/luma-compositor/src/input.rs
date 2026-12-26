@@ -14,6 +14,12 @@ use crate::scrolling::Scrolling;
 use crate::shell_gestures::GestureKind;
 use crate::state::Luma;
 
+#[derive(PartialEq)]
+enum FileTarget {
+    Wayland,
+    X11,
+}
+
 impl Luma {
     pub(crate) fn note_user_activity(&mut self) {
         self.last_user_activity = Some(std::time::Instant::now());
@@ -233,7 +239,7 @@ impl Luma {
                     // targets such as GTK3 wait for motion before negotiating
                     // the offer, even when the user stops at the entry point.
                     let entering = under.as_ref().is_some_and(|(focus, _)| {
-                        self.foreign_file_target(pos, focus)
+                        self.foreign_file_target(pos, focus) == Some(FileTarget::Wayland)
                             && self
                                 .surface_under(pointer.current_location())
                                 .is_none_or(|(old, _)| old != *focus)
@@ -784,16 +790,25 @@ impl Luma {
         &self,
         pos: Point<f64, Logical>,
         focus: &crate::pointer_focus::PointerFocus,
-    ) -> bool {
+    ) -> Option<FileTarget> {
         use smithay::reexports::wayland_server::Resource;
-        self.dock_file_drag_source.as_ref().is_some_and(|source| {
-            source.is_alive()
-                && !source.id().same_client_as(&focus.surface.id())
-                && self.client_pointer_drag_active()
-                && self.window_under(pos).is_some_and(|(window, _)| {
-                    window.x11_surface().is_none() && !self.is_shell(window)
-                })
-        })
+        use smithay::wayland::seat::WaylandFocus;
+        let source = self.dock_file_drag_source.as_ref()?;
+        if !source.is_alive()
+            || source.id().same_client_as(&focus.surface.id())
+            || !self.client_pointer_drag_active()
+        {
+            return None;
+        }
+        let (window, _) = self.window_under(pos)?;
+        if self.is_shell(window) {
+            return None;
+        }
+        if window.x11_surface().is_some() {
+            return (window.wl_surface().as_deref() == Some(&focus.surface))
+                .then_some(FileTarget::X11);
+        }
+        Some(FileTarget::Wayland)
     }
 
     // A slow source may start its drag after the last real motion has
@@ -815,16 +830,20 @@ impl Luma {
         let Some(target) = self.surface_under(pos) else {
             return;
         };
-        if !self.foreign_file_target(pos, &target.0) {
+        let Some(kind) = self.foreign_file_target(pos, &target.0) else {
             return;
-        }
+        };
         let motion = MotionEvent {
             location: pos,
             serial: SERIAL_COUNTER.next_serial(),
             time: self.start_time.elapsed().as_millis() as u32,
         };
-        pointer.motion(self, Some(target.clone()), &motion);
-        self.arm_file_drag_motion(&motion);
+        // XDND sends both Enter and Position on the first motion. Only a
+        // native target needs a second motion after the Wayland enter.
+        if kind == FileTarget::Wayland {
+            pointer.motion(self, Some(target.clone()), &motion);
+            self.arm_file_drag_motion(&motion);
+        }
         pointer.motion(self, Some(target), &motion);
         pointer.frame(self);
     }
