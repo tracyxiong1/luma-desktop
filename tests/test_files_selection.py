@@ -68,6 +68,44 @@ class SelectionTests(unittest.TestCase):
         browser.apply_scan_rows(self.tab, [entry('old')], set(), False)
         self.assertFalse(browser.rowSelected(0))
 
+    def rescan(self, rows):
+        tab = self.tab
+        previous = tab.selection.copy()
+        lookup = files.RowIndex(rows)
+        self.browser.reconcile_scan_selection(tab, lookup, True)
+        tab.selected_row = lookup.positions.get(tab.selected, -1)
+        self.browser.apply_scan_rows(tab, rows, previous, True, positions=lookup.positions)
+
+    def test_removed_anchor_keeps_a_stable_shift_range_from_focus(self):
+        rows = [entry(name) for name in 'abcde']
+        self.rescan(rows)
+        self.browser.select(0)
+        self.browser.stepModified(1, SHIFT)
+        self.browser.stepModified(1, CTRL)
+        self.rescan(rows[1:])
+        self.assertEqual((self.tab.selection, self.tab.selected), ({'b'}, 'c'))
+        for distance, expected in ((1, 'cd'), (1, 'cde'), (-1, 'cd')):
+            self.browser.stepModified(distance, SHIFT)
+            self.assertEqual(self.tab.selection, set(expected))
+        self.browser.capture_selection(self.tab, force=True)
+        self.assertEqual(self.tab.saved_selection.anchor[0], 'c')
+
+    def test_range_survives_an_edit_but_never_reselects_a_replacement(self):
+        rows = [entry(name) for name in 'abcd']
+        self.rescan(rows)
+        self.browser.select(0)
+        self.browser.stepModified(1, SHIFT)
+        self.rescan([dict(rows[0], size_label='2 B'), *rows[1:]])
+        self.browser.stepModified(1, SHIFT)
+        self.assertEqual(self.tab.selection, set('abc'))
+        self.rescan([entry('a', _identity=dict.fromkeys(files.FIELDS, 2)), *rows[1:]])
+        self.assertEqual(self.tab.selection, set('bc'))
+        self.browser.stepModified(1, SHIFT)
+        self.assertEqual(self.tab.selection, set('cd'))
+        self.rescan([])
+        self.rescan([entry('new')])
+        self.assertEqual((self.tab.selected, self.tab.selection), ('new', set()))
+
     def test_duplicate_labels_keep_independent_raw_names(self):
         browser = self.browser
         a, b = [entry(os.fsdecode(name)) for name in (b'raw-\x80', b'raw-\x81')]

@@ -965,7 +965,9 @@ class Browser(QAbstractListModel):
                     if previous and current and (previous['dev'], previous['ino']) == (current['dev'], current['ino']):
                         retained.add(name)
         tab.selection.intersection_update(retained)
-        if tab.anchor in candidates and tab.anchor not in retained:
+        # A missing anchor must not make every Shift step start from the
+        # moving focus. Keep an empty view distinct from a first visit.
+        if tab.selected is not None and tab.anchor not in retained:
             tab.anchor = tab.selected
 
     @staticmethod
