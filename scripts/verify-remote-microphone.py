@@ -26,6 +26,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from microphone_recovery import check_trace, restore_shared_link
 from network_fault import FaultProxy
 from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
@@ -451,7 +452,8 @@ def queue_delay(trace):
 
 
 def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
-                  expect_bandwidth=False, interact=False, dpr=1, resize_bits_per_second=None):
+                  expect_bandwidth=False, interact=False, dpr=1, resize_bits_per_second=None,
+                  restore=False, display_session=None):
     page = desk.page
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
@@ -524,6 +526,16 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
         check_desktop_input(desk, 'Luma shaped link', dpr)
         record('keyboard input reaches Notes and the shaped desktop displays the updated pixels')
 
+    if restore:
+        recovery = result['recovery'] = {}
+        restore_shared_link(desk, proxy, channel, display_session, frame_bytes, window, recovery)
+        check_direct_capture(desk)
+        assert desk.leases[-1] == original_lease and desk.owner()['browser_lease'] == original_lease
+        assert page.evaluate('micRequests') == original_requests
+        recovery['tone_peak'] = record_level(destination, log, True)
+        check_desktop_input(desk, 'Luma restored link', dpr)
+        record('the original microphone, lease and editor survive link restoration and four HD resizes')
+
     channel['blocked'] = {'up'}
     page.wait_for_timeout(270)
     acknowledgements = page.evaluate('micAckRounds.length')
@@ -582,6 +594,8 @@ def parse_args(argv=None):
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
     parser.add_argument('--shared-link', action='store_true', help='share the configured bit rate across all connections')
+    parser.add_argument('--restore-shared-link', action='store_true',
+                        help='upgrade a shared HD link to 50 Mbps / 80 ms RTT during capture and trace four resizes')
     parser.add_argument('--bandwidth-saving', action='store_true', help='select lossless compression before connecting')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--expect-automatic', action='store_true', help='require Tight on a delayed RFB handshake')
@@ -620,6 +634,9 @@ def parse_args(argv=None):
         parser.error('--shared-link requires --shape-desktop and --bits-per-second')
     if args.shared_link and args.degrade_desktop:
         parser.error('--shared-link starts with the impairment, while --degrade-desktop starts unshaped')
+    if args.restore_shared_link and not (args.direct_desktop and args.shared_link and
+                                         args.bits_per_second == 2_000_000 and args.one_way_delay_ms == 75):
+        parser.error('--restore-shared-link starts on a shared HD link at 2 Mbps / 150 ms RTT')
     if args.resize_bits_per_second is not None and (
         args.resize_bits_per_second <= 0 or not (args.shared_link and args.expect_bandwidth
                                                 and args.firefox_executable and args.dpr == 2)
@@ -670,7 +687,8 @@ def main():
         direct = result['direct_desktop'] = {}
         drivers = ('verify-remote-microphone.py', 'verify-remote-audio.py', 'verify-remote-release-bundle.py',
                    'verify-headless.py', 'remote_measurement.py', 'measurement_window.py', 'browser_fixture.py',
-                   'remote_audio.py', 'verify-session-profile.py', 'verify-session-lock.py', 'validation_remote.py')
+                   'remote_audio.py', 'verify-session-profile.py', 'verify-session-lock.py', 'validation_remote.py',
+                   'microphone_recovery.py', 'network_fault.py')
         result['driver_sha256'] = {path: AUDIO['digest'](ROOT/'scripts'/path) for path in drivers}
 
     def record(name, **values):
@@ -685,11 +703,13 @@ def main():
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(fixture), str(commands)])+'\n')
     locker.chmod(0o700)
     flags = session_flags(args, profile, locker, session_root)
+    trace = dict(LUMA_TRACE_DELIVERY='segments') if args.restore_shared_link else None
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     try:
         with sync_playwright() as playwright, AUDIO['LAUNCH'](
-            run, home, None, remote=not args.direct_desktop, extra_args=flags, session_root=session_root, launcher=launcher
+            run, home, None, remote=not args.direct_desktop, extra_args=flags, extra_env=trace,
+            session_root=session_root, launcher=launcher
         ) as (proc, session), ControlClient(session['runtime']) as control, browser_input(root) as source, ExitStack() as cleanup:
             if check_release:
                 runtime = runpy.run_path(str(session_root/'scripts/remote_audio.py'))['AudioRuntime']
@@ -771,6 +791,10 @@ def main():
                 if proxy:
                     browser.page.add_init_script('''(() => {
                         window.micAckRounds = [];
+                        const timing = window.micTiming = RESTORE_TIMING ? [] : null;
+                        const mark = kind => {
+                            if (timing && timing.length < 2048) timing.push([kind, performance.now()]);
+                        };
                         const desktopWire = window.desktopWire = {bytes: 0, frames: 0, lastAt: null, encodings: []};
                         let captured = 0, written = 0, peak = 0, context;
                         window.micMeasure = () => ({captured, sent: written, peak, time: context?.currentTime ?? 0});
@@ -779,7 +803,7 @@ def main():
                                 const node = new target(...args);
                                 if (args[1] === 'luma-microphone') {
                                     context = args[0];
-                                    node.port.addEventListener('message', () => { captured++; });
+                                    node.port.addEventListener('message', () => { captured++; mark('capture'); });
                                 }
                                 return node;
                             }
@@ -814,11 +838,15 @@ def main():
                                 const sent = [];
                                 socket.addEventListener('message', () => {
                                     const since = sent.shift();
-                                    if (since !== undefined) micAckRounds.push(performance.now() - since);
+                                    if (since !== undefined) {
+                                        micAckRounds.push(performance.now() - since);
+                                        mark('ack');
+                                    }
                                 });
                                 const send = socket.send.bind(socket);
                                 socket.send = frame => {
                                     written++;
+                                    mark('send');
                                     sent.push(performance.now());
                                     peak = Math.max(peak, sent.length);
                                     send(frame);
@@ -826,7 +854,7 @@ def main():
                                 return socket;
                             }
                         });
-                    })()''')
+                    })()'''.replace('RESTORE_TIMING', 'true' if args.restore_shared_link else 'false'))
                 if args.bandwidth_saving:
                     browser.page.add_init_script('''(() => {
                         const observer = new MutationObserver(() => {
@@ -869,7 +897,8 @@ def main():
                                               expect_automatic=args.expect_automatic,
                                               expect_bandwidth=args.expect_bandwidth,
                                               interact=args.shape_desktop, dpr=args.dpr,
-                                              resize_bits_per_second=args.resize_bits_per_second)
+                                              resize_bits_per_second=args.resize_bits_per_second,
+                                              restore=args.restore_shared_link, display_session=cdp)
                         finally:
                             result['desktop'] = desk.status_snapshot()
                             result['desktop'].update(browser.page.evaluate('''() => ({
@@ -889,6 +918,8 @@ def main():
                                 status=browser.page.locator('#microphone-status').text_content(),
                                 pressed=browser.page.locator('#microphone').get_attribute('aria-pressed'),
                                 close=browser.page.evaluate('window.micClose ?? null'))
+                            if args.restore_shared_link:
+                                result['browser_timing'] = browser.page.evaluate('micTiming')
                     else:
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox,
                                  args.native_tab_visibility, display_session=cdp)
@@ -910,11 +941,17 @@ def main():
             result['transport'] = {key: last[key] for key in ('pong_count', 'max_pong_rtt_ms',
                 'browser_probe_count', 'browser_receipt_count', 'peak_unconfirmed_bytes', 'peak_output_bytes')}
             assert result['transport']['browser_receipt_count'] > 0
-            assert 0 < result['transport']['peak_unconfirmed_bytes'] <= 256 * 1024
+            peak = result['transport']['peak_unconfirmed_bytes']
+            if args.restore_shared_link:
+                check_trace(run, result['recovery'], peak)
+            else:
+                assert 0 < peak <= 256 * 1024
         assert [path_identity(path) for path in refs] == before
         if check_release:
             assert releases.validate(bundle_name) == (session_root, manifest)
             result['installed_bundle']['sealed_after_run'] = True
+        if args.restore_shared_link:
+            assert result['recovery']['resizing']['meets_delivery'], 'too many frames lost while resizing'
         result['passed'] = True
     except Exception as error:
         if args.direct_desktop:

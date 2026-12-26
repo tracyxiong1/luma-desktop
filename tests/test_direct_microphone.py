@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     MIC = runpy.run_path(str(SCRIPTS/'verify-remote-microphone.py'))
+    from microphone_recovery import check_windows
 AUDIO = MIC['AUDIO']
 BUNDLE = ['--installed-bundle', 'store', 'sealed']
 DIRECT = [*BUNDLE, '--direct-desktop']
@@ -22,6 +23,18 @@ SHARED = ['--shape-desktop', '--shared-link', '--bits-per-second', '2000000']
 
 
 class MicrophoneQueueTests(unittest.TestCase):
+    def test_restoration_checks_both_windows_and_rejects_incomplete_traces(self):
+        low, high = 256 * 1024, 512 * 1024
+        trace = dict(events=[['read', 10], ['sent', 11], ['read', 12], ['sent', 13]],
+                     unconfirmed=[low, high], truncated=False)
+        self.assertEqual(check_windows(trace, high, 13), dict(impaired=low, restored=high))
+        for override, peak, at in ((dict(unconfirmed=[low+1, high]), high, 13),
+                                   (dict(unconfirmed=[low, high+1]), high+1, 13),
+                                   (dict(unconfirmed=[low]), low, 13), (dict(truncated=True), high, 13),
+                                   ({}, high, 11), ({}, high, 14), ({}, high-1, 13)):
+            with self.subTest(override=override, peak=peak, at=at), self.assertRaises(AssertionError):
+                check_windows({**trace, **override}, peak, at)
+
     def test_queue_wait_excludes_serialization_and_propagation(self):
         trace = deque(maxlen=3)
         self.assertEqual(MIC['queue_delay'](trace), {'chunks': 0})
@@ -35,6 +48,14 @@ class MicrophoneQueueTests(unittest.TestCase):
 
 
 class MicrophoneOptionsTests(unittest.TestCase):
+    def test_restore_requires_a_shared_slow_link_on_a_sealed_hd_desktop(self):
+        restore = ['--restore-shared-link', '--one-way-delay-ms', '75']
+        self.assertTrue(MIC['parse_args']([*DIRECT, *SHARED, *restore]).restore_shared_link)
+        for options in ([*SHARED, *restore], [*DIRECT, *restore], [*DIRECT, *SHARED, '--restore-shared-link'],
+                        [*DIRECT, *SHARED[:-1], '5000000', *restore]):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                MIC['parse_args'](options)
+
     def test_launch_targets_the_named_bundle_and_does_not_log_its_authenticated_link(self):
         release = Mock()
         release.validate.return_value = (SCRIPTS.parent, dict(profile='release', commit='build',

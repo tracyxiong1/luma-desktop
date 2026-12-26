@@ -105,7 +105,16 @@ class SharedRelayTests(unittest.TestCase):
                 try:
                     with urlopen(f'http://127.0.0.1:{proxy.port}/stream', timeout=8) as response:
                         rate = 512_000
-                        proxy.set_shared_rate(rate)
+                        queued = proxy.shared_clock.copy()
+                        before = time.monotonic_ns() // 1000
+                        changed = proxy.set_shared_rate(rate, delay=.03)
+                        self.assertLessEqual(before, changed)
+                        self.assertLessEqual(changed, time.monotonic_ns() // 1000)
+                        self.assertEqual(queued, proxy.shared_clock)
+                        self.assertEqual(proxy.connections[0]['delay'], .03)
+                        with self.assertRaises(ValueError):
+                            proxy.set_shared_rate(rate * 2, delay=-1)
+                        self.assertEqual(proxy.bits_per_second, rate)
                         started = time.monotonic()
                         send_body.set()
                         self.assertEqual(response.read(), b'A' * size)

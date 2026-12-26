@@ -1,0 +1,105 @@
+"""Measure a live HD link upgrade without reopening the desktop or the microphone."""
+import json
+from statistics import median
+import time
+
+from validation import wait
+
+
+def _sample(page, desktop, audio):
+    sample = page.evaluate('''() => {
+        const canvas = document.querySelector('#desktop canvas');
+        return {...micMeasure(), size: [canvas.width, canvas.height], replies: micAckRounds.length,
+                browser_ms: performance.now()};
+    }''')
+    sample.update(at_us=time.monotonic_ns() // 1000, down=desktop['sent_down'], wire=audio['sent_up'])
+    return sample
+
+
+def _interval(before, after, frame_bytes):
+    captured = after['captured'] - before['captured']
+    sent = after['sent'] - before['sent']
+    wire = after['wire'] - before['wire']
+    assert captured > 0 and 0 <= sent <= captured and wire >= 0
+    return dict(ms=round((after['at_us'] - before['at_us']) / 1000, 1),
+                audio_clock_ms=round((after['time'] - before['time']) * 1000, 1),
+                captured=captured, browser_sent=sent, wire_bytes=wire, desktop_bytes=after['down']-before['down'],
+                meets_delivery=sent >= .95 * captured and wire >= .9 * captured * (frame_bytes + 8))
+
+
+def restore_shared_link(desk, proxy, channel, display_session, frame_bytes, window, report):
+    page = desk.page
+    with proxy.lock:
+        desktop, = [c for c in proxy.connections if c['channel'] == '/websocket' and not c['closed']]
+    samples = report['samples'] = [_sample(page, desktop, channel)]
+    report.update(bits_per_second=50_000_000, one_way_delay_ms=40,
+                  changed_us=proxy.set_shared_rate(50_000_000, delay=.04))
+    for width, height in ((1260, 920), (1024, 768), (1488, 984), (1024, 768)):
+        if display_session is None:
+            page.set_viewport_size(dict(width=width, height=height))
+        else:
+            display_session.send('Emulation.setDeviceMetricsOverride',
+                                 dict(width=width, height=height, deviceScaleFactor=2, mobile=False))
+
+        def resized():
+            return page.evaluate('''width => {
+                const desktop = document.querySelector('#desktop');
+                const canvas = desktop.querySelector('canvas');
+                if (document.body.dataset.state !== 'connected' || desktop.inert ||
+                        !canvas || devicePixelRatio !== 2 || canvas.width !== 2 * width ||
+                        canvas.height !== Math.floor(desktop.getBoundingClientRect().height / 4) * 8) return false;
+                return canvas.getContext('2d').getImageData(canvas.width-2, canvas.height-2, 1, 1).data[3] === 255;
+            }''', width)
+
+        wait(resized, f'visible recovered HD canvas at {width}', 10)
+        snapshot = _sample(page, desktop, channel)
+        samples.append(snapshot)
+        output, = desk.control.state()['state']['outputs']
+        assert output['scale'] == 2
+        assert snapshot['size'] == [output['physical_width'], output['physical_height']]
+        assert output['presented_configuration_id'] == output['configuration_id']
+        assert page.locator('#microphone').get_attribute('aria-pressed') == 'true'
+        assert not desktop['closed'] and proxy.latest() is channel
+    assert samples[-1]['size'] == samples[0]['size']
+    report['resizing'] = _interval(samples[0], samples[-1], frame_bytes)
+    stable = _sample(page, desktop, channel)
+    wait(lambda: page.evaluate('micMeasure().captured') >= stable['captured'] + 60,
+         'sixty post-resize microphone frames', 6)
+    end = _sample(page, desktop, channel)
+    report['steady'] = _interval(stable, end, frame_bytes)
+    report.update(steady_start_us=stable['at_us'], steady_end_us=end['at_us'], peak_in_flight=end['peak'])
+    assert end['peak'] <= window and end['replies'] > stable['replies']
+    assert report['steady']['meets_delivery']
+
+
+def check_windows(trace, peak, changed_us):
+    """The original slow link must still meet its 256 KiB bound before the upgrade."""
+    assert not trace['truncated']
+    sent = [event[1] for event in trace['events'] if event[0] == 'sent']
+    pending = trace['unconfirmed']
+    assert len(sent) == len(pending) and sent == sorted(sent)
+    assert pending and min(pending) > 0 and max(pending) == peak
+    split = sum(at < changed_us for at in sent)
+    assert 0 < split < len(sent)
+    low, restored = max(pending[:split]), max(pending[split:])
+    assert low <= 256 * 1024 and restored <= 512 * 1024
+    return dict(impaired=low, restored=restored)
+
+
+def check_trace(run, report, peak):
+    delivery = json.loads((run/'remote-delivery.json').read_text())
+    report['peak_unconfirmed_bytes'] = check_windows(delivery, peak, report['changed_us'])
+    path, = run.glob('remote-microphone-delivery-*.json')
+    audio = json.loads(path.read_text())
+    assert not audio['truncated'] and len(audio['rows']) == audio['frames']
+    assert audio['fields'] == ['received_us', 'authorized_us', 'pipe_us', 'dropped', 'ack_us']
+    assert sum(row[3] for row in audio['rows']) == audio['dropped']
+    for key, start, stop in (('resizing', report['changed_us'], report['samples'][-1]['at_us']),
+                             ('steady', report['steady_start_us'], report['steady_end_us'])):
+        # Intervals use gateway receive time. Frames just across a boundary
+        # need not coincide with frames sent in that browser time interval.
+        rows = [row for row in audio['rows'] if start <= row[0] < stop]
+        assert rows and all(received <= authorized <= pipe <= ack for received, authorized, pipe, _, ack in rows)
+        auth = [(row[1]-row[0])/1000 for row in rows]
+        report[key]['gateway'] = dict(received=len(rows), pipe_full=sum(row[3] for row in rows),
+                                     median_auth_ms=round(median(auth), 3), max_auth_ms=round(max(auth), 3))

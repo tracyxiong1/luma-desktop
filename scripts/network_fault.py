@@ -108,11 +108,20 @@ class FaultProxy:
         with self.lock:
             return next(item for item in reversed(self.connections) if item['websocket'] and not item['closed'])
 
-    def set_shared_rate(self, bits_per_second):
+    def set_shared_rate(self, bits_per_second, *, delay=None):
         if self.shared_clock is None or bits_per_second <= 0:
             raise ValueError('a positive bit rate is required on a shared relay')
+        if delay is not None and delay < 0:
+            raise ValueError('link delay must be nonnegative')
         with self.lock:
+            # Do not reset the FIFO or change due dates of already queued data.
             self.bits_per_second = bits_per_second
+            if delay is not None:
+                self.delay = delay
+                for state in self.connections:
+                    if state['bits_per_second']:
+                        state['delay'] = delay
+            return time.monotonic_ns() // 1000
 
     def relay(self, client):
         server = None
@@ -141,6 +150,8 @@ class FaultProxy:
             # existing WebSocket is stalled. Keep bytes on the client side;
             # forwarding the request header first could already revoke a lease.
             with self.lock:
+                if self.shared_clock is not None and state['bits_per_second']:
+                    state['delay'] = self.delay
                 self.connections.append(state)
             if state['websocket'] and self.reject_websocket:
                 state['rejected'] = True
