@@ -590,6 +590,27 @@ def exercise(desk, args, record, orca, qt_libraries=None):
         wait(lambda: finder()['list_focused'], 'Tab returns to the unchanged results')
     desk.send('key', 'Down')
     wait(lambda: finder()['current'] == 1, 'Down highlights next matching control')
+    if args.resize_results:
+        # Change only the width, keeping every target and the output topology.
+        for width in (672, 640):
+            resized = (desk.remote.configure_output(width, 480, 1.25) if desk.remote else
+                       desk.control.request('configure_output', width=width, height=480, scale=1.25))
+            assert resized['status'] == 'accepted'
+            def presented():
+                output = SESSION['read'](run/'display-settings.json')['model']['output']
+                return (output['configuration_id'] == resized['configuration_id']
+                        == output['presented_configuration_id'] and output['width'] == width)
+            wait(presented, 'Settings observes the presented output width')
+        # Force a new UI observation after the snapshots, without changing the selection.
+        desk.send('key', 'shift+Tab')
+        refreshed = wait(lambda: f if (f := finder())['field']['focused'] else None,
+                         'Backtab returns to the same search field after resizing')
+        assert refreshed['query'] == ui['query'] and refreshed['names'] == ui['names']
+        assert refreshed['current'] == 1, refreshed
+        desk.send('key', 'Tab')
+        wait(lambda: finder()['list_focused'] and finder()['current'] == 1,
+             'the result list still highlights Translucent Dock')
+        record('changing the output width preserves the selected search result')
     desk.send('key', 'Return')
     focused = page('appearance', 'dock_material_control')
     assert focused['translucent_dock'] == initial['translucent_dock']
@@ -756,6 +777,8 @@ def exercise(desk, args, record, orca, qt_libraries=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--resize-results', action='store_true',
+                        help='resize the output with the second search result selected')
     parser.add_argument('--chinese', action='store_true')
     parser.add_argument('--menu-bar', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -764,6 +787,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--expect-stock-qt', action='store_true')
     args = parser.parse_args()
+    if args.resize_results and (args.menu_bar or args.orca_runtime):
+        parser.error('--resize-results requires the regular search flow')
     if args.chinese and not args.menu_bar:
         parser.error('--chinese requires --menu-bar')
     base = Path(tempfile.mkdtemp(prefix='settings-finder-', dir=ROOT / '.local/verification'))
