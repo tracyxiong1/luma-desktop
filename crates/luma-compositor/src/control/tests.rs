@@ -116,11 +116,30 @@ fn subscription_waits_for_queued_bytes_before_taking_the_latest_revision() {
     assert!(!peer.wants_snapshot(3));
 }
 
+fn drain(peer: &mut Peer, reader: &mut UnixStream) -> Vec<u8> {
+    reader.set_nonblocking(true).unwrap();
+    let mut received = Vec::new();
+    for _ in 0..128 {
+        peer.flush();
+        let mut bytes = [0; 8192];
+        loop {
+            match reader.read(&mut bytes) {
+                Ok(size) if size > 0 => received.extend_from_slice(&bytes[..size]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                other => panic!("unexpected read result: {other:?}"),
+            }
+        }
+        if peer.snapshot_write.is_none() && peer.output.is_empty() {
+            return received;
+        }
+    }
+    panic!("control queue did not drain")
+}
+
 #[test]
 fn streamed_snapshot_keeps_complete_state_between_ordered_replies() {
     let (mut peer, mut reader) = local_peer();
     rustix::net::sockopt::set_socket_send_buffer_size(&peer.stream, 4096).unwrap();
-    reader.set_nonblocking(true).unwrap();
     let state = json!({"windows":[{"title":"😀".repeat(38000)}]});
     let wire = SnapshotWire::encode("epoch", 5, &state).unwrap();
     let header: Value = serde_json::from_slice(&wire.header).unwrap();
@@ -142,21 +161,7 @@ fn streamed_snapshot_keeps_complete_state_between_ordered_replies() {
     assert!(!peer.wants_snapshot(6));
     assert_eq!(peer.queue_snapshot(Some(&wire)), Err("snapshot_pending"));
 
-    let mut received = Vec::new();
-    for _ in 0..128 {
-        peer.flush();
-        let mut bytes = [0; 8192];
-        loop {
-            match reader.read(&mut bytes) {
-                Ok(size) if size > 0 => received.extend_from_slice(&bytes[..size]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                other => panic!("unexpected read result: {other:?}"),
-            }
-        }
-        if peer.snapshot_write.is_none() && peer.output.is_empty() {
-            break;
-        }
-    }
+    let received = drain(&mut peer, &mut reader);
     assert_eq!(
         received,
         [
@@ -186,4 +191,64 @@ fn snapshot_limits_leave_legacy_peers_connected() {
     assert!(peer.queue_snapshot(Some(&ordinary)).is_ok());
     assert_eq!(peer.output, ordinary.body);
     assert!(!peer.closed);
+}
+
+#[test]
+fn legacy_subscriber_recovers_while_a_streaming_peer_is_backpressured() {
+    let (mut legacy, mut lines) = local_peer();
+    legacy.snapshot_streams = false;
+    let (mut streaming, mut frames) = local_peer();
+
+    // Include both the envelope and the final newline in the one-line limit.
+    let encode = |revision, length| {
+        SnapshotWire::encode("epoch", revision, &json!({"title":"x".repeat(length)})).unwrap()
+    };
+    let ordinary = encode(2, 0);
+    let padding = MAX_QUEUE - ordinary.body.len();
+    let oversized = encode(3, padding + 1);
+    let recovered = encode(4, padding);
+    let latest = encode(5, 1);
+    assert_eq!(oversized.body.len(), MAX_QUEUE + 1);
+    assert_eq!(recovered.body.len(), MAX_QUEUE);
+    assert!(!oversized.header.is_empty() && recovered.header.is_empty());
+
+    for (peer, reader) in [(&mut legacy, &mut lines), (&mut streaming, &mut frames)] {
+        rustix::net::sockopt::set_socket_send_buffer_size(&peer.stream, 4096).unwrap();
+        peer.publish_snapshot(2, || Some(&ordinary));
+        assert_eq!(drain(peer, reader), ordinary.body);
+        peer.publish_snapshot(3, || Some(&oversized));
+        peer.flush();
+    }
+    assert!(streaming.snapshot_write.as_ref().unwrap().sent > 0);
+
+    let reject = |peer: &mut Peer, expected: &str| {
+        let request = json!({"command":"snapshot","id":7,"epoch":"epoch"});
+        let mut reply = protocol::reply(&request, "epoch", 3);
+        peer.answer_snapshot(false, 3, Some(&oversized), &mut reply);
+        assert_eq!(reply["reason"], expected);
+        assert_eq!(reply["status"], "rejected");
+        peer.queue(&reply);
+        format!("{reply}\n").into_bytes()
+    };
+    let too_large = reject(&mut legacy, "snapshot_too_large");
+    let pending = reject(&mut streaming, "snapshot_pending");
+    assert_eq!(drain(&mut legacy, &mut lines), too_large);
+
+    // A blocked stream must not delay delivery on the legacy connection.
+    legacy.publish_snapshot(4, || Some(&recovered));
+    streaming.publish_snapshot(4, || panic!("finish the in-flight frame first"));
+    legacy.flush();
+    assert!((1..MAX_QUEUE).contains(&legacy.output.len()));
+    legacy.publish_snapshot(5, || panic!("finish the in-flight line first"));
+    assert_eq!(drain(&mut legacy, &mut lines), recovered.body);
+    assert_eq!(
+        drain(&mut streaming, &mut frames),
+        [&oversized.header[..], &oversized.body, &pending].concat()
+    );
+
+    for (peer, reader) in [(&mut legacy, &mut lines), (&mut streaming, &mut frames)] {
+        peer.publish_snapshot(5, || Some(&latest));
+        assert_eq!(drain(peer, reader), latest.body);
+        assert!(!peer.closed && !peer.wants_snapshot(5));
+    }
 }
