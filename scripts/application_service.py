@@ -164,7 +164,7 @@ class PortalBusOpen:
     deadline: float
     lock_generation: str
     job: Future
-    readers: tuple[int, int]
+    readers: tuple[int, ...]
     ready: Event = field(default_factory=Event)
     authorization: Future = field(default_factory=Future)
     delivering: bool = False
@@ -913,8 +913,8 @@ class ApplicationService(NativeWindowOwners):
             if len(readers) not in (2, 3):
                 raise EntryError('Portal launch requires request and backend lifetime descriptors')
             synchronous_reveal = validate_launch_request(readers[0])
-            if synchronous_reveal != (len(readers) == 3):
-                raise EntryError('The file manager requires a compositor reveal lifetime')
+            if (synchronous_reveal or bool(expected)) != (len(readers) == 3):
+                raise EntryError('File manager reveals and application choices require a compositor lifetime')
             if extra and (len(extra) != 1 or not synchronous_reveal or not activation_token
                           or activation_token != reveal_activation_token(activation_token)):
                 raise EntryError('Invalid file manager activation token')
@@ -1002,8 +1002,18 @@ class ApplicationService(NativeWindowOwners):
                                    owner, content, deadline=deadline)
         self.portal_bus_open = PortalBusOpen(request, slot, content, fingerprint, deadline, generation, job, readers)
 
+    def check_pending_portal(self, pending):
+        try:
+            pending.require_live_request()
+        except PortalRequestClosed:
+            # Preserve the caller/backend cancellation reason. If only the
+            # Core lifetime ended, distinguish a lock from backend retirement.
+            require_live_request(*pending.readers[:2])
+            self.worker_request('worker_portal_lock_generation', lock_generation=pending.lock_generation)
+            raise
+
     def validate_portal_bus_open(self, pending):
-        pending.require_live_request()
+        self.check_pending_portal(pending)
         if self.portal_socket is None or time.monotonic() >= pending.deadline:
             raise EntryError('Portal D-Bus launch expired before delivery')
         entry = self.plan_entry(pending.slot.desktop_id, pending.content)
@@ -1055,8 +1065,8 @@ class ApplicationService(NativeWindowOwners):
         slot = pending.slot
         if not pending.delivering:
             try:
-                pending.require_live_request()
-            except PortalRequestClosed as error:
+                self.check_pending_portal(pending)
+            except (PortalRequestClosed, EntryError) as error:
                 pending.job.cancel()
                 self.reject_closed_portal_bus_open(pending, error)
                 return

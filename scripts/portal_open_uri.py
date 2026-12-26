@@ -289,7 +289,16 @@ class OpenURI:
         if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
             return False
         async with self.lock:
-            return await self.dispatch_launch(desktop_id, content, fingerprint, reader)
+            with ExitStack() as handles:
+                lock_reader = None
+                if chosen:
+                    try:
+                        generation, lock_reader = await self.backend.screenshot.begin_choice(handles)
+                    except (OSError, TimeoutError):
+                        return False
+                    if generation != grant[4] or time.monotonic() >= grant[0] or self.backend.stopping:
+                        return False
+                return await self.dispatch_launch(desktop_id, content, fingerprint, reader, lock_reader=lock_reader)
 
     async def reveal(self, handle, uri, app_id, identity, reader):
         if self.backend.stopping or self.channel.fileno() < 0 or self.lock.locked():
@@ -323,7 +332,7 @@ class OpenURI:
                     if not await self.backend.authorized(message):
                         raise ValueError('The portal frontend no longer owns the request')
                 if not await self.dispatch_launch(FOLDER_HANDLER, content, '', frontend,
-                                                  reveal_lifetime=lifetime, activation_token=activation_token):
+                                                  lock_reader=lifetime, activation_token=activation_token):
                     raise ValueError('The file manager could not reveal the selected item')
 
     async def original_document(self, path, app_id):
@@ -356,7 +365,7 @@ class OpenURI:
         return original, relative
 
     async def dispatch_launch(self, desktop_id, content, fingerprint, reader, *,
-                              reveal_lifetime=None, activation_token=''):
+                              lock_reader=None, activation_token=''):
         loop = asyncio.get_running_loop()
         request = secrets.token_hex(16)
         payload = [request, desktop_id, content.public(), fingerprint, time.monotonic_ns()+5_000_000_000]
@@ -364,8 +373,8 @@ class OpenURI:
             payload.append(activation_token)
         packet = json.dumps(payload).encode()
         readers = (reader, self.lifetime)
-        if reveal_lifetime is not None:
-            readers += (reveal_lifetime,)
+        if lock_reader is not None:
+            readers += (lock_reader,)
         try:
             require_live_request(*readers)
             if socket.send_fds(self.channel, [packet], readers) != len(packet):
@@ -435,6 +444,7 @@ class OpenURI:
                     # Only a matched original host descriptor can authorize a
                     # local D-Bus Open. Leave document export to the frontend.
                     if entry.isolated or not entry.dbus_name:
+                        require_live_request(value['lock_reader'])
                         return 0, {'choice': Variant('s', choice)}
                     host_file.validate_files()
                     content = host_file
@@ -444,7 +454,8 @@ class OpenURI:
             reader, writer = os.pipe2(os.O_CLOEXEC)
             with os.fdopen(reader, 'rb') as lifetime, os.fdopen(writer, 'wb') as guard:
                 value['launch_writer'] = guard
-                handled = await self.dispatch_launch(choice+'.desktop', content, fingerprint, lifetime.fileno())
+                handled = await self.dispatch_launch(choice+'.desktop', content, fingerprint, lifetime.fileno(),
+                                                     lock_reader=value['lock_reader'])
         # The request is already handled. Returning a choice would ask the
         # stock frontend to launch this URI a second time through GIO.
         return (0 if handled else 2), {}
@@ -481,6 +492,13 @@ class OpenURI:
         backend.record()
         handles = ExitStack()
         try:
+            try:
+                value['lock_generation'], value['lock_reader'] = await backend.screenshot.begin_choice(handles)
+            except (OSError, TimeoutError):
+                return Message.new_method_return(message, 'ua{sv}', [2, {}])
+            require_live_request(value['lock_reader'])
+            if value['cancelled']:
+                return Message.new_method_return(message, 'ua{sv}', [1, {}])
             managed = local_path is None and backend.chooser_hints is not None
             if managed:
                 default = await self.default_handler(message, uri.value, choices, options)
@@ -518,7 +536,12 @@ class OpenURI:
                            last_choice=initial.value if initial and initial.signature == 's' else '')
             server, wayland = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
             with server, wayland, update_reader:
-                await backend.screenshot.attach_application_chooser(server)
+                require_live_request(value['lock_reader'])
+                try:
+                    await backend.screenshot.attach_application_chooser(server, value['lock_generation'])
+                except (OSError, TimeoutError):
+                    return Message.new_method_return(message, 'ua{sv}', [2, {}])
+                require_live_request(value['lock_reader'])
                 if value['cancelled']:
                     return Message.new_method_return(message, 'ua{sv}', [1, {}])
                 # This decision grants a launch and, for OpenFile, access to a
@@ -539,18 +562,21 @@ class OpenURI:
                     choice = submitted['choice']
                     if choice is None:
                         response = 1
-                    else:
-                        grants_valid = not grants or grants <= await backend.application_choice_grants(app_id, local_path)
-                        if grants_valid and await backend.authorized(message) and not value['cancelled']:
-                            unchanged = original is None or await asyncio.to_thread(choice_file_unchanged, original)
-                            if unchanged and not value['cancelled']:
-                                if managed or host_file is not None:
-                                    response, results = await self.open_choice(
-                                        message, value, choice, submitted['generation'], host_file=host_file)
-                                else:
-                                    response, results = self.confirm_choice(message.sender, handle, submitted, value)
+                    elif await backend.authorized(message) and not value['cancelled']:
+                        unchanged = original is None or await asyncio.to_thread(choice_file_unchanged, original)
+                        if unchanged and grants and not value['cancelled']:
+                            unchanged = grants <= await backend.application_choice_grants(app_id, local_path)
+                        if unchanged and not value['cancelled'] and not backend.stopping:
+                            require_live_request(value['lock_reader'])
+                            if managed or host_file is not None:
+                                response, results = await self.open_choice(
+                                    message, value, choice, submitted['generation'], host_file=host_file)
+                            else:
+                                response, results = self.confirm_choice(message.sender, handle, submitted, value)
             if value['cancelled']:
                 response = 1
+        except PortalRequestClosed:
+            response, results = (1 if value['cancelled'] else 2), {}
         finally:
             handles.close()
             updates.close()
@@ -569,12 +595,14 @@ class OpenURI:
         _, current = chooser_entries([choice], value['content'], value['file_identity'], self.backend.environment)
         if current.get(choice) != expected:
             return 2, {}
+        require_live_request(value['lock_reader'])
         if value['content'] is None:
             return 0, {'choice': Variant('s', choice)}
         self.reap_approvals()
         if len(self.approved) >= MAX_CHOICES:
             return 2, {}
-        self.approved[(sender, handle)] = (time.monotonic()+8, choice+'.desktop', value['content'], expected)
+        self.approved[(sender, handle)] = (time.monotonic()+8, choice+'.desktop', value['content'], expected,
+                                           value['lock_generation'])
         return 0, {'choice': Variant('s', choice)}
 
     def close(self):

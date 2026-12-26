@@ -12,6 +12,7 @@ use std::{
 };
 
 use rustix::{
+    event::{poll, PollFd, PollFlags},
     fs::{fcntl_add_seals, fcntl_getfl, fstat, FileType, OFlags, SealFlags},
     net::{
         recv, recvmsg, send, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
@@ -47,6 +48,8 @@ pub(crate) const MAX_CAPTURE_SIZE: (i32, i32) = (3200, 2400);
 const MAX_PIXELS: u64 = MAX_CAPTURE_SIZE.0 as u64 * MAX_CAPTURE_SIZE.1 as u64;
 const MAX_CAPTURE_OUTPUTS: usize = 2;
 const MAX_WINDOW_CHOICES: usize = 32;
+// Eight active application choices and one serialized follow-up Launch.
+const MAX_CHOICE_LIFETIMES: usize = 9;
 
 pub(crate) fn window_capture_size(
     logical: Size<i32, Logical>,
@@ -69,9 +72,28 @@ pub(crate) struct Screenshot {
     pending: Option<Request>,
     selected_window: Option<Window>,
     application_choosers: Vec<ClientId>,
+    choice_lifetimes: Vec<OwnedFd>,
     file_choosers: HashMap<ClientId, Option<Window>>,
     backend_lifetime: Option<RegistrationToken>,
     reveal_lifetime: Option<OwnedFd>,
+}
+
+impl Screenshot {
+    fn register_choice(&mut self, writer: OwnedFd) -> bool {
+        self.choice_lifetimes.retain(|fd| {
+            let mut fds = [PollFd::new(fd, PollFlags::empty())];
+            // An interrupted poll is no reason to revoke another request.
+            poll(&mut fds, Some(&Default::default())).is_err()
+                || !fds[0]
+                    .revents()
+                    .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+        });
+        if self.choice_lifetimes.len() >= MAX_CHOICE_LIFETIMES {
+            return false;
+        }
+        self.choice_lifetimes.push(writer);
+        true
+    }
 }
 
 struct Review {
@@ -250,6 +272,9 @@ impl Luma {
     }
 
     fn revoke_application_choosers(&mut self) {
+        // A selection can outlive its Wayland client while the portal checks
+        // grants or the worker prepares delivery. Revoke those requests too.
+        self.screenshot.choice_lifetimes.clear();
         let backend = self.display_handle.backend_handle();
         let clients = self.screenshot.application_choosers.drain(..).chain(
             self.screenshot
@@ -703,16 +728,23 @@ pub(crate) fn install(
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
                 }
-                ([b'G'], Some(writer), None)
+                ([b'G' | b'A'], Some(writer), None)
                     if fstat(&writer).is_ok_and(|info| {
                         FileType::from_raw_mode(info.st_mode) == FileType::Fifo
                     }) && fcntl_getfl(&writer)
                         .is_ok_and(|flags| flags & OFlags::ACCMODE == OFlags::WRONLY) =>
                 {
-                    // Portal reveals are serialized. Only Core holds the write end
-                    // after acknowledgement, and locking closes it immediately.
-                    state.screenshot.reveal_lifetime = Some(writer);
-                    let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                    let reply = if data[0] == b'G' {
+                        // File manager reveals are serialized.
+                        state.screenshot.reveal_lifetime = Some(writer);
+                        [0; 8]
+                    } else {
+                        if !state.screenshot.register_choice(writer) {
+                            return Ok(PostAction::Continue);
+                        }
+                        state.session_lock.generation.to_le_bytes()
+                    };
+                    let _ = send(&peer, &reply, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                 }
                 ([b'I', epoch @ ..], None, None) if epoch.len() == 8 => {
                     let reply: &[u8] = if !state.session_locked()
@@ -725,7 +757,9 @@ pub(crate) fn install(
                     };
                     let _ = send(&peer, reply, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                 }
-                ([b'D'], Some(chooser_socket), None) => {
+                ([b'D', generation @ ..], Some(chooser_socket), None)
+                    if generation == state.session_lock.generation.to_le_bytes() =>
+                {
                     if state.attach_application_chooser(chooser_socket) {
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
@@ -877,6 +911,32 @@ mod tests {
     use super::*;
     use rustix::fs::{memfd_create, MemfdFlags};
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn concurrent_choices_only_reuse_retired_slots() {
+        let mut portal = Screenshot::default();
+        let mut readers = Vec::new();
+        for _ in 0..MAX_CHOICE_LIFETIMES {
+            let (reader, writer) = rustix::pipe::pipe().unwrap();
+            assert!(portal.register_choice(writer));
+            readers.push(reader);
+        }
+        let (last, extra) = rustix::pipe::pipe().unwrap();
+        assert!(!portal.register_choice(extra));
+        assert_eq!(rustix::io::read(&last, &mut [0u8; 1]).unwrap(), 0);
+        drop(readers.remove(1));
+        let (reader, writer) = rustix::pipe::pipe().unwrap();
+        assert!(portal.register_choice(writer));
+        readers.push(reader);
+        let mut fds: Vec<_> = readers
+            .iter()
+            .map(|fd| PollFd::new(fd, PollFlags::IN))
+            .collect();
+        assert_eq!(poll(&mut fds, Some(&Default::default())), Ok(0));
+        portal.choice_lifetimes.clear();
+        assert_eq!(poll(&mut fds, Some(&Default::default())), Ok(readers.len()));
+        assert!(fds.iter().all(|fd| fd.revents().contains(PollFlags::HUP)));
+    }
 
     #[test]
     fn sealed_frame_preserves_scanlines_across_batch_boundaries() {

@@ -114,8 +114,21 @@ class Screenshot:
     async def attach_picker(self, epoch, review_socket):
         await self.exchange(b'V' + epoch, review_socket.fileno())
 
-    async def attach_application_chooser(self, chooser_socket):
-        await self.exchange(b'D', chooser_socket.fileno())
+    async def begin_choice(self, handles):
+        # Unlike a reveal, choices can run concurrently. Only Core keeps the
+        # write end, so a lock cannot be hidden by a subsequent unlock.
+        reader, writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        handles.callback(os.close, reader)
+        try:
+            generation = await self.exchange(b'A', writer)
+        finally:
+            os.close(writer)
+        if len(generation) != 8 or not 0 < int.from_bytes(generation, 'little') < 2**64 - 1:
+            raise OSError('Invalid application choice lock generation')
+        return generation, reader
+
+    async def attach_application_chooser(self, chooser_socket, generation):
+        await self.exchange(b'D' + generation, chooser_socket.fileno())
 
     @asynccontextmanager
     async def reveal_lifetime(self):
