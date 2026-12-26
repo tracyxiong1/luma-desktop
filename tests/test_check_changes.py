@@ -68,3 +68,13 @@ class ArchitectureChecks(unittest.TestCase):
             (root/'new.patch').unlink()
             index.write_text('[report](docs/verification/browser.md#details)')
             self.assertEqual(list(check(root, 'HEAD')), [])
+            history = root/'docs/progress/handoff-through-2026-12-25.md'
+            history.parent.mkdir()
+            history.write_text('[report](../verification/browser.md)')
+            git('add', str(history.relative_to(root)))
+            index.write_text('No link to the archive')
+            self.assertEqual(len(list(check(root, 'HEAD'))), 1)
+            index.write_text(f'[history](docs/progress/{history.name})')
+            self.assertEqual(list(check(root, 'HEAD')), [])
+            history.write_text('[other](../verification/old-browser.md)')
+            self.assertEqual(len(list(check(root, 'HEAD'))), 1)

@@ -113,6 +113,12 @@ def check(root, base):
                          'docs/progress/status.md', 'docs/progress/features.csv']
                 paths += [str(p.relative_to(root)) for p in (root/'docs/tasks').glob('*.md')]
                 index = '\n'.join((root/p).read_text() for p in paths if (root/p).is_file())
+                # A comparison spanning a handoff rotation may include notes
+                # whose only index moved to one of the linked history pages.
+                archives = (root/'docs/progress').glob('*-through-*.md')
+                linked = [p for p in archives if p.is_file() and not p.is_symlink()
+                          and re.search(r'\]\((?:docs/progress/)?' + re.escape(p.name) + r'[#)]', index)]
+                index += ''.join('\n' + p.read_text() for p in linked)
             if not re.search(r'(?:^|[(/;\s])' + re.escape(path.name) + r'(?=[#)\s;,]|$)', index):
                 yield f'{name}: link this verification from the progress, task or handoff index'
 
