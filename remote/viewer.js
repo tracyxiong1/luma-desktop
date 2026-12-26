@@ -2007,8 +2007,10 @@ const encodingOptionsKey = 'luma.viewer.encoding';
 const savedEncodingOptions = loadSessionOptions(encodingOptionsKey);
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
 const bandwidthAutomatic = document.querySelector('#bandwidth-automatic');
+// A browser may restore a checked box after the previous connection
+// automatically selected Tight. Only a saved choice is a manual override.
 let bandwidthPreference = typeof savedEncodingOptions?.bandwidthSaving === 'boolean'
-  ? savedEncodingOptions.bandwidthSaving : bandwidthSaving.checked ? true : null;
+  ? savedEncodingOptions.bandwidthSaving : null;
 const continuousUpdates = document.querySelector('#continuous-updates');
 const continuousUpdatesControl = document.querySelector('#continuous-updates-control');
 let continuousUpdatesPreference = savedEncodingOptions?.continuousUpdates !== false;

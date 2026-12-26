@@ -857,18 +857,18 @@ def main():
                     })()'''.replace('RESTORE_TIMING', 'true' if args.restore_shared_link else 'false'))
                 if args.bandwidth_saving:
                     browser.page.add_init_script('''(() => {
-                        const observer = new MutationObserver(() => {
-                            const checkbox = document.querySelector('#bandwidth-saving');
-                            if (!checkbox) return;
-                            checkbox.checked = true;
-                            observer.disconnect();
-                        });
-                        observer.observe(document, {childList:true, subtree:true});
+                        const key = 'luma.viewer.encoding';
+                        const options = JSON.parse(sessionStorage.getItem(key)) || {};
+                        sessionStorage.setItem(key, JSON.stringify({...options, bandwidthSaving: true}));
                     })()''')
                 try:
                     ready_timeout_ms = AUDIO['SHARED_LINK_READY_TIMEOUT_MS'] if args.shared_link else 15000
                     desk = AUDIO['Viewer'](browser.page, run, session, control, link=link,
                                            ready_timeout_ms=ready_timeout_ms, direct=direct, speaker=source)
+                    if args.bandwidth_saving:
+                        bandwidth = browser.page.locator('#bandwidth-saving')
+                        expect(bandwidth).to_have_attribute('data-mode', 'manual')
+                        expect(bandwidth).to_be_checked()
                 except Exception:
                     result['startup_failure'] = browser.page.evaluate('''() => ({
                         state: document.body.dataset.state,
