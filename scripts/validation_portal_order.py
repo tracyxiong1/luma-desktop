@@ -19,26 +19,36 @@ def choice_locker(base, build_fixture):
     return locker, protocol, commands, wrapper
 
 
+def unlock_choice(desk, commands):
+    (commands/'draw').touch()
+    wait(lambda: (commands/'keyboard').exists(), 'private locker receives the keyboard')
+    desk.send('key', 'a', 'Return')
+    wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked', 'private desktop unlocked')
+
+
+def lock_before_resume(desk, commands, evidence):
+    if evidence['mode'] != 'control':
+        desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'private desktop locked')
+    if evidence['mode'] == 'round-trip':
+        unlock_choice(desk, commands)
+    evidence['resume_state'] = desk.control.request('metrics')['session_lock']
+
+
 @contextmanager
-def delayed_choice(desk, commands, evidence):
+def delayed_choice(desk, commands, evidence, *, app_id='org.luma.OpenLink', after_exit=None):
     """Keep only this fixture's backend stopped until the real chooser exits."""
     pid = evidence['chooser']
     with os.fdopen(os.pidfd_open(pid), 'rb') as child, paused_process(desk.session['portal_backend_pid']):
         yield
         wait(lambda: select.select([child], [], [], 0)[0], 'the real chooser exits after approval')
-        wait(lambda: not desk.window('org.luma.OpenLink'), 'chooser no longer owns a surface')
+        wait(lambda: not desk.window(app_id), 'chooser no longer owns a surface')
         evidence['exited_before_resume'] = True
+        if after_exit is not None:
+            after_exit()
         if evidence['mode'] != 'control':
             evidence['exited_before_lock'] = True
-            desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
-            wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'private desktop locked')
-        if evidence['mode'] == 'round-trip':
-            (commands/'draw').touch()
-            wait(lambda: (commands/'keyboard').exists(), 'private locker receives the keyboard')
-            desk.send('key', 'a', 'Return')
-            wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked',
-                 'private desktop unlocked before the backend resumes')
-        evidence['resume_state'] = desk.control.request('metrics')['session_lock']
+        lock_before_resume(desk, commands, evidence)
 
 
 def focus_cancel(desktop, access):

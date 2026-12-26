@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -24,7 +25,7 @@ from control_client import ControlClient
 from portal_runtime import verify
 from profile_record import write_private_json
 from session_profile import SessionProfile
-from validation import path_identity, record_bundle_seal, upstream_qt_mappings, verification_root, wait
+from validation import path_identity, paused_process, record_bundle_seal, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -92,6 +93,63 @@ class PortalClient:
         return await asyncio.wait_for(read(), 8)
 
 
+async def delayed_encoding(desktop, client, images, commands, consent, evidence, record):
+    """Stop the private backend only after its real PNG encoder has started."""
+    from concurrent.futures import ThreadPoolExecutor
+    from validation_portal_order import lock_before_resume
+
+    def approve(window):
+        if desktop.remote:
+            desktop.send('key', 'Tab', 'space')
+        else:
+            desktop.click(window, dict(x=window['width']-110, y=window['height']-50, width=90, height=30))
+
+    def check_png(reply):
+        status, results = reply
+        assert status == 0 and set(results) == {'uri'}, reply
+        uri = urlsplit(results['uri'].value)
+        path = Path(unquote(uri.path))
+        assert uri.scheme == 'file' and not uri.netloc and list(images.iterdir()) == [path]
+        assert path.suffix == '.png' and stat.S_IMODE(path.stat().st_mode) == 0o600
+        with Image.open(path) as image:
+            assert image.format == 'PNG' and min(image.size) > 0
+            image.verify()
+
+    handle = await client.request()
+    window = consent(handle, 'consent before the delayed PNG')
+    assert not list(images.iterdir())
+    pid = desktop.session['portal_backend_pid']
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        action = executor.submit(approve, window)
+        deadline = time.monotonic()+5
+        while not (pending := list(images.glob('.Screenshot-*.pending'))):
+            if time.monotonic() > deadline or any(images.glob('*.png')):
+                action.result()
+                raise AssertionError('missed the live PNG encoding interval')
+            time.sleep(.001)
+        with paused_process(pid):
+            action.result()
+            assert len(pending) == 1 and list(images.iterdir()) == pending
+            evidence.update(pending_bytes=pending[0].stat().st_size, published_before_pause=False)
+            lock_before_resume(desktop, commands, evidence)
+            assert list(images.iterdir()) == pending
+    reply = await client.response(handle)
+    evidence.update(status=reply[0], outputs=list(reply[1]), files=len(list(images.iterdir())))
+    if reply[0] == 0:
+        check_png(reply)
+    if evidence['mode'] == 'control':
+        assert reply[0] == 0, evidence
+        record('the uninterrupted authorization publishes one valid private PNG after the encoder resumes')
+        return
+    assert reply == [2, {}] and not list(images.iterdir()), evidence
+    record('a lock during real PNG encoding retires both the reply and the unpublished file')
+    if evidence['mode'] == 'round-trip':
+        handle = await client.request()
+        approve(consent(handle, 'fresh screenshot approval after unlock'))
+        check_png(await client.response(handle))
+        record('a new approval after unlock publishes only the new PNG')
+
+
 async def exercise(desktop, directory, commands, result, record):
     session, control = desktop.session, desktop.control
     runtime = Path(session['runtime'])
@@ -137,6 +195,10 @@ async def exercise(desktop, directory, commands, result, record):
                           error='org.freedesktop.DBus.Error.AccessDenied')
         assert not list(images.iterdir())
         record('the public screenshot portal is exported and a direct backend request is rejected')
+
+        if result.get('late_encode'):
+            await delayed_encoding(desktop, client, images, commands, consent, result['late_encode'], record)
+            return
 
         handle = await client.request()
         window = consent(handle, 'real screenshot consent window')
@@ -1064,6 +1126,8 @@ def main():
     mode.add_argument('--region', action='store_true')
     mode.add_argument('--compact-region', action='store_true')
     mode.add_argument('--compact-consent', action='store_true')
+    mode.add_argument('--late-encode', choices=('control', 'locked', 'round-trip'),
+                      help='pause this desktop during PNG encoding and optionally lock before publication')
     mode.add_argument('--fullscreen-notes', action='store_true',
                       help='compare pixels with normal motion and a fullscreen Notes surface')
     mode.add_argument('--animated-notes', action='store_true',
@@ -1110,6 +1174,8 @@ def main():
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
                   profile=args.profile, compositor_sha256=sha(product/'target'/args.profile/'luma-compositor'),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
+    if args.late_encode:
+        result['late_encode'] = dict(mode=args.late_encode)
     if args.installed_bundle:
         result['installed_bundle'] = bundle
         result['product_source_sha256'] = {key: sha(product/key) for key in (

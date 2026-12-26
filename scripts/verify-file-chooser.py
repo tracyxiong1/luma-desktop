@@ -73,6 +73,13 @@ def main():
     parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
     parser.add_argument('--name-filter', action='store_true', help='verify live name filtering and its compact layout')
     parser.add_argument('--folder-identity', action='store_true', help='verify that a displayed directory cannot be replaced before acceptance')
+    late = parser.add_mutually_exclusive_group()
+    late.add_argument('--late-lock', choices=('control', 'locked', 'round-trip'),
+                      help='resume the backend after chooser exit, optionally across a real desktop lock')
+    late.add_argument('--late-replace', action='store_true',
+                      help='replace the approved file after chooser exit and before the backend resumes')
+    parser.add_argument('--late-method', choices=('OpenFile', 'SaveFile'),
+                        help='limit a delayed handoff run to one method (default: both)')
     parser.add_argument('--open-editing', action='store_true', help='verify read-only and explicit write grants in the actual Flatpak chooser')
     parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
                         help='verify spoken keyboard selection with an isolated Orca runtime')
@@ -91,6 +98,13 @@ def main():
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='run the document checks through the prepared original Flatpak test installation')
     args=parser.parse_args()
+    delayed = args.late_lock or args.late_replace
+    if args.late_method and not delayed:
+        parser.error('--late-method requires --late-lock or --late-replace')
+    if delayed and any((args.document_portal, args.flatpak_fixture, args.x11_parent, args.initial_layout,
+                        args.accessibility, args.selection_speech, args.list_navigation, args.compact,
+                        args.place_shortcuts, args.folder_identity, args.name_filter, args.contrast, args.accent)):
+        parser.error('delayed handoffs use the standalone FileChooser caller without other scenarios')
     if args.place_shortcuts:
         args.compact = True
     if args.open_editing and not args.flatpak_fixture:
@@ -128,6 +142,10 @@ def main():
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.selection_speech:
         sources.append(ROOT/'scripts/validation_orca.py')
+    if delayed:
+        sources.extend(ROOT/name for name in ('scripts/validation_portal_order.py', 'scripts/verify-session-lock.py',
+            'scripts/verify-session-profile.py', 'tests/clients/session-lock.c', 'scripts/portal_launch_lifetime.py',
+            'crates/luma-compositor/src/session_lock.rs'))
     sources.extend(ROOT/name for name in ('scripts/portal_chooser_hints.py', 'scripts/window_placement_client.py', 'scripts/build_native_helpers.py',
         'scripts/portal_screenshot.py', 'scripts/x11_client_identity.py', 'crates/luma-compositor/src/screenshot.rs',
         'crates/luma-compositor/src/modal.rs',
@@ -173,7 +191,7 @@ def main():
                 if name.startswith(('crates/', 'protocols/', 'dependencies/smithay/')):
                     source_paths[name] = product/name
             for name in ('run-session.py', 'run-session.sh', 'portal_backend.py', 'portal_ui.py',
-                         'portal_settings.py', 'portal_screenshot.py', 'portal_chooser_hints.py',
+                         'portal_settings.py', 'portal_screenshot.py', 'portal_chooser_hints.py', 'portal_launch_lifetime.py',
                          'portal_permission_bridge.py', 'window_placement_client.py', 'x11_client_identity.py'):
                 path = product/'scripts'/name
                 if path.is_file():
@@ -188,6 +206,14 @@ def main():
             command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
         result['sources'] = {name: sha(path) for name, path in source_paths.items()}
         command += ['--with-portal', '--output-dir', str(desktop)]
+        if delayed:
+            from validation_portal_order import choice_locker, delayed_choice, unlock_choice
+            lock_test = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+            commands = None
+            if args.late_lock:
+                locker, protocol, commands, wrapper = choice_locker(run, lock_test['build_fixture'])
+                result.update(locker_sha256=sha(locker), lock_protocol_sha256=sha(protocol))
+                command.extend(('--session-locker', str(wrapper)))
         if args.upstream_portal:command.append('--with-upstream-portal')
         if args.upstream_portal_version:command.extend(('--upstream-portal-version', args.upstream_portal_version))
         if args.x11_parent:command.append('--with-x11')
@@ -245,7 +271,10 @@ def main():
                 with(run/'input.jsonl').open('a')as stream:stream.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=values))+'\n')
                 if remote:remote.input(*values)
                 else:subprocess.run(['xdotool',*map(str,values)],env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']),check=True,capture_output=True)
-            if not remote:ev('windowfocus','--sync',session['host_window'])
+            if delayed:
+                desk = lock_test['HELPERS']['Desktop'](desktop, session, control, remote)
+            elif not remote:
+                ev('windowfocus','--sync',session['host_window'])
             current=None
             def ui():
                 value=read(current['ui']);pid=value.get('reader_pid')
@@ -315,12 +344,15 @@ def main():
                 if wait_for_frame:
                     wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual chooser frame',20)
                 return current
-            def response(expected):
+            def receive_response():
                 value=wait(lambda:read(current['client_state'])if'response'in read(current['client_state'])else None,'actual standard Response',20)
-                assert value['response']==expected,value
                 assert current['client'].wait(timeout=5)==0
                 wait(lambda:not window(),'original chooser window removed')
                 wait(lambda:not any(v['handle']==current['handle']for v in read(desktop/'portal-state.json').get('requests',[])),'backend request retired')
+                return value
+            def response(expected):
+                value = receive_response()
+                assert value['response']==expected,value
                 return value['results']
             def choose(name,modifiers=0,*,focus_listing=True):
                 value=ui();index=next(i for i,row in enumerate(value['rows'])if row['name']==name)
@@ -332,6 +364,82 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            if delayed:
+                records = result['delayed_handoffs'] = {}
+
+                def prepare(method, path):
+                    options = {'current_name': path.name} if method == 'SaveFile' else {}
+                    request(method, current_folder=list(os.fsencode(path.parent)+b'\0'), **options)
+                    view = settled(path.parent)
+                    if args.installed_bundle:
+                        proc = Path('/proc', str(current['pid']))
+                        script = os.fsdecode((proc/'cmdline').read_bytes().split(b'\0')[1])
+                        assert (proc/'cwd'/script).resolve(strict=True) == product/'scripts/portal_ui.py'
+                    if method == 'OpenFile':
+                        choose(path.name)
+                        return 'accept'
+                    assert view['file_name'] == path.name
+                    click('accept')
+                    wait(lambda: ui()['ui'].get('overwriteReady'), 'the actual overwrite confirmation')
+                    return 'overwriteYes'
+
+                for method in ((args.late_method,) if args.late_method else ('OpenFile', 'SaveFile')):
+                    directory = home/('Delayed '+method)
+                    directory.mkdir()
+                    target = directory/'approved.txt'
+                    target.write_bytes(b'approved original\n')
+                    before = target.stat()
+                    button = prepare(method, target)
+                    evidence = records[method] = dict(mode=args.late_lock or 'control', replace=args.late_replace,
+                        chooser=current['pid'], original_sha256=sha(target), button=button)
+                    backend = Path('/proc', str(session['portal_backend_pid']))
+                    assert read(desktop/'portal-state.json')['pid'] == session['portal_backend_pid']
+                    assert (backend/'cwd').resolve(strict=True) == (product if bundle else ROOT)
+                    assert b'scripts/portal_backend.py' in (backend/'cmdline').read_bytes().split(b'\0')
+
+                    def after_exit():
+                        assert current['client'].poll() is None and 'response' not in read(current['client_state'])
+                        assert os.path.samestat(before, target.stat()) and sha(target) == evidence['original_sha256']
+                        if args.late_replace:
+                            replacement = directory/'replacement.txt'
+                            replacement.write_bytes(b'different object\n')
+                            replacement.replace(target)
+                            assert not os.path.samestat(before, target.stat())
+                            evidence['replaced_before_resume'] = True
+                        evidence['resume_sha256'] = sha(target)
+
+                    if commands:
+                        for marker in ('draw', 'keyboard'):
+                            (commands/marker).unlink(missing_ok=True)
+                    with delayed_choice(desk, commands, evidence, app_id='org.luma.FileChooser', after_exit=after_exit):
+                        click(button)
+                    resumed = time.monotonic()
+                    reply = receive_response()
+                    assert reply['handle'] == current['handle'] and reply['method'] == method
+                    evidence.update(status=reply['response'], results=reply['results'],
+                                    retired_after_resume_seconds=time.monotonic()-resumed, final_sha256=sha(target))
+                    expected_state = 'locked' if args.late_lock == 'locked' else 'unlocked'
+                    assert evidence['resume_state'] == control.request('metrics')['session_lock'] == expected_state
+                    assert evidence['final_sha256'] == evidence['resume_sha256']
+                    assert list(directory.iterdir()) == [target]
+                    if args.late_lock == 'control':
+                        passed = reply['response'] == 0 and reply['results'].get('uris') == [target.as_uri()]
+                    else:
+                        passed = reply['response'] == (2 if args.late_replace else 1) and not reply['results']
+                    record(f'{method} returns the expected response after {args.late_lock or "replacement"}', passed)
+                    if args.late_lock == 'locked':
+                        unlock_choice(desk, commands)
+                    if args.late_lock != 'control':
+                        fresh = directory/'fresh.txt'
+                        fresh.write_bytes(b'new selection\n')
+                        click(prepare(method, fresh))
+                        evidence['fresh'] = response(0)['uris']
+                        assert evidence['fresh'] == [fresh.as_uri()] and fresh.read_bytes() == b'new selection\n'
+                        assert sha(target) == evidence['final_sha256']
+                        record(f'{method} completes a new request with only the freshly approved file')
+                result['passed'] = all(check['passed'] for check in result['checks'])
+                return result
 
             def start_document_suite():
                 from document_portal_validation import Validation as DocumentValidation
