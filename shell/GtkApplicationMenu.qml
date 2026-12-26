@@ -11,7 +11,9 @@ Popup {
     required property int bottomLimit
     required property int barHeight
     readonly property bool explicitPosition: true
-    readonly property bool trackNativePointer: cascade || !!directRoot
+    property bool keyboardReturn: false
+    readonly property bool trackNativePointer: cascade || !!directRoot || keyboardReturn
+    readonly property bool trackNativeEnter: keyboardReturn
     readonly property var source: bridge.gtkMenu
     property string originalWindow: ""
     property string originalTopology: ""
@@ -378,7 +380,9 @@ Popup {
     Connections {
         target: menu.bridge
         function onPopupPointerMoved(popup, x, y, held) {
-            if (popup !== menu || held || menu.preparing || !menu.opened || !menu.cascade) return
+            if (popup !== menu || held || menu.preparing || !menu.opened) return
+            menu.keyboardReturn = false
+            if (!menu.cascade) return
             parentDelay.stop()
             const pos = parentRows.mapFromGlobal(x, y)
             const index = parentRows.indexAt(pos.x, pos.y)
@@ -433,6 +437,7 @@ Popup {
         clearLabelPrefix()
     }
     onClosed: {
+        keyboardReturn = false
         branchDelay.stop()
         source.dismiss(originalWindow)
         awaitingFocus = false
@@ -806,7 +811,11 @@ Popup {
                     lastPosition = Qt.point(0, 0)
                     branchDelay.stop()
                 }
-                onPointChanged: if (hovered) followPointer()
+                // Rebuilding the parent page can synthesize a hover from a
+                // different Shell surface. Only native entry or motion in this
+                // popup takes selection back from Left. Wheel scrolling still
+                // rechecks the row under a stationary pointer directly.
+                onPointChanged: if (hovered && !menu.keyboardReturn) followPointer()
             }
             keyNavigationEnabled: false
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
@@ -814,7 +823,10 @@ Popup {
             Keys.onLeftPressed: event => {
                 if (event.isAutoRepeat) return
                 if (menu.directRoot && menu.depth === 1 && !menu.preparing) menu.stepHeader(-1)
-                else if (menu.depth || menu.preparing) menu.back()
+                else if (menu.depth || menu.preparing) {
+                    if (!menu.preparing) menu.keyboardReturn = true
+                    menu.back()
+                }
             }
             Keys.onRightPressed: event => {
                 if (menu.directRoot && menu.depth === 1 && !menu.preparing && !currentItem?.submenu) {

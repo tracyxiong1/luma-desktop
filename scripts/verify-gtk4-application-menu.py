@@ -595,7 +595,37 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     assert commands[0]['enabled'] is False and commands[-1]['enabled'] is False
     assert any(row['kind'] == 'heading' for row in commands)
     rows = {row['label']: index for index, row in enumerate(commands)}
+    if not orca:
+        # Reproduce a real Dock activation's parked pointer even when GTK
+        # mapped last and did not require an activation click at startup.
+        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+        controls = SESSION['read'](desk.run/'shell-state.json')['switcher_ui']['dock_buttons']
+        button = next(b['geometry'] for b in controls if b['application'] == window['application'])
+        parked = desk.hit_point(dock, button)
+        desk.send('mousemove', *parked)
+        wait(lambda: desk.state()['pointer_over_dock'], 'the pointer is parked over the Dock')
     open_root(keyboard=True)
+    if not orca:
+        for _ in range(2):
+            turn_page('Right', 1, 'Tools')
+            a11y.node('View, submenu', 'menu item', focused=True)
+            turn_page('Left', 0, '')
+            a11y.node('Tools, submenu', 'menu item', focused=True)
+            assert menu()['selection'] == 0
+        record('Left restores Tools and Right reopens it without moving the pointer off the Dock')
+        x, y, width, height = a11y.node('Commands, submenu', 'menu item')['rect']
+        desk.send('mousemove', round((x + width/2) * scale), round((y + height/2) * scale))
+        wait(lambda: menu()['selection'] == 1, 'first real pointer motion takes over after Left')
+        desk.send('click', 1)
+        wait(lambda: menu()['depth'] == 1 and menu()['title'] == 'Commands',
+             'click opens the highlighted Commands submenu after Left')
+        desk.send('mousemove', *parked)
+        wait(lambda: desk.state()['pointer_over_dock'], 'the pointer returns to the Dock')
+        turn_page('Left', 0, '')
+        a11y.node('Commands, submenu', 'menu item', focused=True)
+        desk.send('key', 'Up')
+        a11y.node('Tools, submenu', 'menu item', focused=True)
+        record('fresh pointer motion and click take over from Left and preserve the second parent row')
     desk.send('key', 'Down')
     wait(lambda: menu().get('selection') == 1, 'the Commands submenu is focused')
     turn_page('Right', 1, 'Commands')
