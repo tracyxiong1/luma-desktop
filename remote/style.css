@@ -20,6 +20,15 @@ button, select { font: inherit; background: white; border: 1px solid #cdd4e0; bo
 button:disabled, select:disabled { opacity: .4; cursor: default; }
 #microphone[aria-pressed="true"] { background: #5364e8; color: white; border-color: #5364e8; }
 #microphone-status { color: #526079; font-size: 12px; }
+/* Showing a microphone message can make the toolbar scroll. Preserve the
+   desktop size through permission, recording, lock and stop transitions. */
+.interactive-preview .actions:has(#microphone:not([hidden])) {
+  line-height: 1.5;
+  /* One button line, 16px of button padding and borders, 8px of padding and a 10px scrollbar. */
+  min-block-size: calc(1lh + 34px);
+  scrollbar-width: thin;
+}
+.interactive-preview header:has(#microphone:not([hidden])) { padding-block: 4px; }
 #video-mode { inline-size: 112px; white-space: nowrap; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #5364e8; outline-offset: 3px; }
 #secondary-orientation { white-space: nowrap; }
