@@ -21,6 +21,7 @@ from portal_runtime import verify
 from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_notifications import showing_event, transient_node
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
@@ -1362,17 +1363,6 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         events = a11y.request('events')
         return events[-1]['sequence'] if events else 0
 
-    def showing_event(checkpoint, name):
-        names = {}
-        for entry in a11y.request('events', after=checkpoint):
-            key = entry['sender'], entry['path']
-            if entry['member'] == 'PropertyChange' and entry['args'][:3] == ['accessible-name', 0, 0]:
-                names[key] = entry['args'][3]
-            if (entry['member'] == 'StateChanged' and entry['args'][:2] == ['showing', 1]
-                    and names.get(key) == name):
-                return entry
-        return None
-
     send('key', 'Super_L+F2')
     wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'borrowed focus on the bar')
     focus_notifications(desk)
@@ -1557,7 +1547,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     closed_count = center()['count']
     sequence = accessibility_checkpoint()
     transient = await notify(title, timeout=900, hints={'transient': Variant('b', True)})
-    presented = wait(lambda: showing_event(sequence, title), 'the original transient label is exposed while live')
+    presented = wait(lambda: showing_event(a11y, sequence, title), 'the original transient label is exposed while live')
     await event(('NotificationClosed', transient, 1))
     wait(lambda: center().get('count') == closed_count and not a11y.find(title),
          'the transient row is retired from the mounted history after expiry')
@@ -1725,7 +1715,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     assert banner() is None and ('NotificationClosed', new, 1) not in signals
     sequence = accessibility_checkpoint()
     surface = leave_center(expect_banner=True)
-    presented = wait(lambda: showing_event(sequence, f'Luma fixture. {title}. Literal <b>body</b>'),
+    presented = wait(lambda: showing_event(a11y, sequence, f'Luma fixture. {title}. Literal <b>body</b>'),
                      'the newly painted banner exposes its exact announcement')
     await event(('NotificationClosed', new, 1))
     wait(lambda: banner() is None and note(), 'normal banner expires without taking focus')
@@ -1828,13 +1818,16 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Fixture B. Newer focus neighbor. Literal <b>body</b>', focused=True)
     send('key', 'Tab', 'space')
     await event(('NotificationClosed', newer, 2))
-    a11y.node('Luma fixture. Older focus neighbor. Literal <b>body</b>', focused=True)
+    neighbor = a11y.node('Luma fixture. Older focus neighbor. Literal <b>body</b>', focused=True)
 
-    transient = await notify('Focused transient notice', timeout=3000,
-                             hints={'transient': Variant('b', True)})
-    a11y.node('Focused transient notice', 'label')
+    sequence = accessibility_checkpoint()
+    title = 'Focused transient notice'
+    transient = await notify(title, timeout=3000, hints={'transient': Variant('b', True)})
+    wait(lambda: transient_node(a11y, sequence, neighbor['service'], title, 'label'),
+         'AT-SPI shows the transient label')
     send('key', 'Shift_L+Tab')
-    a11y.node('Remove Focused transient notice', 'push button', focused=True)
+    wait(lambda: transient_node(a11y, sequence, neighbor['service'], 'Remove ' + title, 'push button', focused=True),
+         'AT-SPI focuses the live transient removal button')
     await event(('NotificationClosed', transient, 1))
     a11y.node('Luma fixture. Older focus neighbor. Literal <b>body</b>', focused=True)
     send('key', 'Tab', 'space')
@@ -2353,7 +2346,8 @@ def main():
               'notifications.py', 'system_actions.py', 'TopPanel.qml', 'PanelSymbol.qml', 'SymbolShape.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
               ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
               ('notification_service.py', 'run-session.py', 'verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
-               'portal_runtime.py', 'validation_dock.py', 'validation_orca.py', 'validation_remote.py', 'capture.py')],
+               'portal_runtime.py', 'validation_dock.py', 'validation_notifications.py', 'validation_orca.py',
+               'validation_remote.py', 'capture.py')],
               ROOT/'ui/tokens.json',
               *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], remote=args.remote_input, feature=feature, dual_output=args.dual_output,
