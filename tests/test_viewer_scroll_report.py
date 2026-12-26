@@ -41,6 +41,61 @@ def sample(slot, start, tail):
                 runs=[burst(start, 1, tail), burst(start+6_000_000_000, -1, 200-tail)])
 
 
+class InputDelays(unittest.TestCase):
+    def setUp(self):
+        self.method = 'XTest wheel on the private browser display'
+        self.run = dict(commands_ns=[100_000_000, 117_000_000, 134_000_000], direction=1,
+                        release_ns=135_000_000, settle_end_ns=200_000_000,
+                        clock_anchors=[dict(before_ns=n, browser_ns=n, after_ns=n+2_000_000)
+                                       for n in (0, 210_000_000)],
+                        before_anchor_count=1, clock_guard_ns=1_000_000, clock_offset_bounds_ns=[-1_000_000, 3_000_000],
+                        events=[dict(ms=t, trusted=True, canvas=True, mode=0, delta=d) for t, d in [(102, 60), (145, 120)]],
+                        server=dict(seat=[dict(start_us=115000, response_us=116000, events=2)]),
+                        settling_server=dict(seat=[dict(start_us=153000, response_us=154000, events=1),
+                                                   dict(start_us=155000, response_us=156000, events=3)]))
+
+    def delays(self):
+        return REPORT['input_delays'](self.run, self.method)
+
+    def test_weight_by_detent_and_match_press_across_rpc_boundaries(self):
+        expected = dict(dom_events=2, cmd_dom_p95_lo_ms=27, cmd_dom_p95_hi_ms=31, dom_press_p95_lo_ms=10,
+                        dom_press_p95_hi_ms=14, cmd_press_reply_p95_ms=37)
+        self.assertEqual(self.delays(), expected)
+        self.run['direction'] = -1
+        for event in self.run['events']:
+            event.update(mode=1, delta=-event['delta']/10)
+        self.assertEqual(self.delays(), expected)
+
+    def test_no_guesses_for_old_wide_or_ambiguous_samples(self):
+        for change in [dict(clock_anchors=[]), dict(clock_offset_bounds_ns=[0, 1]), dict(before_anchor_count=2),
+                       dict(commands_ns=[100_000_000, 99_000_000, 134_000_000])]:
+            with self.subTest(change=change), patch.dict(self.run, change):
+                self.assertIsNone(self.delays()['cmd_dom_p95_lo_ms'])
+        for change in [dict(delta=90), dict(mode=1), dict(canvas=False), dict(trusted=False), dict(ms=100)]:
+            with self.subTest(change=change), patch.dict(self.run['events'][1], change):
+                self.assertIsNone(self.delays()['cmd_press_reply_p95_ms'])
+        self.assertIsNone(REPORT['input_delays'](self.run, 'trackpad')['cmd_dom_p95_hi_ms'])
+        self.run['clock_offset_bounds_ns'][1] = 6_000_000
+        for anchor in self.run['clock_anchors']:
+            anchor['after_ns'] += 3_000_000
+        self.assertIsNone(self.delays()['cmd_dom_p95_lo_ms'])
+
+    def test_incomplete_or_disordered_seat_keeps_only_dom(self):
+        for change in [dict(events=2), dict(start_us=153500)]:
+            with self.subTest(change=change), patch.dict(self.run['settling_server']['seat'][-1], change):
+                data = self.delays()
+                self.assertEqual(data['cmd_dom_p95_lo_ms'], 27)
+                self.assertIsNone(data['cmd_press_reply_p95_ms'])
+
+    def test_deltas_bound_both_clocks(self):
+        samples = {slot: dict(problems=[], down=self.delays()) for slot in REPORT['ORDER']}
+        samples['b2']['down'].update(cmd_dom_p95_lo_ms=None, cmd_dom_p95_hi_ms=None)
+        data = REPORT['paired'](samples, 'down')['metrics']
+        self.assertEqual(data['cmd_dom_p95_lo_ms']['differences'], {'1': -4})
+        self.assertEqual(data['cmd_dom_p95_hi_ms']['differences'], {'1': 4})
+        self.assertEqual(data['cmd_press_reply_p95_ms']['differences'], {'1': 0, '2': 0})
+
+
 class ScrollReport(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import fmean
 
 from delivery_measurement import PULL_REASONS, streams
+from measurement_clock import CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_bounds
 from remote_measurement import NETWORK_PROFILES
 
 
@@ -55,7 +56,62 @@ def split_releases(run, trace, notches):
                 release_io_overlap=sum(bisect_right(io, a) < bisect_left(io, b) for a, b in releases))
 
 
-def metrics(run, trace, notches):
+def input_delays(run, method):
+    # Only the fixed-target XTest fixture has known, equal-sized detents.
+    # A merged event acknowledges all of its commands at the same callback.
+    commands, events = run['commands_ns'], run['events']
+    data = dict(dom_events=len(events), cmd_dom_p95_lo_ms=None, cmd_dom_p95_hi_ms=None,
+                dom_press_p95_lo_ms=None, dom_press_p95_hi_ms=None, cmd_press_reply_p95_ms=None)
+    anchors, split = run.get('clock_anchors'), run.get('before_anchor_count')
+    if (method != 'XTest wheel on the private browser display' or not anchors
+            or run.get('clock_guard_ns') != CLOCK_GUARD_NS or not split or not 0 < split < len(anchors)):
+        return data
+    try:
+        lo, hi = clock_bounds(anchors)
+    except AssertionError:
+        return data
+    if not (0 < hi-lo < CLOCK_MAX_WIDTH_NS and (lo, hi) == tuple(run['clock_offset_bounds_ns'])
+            and anchors[split-1]['after_ns'] <= commands[0] and anchors[split]['before_ns'] >= run['settle_end_ns']
+            and commands[-1] <= run['release_ns'] < run['settle_end_ns']
+            and all(a < b for a, b in zip(commands, commands[1:]))):
+        return data
+    unit = min(abs(e['delta']) for e in events)
+    callbacks = []
+    for e in events:
+        if not (unit and e['trusted'] is True and e['canvas'] is True and
+                e['mode'] == events[0]['mode'] and e['mode'] in (0, 1)):
+            return data
+        count = e['delta'] * run['direction'] / unit
+        when = round(e['ms'] * 1e6)
+        if not (1 <= count <= 16 and count.is_integer()) or (callbacks and callbacks[-1] > when):
+            return data
+        callbacks.extend([when] * int(count))
+    if len(callbacks) != len(commands) or any(t+hi < c for t, c in zip(callbacks, commands)):
+        return data
+    observed = p95(t-c for t, c in zip(callbacks, commands))
+    data.update(cmd_dom_p95_lo_ms=max(0, observed+lo)/1e6, cmd_dom_p95_hi_ms=(observed+hi)/1e6)
+
+    # Infer presses only for an ordered sequence of N press/release pairs.
+    # Include RPCs started during settling, and never infer a visible frame.
+    if 'settling_server' not in run:
+        return data
+    rows = run['server']['seat'] + run['settling_server']['seat']
+    if (sum(r['events'] for r in rows) != 2 * len(commands)
+            or any(type(r['events']) is not int or r['events'] <= 0 or r['start_us'] > r['response_us']
+                   or r['start_us']*1000 > run['settle_end_ns'] for r in rows)
+            or any(a['response_us'] > b['start_us'] for a, b in zip(rows, rows[1:]))):
+        return data
+    presses = [r for r in rows for _ in range(r['events'])][::2]
+    starts = [r['start_us']*1000 for r in presses]
+    if any(a < max(t+lo, c) for a, t, c in zip(starts, callbacks, commands)):
+        return data
+    arrived = p95(a-t for a, t in zip(starts, callbacks))
+    data.update(dom_press_p95_lo_ms=max(0, arrived-hi)/1e6, dom_press_p95_hi_ms=(arrived-lo)/1e6,
+                cmd_press_reply_p95_ms=p95(r['response_us']*1000-c for r, c in zip(presses, commands))/1e6)
+    return data
+
+
+def metrics(run, trace, notches, method):
     # Measurement already brackets XDamage against physical input. Do not
     # subtract browser timestamps from that clock, even for the tail.
     data = {k: run[k] for k in VISIBLE}
@@ -76,6 +132,7 @@ def metrics(run, trace, notches):
     updates = [u for u in run['updates'] if start <= u['complete_ms'] <= end and u['rectangles']
                and not (u['rectangles'] == [[0, 0, 1, 1]] and u['gateway']['rfb_bytes'] == 20)]
     data.update(split_releases(run, trace, notches))
+    data.update(input_delays(run, method))
     data.update(exports=len(exports), seat_calls=len(seat), seat_singletons=sum(s['events'] == 1 for s in seat),
                 seat_p95_ms=p95((s['response_us'] - s['start_us']) / 1000 for s in seat),
                 readback_p95_ms=p95(e['readback_us'] / 1000 for e in exports),
@@ -140,7 +197,8 @@ def inspect(report, browser, expected, path):
         streams(delivery)  # validate completeness and monotonic order
         trace = delivery['seat'], [mark[1] for mark in delivery['events']]
     return dict(version=version, context=context, start=down['commands_ns'][0], end=up['release_ns'],
-                down=metrics(down, trace, report['notches']), up=metrics(up, trace, report['notches']))
+                down=metrics(down, trace, report['notches'], report['input_method']),
+                up=metrics(up, trace, report['notches'], report['input_method']))
 
 
 def read_sample(log, browser, slot, expected):
@@ -177,10 +235,14 @@ def paired(samples, direction):
              if not any(samples[arm+i]['problems'] for arm in 'ab')]
     result = {}
     for key in (pairs[0][1] if pairs else ()):
-        rows = [(i, a[key], b[key]) for i, a, b in pairs if a[key] is not None and b[key] is not None]
-        diffs = {i: b-a for i, a, b in rows}
-        result[key] = dict(n=len(rows), a=fmean(a for _, a, _ in rows) if rows else None,
-                           b=fmean(b for _, _, b in rows) if rows else None,
+        # For [lo, hi] intervals, B minus A spans [B.lo-A.hi, B.hi-A.lo].
+        other = key
+        if key.endswith(('_lo_ms', '_hi_ms')):
+            other = key[:-6] + ('_hi_ms' if key.endswith('_lo_ms') else '_lo_ms')
+        rows = [(i, a, b) for i, a, b in pairs if a[key] is not None and b[key] is not None]
+        diffs = {i: b[key]-a[other] for i, a, b in rows}
+        result[key] = dict(n=len(rows), a=fmean(a[key] for _, a, _ in rows) if rows else None,
+                           b=fmean(b[key] for _, _, b in rows) if rows else None,
                            delta=fmean(diffs.values()) if rows else None, differences=diffs)
     return dict(pairs=[i for i, _, _ in pairs], metrics=result)
 
@@ -227,6 +289,8 @@ def show(report, details=False):
         status = ', '.join(s['problems']) or 'OK'
         print(s['browser'], s['slot'], str(version)[:10], str(payload)[:10], link, status, s.get('result', s['log']))
     print('Equal-weight paired means. P95 rows average burst P95s. Deltas are B minus A.')
+    if details:
+        print('Input P95s weight physical notches. Press RPCs are inferred. Clock bounds propagate through deltas.')
     for browser, directions in report['summary'].items():
         for direction, table in directions.items():
             print(f"{browser} {direction}   pairs={len(table['pairs'])}/2")
