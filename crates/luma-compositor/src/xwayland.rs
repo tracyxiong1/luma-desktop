@@ -894,7 +894,7 @@ impl XwmHandler for Luma {
             if let Some(location) = self
                 .minimized_windows
                 .get_mut(&window)
-                .or_else(|| self.restoring_windows.get_mut(&window))
+                .or_else(|| self.window_store.restoring_mut(&window))
             {
                 *location = geometry.loc;
             } else {

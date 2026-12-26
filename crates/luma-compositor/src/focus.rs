@@ -259,7 +259,7 @@ impl Luma {
             && self.space.element_location(window).is_some()
             && self.window_has_buffer(window)
             && !self.minimized_windows.contains_key(window)
-            && !self.restoring_windows.contains_key(window)
+            && self.window_store.restoring(window).is_none()
             && !self.is_shell(window)
             && !window
                 .x11_surface()
@@ -750,7 +750,7 @@ impl Luma {
             cache.forget(window);
         }
         self.window_layouts.remove(window);
-        self.restoring_windows.remove(window);
+        self.window_store.take_restoring(window);
         if self
             .pending_activation
             .as_ref()

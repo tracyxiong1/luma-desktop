@@ -236,11 +236,7 @@ impl Luma {
                 self.minimized_windows.insert(window.clone(), location);
             }
         }
-        for (window, position) in self
-            .window_store
-            .unmapped_positions_mut()
-            .chain(self.restoring_windows.iter_mut())
-        {
+        for (window, position) in self.window_store.retained_positions_mut() {
             if self
                 .window_ids
                 .get(window)

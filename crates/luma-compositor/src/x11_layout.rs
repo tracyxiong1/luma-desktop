@@ -557,7 +557,7 @@ impl Luma {
         if let Some(location) = self
             .minimized_windows
             .get_mut(window)
-            .or_else(|| self.restoring_windows.get_mut(window))
+            .or_else(|| self.window_store.restoring_mut(window))
         {
             *location = rect.loc;
         } else if self.space.element_location(window).is_some() {

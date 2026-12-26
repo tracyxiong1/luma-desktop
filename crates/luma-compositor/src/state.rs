@@ -125,8 +125,6 @@ pub struct Luma {
     pub(crate) tile_with_alt: bool,
     // Keep the order of minimization across Shell replacements and relayouts.
     pub minimized_windows: IndexMap<Window, Point<i32, Logical>>,
-    /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
-    pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
     pub pending_activation: Option<crate::shell_actions::PendingActivation>,
     pub pressed_pointer_buttons: HashSet<u32>,
     pub(crate) x11_caption_press: Option<crate::xwayland::CaptionPress>,
@@ -337,7 +335,6 @@ impl Luma {
             tile_by_dragging: true,
             fill_by_dragging: false,
             tile_with_alt: true,
-            restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),
             x11_caption_press: None,

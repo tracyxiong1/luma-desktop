@@ -94,7 +94,7 @@ impl Luma {
         let mut roots = self.application_window_roots(application);
         roots.retain(|(window, _)| {
             !self.minimized_windows.contains_key(window)
-                || self.restoring_windows.contains_key(window)
+                || self.window_store.restoring(window).is_some()
         });
         let active = self
             .active_window
@@ -134,7 +134,7 @@ impl Luma {
             ActionState::Failed
         } else if roots
             .iter()
-            .any(|(window, _)| self.restoring_windows.contains_key(window))
+            .any(|(window, _)| self.window_store.restoring(window).is_some())
         {
             ActionState::Submitted
         } else {
@@ -172,7 +172,7 @@ impl Luma {
     pub(crate) fn can_request_window_close(&self, window: &Window) -> bool {
         self.mapped_windows.contains(window)
             && !self.is_shell(window)
-            && !self.restoring_windows.contains_key(window)
+            && self.window_store.restoring(window).is_none()
             && self.modal_target(window) == *window
             && window.x11_surface().map_or_else(
                 || window.toplevel().is_some(),
@@ -236,7 +236,7 @@ impl Luma {
             if let Some(location) = self
                 .space
                 .element_location(window)
-                .or_else(|| self.restoring_windows.get(window).copied())
+                .or_else(|| self.window_store.restoring(window).copied())
             {
                 if let Some(x11) = window.x11_surface() {
                     let thumbnail = self
@@ -253,7 +253,7 @@ impl Luma {
                         cache.remember(window, texture);
                     }
                 }
-                self.restoring_windows.remove(window);
+                self.window_store.take_restoring(window);
                 self.minimized_windows.insert(window.clone(), location);
                 self.space.unmap_elem(window);
                 self.invalidate_popup_return(window);
@@ -307,7 +307,7 @@ impl Luma {
                         continue;
                     }
                     self.minimized_windows.shift_remove(&window);
-                    self.restoring_windows.insert(window.clone(), location);
+                    self.window_store.begin_restore(&window, location);
                     if !self.reflow_floating_window(&window) {
                         if self.window_layouts.contains_key(&window) {
                             self.configure_window_layout(&window);
@@ -349,7 +349,7 @@ impl Luma {
     /// XWayland may replace wl_surface when its frame is remapped. Wait for
     /// its actual buffer before presenting or sending keyboard enter.
     pub fn finish_window_restore(&mut self, window: &Window) {
-        if let Some(location) = self.restoring_windows.remove(window) {
+        if let Some(location) = self.window_store.take_restoring(window) {
             if let Some(cache) = self.dock_thumbnail_cache.as_mut() {
                 cache.forget(window);
             }
@@ -387,7 +387,7 @@ impl Luma {
     pub fn group_is_restoring(&self, window: &Window) -> bool {
         self.window_group(window)
             .iter()
-            .any(|w| self.restoring_windows.contains_key(w))
+            .any(|w| self.window_store.restoring(w).is_some())
     }
 
     pub fn sync_minimized_parent(&mut self, window: &Window) -> bool {
@@ -402,7 +402,7 @@ impl Luma {
         self.space.element_geometry(window).or_else(|| {
             self.minimized_windows
                 .get(window)
-                .or_else(|| self.restoring_windows.get(window))
+                .or_else(|| self.window_store.restoring(window))
                 .map(|location| Rectangle::new(*location, window.geometry().size))
         })
     }

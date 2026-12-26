@@ -735,8 +735,7 @@ impl Luma {
         // Resolve retained rectangles against the old outputs before changing the modes.
         let retained_sides: HashMap<_, _> = self
             .window_store
-            .unmapped_positions()
-            .chain(self.restoring_windows.iter())
+            .retained_positions()
             .filter_map(|(window, position)| {
                 let output = self.output_for_window_rect(
                     window,
@@ -867,11 +866,7 @@ impl Luma {
             let location = adjust_window(self, &window, position, use_right);
             self.minimized_windows.insert(window, location);
         }
-        for (window, position) in self
-            .window_store
-            .unmapped_positions_mut()
-            .chain(self.restoring_windows.iter_mut())
-        {
+        for (window, position) in self.window_store.retained_positions_mut() {
             if let Some(&use_right) = self
                 .window_ids
                 .get(window)

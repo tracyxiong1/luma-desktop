@@ -639,7 +639,7 @@ impl Luma {
             || self.is_trusted_portal_window(window)
             || !self.mapped_windows.contains(window)
             || !self.window_workspace_admitted(window)
-            || self.restoring_windows.contains_key(window)
+            || self.window_store.restoring(window).is_some()
             || !(self.minimized_windows.contains_key(window)
                 || (self.space.element_location(window).is_some()
                     && self.window_has_buffer(window)))

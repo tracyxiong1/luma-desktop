@@ -271,7 +271,7 @@ impl Luma {
                         && self.mapped_windows.contains(&w)
                         && self.space.element_location(&w).is_some()
                         && !self.minimized_windows.contains_key(&w)
-                        && !self.restoring_windows.contains_key(&w)
+                        && self.window_store.restoring(&w).is_none()
                         && self.window_has_buffer(&w)
                         && self.active_window.as_ref() == Some(&parent)
                     {
