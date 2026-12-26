@@ -20,6 +20,7 @@ from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from network_fault import FaultProxy
 from releasectl import Releases
+from remote_measurement import ViewerMeasurement, check_capture, link_mode
 from session_profile import SessionProfile
 from validation import wait
 
@@ -1055,6 +1056,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     page.on('pageerror', lambda error: errors.append(str(error)))
     viewport(1520, 1020, 1.25)
     url = (desk.run/'remote-url').read_text().strip()
+    assert link_mode(url) == result['mode']
+    measurement = ViewerMeasurement(page)
     with page.expect_response(lambda response: urlsplit(response.url).path == '/viewer.js') as viewer, \
             page.expect_response(lambda response: urlsplit(response.url).path == '/connection-health.js') as health:
         page.goto(proxy.url(url) if proxy else url)
@@ -1065,6 +1068,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     result['served_source_sha256'] = served
     assert all(digest == result['source_sha256'][name] for name, digest in served.items()), served
     canvas, left, right = wait_mode(desk, 1280, 800, 1.25, secondary_scale or 1.25)
+    measurement.close()
+    result['viewer'] = measurement.read(result['mode'])
     assert len(leases) == 1
     assert desk.control.request('configure_output', width=1280, height=800, scale=1)['status'] == 'rejected'
     topology = page.evaluate('async lease => (await fetch("/output?lease=" + lease)).json()', leases[0])
@@ -1458,6 +1463,7 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--headless', action='store_true', help='drive the virtual outputs without a host display')
+    parser.add_argument('--direct-desktop', action='store_true', help='use HD direct mode for the virtual outputs')
     parser.add_argument('--trace-probe-wayland', action='store_true',
                         help="record the Qt output probe's Wayland events in its verification directory")
     browsers = parser.add_mutually_exclusive_group()
@@ -1488,7 +1494,8 @@ def main():
     mixed.wallpaper.write_image(config/f'wallpaper-output-{digest}.png', mixed.RIGHT)
     lease.close()
 
-    result = dict(passed=False, checks=[], fixed_secondary_scale=args.secondary_scale,
+    result = dict(passed=False, checks=[], mode='hd' if args.direct_desktop else 'rfb',
+                  fixed_secondary_scale=args.secondary_scale,
                   foreground_rotation_requested=args.foreground_rotation,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
                   keep_hotplug_lease=args.keep_hotplug_lease,
@@ -1523,20 +1530,24 @@ def main():
         sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in (
             'scripts/verify-remote-dual-output.py', 'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py',
             'scripts/verify-dual-wallpaper.py', 'scripts/verify-wallpaper.py', 'scripts/browser_fixture.py',
-            'scripts/network_fault.py', 'scripts/verify-remote-release-bundle.py',
+            'scripts/network_fault.py', 'scripts/remote_measurement.py', 'scripts/verify-remote-release-bundle.py',
         )})
         result['source_sha256'] = sources
         flags = ['--profile', result['profile'], '--with-virtual-dual-output']
-        if args.headless:
+        if args.direct_desktop:
+            # Start at the same known logical size, then enable viewport following in the UI.
+            flags.extend(['--direct-desktop', '--remote-fixed-size'])
+        elif args.headless:
             flags.append('--headless')
         if args.secondary_scale is not None:
             flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
-        with helpers.launch(run, home, profile, remote=True, extra_args=flags,
+        with helpers.launch(run, home, profile, remote=not args.direct_desktop, extra_args=flags,
                             session_root=product, launcher=launcher) as (_, session):
             result['host_backend'] = session['host_backend']
-            if args.headless:
+            if args.headless or args.direct_desktop:
                 assert session['host_backend'] == 'headless' and session['display'] is None
                 assert not (run/'backend-display.json').exists()
+                result['capture'] = check_capture(session, 'headless', product, bundle)
             trace = base/'output-probe-wayland.log' if args.trace_probe_wayland else None
             if trace is not None:
                 result['probe_wayland_trace'] = trace.name

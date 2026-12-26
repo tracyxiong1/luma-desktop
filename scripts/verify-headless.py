@@ -32,6 +32,11 @@ def check_backend(run, session, control):
                    for item in env)
     metrics = control.request('metrics')
     assert metrics['render_backend']['kind'] == 'headless' and metrics['rendered_frames'] > 0
+    if 'frame_export' in metrics['render_backend']:
+        assert metrics['render_backend']['frame_export'] is True
+        assert metrics['render_backend']['host_window'] is False
+        assert metrics['render_backend']['synchronous_resize'] is True
+        assert metrics['output_control'] == ('remote' if session['remote_input_source'] else 'local')
     return metrics['render_backend']
 
 
@@ -168,6 +173,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 wait(lambda: visible(control, 'org.luma.Probe'), 'ordinary headless Notes')
                 result['backend'] = check_backend(base/'plain', session, control)
+                if not args.installed_bundle:
+                    assert result['backend']['model'] == 'Headless'
                 result['compositor'] = session['compositor_build']
                 assert session['remote_input_source'] is None
         assert process.returncode == 0

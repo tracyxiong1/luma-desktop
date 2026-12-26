@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply display settings through the real UI and recover them after Core loss."""
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -33,6 +33,74 @@ VIRTUAL = {'topology':'virtual', 'connected':True, 'scale':1.5, 'rotation':90}
 
 def physical(output):
     return (output['physical_width'], output['physical_height'], output['scale'])
+
+
+def check_direct_profile(run, home, profile, product, bundle, launcher, build, dual):
+    """A connected browser owns its viewport independently of native display preferences."""
+    from playwright.sync_api import sync_playwright
+    from browser_fixture import BrowserFixture
+    from remote_measurement import ViewerMeasurement, check_capture, link_mode, set_fixed_viewer_size
+
+    flags = ['--direct-desktop']
+    if dual:
+        flags.append('--with-virtual-dual-output')
+    if not launcher:
+        flags += ['--profile', build]
+    files = [profile/'config'/name for name in ('display-single.json', 'display-virtual.json')]
+    saved = [path.read_bytes() for path in files]
+    with (SESSION['launch'](run, home, profile, demo=False, extra_args=flags, session_root=product,
+                            launcher=launcher) as (_, live),
+          ControlClient(live['runtime']) as control, sync_playwright() as driver,
+          closing(BrowserFixture(run, driver)) as browser,
+          closing(ViewerMeasurement(browser.page)) as observation):
+        capture = check_capture(live, 'headless', product, bundle)
+        if bundle:
+            binary = Path(f"/proc/{live['compositor_pid']}/exe").resolve(strict=True)
+            assert binary == product/'target'/bundle['profile']/'luma-compositor'
+            assert hashlib.sha256(binary.read_bytes()).hexdigest() == live['compositor_build']['sha256']
+        assert control.state()['state']['display_profile']['status'] == 'disabled'
+        output_control = control.request('metrics').get('output_control')
+        if not bundle or output_control is not None:
+            assert output_control == 'remote'
+        assert not (run/'backend-display.json').exists()
+        page = browser.page
+        cdp = page.context.new_cdp_session(page)
+        cdp.send('Emulation.setDeviceMetricsOverride',
+                 dict(width=1440, height=1040, deviceScaleFactor=2, mobile=False))
+        link = (run/'remote-url').read_text().strip()
+        assert link_mode(link) == 'hd'
+        page.goto(link)
+        page.locator('body[data-state=connected]').wait_for()
+        modes = []
+        # A dual canvas must keep at least 640 logical pixels per output.
+        for width, height in ((1280, 800), (1360 if dual else 1120, 704)):
+            set_fixed_viewer_size(page, width, height)
+
+            def presented():
+                state = control.state()['state']
+                outputs = state['outputs']
+                assert state['display_profile']['status'] == 'disabled'
+                return (len(outputs) == (2 if dual else 1)
+                        and all(physical(o) == (width if dual else width * 2, height * 2, 2)
+                                and o['configuration_id'] == o['presented_configuration_id'] for o in outputs)
+                        and outputs)
+
+            outputs = wait(presented, 'HD viewport presented on every output')
+            viewer = observation.read('hd')
+            assert (viewer['width'], viewer['height'], viewer['dpr']) == (width * 2, height * 2, 2)
+            modes.append(dict(viewport=[width, height], serial=outputs[0]['configuration_id'],
+                              outputs=[physical(o) for o in outputs]))
+            assert [path.read_bytes() for path in files] == saved
+        assert modes[0]['serial'] < modes[1]['serial']
+        page.close()
+        wait(lambda: control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
+             'the viewer released its input lease')
+        assert control.request('metrics').get('output_control') == output_control
+        assert control.state()['state']['display_profile']['status'] == 'disabled'
+    assert [path.read_bytes() for path in files] == saved
+    assert not Path(live['runtime']).exists() and not (run/'remote-url').exists()
+    return dict(capture=capture, modes=modes, viewer=viewer, compositor=live['compositor_build'],
+                profile_sha256=[hashlib.sha256(data).hexdigest() for data in saved])
 
 
 @contextmanager
@@ -276,6 +344,7 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug','release'), default='debug')
     parser.add_argument('--virtual-primary-scale', action='store_true')
+    parser.add_argument('--direct-desktop', action='store_true', help='also check both saved profiles with HD Headless')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='display-profile-', dir=ROOT/'.local/verification'))
     home, profile = root/'home', root/'profile'
@@ -295,11 +364,11 @@ def main():
     product, bundle = ROOT, None
     try:
         if args.installed_bundle:
-            store, name = args.installed_bundle
+            store, bundle_name = args.installed_bundle
             releases = Releases(Path(store))
-            product, bundle = releases.validate(name)
+            product, bundle = releases.validate(bundle_name)
             launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
-                        'launch', '--bundle', name, '--']
+                        'launch', '--bundle', bundle_name, '--']
             result['bundle_commit'] = bundle['commit']
 
         @contextmanager
@@ -316,6 +385,12 @@ def main():
                     assert image == product/'target'/bundle['profile']/'luma-compositor'
                     assert hashlib.sha256(image.read_bytes()).hexdigest() == manifest['compositor_build']['sha256']
                 with ControlClient(manifest['runtime']) as control, ExitStack() as cleanup:
+                    metrics = control.request('metrics')
+                    if not bundle or 'output_control' in metrics:
+                        assert metrics['output_control'] == ('remote' if remote else 'local')
+                        backend = metrics['render_backend']
+                        assert backend['kind'] == 'winit' and backend['host_window'] is True
+                        assert backend['frame_export'] is False and backend['synchronous_resize'] is False
                     device = RemoteInput(manifest, run, control) if remote else None
                     if device:
                         cleanup.callback(device.close, control)
@@ -399,6 +474,13 @@ def main():
                 assert state['outputs'][0]['scale'] == 1.25
                 virtual_mode = exercise_primary_preview(desk, virtual, virtual_mode, record)
 
+        if args.direct_desktop:
+            for dual in (False, True):
+                name = 'direct-virtual' if dual else 'direct-single'
+                result['runs'][name] = check_direct_profile(root/name, home, profile, product, bundle,
+                                                           launcher, args.profile, dual)
+                record('HD Headless changes its viewport without updating either local display profile', run=name)
+
         checkpoint = root/'checkpoint'
         subprocess.run(['/usr/bin/python3', str(product/'scripts/profilectl.py'), 'checkpoint',
                         str(profile), str(checkpoint)], check=True, capture_output=True, timeout=10)
@@ -439,6 +521,9 @@ def main():
 
         assert [path_identity(path) for path in references] == before
         record('all private displays and sockets close while the reference display is retained')
+        if bundle:
+            assert releases.validate(bundle_name) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

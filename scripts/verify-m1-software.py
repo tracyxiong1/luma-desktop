@@ -42,14 +42,15 @@ def input_lane(mode, electron, paste_browser, *, stock_terminal, stock_ime):
     return cases
 
 
-def display_regressions():
+def display_regressions(*, direct=False):
+    profile = ('--virtual-primary-scale',) + (('--direct-desktop',) if direct else ())
     return (
         [
             ('native-display-preview', 'verify-display-settings.py', ('--preview-recovery',)),
             ('native-display-faults', 'verify-display-settings-faults.py', ()),
         ],
         [('rfb-display-settings', 'verify-display-settings.py', ('--remote-input',))],
-        [('mixed-output-profile', 'verify-display-profile.py', ('--virtual-primary-scale',))],
+        [('mixed-output-profile', 'verify-display-profile.py', profile)],
     )
 
 
@@ -140,7 +141,8 @@ def main():
         lanes = (input_lane('native', electron, paste_browser, stock_terminal=stock_terminal, stock_ime=stock_ime),
                  input_lane('rfb', electron, paste_browser, stock_terminal=stock_terminal, stock_ime=stock_ime),
                  browser_lane(chromium, firefox, gesture_host, bundled=bundled))
-        for lane, cases in zip(lanes, display_regressions(), strict=True):
+        direct = 'headless_capture_sha256' in manifest.get('remote', {})
+        for lane, cases in zip(lanes, display_regressions(direct=direct), strict=True):
             lane.extend(cases)
         if args.interaction_regressions:
             for lane, cases in zip(lanes, interaction_regressions(firefox, args.xwayland_drag_regressions), strict=True):
