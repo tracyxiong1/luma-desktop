@@ -16,9 +16,9 @@ from uuid import uuid4
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
-from portal_runtime import verify
+from portal_runtime import load_lock, verify
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, record_bundle_seal, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +39,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def install(profile, base):
+def install(profile, base, product):
     SessionProfile(profile).close()
     data = profile/'data'
     apps = data/'applications'
@@ -62,7 +62,7 @@ def install(profile, base):
         (apps/(app_id+'.desktop')).write_text(
             f'[Desktop Entry]\nType=Application\nName={app_id}\nDBusActivatable=true\nMimeType={content_types}\n')
         mode = 'portal-delayed' if app_id in (DELAYED, CLOSED, DISCONNECTED) else 'portal'
-        program = ' '.join('"'+str(arg)+'"' for arg in (ROOT/'.local/venv/bin/python', PROBE,
+        program = ' '.join('"'+str(arg)+'"' for arg in (product/'.local/venv/bin/python', PROBE,
                                                        app_id, base/(app_id+'.json'), mode))
         (services/(app_id+'.service')).write_text(f'[D-BUS Service]\nName={app_id}\nExec={program}\n')
     associations = (f'x-scheme-handler/https={PRIMARY}.desktop;{ALTERNATE}.desktop;\n'
@@ -108,14 +108,17 @@ async def exercise(desk, base, sandbox, result, record):
                 os.close(fd)
             await caller.call(DOCUMENTS, DOC_PATH, DOCUMENTS, 'GrantPermissions', 'ssas',
                               [document, sandbox.a.app_id, ['read']])
-            runtime = Path(desk.session['runtime'])
+            runtime = Path(desk.session.get('xdg_runtime_dir', desk.session['runtime']))
             alias = runtime/'doc'/document/path.name
             authorised = runtime/'doc/by-app'/sandbox.a.app_id/document/path.name
             assert not sandbox.access(sandbox.a, 'digest', str(path))['allowed']
             assert sandbox.access(sandbox.a, 'digest', str(alias))['sha256'] == sha(path)
             assert not sandbox.access(sandbox.b, 'digest', str(alias))['allowed']
             seq = sandbox.a.send('open-file', path=str(alias), ask=ask)
-            return sandbox.event(sandbox.a, 'request', seq)['handle'], authorised.as_uri()
+            # The stock frontend resolves an export to the host path for this
+            # unsandboxed receiver. The legacy worker uses the caller's view.
+            target = path if result['upstream_portal'] else authorised
+            return sandbox.event(sandbox.a, 'request', seq)['handle'], target.as_uri()
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
         try:
             reply = await bus.call(Message(destination=FRONTEND, path=OBJECT, interface=INTERFACE,
@@ -157,7 +160,9 @@ async def exercise(desk, base, sandbox, result, record):
 
     def select(handle, name, title):
         chooser = wait(lambda: desk.window('org.luma.OpenLink'), 'original link chooser')
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        namespace = sandbox.a if sandbox and sandbox.flatpak_fixture else None
+        client = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        access = client(desk.session, desk.run, namespace=namespace)
         try:
             pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
                                      if row['handle'] == handle and row['pid']), None), 'original chooser process')
@@ -307,31 +312,49 @@ async def exercise(desk, base, sandbox, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR')
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--profile', choices=('debug', 'release'))
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.flatpak_fixture:
+        args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
+        args.sandbox = True
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
-    base = Path(tempfile.mkdtemp(prefix='portal-dbus-open-', dir=ROOT/'.local/verification'))
+    product, bundle, launch = ROOT, None, HELPERS['launch']
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+        proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        upstream = bool(bundle.get('portal', {}).get('version'))
+    else:
+        from portal_frontend import default_version
+        upstream = bool(default_version())
+    base = Path(tempfile.mkdtemp(prefix='portal-dbus-open-', dir=verification_root(ROOT)))
     print(base, flush=True)
     home, profile, run, commands = (base/name for name in ('home', 'profile', 'desktop', 'commands'))
     home.mkdir(mode=0o700)
     commands.mkdir(mode=0o700)
     (commands/'draw').touch()
-    install(profile, base)
+    install(profile, base, product)
     locker, _ = PORTAL['LOCK']['build_fixture'](base)
     wrapper = base/'locker'
     wrapper.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
     wrapper.chmod(0o700)
-    source_paths = (Path(__file__), PROBE, *(ROOT/name for name in (
+    sources = {str(path.relative_to(ROOT)): sha(path) for path in (Path(__file__), PROBE,
+               ROOT/'scripts/document_portal_validation.py', ROOT/'scripts/validation.py')}
+    sources.update({name: sha(product/name) for name in (
         'scripts/application_service.py', 'scripts/application_dbus.py', 'scripts/portal_open_uri.py',
         'scripts/application_content.py', 'scripts/portal_backend.py', 'scripts/run-session.py',
         'scripts/portal_launch_lifetime.py', 'scripts/application_exec_gate.py',
         'dependencies/portal/frontend-source.json', 'dependencies/portal/0005-cancel-pending-open-uri-launch.patch',
         'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/launch_intents.rs',
-        'crates/luma-compositor/src/session_lock.rs')))
+        'crates/luma-compositor/src/session_lock.rs', 'crates/luma-compositor/src/screenshot.rs',
+        'scripts/portal_screenshot.py')})
     result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input, checks=[],
-                  sources={str(path.relative_to(ROOT)):sha(path) for path in source_paths})
+                  upstream_portal=upstream, sources=sources)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -340,17 +363,32 @@ def main():
         print(note, flush=True)
 
     try:
-        extra = ['--with-document-portal' if args.sandbox else '--with-portal', '--session-locker', str(wrapper),
-                 '--profile', args.profile]
-        environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', PYTHONPATH=str(verify()))
-        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input, extra_args=extra,
-                               extra_env=environment) as (_, session):
+        extra = ['--session-locker', str(wrapper)]
+        if args.flatpak_fixture:
+            from flatpak_document_client import fixture_digests
+            result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
+            extra.append('--with-flatpak-document-portal')
+        else:
+            extra.append('--with-document-portal' if args.sandbox else '--with-portal')
+        if bundle:
+            result['installed_bundle'] = bundle
+        else:
+            extra.extend(['--profile', args.profile or 'debug'])
+        dbus_runtime = verify(product/'.local/portal-runtimes'/load_lock()['sha256'])
+        environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', PYTHONPATH=str(dbus_runtime))
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra,
+                    extra_env=environment) as (_, session):
             result['core'] = session['compositor_build']
-            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+            if bundle:
+                proof['verify_compositor'](session, product, bundle)
+                result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+            else:
+                result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    sandbox = SandboxValidation(session=session, run=base, result=result,
+                                                flatpak_fixture=args.flatpak_fixture) if args.sandbox else None
                     try:
                         if sandbox:
                             sandbox.check_identities()
@@ -373,7 +411,11 @@ def main():
         record('the isolated desktop exits without changing the reference display')
         result['passed'] = True
     finally:
+        if bundle:
+            record_bundle_seal(result, store, bundle_name, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise SystemExit('Portal D-Bus Open acceptance failed. See result.json.')
 
 
 if __name__ == '__main__':
