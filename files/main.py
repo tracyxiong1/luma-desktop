@@ -980,13 +980,24 @@ class Browser(QAbstractListModel):
             tab.anchor = tab.selected
 
     @staticmethod
-    def filter_rows(tab, rows):
+    def filter_rows(tab, rows, *, previous=''):
         if not tab.name_filter:
             tab.unfiltered_rows = None
             return list(rows) if isinstance(rows, tuple) else rows
-        tab.unfiltered_rows = tuple(rows)
         needle = fold_name(tab.name_filter)
-        return [row for row in tab.unfiltered_rows if needle in fold_name(row['name'])]
+        complete = tuple(rows)
+        candidates = complete
+        # Only reuse a complete view of this snapshot, never an in-progress row move.
+        if previous and rows is tab.unfiltered_rows and tab.row_positions is not None:
+            # Appending a combining mark can change the preceding character.
+            # Only containment after normalization proves that no new row can match.
+            old = fold_name(previous)
+            if old == needle:
+                return tab.rows
+            if old in needle:
+                candidates = tab.rows
+        tab.unfiltered_rows = complete
+        return [row for row in candidates if needle in fold_name(row['name'])]
 
     @Slot(str)
     def setNameFilter(self, query):
@@ -994,8 +1005,9 @@ class Browser(QAbstractListModel):
         if self._closing or len(query) > MAX_NAME_FILTER_LENGTH or query == tab.name_filter:
             return
         original = tab.rows if tab.unfiltered_rows is None else tab.unfiltered_rows
+        previous = tab.name_filter
         tab.name_filter = query
-        rows = self.filter_rows(tab, original)
+        rows = self.filter_rows(tab, original, previous=previous)
         if rows != tab.rows:
             self._generation += 1
             self._selection_revision += 1
@@ -1021,7 +1033,9 @@ class Browser(QAbstractListModel):
             # the empty model without resetting the view a second time.
             if rows:
                 self.beginInsertRows(QModelIndex(), 0, len(rows) - 1)
-                tab.replace_rows(rows, positions)
+            # A completed scan with no matches has a valid empty index too.
+            tab.replace_rows(rows, positions)
+            if rows:
                 self.endInsertRows()
             return
         if not same_directory:
