@@ -14,6 +14,15 @@ PRIVATE_BROWSER_IME_COMMAND = (
 )
 
 
+def verification_root(repo_root):
+    """Match the paths seen by apps even when a checkout shares .local.
+
+    Resolve only the parent. Symlinks created inside a test are part of the
+    file and portal operations under test and must keep their original names.
+    """
+    return (repo_root/'.local/verification').resolve()
+
+
 def _identity(value):
     return [value.st_dev, value.st_ino, value.st_uid]
 

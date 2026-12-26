@@ -16,7 +16,7 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
-from validation import wait
+from validation import verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -1884,7 +1884,7 @@ def main():
         parser.error('--orca-runtime requires --keyboard')
     if args.worktree and not (args.undo_restore or args.name_filter or args.dock_trash_tile or args.dock_trash_menu or args.dock_new_window or args.dock_open_trash):
         parser.error('--worktree requires a Dock scenario, --undo-restore or --name-filter')
-    base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=verification_root(ROOT)))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     dock_action = args.dock_open_trash or args.dock_new_window

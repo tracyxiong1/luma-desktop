@@ -25,7 +25,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from validation import path_identity, pin_paths, wait, x11_display_paths
+from validation import path_identity, pin_paths, verification_root, wait, x11_display_paths
 from validation_dock import activate_window_menu
 from validation_files import invoke_file_action
 from validation_remote import RemoteInput, _transport
@@ -173,7 +173,7 @@ def main():
         release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
         launch = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                   'launch', '--bundle', bundle_name, '--']
-    run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    run = verification_root(ROOT)/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [product_root/Path(__file__).relative_to(ROOT), *sorted((product_root/'files').glob('*.*')), *sorted((product_root/'settings').glob('*.*')),
         *sorted((product_root/'shell').glob('*.py')), *sorted((product_root/'shell').glob('*.qml')), product_root/'ui/tokens.json', product_root/'dependencies/fonts/source.json',
         *sorted((product_root/'ui/Luma').glob('*')),

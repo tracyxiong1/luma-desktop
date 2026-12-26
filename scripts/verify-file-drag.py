@@ -12,7 +12,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -1654,7 +1654,7 @@ def main():
         spec.loader.exec_module(release_validation)
     else:
         flags += ['--profile', args.profile]
-    base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    base = verification_root(ROOT)/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     source, external = home/'selection', home/'external'

@@ -12,9 +12,23 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import software_matrix
+from validation import verification_root
 
 
 class MatrixTests(unittest.TestCase):
+    def test_shared_run_parent_preserves_fixture_links(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root/'shared'
+            (shared/'verification').mkdir(parents=True)
+            (root/'.local').symlink_to(shared)
+            base = verification_root(root)
+            self.assertEqual(base, (shared/'verification').resolve())
+            fixture = base/'fixture'
+            fixture.symlink_to(shared)
+            self.assertTrue(fixture.is_symlink())
+            self.assertNotEqual(fixture.as_uri(), fixture.resolve().as_uri())
+
     def test_release_provenance_uses_installed_modules_and_local_drivers(self):
         sources = runpy.run_path(str(SCRIPTS/'verify-application-recovery.py'))['sources']
         driver = 'scripts/verify-file-drag.py'

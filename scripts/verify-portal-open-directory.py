@@ -19,7 +19,7 @@ from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
-from validation import path_identity, paused_process, portal_launch_is_queued, wait
+from validation import path_identity, paused_process, portal_launch_is_queued, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -411,7 +411,7 @@ def main():
         parser.error('--lockdown requires an upstream Portal session')
     if args.activation and (not args.upstream_portal or args.sandbox):
         parser.error('--activation requires a native Wayland client in an upstream portal session')
-    base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=verification_root(ROOT)))
     print(base, flush=True)
     home, run = base/'home', base/'desktop'
     home.mkdir(mode=0o700)

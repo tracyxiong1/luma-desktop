@@ -15,7 +15,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, pin_paths, wait, x11_display_paths
+from validation import path_identity, pin_paths, verification_root, wait, x11_display_paths
 from validation_remote import RemoteInput,_transport
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -104,7 +104,7 @@ def main():
     if args.document_portal:
         from document_portal_validation import enter_namespace, reap_adopted
         enter_namespace(Path(__file__).resolve())
-    run=ROOT/'.local/verification'/f'file-chooser-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    run=verification_root(ROOT)/f'file-chooser-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     run.mkdir(parents=True,mode=0o700);desktop=run/'desktop';home=run/'home';folder=home/'Source';folder.mkdir(parents=True)
     if args.place_shortcuts:
         for name in ('Documents', 'Downloads'):

@@ -21,7 +21,7 @@ from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -1378,7 +1378,7 @@ def main():
         parser.error('--trash-notification-undo requires --trash-drop')
     if args.trash_presence and not args.trash_drop:
         parser.error('--trash-presence requires --trash-drop')
-    base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    base = verification_root(ROOT)/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     if args.pinned or args.auto_hide or args.scroll_overflow or args.unsupported_targets or args.dock_position != 'bottom':

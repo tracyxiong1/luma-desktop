@@ -18,7 +18,7 @@ from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, paused_process, wait
+from validation import path_identity, paused_process, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -363,7 +363,7 @@ def main():
         parser.error('--application-choice uses a native file caller')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
-    base = Path(tempfile.mkdtemp(prefix='portal-open-file-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='portal-open-file-', dir=verification_root(ROOT)))
     print(base, flush=True)
     home, profile, run, output = (base/name for name in ('home', 'profile', 'desktop', 'opened.jsonl'))
     home.mkdir(mode=0o700)

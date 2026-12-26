@@ -18,7 +18,7 @@ from PIL import Image
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 from control_client import ControlClient
-from validation import wait
+from validation import verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
 from validation_shell_supervision import presented_shell
@@ -91,7 +91,7 @@ def main():
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', version, '--']
         release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
-    run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
+    run=verification_root(ROOT)/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
     if args.preview_open_with:
         other_preview_file = fixture/'second preview source.txt'
