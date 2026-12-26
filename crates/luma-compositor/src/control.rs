@@ -49,9 +49,7 @@ pub(crate) const RETIRED_MUTATIONS: &[&str] = &[
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
 const MAX_SNAPSHOT: usize = 4 * 1024 * 1024;
-// Reserve room in the frame for the snapshot envelope. Replies are separate
-// frames, so their maximum size need not reduce the window preview budget.
-const SWITCHER_MODEL_BUDGET: usize = MAX_QUEUE - 1024;
+mod switcher_budget;
 const MAX_PEERS: usize = 16;
 
 fn json_bytes(value: &Value) -> usize {
@@ -2149,45 +2147,9 @@ impl Luma {
         if self.screen_keyboard.enabled() {
             model["screen_keyboard"] = self.screen_keyboard_model();
         }
-        if self.switcher.active {
-            let size = json_bytes(&model);
-            if size > SWITCHER_MODEL_BUDGET {
-                let preview = &model["switcher"];
-                let other_bytes = size - json_bytes(preview);
-                let entries = &preview["entries"];
-                let selected_bytes = entries
-                    .as_array()
-                    .and_then(|entries| {
-                        entries
-                            .iter()
-                            .find(|entry| entry["id"] == preview["selected"])
-                    })
-                    .map_or(0, json_bytes);
-                let minimum = size - json_bytes(entries) + selected_bytes + 2; // array delimiters
-                let budget = if minimum <= SWITCHER_MODEL_BUDGET {
-                    SWITCHER_MODEL_BUDGET
-                } else {
-                    // A complete preview is still useful when the desktop
-                    // already requires a streamed snapshot. Limit its extra
-                    // bytes independent of the size of the full window list.
-                    (other_bytes + MAX_QUEUE).min(MAX_SNAPSHOT - 1024)
-                };
-                while self.switcher.active && other_bytes + json_bytes(&model["switcher"]) > budget
-                {
-                    if let Some(index) = self
-                        .switcher
-                        .entries
-                        .iter()
-                        .rposition(|entry| Some(entry.id) != self.switcher.selected)
-                    {
-                        self.switcher.entries.remove(index);
-                        self.switcher.truncated = true;
-                    } else {
-                        self.cancel_switcher();
-                    }
-                    model["switcher"] = json!(self.switcher);
-                }
-            }
+        if self.switcher.active && !switcher_budget::fit(&mut model) {
+            self.cancel_switcher();
+            model["switcher"] = json!(self.switcher);
         }
         // Both values have a null window slot during the outer comparison.
         // The window list was compared field by field while updating it.
