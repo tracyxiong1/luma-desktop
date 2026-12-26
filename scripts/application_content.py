@@ -184,7 +184,17 @@ def launch_argv(entry, environment, uris=(), action=None, *, check_interpreter=F
     return entry.argv(environment, uris, action, check_interpreter=check_interpreter)
 
 
-def entry_plan(entry,environment,content=None,*,desktop_action='',check_interpreter=False):
+def _plan_home(display_homes):
+    # Display rows in one pass commonly share the same process HOME. If
+    # unset, leave account lookup live. Launch plans never supply this cache.
+    if display_homes is None or (home := os.environ.get('HOME')) is None:
+        return str(Path.home())
+    if home not in display_homes:
+        display_homes[home] = str(Path.home())
+    return display_homes[home]
+
+
+def entry_plan(entry, environment, content=None, *, desktop_action='', check_interpreter=False, display_homes=None):
     """The same command binding for execution and explicit preference changes."""
     if (content is not None and content.dock_drop_capability is not None
             and content.dock_drop_capability != entry.file_drop_capability):
@@ -206,7 +216,7 @@ def entry_plan(entry,environment,content=None,*,desktop_action='',check_interpre
         name = Path(normalize_uri(reveal.uri)[1]).name
         selection = dict(name=name, identity=dict(zip(FIELDS, reveal.own)))
         argv += ('--reveal-selection='+json.dumps(selection, ensure_ascii=True, separators=(',', ':')),)
-    cwd=entry.directory or str(Path.home())
+    cwd=entry.directory or _plan_home(display_homes)
     value=dict(desktop_id=entry.desktop_id,path=str(entry.path),name=entry.name,
         command=entry.command,icon=entry.icon,app_ids=entry.app_ids,argv=argv,cwd=cwd)
     if entry.dbus_name:value['dbus_name']=entry.dbus_name

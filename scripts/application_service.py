@@ -408,8 +408,8 @@ class ApplicationService(NativeWindowOwners):
             raise EntryError('Application process ended during identity capture')
         return identity
 
-    def entry_plan(self, entry, content=None, *, desktop_action=''):
-        return entry_plan(entry, self.environment, content, desktop_action=desktop_action)
+    def entry_plan(self, entry, content=None, *, desktop_action='', display_homes=None):
+        return entry_plan(entry, self.environment, content, desktop_action=desktop_action, display_homes=display_homes)
 
     def plan_entry(self, desktop_id, content):
         if content is None:return self.catalog.get(desktop_id)
@@ -2088,9 +2088,10 @@ class ApplicationService(NativeWindowOwners):
         if now < self.catalog_rows_until:
             return self.catalog_rows
         rows = []
+        display_homes = {}
         for entry in sorted(self.catalog.values(), key=lambda value: (value.name.casefold(), value.desktop_id)):
             try:
-                fingerprint, _, _ = self.entry_plan(entry)
+                fingerprint, _, _ = self.entry_plan(entry, display_homes=display_homes)
                 launch_error = ''
             except EntryError as error:
                 fingerprint, launch_error = '', str(error)[:256]
@@ -2099,7 +2100,8 @@ class ApplicationService(NativeWindowOwners):
                 actions = []
                 for action in entry.actions:
                     try:
-                        action_fingerprint, _, _ = self.entry_plan(entry, desktop_action=action.id)
+                        action_fingerprint, _, _ = self.entry_plan(
+                            entry, desktop_action=action.id, display_homes=display_homes)
                         reason = ''
                     except EntryError as error:
                         action_fingerprint, reason = '', str(error)[:256]

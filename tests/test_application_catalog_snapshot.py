@@ -1,5 +1,7 @@
 """The application worker may reuse only unchanged, in-budget display rows."""
+from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -65,6 +67,63 @@ class CatalogSnapshot(unittest.TestCase):
         self.assertEqual(previous['application_ids'], ['a'])
         self.service.slots.clear()
         self.assertEqual(row()['state'], 'exited')
+
+    def entry_with_action(self):
+        install_fixture_entry(self.data, self.ident, 'Test', [self.binary], visible=True,
+                              desktop_actions=[('new', 'New', [self.binary, '--new'])])
+        self.service.refresh()
+        return self.service.catalog[self.ident]
+
+    def test_only_display_rows_in_one_pass_share_the_default_directory(self):
+        entry = self.entry_with_action()
+        with patch.dict(os.environ, HOME=str(self.root)+'//'), patch.object(Path, 'home', wraps=Path.home) as home:
+            row = self.service.snapshot()['catalog'][0]
+            self.assertEqual(home.call_count, 1)
+            self.assertEqual(self.service.entry_plan(entry)[0], row['entry_fingerprint'])
+            action = self.service.entry_plan(entry, desktop_action='new')
+            self.assertEqual(action[0], row['actions'][0]['entry_fingerprint'])
+            self.assertEqual(home.call_count, 3)
+            os.environ['HOME'] = str(self.root/'other')
+            self.assertNotEqual(self.service.entry_plan(entry)[0], row['entry_fingerprint'])
+            self.service.catalog_rows_until = 0
+            self.assertNotEqual(self.service.snapshot()['catalog'][0], row)
+            self.assertEqual(home.call_count, 5)
+
+    def test_display_actions_recheck_home_executable_and_explicit_directory(self):
+        entry = self.entry_with_action()
+        work = self.root/'work'
+        work.mkdir()
+        plan = self.service.entry_plan
+        for change in ('home', 'executable', 'directory'):
+            def changing_plan(*args, **kwargs):
+                result = plan(*args, **kwargs)
+                if not kwargs.get('desktop_action'):
+                    if change == 'home':
+                        os.environ['HOME'] = str(self.root/'other')
+                    elif change == 'executable':
+                        self.binary.chmod(0o600)
+                    else:
+                        work.rename(self.root/'moved')
+                return result
+
+            with self.subTest(change=change), patch.dict(os.environ, HOME=str(self.root)), \
+                    patch.object(self.service, 'entry_plan', side_effect=changing_plan):
+                self.binary.chmod(0o700)
+                self.service.catalog[self.ident] = replace(entry, directory=str(work)) if change == 'directory' else entry
+                self.service.catalog_rows_until = 0
+                row = self.service.snapshot()['catalog'][0]
+                self.assertFalse(row['launch_blocked'])
+                action = row['actions'][0]
+                self.assertEqual(action['launch_blocked'], change != 'home')
+                if change == 'home':
+                    self.assertEqual(action['entry_fingerprint'], plan(entry, desktop_action='new')[0])
+
+    def test_unset_home_preserves_account_lookup(self):
+        self.entry_with_action()
+        with patch.dict(os.environ), patch.object(Path, 'home', return_value=self.root) as home:
+            os.environ.pop('HOME', None)
+            self.service.display_catalog()
+            self.assertEqual(home.call_count, 2)
 
     def test_permission_change_rechecked_outside_watched_directories(self):
         self.service.refresh()
