@@ -382,7 +382,13 @@ Popup {
         property bool revealOnFocus: false
         property bool wrapLabel: false
         property var pressedIntent: null
+        property bool trackingPointer: false
+        function clearPress() {
+            pressedIntent = null
+            trackingPointer = false
+        }
         readonly property rect pointerBounds: {
+            if (!trackingPointer) return Qt.rect(0, 0, 0, 0)
             // Include movement of the native popup and the scrolling ancestors.
             let x = center.parentPosition.x
             let y = center.parentPosition.y
@@ -401,13 +407,16 @@ Popup {
             const pointer = center.bridge.popupCaptureTrigger(capture) === 2 // Primary button pair
             center.bridge.releasePopupCapture(capture)
             const opening = capture ? center.bridge.windowMenuOpening(center) : ""
+            // Establish the bounds before arming. Only a held pointer needs
+            // to observe the ancestors while history scrolls.
+            trackingPointer = pointer && !!opening
             pressedIntent = opening ? {opening, pointer, operation, ticket, key} : null
         }
         onPointerBoundsChanged: if (pressedIntent?.pointer) pressedIntent = null
-        onCanceled: pressedIntent = null
+        onCanceled: clearPress()
         onClicked: {
             const intent = pressedIntent
-            pressedIntent = null
+            clearPress()
             if (intent && intent.opening === center.bridge.windowMenuOpening(center)
                     && intent.operation === operation && intent.ticket === ticket && intent.key === key)
                 center.controller.centerAction(center, operation, ticket, key, false)
@@ -420,7 +429,7 @@ Popup {
             if (activeFocus && revealOnFocus && focusReason !== Qt.MouseFocusReason)
                 Qt.callLater(center.reveal, button)
             if (!activeFocus) {
-                pressedIntent = null
+                clearPress()
                 Qt.callLater(center.restoreFocus)
             }
         }
