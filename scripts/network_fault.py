@@ -181,7 +181,7 @@ class FaultProxy:
                 state[peak] = max(state[peak], state[queued])
                 if state[queued] > 4 * 1024 * 1024:
                     raise RuntimeError('test relay buffer limit')
-                trace = state.get('downlink_trace') if direction == 'down' else None
+                trace = state.get('downlink_trace' if direction == 'down' else 'uplink_queue_trace')
                 if trace is not None:
                     arrival = time.monotonic()
                 if not state['bits_per_second']:

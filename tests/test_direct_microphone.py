@@ -1,5 +1,6 @@
 """Check microphone verification without starting a desktop, browser or sound server."""
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from collections import deque
 import io
 import json
 from pathlib import Path
@@ -18,6 +19,19 @@ AUDIO = MIC['AUDIO']
 BUNDLE = ['--installed-bundle', 'store', 'sealed']
 DIRECT = [*BUNDLE, '--direct-desktop']
 SHARED = ['--shape-desktop', '--shared-link', '--bits-per-second', '2000000']
+
+
+class MicrophoneQueueTests(unittest.TestCase):
+    def test_queue_wait_excludes_serialization_and_propagation(self):
+        trace = deque(maxlen=3)
+        self.assertEqual(MIC['queue_delay'](trace), {'chunks': 0})
+        trace.append((1000, 3848, 0, .016))
+        trace.append((1001, 3848, .04, .056))
+        self.assertEqual(MIC['queue_delay'](trace),
+                         dict(chunks=2, at_limit=False, median_ms=20, max_ms=40))
+        trace.append((1002, 1, .08, .081))
+        self.assertEqual(MIC['queue_delay'](trace),
+                         dict(chunks=3, at_limit=True, median_ms=40, max_ms=80))
 
 
 class MicrophoneOptionsTests(unittest.TestCase):

@@ -3,6 +3,7 @@
 import argparse
 from array import array
 import base64
+from collections import deque
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -440,6 +441,15 @@ def degraded_desktop(desk, proxy, record):
     record('manual Hextile remains selected while the same probes are still delayed')
 
 
+def queue_delay(trace):
+    """Shared FIFO wait ahead of microphone TCP reads, before serialization and propagation."""
+    waits = [1000*ahead for _, _, ahead, _ in trace]
+    if not waits:
+        return dict(chunks=0)
+    return dict(chunks=len(waits), at_limit=len(trace) == trace.maxlen,
+                median_ms=round(median(waits), 2), max_ms=round(max(waits), 2))
+
+
 def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
                   expect_bandwidth=False, interact=False, dpr=1, resize_bits_per_second=None):
     page = desk.page
@@ -470,6 +480,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     assert channel['channel'] == '/microphone'
     original_lease = desk.leases[-1]
     original_requests = page.evaluate('micRequests')
+    if proxy.shared_clock is not None:
+        channel.update(downlink_trace=deque(maxlen=512), uplink_queue_trace=deque(maxlen=512))
     before = channel['sent_up']
     previous = page.evaluate('micMeasure()')
     begin = time.monotonic()
@@ -482,6 +494,11 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     duration = time.monotonic() - begin
     wire_bytes = channel['sent_up'] - before
     measured = page.evaluate('micMeasure()')
+    if proxy.shared_clock is not None:
+        with proxy.lock:
+            up = channel.pop('uplink_queue_trace').copy()
+            down = channel.pop('downlink_trace').copy()
+        result['microphone_queue'] = dict(up=queue_delay(up), down=queue_delay(down))
     frame_bytes = MICROPHONE_FORMAT['frame_samples'] * 2
     # Client WebSocket frames add eight bytes of length and mask to PCM.
     frames_per_second = wire_bytes / (frame_bytes + 8) / duration
