@@ -8,8 +8,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import select as event_poll
-import shlex
 import subprocess
 import tempfile
 from uuid import uuid4
@@ -21,6 +19,7 @@ from document_portal_validation import SandboxValidation, enter_namespace, reap_
 from session_profile import SessionProfile
 from validation import (add_chooser_runtime_check, chooser_libraries, path_identity, paused_process, record_bundle_seal,
                         upstream_qt_mappings, verification_root, wait)
+from validation_portal_order import choice_locker, delayed_choice
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -322,24 +321,9 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             pid = wait(lambda: next((r['pid'] for r in HELPERS['read'](desk.run/'portal-state.json')['requests']
                                      if r['handle'] == handle and r['pid']), None), 'chooser pid before lock')
             evidence = result['late_lock'] = dict(mode=late_lock, chooser=pid)
-            # Pause only this fixture's own backend. The independent chooser
-            # must have fully exited before the compositor locks the session.
-            with os.fdopen(os.pidfd_open(pid), 'rb') as child, paused_process(desk.session['portal_backend_pid']):
+            with delayed_choice(desk, commands, evidence):
                 select(handle, window, 'File Handler B')
-                wait(lambda: event_poll.select([child], [], [], 0)[0], 'the real chooser exits after approval')
-                wait(lambda: not desk.window('org.luma.OpenLink'), 'chooser no longer owns a surface')
                 assert handle not in caller.replies and len(rows()) == 2
-                evidence['exited_before_lock'] = True
-                if late_lock != 'control':
-                    desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
-                    wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'private desktop locked')
-                if late_lock == 'round-trip':
-                    (commands/'draw').touch()
-                    wait(lambda: (commands/'keyboard').exists(), 'private locker receives the keyboard')
-                    desk.send('key', 'a', 'Return')
-                    wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked',
-                         'private desktop unlocked before the backend resumes')
-                evidence['resume_state'] = desk.control.request('metrics')['session_lock']
             reply = await caller.response(handle)
             evidence.update(status=reply[0], outputs=list(reply[1]))
             if reply[0] == 0:
@@ -456,12 +440,7 @@ def main():
     print(base, flush=True)
     home, profile, run, output = (base/name for name in ('home', 'profile', 'desktop', 'opened.jsonl'))
     home.mkdir(mode=0o700)
-    locker, protocol = PORTAL['LOCK']['build_fixture'](base)
-    commands = base/'lock-commands'
-    commands.mkdir(mode=0o700)
-    wrapper = base/'test-locker'
-    wrapper.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
-    wrapper.chmod(0o700)
+    locker, protocol, commands, wrapper = choice_locker(base, PORTAL['LOCK']['build_fixture'])
     names = ('scripts/application_service.py', 'scripts/application_exec_gate.py', 'scripts/application_content.py',
              'scripts/desktop_catalog.py', 'scripts/portal_open_uri.py', 'scripts/portal_backend.py',
              'scripts/portal_uri_chooser.py', 'scripts/filename_jump.py', 'ui/Luma/NameJump.qml',
@@ -471,7 +450,8 @@ def main():
              'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/workspaces.rs',
              'dependencies/portal/0003-openfile-bind-original-file.patch')
-    sources = [Path(__file__), PROBE, ROOT/'scripts/validation.py', *(ROOT/name for name in names)]
+    sources = [Path(__file__), PROBE, ROOT/'scripts/validation.py', ROOT/'scripts/validation_portal_order.py',
+               *(ROOT/name for name in names)]
     result = dict(passed=False, checks=[], sandbox=args.sandbox, remote_input=args.remote_input,
                   locker_sha256=sha(locker), lock_protocol_sha256=sha(protocol),
                   sources={str(path.relative_to(ROOT)): sha(path) for path in sources})
@@ -510,6 +490,7 @@ def main():
         qt_libraries = chooser_libraries(args, product)
         if args.chooser_order:
             result['order'] = {}
+        if args.chooser_order or args.late_lock:
             result['order_sources'] = {name: sha(ROOT/name) for name in (
                 'scripts/validation_portal_order.py', 'scripts/validation_remote.py', 'scripts/verify-portal-open-file.py',
                 'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')}

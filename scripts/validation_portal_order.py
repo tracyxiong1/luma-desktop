@@ -1,9 +1,44 @@
-"""Exercise a completed keyboard cancellation followed by a queued pointer gesture."""
+"""Exercise queued input and delayed replies against live Portal surfaces."""
 from contextlib import contextmanager
+import os
+import select
+import shlex
 
 from capture import capture
-from validation import wait
+from validation import paused_process, wait
 from validation_remote import _transport
+
+
+def choice_locker(base, build_fixture):
+    locker, protocol = build_fixture(base)
+    commands = base/'lock-commands'
+    commands.mkdir(mode=0o700)
+    wrapper = base/'test-locker'
+    wrapper.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
+    wrapper.chmod(0o700)
+    return locker, protocol, commands, wrapper
+
+
+@contextmanager
+def delayed_choice(desk, commands, evidence):
+    """Keep only this fixture's backend stopped until the real chooser exits."""
+    pid = evidence['chooser']
+    with os.fdopen(os.pidfd_open(pid), 'rb') as child, paused_process(desk.session['portal_backend_pid']):
+        yield
+        wait(lambda: select.select([child], [], [], 0)[0], 'the real chooser exits after approval')
+        wait(lambda: not desk.window('org.luma.OpenLink'), 'chooser no longer owns a surface')
+        evidence['exited_before_resume'] = True
+        if evidence['mode'] != 'control':
+            evidence['exited_before_lock'] = True
+            desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+            wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'private desktop locked')
+        if evidence['mode'] == 'round-trip':
+            (commands/'draw').touch()
+            wait(lambda: (commands/'keyboard').exists(), 'private locker receives the keyboard')
+            desk.send('key', 'a', 'Return')
+            wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked',
+                 'private desktop unlocked before the backend resumes')
+        evidence['resume_state'] = desk.control.request('metrics')['session_lock']
 
 
 def focus_cancel(desktop, access):

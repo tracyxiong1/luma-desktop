@@ -302,7 +302,7 @@ def clear_link_defaults(settings, base, opened, record):
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
                    scheme_lookup=False, upstream_evidence=None, live_choices=False, dispatch_policy=False, product=ROOT,
-                   chooser_mappings=None, qt_libraries=None, order=None):
+                   chooser_mappings=None, qt_libraries=None, order=None, late_lock=None, commands=None):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -737,6 +737,38 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         recipient(APP_B, second)
         record('ask mode launches only the alternative actually selected in the native chooser')
 
+        if late_lock is not None:
+            from validation_portal_order import delayed_choice
+            uri = 'https://example.invalid/late-lock'
+            handle = await open_uri(uri, ask=True)
+            window = wait(lambda: desk.window(CHOOSER), 'actual chooser before the delayed URI reply')
+            late_lock['chooser'] = chooser_pid(handle)
+            with delayed_choice(desk, commands, late_lock):
+                choose(handle, window, 'URI Handler B')
+                assert handle not in caller.replies and len(opened()) == 2
+            reply = await response(handle)
+            late_lock.update(status=reply[0], outputs=list(reply[1]))
+            if reply[0] == 0:
+                wait(lambda: any(row['uri'] == uri and row['app_id'] == APP_B for row in opened()),
+                     'the handler received the exact URI')
+            late_lock['launches'] = len(opened())-2
+            if late_lock['mode'] == 'control':
+                assert reply == [0, {}] and len(opened()) == 3, late_lock
+                recipient(APP_B, uri)
+                record('without a lock the delayed choice delivers the URI once to the selected application')
+                return
+            assert reply == [2, {}] and len(opened()) == 2, late_lock
+            record('a lock after the chooser exited invalidates its approved URI before execution')
+            if late_lock['mode'] == 'round-trip':
+                fresh = 'https://example.invalid/fresh'
+                handle = await open_uri(fresh, ask=True)
+                choose(handle, wait(lambda: desk.window(CHOOSER), 'new URI chooser after unlock'), 'URI Handler B')
+                assert await response(handle) == [0, {}]
+                recipient(APP_B, fresh)
+                assert len(opened()) == 3
+                record('after unlocking the selected handler receives only the freshly approved URI')
+            return
+
         if order is not None:
             from validation_portal_order import cancel_application
             access = accessibility()
@@ -901,6 +933,8 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--web-default', action='store_true')
     scope.add_argument('--compact', action='store_true')
+    scope.add_argument('--late-lock', choices=('locked', 'round-trip', 'control'),
+                       help='delay the private backend until after approval, optionally locking the desktop')
     scope.add_argument('--chooser-order', action='store_true',
                        help='check keyboard cancellation followed by a queued Open click over RFB')
     scope.add_argument('--dispatch-policy', action='store_true',
@@ -933,6 +967,8 @@ def main():
         parser.error('--live-choices requires Portal 1.22.1')
     if args.dispatch_policy and (portal_version != '1.22.1' or args.sandbox):
         parser.error('--dispatch-policy requires Portal 1.22.1 and the native application fixture')
+    if args.late_lock and (portal_version != '1.22.1' or args.sandbox):
+        parser.error('--late-lock requires Portal 1.22.1 and the native application fixture')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=verification_root(ROOT)))
@@ -961,7 +997,7 @@ def main():
         names += tuple(name for name in ('scripts/portal_permission_bridge.py', 'scripts/portal_chooser_hints.py')
                        if (product/name).is_file())
     inputs = [Path(__file__), PROBE, ROOT/'scripts/validation.py']
-    if args.chooser_order:
+    if args.chooser_order or args.late_lock:
         inputs.extend(ROOT/name for name in ('scripts/validation_portal_order.py', 'scripts/validation_remote.py',
                                             'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'))
     if not portal_version:
@@ -986,6 +1022,14 @@ def main():
         print(note, flush=True)
     try:
         extra_args = ['--with-portal']
+        commands = late_lock = None
+        if args.late_lock:
+            from validation_portal_order import choice_locker
+            locker, protocol, commands, wrapper = choice_locker(base, PORTAL['LOCK']['build_fixture'])
+            result.update(locker_sha256=hashlib.sha256(locker.read_bytes()).hexdigest(),
+                          lock_protocol_sha256=hashlib.sha256(protocol.read_bytes()).hexdigest())
+            late_lock = result['late_lock'] = dict(mode=args.late_lock)
+            extra_args.extend(('--session-locker', str(wrapper)))
         if args.flatpak_fixture:
             from flatpak_document_client import fixture_digests
             result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
@@ -1038,6 +1082,7 @@ def main():
                                              upstream_evidence=upstream, live_choices=args.live_choices,
                                              dispatch_policy=args.dispatch_policy, product=product,
                                              chooser_mappings=chooser_mappings, qt_libraries=qt_libraries,
+                                             late_lock=late_lock, commands=commands,
                                              order=result.setdefault('order', {}) if args.chooser_order else None))
                         if qt_libraries is not None:
                             assert chooser_mappings, 'missing chooser runtime evidence'
@@ -1051,7 +1096,7 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in reference]
         record('the private application runtime retired without changing the reference display')
-        if upstream is None or args.live_choices or args.compact:
+        if upstream is None or args.live_choices or args.compact or args.late_lock:
             result['passed'] = True
         else:
             upstream['behavior_checks_completed'] = True
