@@ -3526,6 +3526,7 @@ ApplicationWindow {
                                     if (newerPlan.visible && newerPlan.enabled) newerPlan.forceActiveFocus()
                                     else if (olderPlan.visible && olderPlan.enabled) olderPlan.forceActiveFocus()
                                     else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
+                                    else if (catalogActionsButton.visible && catalogActionsButton.enabled) catalogActionsButton.forceActiveFocus()
                                     else applicationList.focusResult(applicationList.currentIndex)
                                 }
                             }

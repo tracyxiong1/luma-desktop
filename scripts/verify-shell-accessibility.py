@@ -844,8 +844,15 @@ def main():
             accessibility.node('Search applications', 'text', focused=True)
             ev('key', 'Tab')
             accessibility.node('A11y Result 00', 'list item', focused=True, selected=True)
+            stage = 'Tab and Backtab traverse the selected result, actions and close in opposite orders'
+            ev('key', 'Tab')
+            actions = accessibility.node('Application actions', 'push button', focused=True)
+            assert any(action[0] == 'Press' for action in actions['actions'])
             ev('key', 'Tab')
             accessibility.node('Close applications', 'push button', focused=True)
+            ev('key', 'shift+Tab')
+            previous = accessibility.node('Application actions', 'push button', focused=True)
+            assert (previous['service'], previous['path']) == (actions['service'], actions['path'])
             ev('key', 'shift+Tab')
             accessibility.node('A11y Result 00', 'list item', focused=True, selected=True)
             nodes = snapshot('navigation')
@@ -854,7 +861,8 @@ def main():
             assert not any(n.get('role') == 'label' and n.get('name', '').startswith('A11y Result')
                            for n in tree)
             assert note_text() == expected_text
-            record('real AT-SPI named dialog/list, focus/selection and Press actions follow keyboard navigation and scrolling', first=first, last=last)
+            record('real AT-SPI named dialog/list, focus/selection and Press actions follow keyboard navigation and scrolling',
+                   first=first, last=last, actions=actions)
 
             stage = 'empty search and no unintended launch'
             before = read(session_dir/'application-service-state.json')['launches']
