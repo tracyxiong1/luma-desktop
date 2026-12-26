@@ -14,6 +14,8 @@ enum { WIDTH = 192, HEIGHT = 120, OUTPUTS = 8 };
 
 static struct wl_display *display;
 static struct wl_compositor *compositor;
+static struct wl_subcompositor *subcompositor;
+static struct wl_surface *child;
 static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
 static struct wp_color_manager_v1 *manager;
@@ -93,6 +95,8 @@ static void global(void *p, struct wl_registry *registry, uint32_t id,
                    const char *interface, uint32_t offered) {
     if (!strcmp(interface, wl_compositor_interface.name))
         compositor = wl_registry_bind(registry, id, &wl_compositor_interface, 4);
+    else if (!strcmp(interface, wl_subcompositor_interface.name))
+        subcompositor = wl_registry_bind(registry, id, &wl_subcompositor_interface, 1);
     else if (!strcmp(interface, wl_shm_interface.name))
         shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
     else if (!strcmp(interface, xdg_wm_base_interface.name))
@@ -241,22 +245,26 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .configure = configure_toplevel, .close = close_toplevel,
 };
 
-static void map_swatches(void) {
+static struct wl_buffer *swatch_buffer(int width, int height, int left, int rest) {
     const uint32_t samples[] = {0x115dc9, 0x32b647, 0xda462b, 0x040404, 0x808080, 0xf4e9de};
-    size_t length = WIDTH * HEIGHT * 4;
+    size_t length = width * height * 4;
     int fd = memfd_create("luma-sdr-swatches", MFD_CLOEXEC);
     assert(fd >= 0 && ftruncate(fd, (off_t)length) == 0);
     uint32_t *pixels = mmap(NULL, length, PROT_WRITE, MAP_SHARED, fd, 0);
     assert(pixels != MAP_FAILED);
-    for (int y = 0; y < HEIGHT; y++)
-        for (int x = 0; x < WIDTH; x++)
-            pixels[y*WIDTH+x] = samples[3*(y/60)+x/64];
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+            pixels[y*width+x] = samples[left < 0 ? 3*(y/60)+x/64 : (x < 48 ? left : rest)];
     munmap(pixels, length);
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int)length);
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, WIDTH*4, WL_SHM_FORMAT_XRGB8888);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width*4, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
+    return buffer;
+}
 
+static void map_swatches(void) {
+    struct wl_buffer *buffer = swatch_buffer(WIDTH, HEIGHT, -1, -1);
     window = wl_compositor_create_surface(compositor);
     struct xdg_surface *surface = xdg_wm_base_get_xdg_surface(shell, window);
     xdg_surface_add_listener(surface, &surface_listener, &configured);
@@ -271,6 +279,41 @@ static void map_swatches(void) {
     wl_surface_damage(window, 0, 0, WIDTH, HEIGHT);
     wl_surface_commit(window);
     sync_display();
+}
+
+static void present(struct wl_buffer *buffer, int damaged_width, int height) {
+    struct wl_surface *surface = child ? child : window;
+    wl_surface_attach(surface, buffer, 0, 0);
+    wl_surface_damage_buffer(surface, 0, 0, damaged_width, height);
+    wl_surface_commit(surface);
+    if (child)
+        wl_surface_commit(window);  // Apply each synchronized commit separately.
+}
+
+static void resize_burst(const char *command) {
+    enum { BLUE, GREEN, RED };
+    bool initial = !strcmp(command, "subsurface");
+    bool partial = !strcmp(command, "partial");
+    bool resize = partial || !strcmp(command, "full");
+    assert(initial || resize || !strcmp(command, "stripe"));
+    if (initial) {
+        assert(!child && subcompositor);
+        child = wl_compositor_create_surface(compositor);
+        struct wl_subsurface *sub = wl_subcompositor_get_subsurface(subcompositor, child, window);
+        wl_subsurface_set_sync(sub);
+        wl_subsurface_set_position(sub, 16, 12);
+    }
+    int w = child ? 160 : WIDTH, h = child ? 96 : HEIGHT;
+    int bw = child ? w : w+64, bh = child ? h+32 : h;
+    bool stripe = partial || !strcmp(command, "stripe");
+    struct wl_buffer *big = resize ? swatch_buffer(bw, bh, GREEN, GREEN) : NULL;
+    struct wl_buffer *last = swatch_buffer(w, h, stripe ? RED : BLUE, partial ? GREEN : BLUE);
+    // Flush setup before queuing B and A together. A partial A keeps B's green
+    // outside the new red stripe. The older A texture has different pixels there.
+    sync_display();
+    if (big)
+        present(big, bw, bh);
+    present(last, stripe ? 48 : w, h);
 }
 
 static void protocol_error(const char *scenario) {
@@ -373,9 +416,8 @@ int main(int argc, char **argv) {
             assert(right && right->removed && lookup(true, false) != right);
             check_output(right, WP_IMAGE_DESCRIPTION_V1_CAUSE_NO_OUTPUT);
             check_output(lookup(true, false), -1);
-        } else {
-            assert(false);
-        }
+        } else
+            resize_burst(command);
         sync_display();
         puts(command);
     }

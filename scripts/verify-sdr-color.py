@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import selectors
 import subprocess
@@ -14,7 +15,7 @@ import tempfile
 from capture import capture
 from control_client import ControlClient
 from compositor_sources import presentation_sources
-from validation import DesktopTarget, path_identity, wait
+from validation import DesktopTarget, path_identity, verification_root, wait
 from validation_remote import RemoteInput
 
 
@@ -25,6 +26,7 @@ REMOTE_STRIP = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['
 APP = 'org.luma.SdrProbe'
 RGB = [(17, 93, 201), (50, 182, 71), (218, 70, 43),
        (4, 4, 4), (128, 128, 128), (244, 233, 222)]
+POINTS = [(32, 30), (96, 30), (160, 30), (32, 90), (96, 90), (160, 90)]
 
 
 def build(base):
@@ -92,19 +94,81 @@ def swatches(desk, name, *, remote=False):
     output = desk.state()['outputs'][0]
     assert output['scale'] == 1 and w['width'] == 192 and w['height'] == 120
     x, y = w['x'], w['y']
-    positions = [(32, 30), (96, 30), (160, 30), (32, 90), (96, 90), (160, 90)]
     session = desk.session
 
     def frame_matches():
         image = capture(session['display'], session['xauthority'], desk.run/(name+'.png'), session['host_window'])
-        return [image.getpixel((x+dx,y+dy)) for dx,dy in positions] == RGB
+        return [image.getpixel((x+dx,y+dy)) for dx,dy in POINTS] == RGB
 
     wait(frame_matches, f'opaque SDR pixels for {name}')
     if remote:
         def remote_matches():
             image = REMOTE_STRIP(desk.remote, x, 192, 120, y=y)
-            return [image.getpixel(point) for point in positions] == RGB
+            return [image.getpixel(point) for point in POINTS] == RGB
         wait(remote_matches, f'decoded RFB opaque SDR pixels for {name}')
+
+
+def damage_events(lines, size):
+    events = []
+    for line in lines.splitlines():
+        if 'refreshing resized SHM texture' in line:
+            fields = {k: int(v) for k, v in re.findall(r'\b(width|height|regions|buffer_id)=(\d+)', line)}
+            if (fields.get('width'), fields.get('height')) == size:
+                events.append(fields)
+    return events
+
+
+def exercise_damage(desk, binary, cases):
+    session = desk.session
+    blue, green, red = RGB[:3]
+    with probe(desk, binary, 2) as send, (desk.run/'compositor.log').open() as log:
+        # The first A must already be in the GLES texture cache before either burst.
+        swatches(desk, 'initial', remote=bool(desk.remote))
+        original = desk.window(APP)['id']
+        log.seek(0, os.SEEK_END)
+        for surface, size in [('direct', (192, 120)), ('synchronized', (160, 96))]:
+            commands = [('partial', red, green), ('full', blue, blue), ('stripe', red, blue)]
+            if surface == 'synchronized':
+                commands.insert(0, ('subsurface', blue, blue))
+            for command, left, rest in commands:
+                name = surface+'-'+command
+                send(command)
+
+                def rendered():
+                    window = desk.window(APP)
+                    if not window:
+                        return None
+                    assert window['id'] == original
+                    image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                    pixels = [image.getpixel((window['x']+x, window['y']+y)) for x, y in POINTS]
+                    # Only the new stripe selects the frame. Never retry stale pixels elsewhere.
+                    if pixels[0] == left:
+                        image.save(desk.run/(name+'.png'))
+                        return pixels
+
+                pixels = wait(rendered, 'presented left swatch for '+name)
+                remote_pixels = None
+                if desk.remote:
+                    window = desk.window(APP)
+
+                    def decoded():
+                        frame = REMOTE_STRIP(desk.remote, window['x'], 192, 120, y=window['y'])
+                        values = [frame.getpixel(point) for point in POINTS]
+                        if values[0] == left:
+                            return values
+
+                    remote_pixels = wait(decoded, 'decoded RFB left swatch for '+name)
+                lines = log.read()
+                events = damage_events(lines, size)
+                errors = [line[line.index('GL_INVALID_VALUE'):] for line in lines.splitlines()
+                          if 'GL_INVALID_VALUE' in line]
+                expected = [left, rest, rest]*2
+                resized = command in ('partial', 'full')
+                passed = (pixels == expected and (not desk.remote or remote_pixels == expected)
+                          and not errors and len(events) == int(resized))
+                cases.append(dict(name=name, size=size, pixels=pixels, remote_pixels=remote_pixels, expected=expected,
+                                  refreshes=events, errors=errors, passed=passed))
+                print(name, passed, flush=True)
 
 
 def secondary(desk, connected):
@@ -191,16 +255,21 @@ def exercise(desk, binary, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--shm-damage', action='store_true',
+                        help='test rapid SHM resizes with a synchronized child and inspect native pixels')
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = DesktopTarget(HELPERS, args.installed_bundle)
-    base = Path(tempfile.mkdtemp(prefix='sdr-color-', dir=ROOT/'.local/verification'))
+    base = Path(tempfile.mkdtemp(prefix='sdr-color-', dir=verification_root(ROOT)))
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     sources = [Path(__file__).resolve(), *(ROOT/name for name in (
         'tests/clients/sdr-color.c', 'crates/luma-compositor/src/color_management.rs',
         'crates/luma-compositor/src/main.rs', 'crates/luma-compositor/src/control.rs',
         *presentation_sources(target.root), 'settings/Displays.qml', 'Cargo.lock'))]
+    if args.shm_damage:
+        sources.extend([ROOT/'scripts/verify-menu-bar-material.py', ROOT/'scripts/verify-session-profile.py'])
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=target.sources(sources))
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in refs]
@@ -212,19 +281,35 @@ def main():
     try:
         binary, result['protocol_sha256'] = build(base)
         options = ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+        env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
+        if args.profile:
+            options += ['--profile', args.profile]
+        if args.shm_damage:
+            env['LUMA_COMPOSITOR_LOG'] = 'info,luma_compositor::backend::scene_renderer=debug'
+            result['damage_cases'] = []
         with target.launch(run, home, None, remote=args.remote_input, demo=False, extra_args=options,
-                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+                           extra_env=env) as (process, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 device = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS['Desktop'](run, session, control, device), binary, record)
+                    desk = HELPERS['Desktop'](run, session, control, device)
+                    if args.shm_damage:
+                        exercise_damage(desk, binary, result['damage_cases'])
+                    else:
+                        exercise(desk, binary, record)
                 finally:
                     if device is not None:
                         device.close(control)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == original
         record('the isolated desktop retires and reference display is untouched')
         target.check_seal(result)
+        result['sources_unchanged'] = target.sources(sources) == result['source_sha256']
+        assert result['sources_unchanged']
+        if args.shm_damage:
+            cases = result['damage_cases']
+            assert len(cases) == 7 and all(case['passed'] for case in cases), 'see damage_cases'
+            record('direct and synchronized SHM retain intermediate pixels and refresh only after resizing')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
