@@ -40,6 +40,7 @@ LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
 LAUNCH = LOCK['HELPERS']['launch']
 FREQUENCIES = (440, 730)
 SHARED_LINK_READY_TIMEOUT_MS = 45000
+LAUNCHER_TRACE_LIMIT = 128
 
 
 def audio_call(audio, *args):
@@ -180,6 +181,56 @@ def direct_connection(desk):
     return dict(verified, terminal_count=owner['terminal_count'], expected_terminal=owner['expected_terminal'])
 
 
+def launcher_frame(trace, frame):
+    """Timestamp delivery to the Playwright callback. Never retain key identifiers."""
+    if 'end_us' in trace or not isinstance(frame, bytes):
+        return
+    now = time.monotonic_ns() // 1000
+    offset, edges = 0, []
+    while offset < len(frame):
+        if frame[offset] == 4 and frame[offset+2:offset+4] == b'\0\0':
+            size, down = 8, frame[offset+1]
+        elif frame[offset:offset+3] == b'\xff\0\0' and offset + 12 <= len(frame):
+            size, down = 12, frame[offset+3]
+        else:
+            return
+        if down > 1 or offset + size > len(frame):
+            return
+        if len(trace['frames']) + len(edges) >= LAUNCHER_TRACE_LIMIT:
+            trace['frames_truncated'] = True
+            break
+        edges.append(dict(monotonic_us=now, down=bool(down), extended=size == 12))
+        offset += size
+    trace['frames'].extend(edges)
+
+
+def collect_launcher_seat(run, direct):
+    """Keep seat RPCs overlapping the launch, including pointer and keyboard batches."""
+    trace = direct and direct.get('launcher_timing')
+    if not trace or trace['seat_status'] == 'captured':
+        return
+    try:
+        delivery = json.loads((run/'remote-delivery.json').read_bytes())
+        if not isinstance(delivery['seat'], list) or type(delivery['truncated']) is not bool:
+            raise ValueError('Invalid delivery trace')
+        batches = []
+        for start, end, count in delivery['seat']:
+            if (any(type(value) is not int for value in (start, end, count))
+                    or not 0 <= start <= end or not 1 <= count <= 64):
+                raise ValueError('Invalid seat timing')
+            if start <= trace['end_us'] and end >= trace['start_us']:
+                batches.append(dict(start_us=start, end_us=end, count=count))
+                if len(batches) > LAUNCHER_TRACE_LIMIT:
+                    break
+        trace.update(seat=batches[:LAUNCHER_TRACE_LIMIT], seat_status='captured' if batches else 'no_overlap',
+                     seat_truncated=len(batches) > LAUNCHER_TRACE_LIMIT or delivery['truncated'])
+    except FileNotFoundError:
+        trace['seat_status'] = 'missing'
+    except Exception:
+        # A diagnostic failure must not mask the original launcher or playback failure.
+        trace['seat_status'] = 'invalid'
+
+
 class Viewer:
     def __init__(self, page, run, session, control, *, link=None, ready_timeout_ms=15000, direct=None):
         self.page = page
@@ -195,6 +246,7 @@ class Viewer:
             self.exporter_log = run/'remote-exporter-1.log'
             self.log_offset = self.exporter_log.stat().st_size
         self.leases = []
+        self.launcher_socket = None
         self.errors = []
         self.connection_events = deque(maxlen=32)
         self.button = page.locator('#audio')
@@ -214,6 +266,8 @@ class Viewer:
         if lease:
             self.leases.append(lease[0])
             connection = len(self.leases)
+            if connection == 1 and self.direct is not None and os.getenv('LUMA_TRACE_DELIVERY') == 'segments':
+                self.launcher_socket = socket
             self.connection_event('socket_created', connection=connection)
             socket.on('close', lambda _: self.connection_event('socket_closed', connection=connection))
             socket.on('socketerror', lambda _: self.connection_event('socket_error', connection=connection))
@@ -290,16 +344,40 @@ class Viewer:
         expect(self.button).to_have_attribute('aria-pressed', 'false', timeout=6000)
         assert not self.errors, self.errors
 
+    def open_settings(self, app):
+        if self.launcher_socket is None:
+            return open_settings(app)
+        trace = self.direct['launcher_timing'] = dict(frames=[], frames_truncated=False, completed=False,
+                                                      observer_attached=False, seat_status='pending')
+        observe = partial(launcher_frame, trace)
+        with suppress(Exception):
+            self.launcher_socket.on('framesent', observe)
+            trace['observer_attached'] = True
+        trace['start_us'] = time.monotonic_ns() // 1000
+        try:
+            settings = open_settings(app)
+            trace['completed'] = True
+            return settings
+        finally:
+            trace['end_us'] = time.monotonic_ns() // 1000
+            with suppress(Exception):
+                self.launcher_socket.remove_listener('framesent', observe)
+
     def reconnect(self):
         self.connection_event('requested_disconnect', connection=len(self.leases))
         self.page.locator('#disconnect').click()
         wait(lambda: self.owner()['phase'] == 'fenced', 'old browser fenced')
         if self.direct is not None:
+            # Each disconnect replaces the previous file. Publication can race the fence.
+            collect_launcher_seat(self.run, self.direct)
             assert len(self.measurement.handshakes) == 1
             self.measurement.handshakes.clear()
             self.log_offset = self.exporter_log.stat().st_size
-        self.page.locator('#reconnect').click()
-        self.ready()
+        try:
+            self.page.locator('#reconnect').click()
+            self.ready()
+        finally:
+            collect_launcher_seat(self.run, self.direct)
 
     def check_direct(self):
         assert direct_connection(self) == self.direct['connections'][-1] and not self.errors
@@ -1083,7 +1161,7 @@ def orca_session(root, playwright, record, result, args):
             app = BrowserDesktop(run, session, control, browser.page)
             notes = wait(lambda: app.window('org.luma.Probe'), 'the original Notes window') if args.overview else None
             if args.overview:
-                settings_window = open_settings(app)
+                settings_window = desk.open_settings(app)
                 accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 a11y = accessibility(session, run)
                 cleanup.callback(a11y.close)
@@ -1116,7 +1194,7 @@ def orca_session(root, playwright, record, result, args):
                                               settings_window, exporter=exporter)
                         else:
                             # Complete Orca's greeting before the first application takes focus.
-                            settings_window = open_settings(app)
+                            settings_window = desk.open_settings(app)
                             if args.direct_desktop:
                                 release['BUNDLE']['verify_qt'](settings_window['pid'], product_root, 'settings/main.py')
                             exercise_orca(desk, app, source, orca, browser_pcm, record, settings_window,
@@ -1300,6 +1378,8 @@ def main():
         result['error'] = str(error) or repr(error)
         raise
     finally:
+        # On a failure before reconnect, closing the browser retires the first lease.
+        collect_launcher_seat(base/'session', result.get('direct_desktop'))
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
 
 
