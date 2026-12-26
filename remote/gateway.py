@@ -935,7 +935,7 @@ class Handler(ProxyRequestHandler):
             # The browser-facing transport status stays small.
             try:
                 temporary = self.server.run / 'remote-delivery.json.tmp'
-                temporary.write_text(json.dumps(dict(events=delivery.events, truncated=delivery.truncated)))
+                temporary.write_text(json.dumps(dict(events=delivery.events, seat=delivery.seat, truncated=delivery.truncated)))
                 temporary.replace(self.server.run / 'remote-delivery.json')
             except OSError:
                 stats['delivery_trace_error'] = True

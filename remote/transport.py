@@ -439,6 +439,7 @@ class DeliveryTrace:
 
     def __init__(self):
         self.events = []
+        self.seat = []
         self.truncated = False
 
     def mark(self, kind, size, payload=None):
@@ -448,6 +449,12 @@ class DeliveryTrace:
         # size counts reconstructed RFB bytes. A data frame's WebSocket
         # payload can be shorter after image reuse, or longer on a cache miss.
         self.events.append((kind, time.monotonic_ns() // 1000, time.thread_time_ns() // 1000, size, payload))
+
+    def seat_reply(self, start_us, count):
+        if len(self.seat) >= self.LIMIT:
+            self.truncated = True
+            return
+        self.seat.append((start_us, time.monotonic_ns() // 1000, count))
 
 
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interactive=False, capture_input=None,
@@ -579,7 +586,11 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                         data, events = capture.receive_browser(data, time.monotonic())
                         if events:
                             check_deadlines(time.monotonic())
+                            if delivery is not None:
+                                started_us = time.monotonic_ns() // 1000
                             capture_input(events)
+                            if delivery is not None:
+                                delivery.seat_reply(started_us, len(events))
                             if all(isinstance(e, KeyEvent) for e in events):
                                 stats['peak_key_batch'] = max(stats.get('peak_key_batch', 0), len(events))
                                 stats['key_batches'] = stats.get('key_batches', 0) + 1
