@@ -1,6 +1,8 @@
 from pathlib import Path
 import runpy
 import sys
+import threading
+from types import SimpleNamespace
 import unittest
 
 
@@ -66,3 +68,60 @@ class IdleCpuTests(unittest.TestCase):
         summary = IDLE['summarize'](readings)['components']['browser']
         self.assertEqual(summary['cpu_accounting'], 'inconsistent_snapshot')
         self.assertIsNone(summary['cpu_percent_of_one_core'])
+
+    def test_thread_changes_never_become_negative_or_partial_wakeups(self):
+        def group(count, thread='12:100'):
+            return {12: dict(wakeups={thread: count})}
+        delta = IDLE['wakeup_delta']
+        self.assertEqual(delta([group(8), group(19)]), 11)
+        self.assertIsNone(delta([group(8), group(7)]))
+        self.assertIsNone(delta([group(8), group(11, '12:130'), group(19)]))
+        self.assertIsNone(delta([group(8), {12: dict(wakeups=None)}]))
+
+    def test_viewer_does_not_contribute_to_desktop_resources(self):
+        def sample(i):
+            desktop = dict(process(12, i), wakeups={'12:100': 3*i})
+            components = dict(session={12: desktop}, viewer_browser={24: process(24, 100*i)})
+            return dict(components=components, coherent=dict.fromkeys(components, True),
+                        monotonic=i*10, rendered_frames=0)
+        summary = IDLE['summarize']([sample(0), sample(1)])
+        total = summary['desktop_totals']
+        self.assertEqual(total['pss_final_kib'], 128)
+        self.assertEqual(total['wakeups'], 3)
+        self.assertEqual(summary['wakeups_unavailable'], ['viewer_browser'])
+        self.assertEqual(total['cpu_percent_of_one_core'], summary['components']['session']['cpu_percent_of_one_core'])
+
+
+class ConnectionTests(unittest.TestCase):
+    def setUp(self):
+        self.proxy = SimpleNamespace(lock=threading.Lock(), connections=[
+            dict(websocket=True, closed=False, sent_down=305, sent_up=48),
+            dict(websocket=True, closed=True, sent_down=5021, sent_up=1092),
+            dict(websocket=False, closed=False)])
+        self.remote = dict(phase='active', browser_lease='one', allows_input=True,
+                           lease_generation=1, terminal_count=0)
+        self.trace = dict(enabled=True, overwritten=0, samples=[{}, dict(headless_export=dict(pixels=42))])
+
+    def observe(self, lease):
+        return IDLE['remote_counters'](dict(remote_input=self.remote, frame_trace=self.trace), self.proxy, lease)
+
+    def test_active_socket_and_matching_lease_required(self):
+        result = self.observe('one')
+        self.assertEqual((result['connections'], result['sent_up'], result['sent_down']), (1, 48, 305))
+        self.assertEqual((result['exported_frames'], result['readback_bytes']), (1, 168))
+        self.assertNotIn('browser_lease', result)
+        with self.assertRaises(ValueError):
+            self.observe('two')
+        self.trace['overwritten'] = 1
+        with self.assertRaises(ValueError):
+            self.observe('one')
+
+    def test_retired_lease_may_be_retained_only_when_fenced(self):
+        with self.assertRaises(ValueError):
+            self.observe(None)
+        self.proxy.connections[0]['closed'] = True
+        with self.assertRaises(ValueError):
+            self.observe(None)
+        self.remote.update(phase='fenced', terminal_count=1, allows_input=False)
+        self.assertEqual(self.observe(None)['connections'], 0)
+        self.assertEqual(self.observe(None)['sent_down'], 0)

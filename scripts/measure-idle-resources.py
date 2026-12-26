@@ -83,12 +83,51 @@ def accounting_identity(group):
             for pid, stat in group.items()}
 
 
-def snapshot_process_groups(roots):
+def thread_wakeups(pid):
+    """Return per-thread counts. A short-lived thread makes the interval unverifiable."""
+    counts = {}
+    try:
+        for task in Path('/proc', str(pid), 'task').iterdir():
+            start = task.joinpath('stat').read_bytes().rsplit(b') ', 1)[1].split()[19]
+            fields = task.joinpath('sched').read_text(errors='replace').splitlines()
+            value = next((row.split(':', 1)[1] for row in fields if row.split(':', 1)[0].strip() == 'nr_wakeups'), None)
+            if value is None:
+                return None
+            counts[task.name + ':' + start.decode()] = int(value)
+    except (OSError, ValueError, IndexError):
+        return None
+    return counts or None
+
+
+def wakeup_delta(groups):
+    if len(groups) < 2:
+        return None
+
+    def counters(group):
+        values = [stat.get('wakeups') for stat in group.values()]
+        if not all(values):
+            return None
+        return {key: n for per_thread in values for key, n in per_thread.items()}
+
+    initial = counters(groups[0])
+    if not initial:
+        return None
+    for group in groups[1:]:
+        current = counters(group)
+        if not current or current.keys() != initial.keys() or any(current[k] < initial[k] for k in initial):
+            return None
+    return sum(current.values()) - sum(initial.values())
+
+
+def snapshot_process_groups(roots, with_wakeups=False):
     # Bound both sides of the slower PSS reads. A reap between process reads
     # could otherwise count the same CPU time in both the child and parent.
     for _ in range(3):
         before = process_groups(roots)
         memory = {pid: process_memory(pid) for group in before.values() for pid in group}
+        if with_wakeups:
+            for pid, fields in memory.items():
+                fields['wakeups'] = thread_wakeups(pid)
         groups = process_groups(roots)
         coherent = {name: accounting_identity(group) == accounting_identity(before[name])
                     for name, group in groups.items()}
@@ -98,14 +137,20 @@ def snapshot_process_groups(roots):
         for pid, stat in group.items():
             values = memory[pid] if coherent[name] else {}
             stat.update(pss_kib=values.get('Pss:'), pss_anon_kib=values.get('Pss_Anon:'))
+            if with_wakeups:
+                stat['wakeups'] = values.get('wakeups')
     return groups, coherent
 
 
-def sample(control, roots):
-    groups, coherent = snapshot_process_groups(roots)
+def sample(control, roots, *, with_wakeups=False, observe=None):
+    groups, coherent = snapshot_process_groups(roots, with_wakeups)
     assert all(pid in groups[name] for name, pid in roots.items()), 'A measured root disappeared'
-    return dict(monotonic=time.monotonic(), rendered_frames=control.request('metrics')['rendered_frames'],
-                components=groups, coherent=coherent)
+    metrics = control.request('metrics')
+    record = dict(monotonic=time.monotonic(), rendered_frames=metrics['rendered_frames'],
+                  components=groups, coherent=coherent)
+    if observe:
+        record['remote'] = observe(metrics)
+    return record
 
 
 def cpu_accounting(groups):
@@ -156,21 +201,55 @@ def summarize(samples):
         result[name] = dict(pss_initial_kib=pss(original), pss_final_kib=pss(final),
                             stable_process_set=same, retired_processes=retired,
                             cpu_accounting=accounting, cpu_ticks=cpu_ticks, cpu_percent_of_one_core=cpu_percent)
-    return dict(seconds=round(seconds, 3), idle_rendered_frames=after['rendered_frames'] - before['rendered_frames'],
-                components=result)
+        if any('wakeups' in proc for proc in original.values()):
+            result[name]['wakeups'] = wakeup_delta(groups)
+
+    def total(field):
+        counts = [values.get(field) for name, values in result.items() if not name.startswith('viewer_')]
+        return sum(counts) if all(value is not None for value in counts) else None
+
+    summary = dict(seconds=round(seconds, 3), idle_rendered_frames=after['rendered_frames'] - before['rendered_frames'],
+                   components=result, desktop_totals={key: total(key) for key in (
+                       'cpu_percent_of_one_core', 'pss_initial_kib', 'pss_final_kib', 'wakeups')})
+    if any('wakeups' in values for values in result.values()):
+        summary['wakeups_unavailable'] = [name for name, values in result.items() if values.get('wakeups') is None]
+    if 'remote' in before:
+        summary['remote'] = {key: after['remote'][key] - before['remote'][key]
+                             for key in ('sent_up', 'sent_down', 'exported_frames', 'readback_bytes')}
+    return summary
 
 
-def browser_dock_focus(stack, run, control, resources, chromium_executable=None):
+def measure_period(control, roots, args, settle, records, *, observe=None, with_wakeups=False):
+    settle(5)
+    start = time.monotonic()
+    for offset in [*range(0, args.seconds, args.interval), args.seconds]:
+        settle(max(0, start + offset - time.monotonic()))
+        reading = sample(control, roots, with_wakeups=with_wakeups, observe=observe)
+        if records:
+            assert all(reading['components'][name][pid]['start_ticks']
+                       == records[0]['components'][name][pid]['start_ticks']
+                       for name, pid in roots.items()), 'A measured root was replaced'
+        records.append(reading)
+    return summarize(records)
+
+
+def start_browser(stack, run, resources, chromium_executable):
     from playwright.sync_api import sync_playwright
 
     from browser_fixture import BrowserFixture
-    from validation_remote import wait_for_frame_encoding
 
     browser = BrowserFixture(run, stack.enter_context(sync_playwright()),
                              chromium_executable=chromium_executable)
     stack.callback(browser.close)
     resources.update(display=browser.display_lease.number, pids=[child.pid for child in browser.children])
     resources['port'] = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
+    return browser
+
+
+def browser_dock_focus(stack, run, control, resources, chromium_executable=None):
+    from validation_remote import wait_for_frame_encoding
+
+    browser = start_browser(stack, run, resources, chromium_executable)
     page = browser.page
     page.goto((run / 'remote-url').read_text().strip())
     connected = page.locator('body[data-state="connected"]')
@@ -194,6 +273,133 @@ def browser_dock_focus(stack, run, control, resources, chromium_executable=None)
     return settle, browser.browser.version
 
 
+def remote_counters(metrics, proxy, expected_lease):
+    remote = metrics['remote_input']
+    with proxy.lock:
+        streams = [stream for stream in proxy.connections if stream['websocket'] and not stream['closed']]
+    if expected_lease is None:
+        # Fencing retains the last lease for idempotent retirement, but rejects its input.
+        if streams or remote['phase'] != 'fenced' or remote['allows_input']:
+            raise ValueError('Unexpected active viewer in the disconnected interval')
+    elif (len(streams) != 1 or remote['phase'] != 'active' or not remote['allows_input']
+          or remote['browser_lease'] != expected_lease):
+        raise ValueError('Viewer socket or lease changed during measurement')
+    trace = metrics['frame_trace']
+    if not trace['enabled'] or trace['overwritten']:
+        raise ValueError('Incomplete compositor frame trace')
+    exports = [sample['headless_export'] for sample in trace['samples'] if 'headless_export' in sample]
+    # The Luma exporter reads packed ABGR8888 pixels before RFB encoding.
+    return dict(connections=len(streams), phase=remote['phase'], lease_generation=remote['lease_generation'],
+                terminal_count=remote['terminal_count'], exported_frames=len(exports),
+                readback_bytes=4 * sum(entry['pixels'] for entry in exports),
+                sent_down=sum(s['sent_down'] for s in streams), sent_up=sum(s['sent_up'] for s in streams))
+
+
+def connection_phases(control, roots, args, stack, run, result, resources, chromium_executable):
+    from network_fault import FaultProxy
+    from remote_measurement import ViewerMeasurement, link_mode
+    from validation_remote import wait_for_frame_encoding
+
+    session = json.loads((run/'session.json').read_text())
+    proxy = FaultProxy(session['remote']['port'], path='/websocket')
+    stack.callback(proxy.close)
+    link = proxy.url((run/'remote-url').read_text().strip())
+    if link_mode(link) != 'hd':
+        raise ValueError('Expected the default direct HD desktop')
+    browser = start_browser(stack, run, resources, chromium_executable)
+    result['browser_version'] = browser.browser.version
+    roots.update(viewer_display=browser.children[0].pid, viewer_browser=browser.children[-1].pid)
+    identities = {pid: process_stat(pid)['start_ticks'] for pid in roots.values()}
+    result['scheduler_wakeups'] = (Path('/proc/sys/kernel/sched_schedstats').is_file() and
+                                   Path('/proc/sys/kernel/sched_schedstats').read_text().strip() == '1')
+    result['connection_phases'] = {}
+    result['viewer_mode'] = 'hd'
+    result['connections'] = []
+
+    def scene():
+        state = control.state()['state']
+        output, = state['outputs']
+        return dict(output={k: output[k] for k in ('width', 'height', 'scale', 'physical_width', 'physical_height')},
+                    windows=sorted((w['id'], w['pid'], w['window_generation']) for w in state['windows']
+                                   if w['role'] == 'application' and w['mapped'] and w['buffer']))
+
+    result['scene'] = scene()
+
+    def phase(name, page, lease):
+        print('sampling', name, flush=True)
+        phase_result = result['connection_phases'][name] = dict(samples=[])
+        def settle(seconds):
+            if page is None:
+                time.sleep(seconds)
+            else:
+                page.wait_for_timeout(seconds * 1000)
+                if page.locator('body[data-state=connected]').count() != 1:
+                    raise ValueError('Viewer disconnected')
+        def observe(metrics):
+            if scene() != result['scene']:
+                raise ValueError('Desktop windows or output changed across connection phases')
+            return remote_counters(metrics, proxy, lease)
+        assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+        try:
+            summary = measure_period(control, roots, args, settle, phase_result['samples'],
+                                     observe=observe, with_wakeups=result['scheduler_wakeups'])
+        finally:
+            control.request('trace_frames', enabled=False)
+        phase_result['measurement'] = summary
+        assert all(phase_result['samples'][0]['components'][name][pid]['start_ticks'] == identities[pid]
+                   for name, pid in roots.items()), 'Measured root changed between phases'
+        assert summary['idle_rendered_frames'] < args.seconds, 'Idle output redraws continuously'
+        if lease is None:
+            assert summary['remote']['exported_frames'] == 0, 'Frames exported without a consumer'
+
+    def connect(page):
+        observation = ViewerMeasurement(page)
+        stack.callback(observation.close)
+        log = run/'remote-exporter-1.log'
+        offset = log.stat().st_size
+        started = time.monotonic()
+        page.goto(link)
+        page.locator('body[data-state=connected] canvas').wait_for(timeout=20000)
+        first_frame = time.monotonic()
+        viewer = observation.read('hd')
+        output = result['scene']['output']
+        assert (viewer['width'], viewer['height']) == (output['physical_width'], output['physical_height'])
+        remote = control.request('remote_input_status')['remote_input']
+        assert remote['phase'] == 'active' and remote['browser_lease']
+        canvas = page.locator('#desktop canvas').bounding_box()
+        page.mouse.move(canvas['x'] + canvas['width'] * .38, canvas['y'] + canvas['height'] * .44)
+        page.mouse.down()
+        try:
+            wait(lambda: control.request('metrics')['pointer_buttons_pressed'] == 1, 'the desktop receives the click')
+        finally:
+            page.mouse.up()
+        wait(lambda: control.request('metrics')['pointer_buttons_pressed'] == 0, 'the desktop releases the click')
+        clicked = time.monotonic()
+        wait_for_frame_encoding(log, 'tight', offset)
+        page.keyboard.press('Meta+F6')
+        wait(lambda: control.state()['state']['dock_keyboard']['panel'] == 'dock', 'browser focuses Dock')
+        result['connections'].append(dict(viewer=viewer, encoding='tight', lease_generation=remote['lease_generation'],
+                                          first_frame_ms=round((first_frame-started)*1000, 2),
+                                          click_confirmed_ms=round((clicked-started)*1000, 2)))
+        return remote
+
+    phase('never_connected', None, None)
+    page = browser.page
+    first = connect(page)
+    phase('connected', page, first['browser_lease'])
+    # Leave an empty tab so closing the actual viewer does not terminate the browser.
+    second = page.context.new_page()
+    page.close()
+    def retired():
+        remote = control.request('remote_input_status')['remote_input']
+        return remote['phase'] == 'fenced' and remote['terminal_count'] > first['terminal_count']
+    wait(retired, 'the original lease was retired')
+    phase('disconnected', None, None)
+    fresh = connect(second)
+    assert fresh['browser_lease'] != first['browser_lease'] and fresh['lease_generation'] > first['lease_generation']
+    phase('reconnected', second, fresh['browser_lease'])
+
+
 def port_closed(port):
     with socket.socket() as probe:
         return probe.connect_ex(('127.0.0.1', port)) != 0
@@ -207,7 +413,8 @@ def measured_sources(workspace, product, remote):
     runtime = [product/'scripts/run-session.py', product/'scripts/run-session.sh', product/'shell/Shell.qml',
                *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
     if remote:
-        scripts.extend(['browser_fixture.py', 'validation_remote.py', 'verify-remote-input-integration.py'])
+        scripts.extend(['browser_fixture.py', 'validation_remote.py', 'verify-remote-input-integration.py',
+                        'remote_measurement.py', 'network_fault.py'])
         runtime.extend([product/'scripts/remote_exporter.py', product/'dependencies/remote-exporter/source.json',
                         *sorted((product/'remote').glob('*.py')), *sorted((product/'remote').glob('*.js')),
                         *sorted((product/'remote').glob('*.c'))])
@@ -224,17 +431,21 @@ def main():
     parser.add_argument('--remote', action='store_true', help='measure with a real authenticated Chromium viewer connected')
     parser.add_argument('--headless', action='store_true',
                         help='measure the remote desktop with direct headless capture')
+    parser.add_argument('--connection-phases', action='store_true',
+                        help='measure the same headless HD desktop before, during and after a connection, then reconnect')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.headless and not args.remote:
-        parser.error('--headless requires --remote for browser input')
+    if args.connection_phases:
+        args.headless = args.remote = True
     if args.seconds < 10 or not 1 <= args.interval <= args.seconds:
         parser.error('Use a measurement of at least 10 seconds and an interval within that measurement')
     run = ROOT / '.local/verification' / f'idle-resources-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources, hashes = {}, {}
     result = dict(scope='software-rendered single output, original Qt, GTK, Chromium and XWayland clients',
-                  passed=False, connected_browser=args.remote, samples=[], source_sha256=hashes,
-                  clock_ticks=CLOCK_TICKS, load_average_before=os.getloadavg())
+                  passed=False, remote_service=args.remote, source_sha256=hashes,
+                  clock_ticks=CLOCK_TICKS, cpu_affinity=sorted(os.sched_getaffinity(0)), load_average_before=os.getloadavg())
+    if not args.connection_phases:
+        result.update(connected_browser=args.remote, samples=[])
     session = None
     process = None
     product, bundle = ROOT, None
@@ -258,7 +469,9 @@ def main():
         sources = measured_sources(ROOT, product, args.remote)
         hashes.update({name: digest(path) for name, path in sources.items()})
         flags = ['--with-remote'] if args.remote else []
-        if args.headless:
+        if args.connection_phases:
+            flags = ['--direct-desktop', '--remote-fixed-size']
+        elif args.headless:
             flags.append('--headless')
         process = subprocess.Popen([*launch, '--with-demo', '--with-gtk', '--with-chromium',
                                     '--with-x11', *flags, '--output-dir', str(run)], cwd=product,
@@ -269,6 +482,8 @@ def main():
             raise RuntimeError('Isolated desktop exited before measurement')
         session = json.loads(manifest.read_text())
         roots = {name: session[f'{name}_pid'] for name in COMPONENTS}
+        if args.connection_phases:
+            roots['session'] = session['session_pid']
         result['host_backend'] = session['host_backend']
         if args.headless:
             assert session['host_backend'] == 'headless' and session['display'] is None
@@ -282,6 +497,8 @@ def main():
             assert session['compositor_build']['profile'] == args.profile
             assert digest(f'/proc/{roots["compositor"]}/exe') == session['compositor_build']['sha256']
         if args.remote:
+            from remote_measurement import check_capture
+            result['capture'] = check_capture(session, 'headless' if args.headless else 'x11', product, bundle)
             exporter = session['remote_exporter']
             gateway, = set(session['remote_pids']) - {exporter['pid']}
             roots.update(exporter=exporter['pid'], gateway=gateway)
@@ -305,9 +522,13 @@ def main():
                 proof['verify_qt'](roots['demo'], product, 'shell/main.py')
                 if chromium_executable is not None:
                     assert Path(f'/proc/{roots["chromium"]}/exe').resolve() == chromium_executable
-            if args.remote:
+            if args.connection_phases:
+                connection_phases(control, roots, args, stack, run, result, browser_resources, chromium_executable)
+            elif args.remote:
                 settle, result['browser_version'] = browser_dock_focus(
                     stack, run, control, browser_resources, chromium_executable)
+            elif args.headless:
+                settle = time.sleep
             else:
                 settle = time.sleep
                 env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
@@ -322,25 +543,17 @@ def main():
                      'original application is active before Dock entry')
                 send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
                 wait(lambda: control.state()['state']['dock_keyboard']['panel'] == 'dock', 'idle Dock keyboard focus')
-            # Wait for the focus and any initial caret or menu animation to settle.
-            settle(5)
-            start = time.monotonic()
-            for offset in [*range(0, args.seconds, args.interval), args.seconds]:
-                settle(max(0, start + offset - time.monotonic()))
-                reading = sample(control, roots)
-                if result['samples']:
-                    assert all(reading['components'][name][pid]['start_ticks']
-                               == result['samples'][0]['components'][name][pid]['start_ticks']
-                               for name, pid in roots.items()), 'A measured root was replaced'
-                result['samples'].append(reading)
-            result['measurement'] = summarize(result['samples'])
-            print(json.dumps(result['measurement'], ensure_ascii=False), flush=True)
-            # The visible clock can change during the sample. An idle output
-            # should still average fewer than one submitted frame per second.
-            assert result['measurement']['idle_rendered_frames'] < args.seconds, 'Idle output redraws continuously'
+            if not args.connection_phases:
+                result['measurement'] = measure_period(control, roots, args, settle, result['samples'])
+                print(json.dumps(result['measurement'], ensure_ascii=False), flush=True)
+                # The visible clock can change during the sample.
+                assert result['measurement']['idle_rendered_frames'] < args.seconds, 'Idle output redraws continuously'
         result['passed'] = True
     except BaseException as error:
-        result.update(error=str(error), traceback=traceback.format_exc())
+        private = (run/'remote-url').read_text().strip().partition('#token=')[2] if (run/'remote-url').exists() else ''
+        message, detail = str(error), traceback.format_exc()
+        result.update(error=message.replace(private, '<redacted>') if private else message,
+                      traceback=detail.replace(private, '<redacted>') if private else detail)
     finally:
         if process and process.poll() is None:
             if session:
