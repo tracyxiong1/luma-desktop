@@ -10,6 +10,8 @@ case "$*" in
     ""|--devbox)
         source scripts/env.sh
         export CARGO_NET_OFFLINE=true
+        git diff --check "${LUMA_CI_BASE:-HEAD}"
+        python scripts/check_changes.py "${LUMA_CI_BASE:-HEAD}"
         scanner=.local/sysroot/usr/bin/wayland-scanner
         (cd .local/debs && sha256sum --check --quiet ../../dependencies/native-packages.sha256)
         ;;
