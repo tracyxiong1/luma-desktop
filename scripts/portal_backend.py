@@ -23,7 +23,6 @@ import portal_screencast
 import portal_open_uri
 import portal_lockdown
 from portal_chooser_hints import ChooserHints
-from portal_qt import upstream_child_environment
 from qt_runtime import prepare
 from x11_client_identity import X11IdentityError, process_start_ticks
 
@@ -294,9 +293,9 @@ class Backend:
                 await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:
                 return epoch, None
-            # Screen text reuses the region UI with its own purpose and display controls.
-            standard_picker = frame is not None and request['mode'] in ('color', 'region') and 'purpose' not in request
-            environment = upstream_child_environment(self.environment) if standard_picker else self.environment.copy()
+            # A picker can publish pixels. Like the first prompt, it must
+            # keep a delayed AT-SPI keyboard cancellation ahead of a click.
+            environment = self.environment.copy()
             environment['WAYLAND_SOCKET'] = str(child.fileno())
             passed = (child.fileno(),)
             if frame is not None:
