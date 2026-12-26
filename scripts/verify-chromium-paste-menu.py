@@ -59,9 +59,25 @@ def report_paste_error(result, error):
         error.add_note(details)
 
 
+def paste_events_from_trace(trace):
+    events = []
+    for item in chromium_input_events(trace.splitlines()):
+        if item['type'] != 'paste' and item.get('inputType') != 'insertFromPaste':
+            continue
+        row = {key: item.get(key) for key in ('type', 'entryFocused', 'documentFocused', 'inputType')}
+        if 'pasteSelection' in item:
+            length, start, end = item['pasteSelection']
+            assert all(type(x) is int for x in (length, start, end)) and 0 <= start <= end <= length
+            row['pasteSelection'] = [length, start, end]
+        events.append(row)
+    return events
+
+
 def launch_desktop_browser(desk, desktop_id, binary, page, result, *, pointer_geometry=False):
     """Start a packaged browser through the session's normal application launcher."""
     query = '?luma-input-trace=1'
+    if result.get('paste_probe'):
+        query += '&luma-paste-probe=' + result['paste_probe']
     if pointer_geometry:
         query += '&luma-pointer-geometry=1'
     argv = [
@@ -246,9 +262,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         return sends
 
     def document_paste_events(offset):
-        return [{key: item.get(key) for key in ('type', 'entryFocused', 'documentFocused', 'inputType')}
-                for item in chromium_input_events(events(offset).splitlines())
-                if item['type'] == 'paste' or item.get('inputType') == 'insertFromPaste']
+        return paste_events_from_trace(events(offset))
 
     def observe_preserved_selection():
         current = window('Luma Chromium |')
@@ -337,6 +351,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             'editor_text_length': len(observed),
             'editor_text_preserved': observed == original,
         }
+        if result.get('paste_probe'):
+            exit_result['paste_events'] = document_paste_events(menu[0])
         if exit_result['editor_text_preserved']:
             desk.send('key', 'v')
             wait(lambda: (current := window('Luma Chromium | v')) and current['id'] == chrome['id'],
@@ -479,6 +495,12 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         source.command('resume-send')
         current = wait(lambda: window('Luma Chromium | ' + text), 'completed sensitive text pastes normally')
         assert current['id'] == chrome['id'] and editor_state(run, 'chromium', current)['text'] == text
+        if result.get('paste_probe'):
+            positive = result['complete_paste_events'] = document_paste_events(menu[0])
+            assert any(e['type'] == 'paste' and e.get('pasteSelection') == [len(original), 0, len(original)]
+                       for e in positive), 'the probe must observe the full selection before the valid paste'
+            assert any(e['type'] == 'input' and e['pasteSelection'][0] == len(text)
+                       for e in positive), 'the probe must observe the successful replacement'
         record('the same native Paste command inserts complete text into the original window')
         if sensitive_menu_streaming:
             large = run / 'large-sensitive-copy.txt'
@@ -1156,7 +1178,11 @@ def main():
                         help='also observe source withdrawal before Paste and keyboard focus loss during a read')
     parser.add_argument('--sensitive-menu-pointer', action='store_true',
                         help='open the real packaged browser context menu with a right click')
+    parser.add_argument('--paste-probe', choices=('with-files', 'without-files'),
+                        help='trace selection lengths with or without the test page image paste handler')
     args = parser.parse_args()
+    if args.paste_probe and not (args.desktop_browser and args.require_sensitive_menu_preservation):
+        parser.error('--paste-probe requires --desktop-browser and --require-sensitive-menu-preservation')
     if args.bundled_browser and not args.installed_bundle:
         parser.error('--bundled-browser requires --installed-bundle')
     if args.sensitive_menu_control and args.protected_shortcut:
@@ -1191,6 +1217,8 @@ def main():
               'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
               'sensitive_menu_live_empty': args.sensitive_menu_live_empty,
               'menu_trigger': 'pointer' if args.sensitive_menu_pointer else 'keyboard'}
+    if args.paste_probe:
+        result['paste_probe'] = args.paste_probe
     if args.installed_bundle:
         directory, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         if args.bundled_browser:

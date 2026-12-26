@@ -22,6 +22,7 @@
     entry.replaceWith(rich);
     entry = rich;
   }
+  const pasteProbe = params.get('luma-paste-probe');
   const editorText = () => entry.isContentEditable ? entry.textContent : entry.value;
   if (params.has('luma-input-trace')) {
     const pointerGeometry = params.has('luma-pointer-geometry');
@@ -42,6 +43,9 @@
         entryFocused: document.activeElement === entry,
         documentFocused: document.hasFocus(),
         inputType: event.inputType ?? null,
+        pasteSelection: pasteProbe && event.target === entry && !entry.isContentEditable &&
+            (event.type === 'paste' || event.inputType === 'insertFromPaste')
+          ? [entry.value.length, entry.selectionStart, entry.selectionEnd] : undefined,
         key: event.key ?? null,
         code: event.code ?? null,
         repeat: event.repeat ?? null,
@@ -70,7 +74,7 @@
     if (!event.isComposing) document.title = 'Luma Chromium | ' + editorText();
     document.getElementById('status').textContent = editorText();
   });
-  entry.addEventListener('paste', async (event) => {
+  async function handleImagePaste(event) {
     const image = Array.from(event.clipboardData.files).find((file) => file.type === 'image/png');
     if (!image) return;
     event.preventDefault();
@@ -89,6 +93,7 @@
     } catch (error) {
       document.title = 'Luma Chromium image error | ' + error.name;
     }
-  });
+  }
+  if (pasteProbe !== 'without-files') entry.addEventListener('paste', handleImagePaste);
   if (entry.isContentEditable) requestAnimationFrame(() => entry.focus());
 </script>

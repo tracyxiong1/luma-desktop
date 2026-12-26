@@ -10,6 +10,23 @@ report_paste_error = PASTE['report_paste_error']
 
 
 class PasteReportTests(unittest.TestCase):
+    def test_probe_preserves_selection_offsets_without_copying_page_text(self):
+        events = PASTE['paste_events_from_trace']
+        trace = ('LUMA_PROBE_INPUT {"type":"keydown","key":"v"}\n'
+                 'LUMA_PROBE_INPUT {"type":"paste","pasteSelection":[26,0,26]}\n'
+                 'LUMA_PROBE_INPUT {"type":"beforeinput","inputType":"insertFromPaste","pasteSelection":[26,0,26]}\n'
+                 'LUMA_PROBE_INPUT {"type":"input","inputType":"insertFromPaste","value":"","pasteSelection":[0,0,0]}')
+        rows = events(trace)
+        self.assertEqual([row['type'] for row in rows], ['paste', 'beforeinput', 'input'])
+        self.assertEqual([row['pasteSelection'] for row in rows], [[26, 0, 26], [26, 0, 26], [0, 0, 0]])
+        self.assertTrue(all('value' not in row and 'key' not in row for row in rows))
+        self.assertNotIn('pasteSelection', events('LUMA_PROBE_INPUT {"type":"paste"}')[0])
+
+    def test_probe_rejects_an_unknown_length_and_inconsistent_offsets(self):
+        for numbers in ('null,0,26', '26,0,27', '26,3,2', '26,false,0'):
+            with self.subTest(numbers=numbers), self.assertRaises(AssertionError):
+                PASTE['paste_events_from_trace']('LUMA_PROBE_INPUT {"type":"paste","pasteSelection":[' + numbers + ']}')
+
     def test_withdrawal_checks_the_whole_menu_and_the_exact_source(self):
         check = PASTE['withdrawn_menu_result']
         other = [dict(source_generation=1)]
