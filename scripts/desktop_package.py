@@ -1,4 +1,4 @@
-"""Bind the two legacy script entries to their own Luma package."""
+"""Bind legacy script entries to their own Luma package."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import sys
@@ -7,12 +7,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def site_packages():
-    import sysconfig
+    import site
     prefix = ROOT/'.local/venv'
-    site = Path(sysconfig.get_path('purelib')).resolve(strict=True)
-    if Path(sys.prefix).resolve() != prefix or not site.is_relative_to(prefix):
+    if Path(sys.prefix).resolve() != prefix:
         raise RuntimeError('Use the bundled desktop interpreter')
-    return site
+    # Use the same private layout as releasectl without loading build settings
+    # on every worker launch. Check Python's install scheme once at staging.
+    locations = {Path(path) for path in site.getsitepackages([str(prefix)])}
+    candidates = [path for path in locations if path.name == 'site-packages' and path.parent.parent == prefix/'lib']
+    if len(candidates) != 1:
+        raise RuntimeError('Unexpected private Python install layout')
+    location = candidates[0]
+    if location.resolve(strict=True) != location:
+        raise RuntimeError('Use the bundled desktop interpreter')
+    return location
 
 
 def activate():
@@ -41,7 +49,11 @@ if __name__ == '__main__':
         raise SystemExit('Use a private release staging tree')
     # This pure Python package has no install hooks. Relocate the archived
     # package as a unit so a missing installation cannot fall back to src.
-    destination = site_packages()/'luma'
+    import sysconfig
+    location = site_packages()
+    if location != Path(sysconfig.get_path('purelib')):
+        raise SystemExit('Unexpected private Python install layout')
+    destination = location/'luma'
     if destination.exists() or destination.is_symlink():
         raise SystemExit('The producer environment already contains a Luma package')
     (ROOT/'src/luma').rename(destination)

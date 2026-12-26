@@ -12,11 +12,32 @@ import venv
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
+    import desktop_package
     from releasectl import python_runtime_ignore
     from validation import supervised_shell_entry
 
 
 class DesktopPackageTests(unittest.TestCase):
+    def test_private_site_must_be_unique_and_cannot_follow_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            prefix = root/'.local/venv'
+            site = prefix/'lib/python3.11/site-packages'
+            other = prefix/'lib/python3.12/site-packages'
+            site.mkdir(parents=True)
+            with (patch.object(desktop_package, 'ROOT', root), patch.object(sys, 'prefix', str(prefix)),
+                  patch('site.getsitepackages') as locations):
+                locations.return_value = [str(site), str(site), str(root/'foreign/site-packages')]
+                self.assertEqual(desktop_package.site_packages(), site)
+                locations.return_value = [str(site), str(other)]
+                with self.assertRaisesRegex(RuntimeError, 'install layout'):
+                    desktop_package.site_packages()
+                locations.return_value = [str(other)]
+                other.parent.mkdir()
+                other.symlink_to(site, target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, 'bundled desktop interpreter'):
+                    desktop_package.site_packages()
+
     def test_supervised_shell_reads_only_its_own_main_and_checks_the_source(self):
         with tempfile.TemporaryDirectory() as directory:
             product = Path(directory)
