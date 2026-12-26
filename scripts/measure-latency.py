@@ -524,8 +524,10 @@ def frame_marker(outputs, geometry, scale):
                 columns=[physical(30 + bit * 12)[0] - left for bit in range(16)])
 
 
-def start_marker(executable, window, env, marker, path):
+def start_marker(executable, window, env, marker, path, *, compressed=False):
     args = [window, marker['left'], marker['top'], marker['width'], *marker['columns']]
+    if compressed:
+        args.append('--compressed-preview')
     with path.open('wb') as samples, path.with_suffix('.stderr').open('wb') as errors:
         return subprocess.Popen([str(executable), *map(str, args)], stdout=samples, stderr=errors, env=env)
 
@@ -704,17 +706,20 @@ def main():
     harness = ('scripts/measure-latency.py', 'scripts/remote_measurement.py', 'scripts/network_fault.py',
                'scripts/browser_fixture.py', 'scripts/measurement_window.py',
                'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/validation.py',
-               'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/capture.py')
+               'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/capture.py',
+               'tests/clients/x11_frame_marker.c', 'tests/clients/marker_pixels.h')
     runtime = ('scripts/run-session.py', 'scripts/qt_runtime.py', 'scripts/remote_exporter.py',
                'dependencies/remote-exporter/source.json', 'remote/index.html', 'remote/style.css',
                'remote/viewer.js', 'remote/connection-health.js', 'remote/gateway.py', 'remote/transport.py',
                'tests/clients/render_probe.py', 'tests/clients/qt_bootstrap.py', 'tests/clients/RenderProbe.qml',
-               'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
-               'tests/clients/x11_frame_marker.c')
+               'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html')
     source_files = {path: ROOT/path for path in harness}
     if args.delivery_timing:
         source_files['scripts/delivery_measurement.py'] = ROOT/'scripts/delivery_measurement.py'
-        for path in ('crates/luma-compositor/src/winit/frame_export.rs', 'remote/headless_capture.c'):
+        export_source = 'crates/luma-compositor/src/backend/frame_export.rs'
+        if not (product_root/export_source).is_file():
+            export_source = 'crates/luma-compositor/src/winit/frame_export.rs'
+        for path in (export_source, 'remote/headless_capture.c'):
             source_files[path] = product_root/path
     source_files.update((path, product_root/path) for path in runtime)
     wheel_module = 'remote/wheel-input.js'
@@ -786,7 +791,10 @@ def main():
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
         if args.host_timing or args.browser_window_timing:
-            host_marker = build_host_marker(run, product_root/'tests/clients/x11_frame_marker.c')
+            # Observe the sealed product from the measurement host. A lossy
+            # preview can shift the sentinel and binary code by a few levels.
+            host_marker = build_host_marker(run, ROOT/'tests/clients/x11_frame_marker.c')
+            result['browser_marker_tolerance'] = 8 if mode == 'low-bandwidth' else 0
             result['host_probe_sha256'] = hashlib.sha256(host_marker.read_bytes()).hexdigest()
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter=session['remote_exporter'], load_average_before=list(os.getloadavg()))
@@ -1003,7 +1011,8 @@ def main():
                 if args.browser_window_timing:
                     browser_window, browser_marker, browser_calibration = browser_window_marker(browser, canvas, marker, view)
                     browser_path = run / f'browser-window-{scale:g}-{name}.jsonl'
-                    browser_probe = start_marker(host_marker, browser_window, browser.env, browser_marker, browser_path)
+                    browser_probe = start_marker(host_marker, browser_window, browser.env, browser_marker, browser_path,
+                                                 compressed=mode == 'low-bandwidth')
                     marker_pids.append(browser_probe.pid)
                     wait_for_marker(browser_probe, browser_path, sequence)
                 window_motion = None
