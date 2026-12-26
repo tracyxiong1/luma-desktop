@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import struct
 import subprocess
 import tempfile
+import time
 
 from capture_recovery import CaptureRecovery
 from control_client import ControlClient
@@ -28,8 +30,10 @@ def channel(stack):
     return pair
 
 
-def full_frame(receiver):
+def full_frame(receiver, retire_pull=False):
     receiver.sendall(b'F')
+    if retire_pull:
+        receiver.sendall(b'D')  # must never cancel a new F or its authorization
     while True:
         msg, fds, flags, _ = socket.recv_fds(receiver, 128, 1)
         with ExitStack() as frame:
@@ -47,7 +51,7 @@ def full_frame(receiver):
             return width, height
 
 
-def exercise(stack, runtime, core, frame, supervisor, monitor):
+def exercise(stack, runtime, core, frame, supervisor, monitor, *, retire_pull=False):
     wait(lambda: (runtime/'control.sock').exists() or core.poll() is not None, 'private Core')
     assert core.poll() is None
     parent = RemoteSupervisor(runtime, supervisor[0])
@@ -124,10 +128,15 @@ def exercise(stack, runtime, core, frame, supervisor, monitor):
         recovery.permit_gateway(os.getpid(), lifetime)
         owner = register()
         acquire(owner, 'remote_frame_not_ready')
-        assert full_frame(frame) == size
+        assert full_frame(frame, retire_pull) == size
         if cycle == 1:
             # Simulate a lock between full-frame delivery and lease acquisition.
             # This private monitor has no connection to the host's logind.
+            if retire_pull:
+                frame.sendall(b'N')
+                frame.sendall(b'D')
+                time.sleep(0.2)
+                assert parent.status()['capture_frame_generation'] == 1
             endpoint, locker = channel(stack)
             socket.send_fds(monitor, [b'M'], [endpoint.fileno()])
             endpoint.close()
@@ -135,17 +144,30 @@ def exercise(stack, runtime, core, frame, supervisor, monitor):
             locker.send(b'H12345678')
             assert locker.recv(64) == b'H12345678\x01'
             acquire(owner, 'remote_frame_not_ready')
-            assert full_frame(frame) == size
+            if retire_pull:
+                # A canceled pull must not publish the next damage. A later N
+                # must retrieve the accumulated lock transition, never act as F.
+                while select.select([frame], [], [], 0.25)[0]:
+                    event = frame.recv(128)
+                    assert event[:1] == b'C' and len(event) == 17, event[:1]
+                frame.sendall(b'N')
+                msg, fds, flags, _ = socket.recv_fds(frame, 128, 1)
+                with ExitStack() as changed:
+                    for fd in fds:
+                        changed.callback(os.close, fd)
+                    assert not flags and msg[:1] in (b'N', b'P', b'B') and len(msg) == 9 and len(fds) == 1
+                acquire(owner, 'remote_frame_not_ready')
+            assert full_frame(frame, retire_pull) == size
         state = acquire(owner)
         assert state['lease_generation'] == state['owner_generation'] == cycle+1
         assert state['capture_frame_generation'] == 3-cycle
     recovery.close()
     wait(lambda: parent.status()['phase'] == 'blocked', 'recovery EOF permanently blocks input')
     assert parent.status()['blocked_reason'] == 'capture_recovery_closed'
-    return dict(frame=size, replacements=cycle, recovery_eof_blocked=True)
+    return dict(frame=size, replacements=cycle, recovery_eof_blocked=True, retired_pull=retire_pull)
 
 
-def run(binary, report):
+def run(binary, report, *, retire_pull=False):
     with ExitStack() as stack:
         runtime = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='luma-capture-')))
         sender, receiver = channel(stack)
@@ -167,7 +189,8 @@ def run(binary, report):
             sender.close()
             controller.close()
             logind.close()
-            return exercise(stack, runtime, core, receiver, (source, supervisor), monitor)
+            return exercise(stack, runtime, core, receiver, (source, supervisor), monitor,
+                            retire_pull=retire_pull)
         finally:
             if core.poll() is None:
                 core.terminate()
@@ -184,6 +207,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--profile', choices=('debug', 'release'), default='release')
     group.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--retire-pull', action='store_true',
+                        help='Check cancellation and subsequent damage on a Core that supports D')
     args = parser.parse_args()
     if not __debug__:
         parser.error('verification requires assertions')
@@ -202,7 +227,7 @@ def main():
     binary = product/'target'/args.profile/'luma-compositor'
     try:
         result['core_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        result.update(run(binary, report))
+        result.update(run(binary, report, retire_pull=args.retire_pull))
         if args.installed_bundle:
             assert releases.validate(name) == (product, manifest)
             result['sealed_after_run'] = True
