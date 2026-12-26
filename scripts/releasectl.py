@@ -629,6 +629,23 @@ def prepare_screencast(candidate, work, upstream_portal_version=None):
                 manifest_sha256=hashlib.sha256((destination/'manifest.json').read_bytes()).hexdigest())
 
 
+def compile_runtime_python(candidate, work, package=None):
+    # Compile only first-party code with the interpreter that will run it.
+    # Some older revisions shipped fewer application directories.
+    roots = ('shell', 'scripts', 'files', 'settings', 'remote', 'continuity', 'screen_text', 'harness')
+    modules = [candidate/name for name in roots if (candidate/name).is_dir()]
+    if package is not None:
+        modules.append(package)
+    if not modules:
+        raise ValueError('Missing desktop Python sources')
+    # Checked hashes allow source validation after the bundle is relocated.
+    work.run([str(candidate/'.local/venv/bin/python'), '-IB', '-m', 'compileall', '-q',
+              '--invalidation-mode', 'checked-hash', '-s', str(candidate),
+              '-x', r'/(?:verify|test)[-_][^/]+\.py$',
+              *map(str, modules)],
+             cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
+
+
 def build(candidate, profile, work, upstream_portal_version=None):
     env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
     for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'LUMA_RELEASE_CARGO_CACHE'):
@@ -665,24 +682,17 @@ def build(candidate, profile, work, upstream_portal_version=None):
             shutil.rmtree(cache)
     # Install only the archived revision's own application package.
     app_install = candidate/'scripts/desktop_package.py'
-    modules = [candidate/'shell', candidate/'scripts']
+    package = None
     if app_install.is_file():
         work.run([str(local/'venv/bin/python'), '-IB', str(app_install)], cwd=candidate,
                  env=bundle_environment(), check=True, stdout=sys.stderr)
         package, = (local/'venv/lib').glob('python*/site-packages/luma')
-        modules.append(package)
     # Older revisions lack the staging helper and retain their original layout.
     qml_build = candidate/'scripts/compile_release_qml.py'
     if profile == 'release' and qml_build.is_file():
         work.run([str(local/'venv/bin/python'), '-IB', str(qml_build)], cwd=candidate,
                  env=bundle_environment(), check=True, stdout=sys.stderr)
-    # Compile archived sources with the same interpreter the Shell uses.
-    # Checked hashes allow source validation after the bundle is relocated.
-    work.run([str(local/'venv/bin/python'), '-IB', '-m', 'compileall', '-q',
-              '--invalidation-mode', 'checked-hash', '-s', str(candidate),
-              '-x', r'/(?:verify|test)[-_][^/]+\.py$',
-              *map(str, modules)],
-             cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
+    compile_runtime_python(candidate, work, package)
 
 
 def fingerprint(directory, *, seal=False):

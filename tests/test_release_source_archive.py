@@ -15,6 +15,34 @@ from release_deb import LAUNCHER_VERSION, launcher_deb
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
+    def test_staging_compiles_the_gateway_and_apps_without_running_them(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)/'private bundle'
+            python = stage/'.local/venv/bin/python'
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            package = stage/'.local/venv/site-packages/luma'
+            shipped = [stage/'remote/transport.py', stage/'files/preview.py', stage/'settings/main.py',
+                       stage/'shell/main.py', stage/'scripts/run-session.py', package/'__init__.py']
+            for source in shipped:
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text('raise RuntimeError("must never import")\n')
+            for excluded in ('dependencies/upstream.py', 'scripts/verify-test.py', 'tests/fixture.py'):
+                source = stage/excluded
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text('invalid python fixture\n')
+            work = releasectl.BundleWork()
+            releasectl.compile_runtime_python(stage, work, package)
+            for source in shipped:
+                cache, = (source.parent/'__pycache__').glob(source.stem+'.*.pyc')
+                self.assertNotIn(os.fsencode(stage), cache.read_bytes())
+            (stage/'remote/transport.py').write_text('def proxy():\n')
+            with tempfile.TemporaryFile() as log, patch.object(sys, 'stderr', log):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    releasectl.compile_runtime_python(stage, work, package)
+                log.seek(0)
+                self.assertIn(b'transport.py', log.read())
+
     def test_extracted_debian_launcher_runs_without_workspace_imports(self):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
