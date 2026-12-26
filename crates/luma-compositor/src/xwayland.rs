@@ -9,12 +9,12 @@ use crate::{
     Luma,
 };
 use smithay::{
-    backend::input::KeyState,
+    backend::input::{ButtonState, KeyState},
     delegate_xwayland_shell,
     desktop::Window,
     input::{
         keyboard::{FilterResult, Keycode},
-        pointer::{ClickGrab, Focus, GrabStartData},
+        pointer::{ButtonEvent, ClickGrab, Focus, GrabStartData, MotionEvent, PointerTarget},
     },
     reexports::wayland_server::protocol::{
         wl_data_device_manager::DndAction, wl_surface::WlSurface,
@@ -246,6 +246,57 @@ impl Luma {
             .filter_map(Window::x11_surface)
             .find(|x11| x11.wl_surface().as_ref() == Some(&focus.surface))
             .map(|x11| (x11.clone(), grab, pointer.current_location()))
+    }
+
+    /// Finish a cancelled, single-button X11 click without entering the
+    /// pending target or leaving an up for the next lease's first enter.
+    pub(crate) fn cancel_xwayland_click(&mut self, time: u32) -> bool {
+        if self.pressed_pointer_buttons.len() != 1 || self.xwayland_file_drag_has_grab() {
+            return false;
+        }
+        let Some((window, _, location)) = self.xwayland_click_origin() else {
+            return false;
+        };
+        let Some(source) = window.wl_surface() else {
+            return false;
+        };
+        let Some(pointer) = self.seat.get_pointer().filter(|pointer| {
+            pointer
+                .current_focus()
+                .is_some_and(|focus| focus.surface == source)
+                && pointer.pressed_buttons() == [0x110]
+        }) else {
+            return false;
+        };
+
+        // ClickGrab drops the grab on the last up without restoring pending
+        // focus. Defer only that synchronous delivery to the exact XWayland
+        // surface. Calling unset_grab first could enter a different X window.
+        let leave = MotionEvent {
+            location,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        };
+        let up = ButtonEvent {
+            button: 0x110,
+            state: ButtonState::Released,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        };
+        self.pressed_pointer_buttons.remove(&up.button);
+        self.xwayland_cancel_up = Some((source.clone(), up.serial));
+        pointer.button(self, &up);
+        let deferred = self.xwayland_cancel_up.take().is_none();
+        tracing::debug!(deferred, "finishing cancelled X11 click");
+        pointer.motion(self, None, &leave);
+        if deferred && source.is_alive() {
+            // Rootless XWayland emits LeaveNotify on loss of focus but keeps
+            // the held bit until up or next enter. Pair the original up now.
+            let seat = self.seat.clone();
+            PointerTarget::<Luma>::button(&source, &seat, self, &up);
+            PointerTarget::<Luma>::frame(&source, &seat, self);
+        }
+        true
     }
 
     pub(crate) fn xwayland_file_drag_has_grab(&self) -> bool {

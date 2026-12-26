@@ -75,6 +75,9 @@ impl Luma {
                 pointer.frame(self);
             }
         }
+        if !crossing && !xwayland_drag {
+            self.cancel_xwayland_click(time);
+        }
         // Keep the original Dock drop site in hit testing until the X11
         // source has received its paired release through the existing grab.
         self.update_dock_reveal(None);

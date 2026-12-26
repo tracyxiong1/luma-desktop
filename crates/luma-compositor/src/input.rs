@@ -471,6 +471,16 @@ impl Luma {
         let gesture = self
             .shell_input
             .observe(origin, GestureKind::Button, button, pressed);
+        if !pressed
+            && button == 0x110
+            && self.system_keys.remote_input_cleanup
+            && self.cancel_xwayland_click(time)
+        {
+            // Wait for real input. Immediate re-entry could race the queued
+            // X11 release and turn a cancelled press back into a click.
+            self.x11_title_clicks = Default::default();
+            return;
+        }
         if pressed {
             self.cancel_work_rail_keyboard();
             self.pressed_pointer_buttons.insert(button);
