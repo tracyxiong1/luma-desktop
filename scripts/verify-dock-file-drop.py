@@ -589,12 +589,13 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                     return window, value
         return wait(ready, 'visible confirmation for the original Dock target')
 
-    def close_review(window, value):
+    def click_review(window, value, action):
         request, window_id = value['request'], window['id']
         moved_to = None
+        stable_after = 0
 
-        def cancel_presented():
-            nonlocal moved_to
+        def presented():
+            nonlocal moved_to, stable_after
             current = review()
             ui = current.get('ui', {})
             if current.get('request') != request or ui.get('request') != request or not ui.get('visible'):
@@ -603,7 +604,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                             if w['id'] == window_id and w['mapped'] and w['visible'] and w['buffer']), None)
             if surface is None:
                 return False
-            box, offset = ui['cancel'], surface['geometry_offset']
+            box, offset = ui[action], surface['geometry_offset']
+            if action == 'open':
+                if (current.get('busy') or not box['enabled'] or current['selected'] != value['selected']
+                        or not any(row['index'] == current['selected'] and row['in_view']
+                                   for row in ui['handlers'])):
+                    return False
             # Qt can still be publishing the button bounds from the preceding configure.
             x, y = box['x'] - offset['x'], box['y'] - offset['y']
             if not (0 <= x < x + box['width'] <= surface['width']
@@ -613,12 +619,20 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
             if position != moved_to:
                 desk.send('mousemove', *position)
                 moved_to = position
+                # Open can enable before Qt lays out the new handler row.
+                # ContentOpenWindow publishes button geometry every 100 ms.
+                stable_after = time.monotonic() + .1 if action == 'open' else 0
+                return False
+            if time.monotonic() < stable_after:
                 return False
             metrics = control.request('metrics')
             return window_id in metrics['presented_windows'] and metrics['pointer_window'] == window_id
 
-        wait(cancel_presented, 'the pointer reaches Cancel in the presented content review')
+        wait(presented, 'the pointer reaches '+action+' in the presented content review')
         desk.send('click', 1)
+
+    def close_review(window, value):
+        click_review(window, value, 'cancel')
         wait(lambda: not review().get('request'), 'request closed through actual Cancel')
 
     folder = home/'Incoming'
@@ -1174,7 +1188,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         check_source(previous, True)
         assert value['files'].splitlines() == [str(first), str(second)]
         assert [row['desktop_id'] for row in value['handlers']] == [documents.DESKTOP]
-        desk.click(window, value['ui']['open'])
+        click_review(window, value, 'open')
         opened = wait(copied_doc, 'the previously clipped application opens both real files')
         assert opened['pid'] != reader['pid'] and launches() == original_count+1
         assert not shell()['switcher_ui']['dock_scroll']['file_direction']
@@ -1522,7 +1536,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
     previous_entry = entry.read_bytes()
     fingerprint = value['dock_drop']['entry_fingerprint']
     entry.write_bytes(previous_entry.replace(b'Name=Document Reader', b'Name=Replacement Reader'))
-    desk.click(window, value['ui']['open'])
+    click_review(window, value, 'open')
     window, value = visible_review(documents.DESKTOP, False)
     assert 'application changed' in value['message'] and launches() == original_count
     assert not value['handlers'] and copied_doc() is None
@@ -1558,7 +1572,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         window, value = visible_review(documents.DESKTOP, True)
         check_source(previous, True)
         entry.write_bytes(incompatible_entry)
-        desk.click(window, value['ui']['open'])
+        click_review(window, value, 'open')
         window, value = visible_review(documents.DESKTOP, False)
         assert 'application changed' in value['message'] and launches() == original_count and copied_doc() is None
         assert value['dock_drop']['entry_fingerprint'] == fingerprint
@@ -1590,7 +1604,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, True)
     check_source(previous, True)
-    desk.click(window, value['ui']['open'])
+    click_review(window, value, 'open')
     opened = wait(copied_doc, 'new managed reader opened both actual documents')
     assert opened['pid'] != reader['pid'] and launches() == original_count+1
     wait(lambda: not review().get('request'), 'Dock content review settles when reader maps')
@@ -1746,7 +1760,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
             check_source(previous, True)
             assert value['files'].splitlines() == list(map(str, folders))
             assert launches() == original_count+1
-            desk.click(window, value['ui']['open'])
+            click_review(window, value, 'open')
             def new_window():
                 opened = application.windows(control, application.FILES)
                 return opened[0] if len(opened) == 1 else None
