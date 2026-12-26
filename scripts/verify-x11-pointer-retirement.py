@@ -184,7 +184,9 @@ def exercise_drain(desk, observer, source, check, args):
     wait(lambda: any(w['pid'] == desk.session['x11_pid'] and w['visible'] and w['buffer']
                      for w in desk.state()['windows']), 'the managed GTK application')
 
-    xid = source.create('Luma X11 Drain', size=(450, 390))
+    # After the peer closes, GTK can be stacked above the next test
+    # window. Expose the lower calibration point below its 416 px content.
+    xid = source.create('Luma X11 Drain', size=(450, 510))
     source.x.XSelectInput(source.display, xid, sum(1 << bit for bit in range(2, 7)))
     source.map(xid)
     probe = wait(lambda: next((w for w in desk.state()['windows'] if w.get('x11_id') == xid

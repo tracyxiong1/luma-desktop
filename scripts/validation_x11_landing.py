@@ -33,7 +33,7 @@ class X11Landing:
         self.target = [right - 48, bottom - 56]
         self.info.update(xid=self.xid, window=self.window, tail=self.tail if self.cross else None,
                          target=self.target)
-        # Keep both points exposed after bringing GTK back to the front.
+        # Keep both points exposed after bringing the source to the front.
         assert self.tail[0] > probe['x'] + probe['width']
         lower = [probe['x'] + probe['width'] // 2, probe['y'] + probe['height'] - 32]
         assert lower[1] > bottom
@@ -49,9 +49,12 @@ class X11Landing:
         wait(lambda: len(edges(self.collect('control'))) >= 2, 'a real click reaches the X11 receiver')
         assert [(e['kind'], e['button'], e['xy']) for e in edges(self.events['control'])] == [
             ('press', 1, self.target), ('release', 1, self.target)]
-        desk.send('mousemove', *lower, 'click', 1)
+        desk.send('mousemove', *lower)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == self.source
+             and observer.pointer()['xy'] == lower, 'exposed X11 source content')
+        desk.send('click', 1)
         wait(lambda: any(w['id'] == self.source and w['active'] for w in desk.state()['windows']),
-             'the exposed GTK source is active again')
+             'the exposed X11 source is active again')
 
     def collect(self, phase):
         events = self.events.setdefault(phase, [])
