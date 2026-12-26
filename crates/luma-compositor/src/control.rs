@@ -73,6 +73,32 @@ fn update_field(model: &mut Value, key: &str, value: Value) -> bool {
     true
 }
 
+fn update_window_text(model: &mut Value, app_id: &str, title: &str) -> bool {
+    // The protocol bounds both fields by Unicode scalar count. Stop at the
+    // first omitted character and only own a new string if its prefix changed.
+    fn prefix(text: &str) -> &str {
+        if text.len() > 512 {
+            if let Some((end, _)) = text.char_indices().nth(512) {
+                return &text[..end];
+            }
+        }
+        text
+    }
+    let id = prefix(app_id);
+    let mut changed = update_field(
+        model,
+        "app_id_truncated",
+        Value::Bool(id.len() < app_id.len()),
+    );
+    for (key, value) in [("app_id", id), ("title", prefix(title))] {
+        if model[key].as_str() != Some(value) {
+            model[key] = Value::String(value.to_owned());
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn update_optional_field(model: &mut Value, key: &str, value: Option<Value>) -> bool {
     match value {
         Some(value) => update_field(model, key, value),
@@ -1853,8 +1879,13 @@ impl Luma {
                         "cursor":{"x":origin.x + cursor.loc.x,"y":origin.y + cursor.loc.y,
                             "width":cursor.size.w,"height":cursor.size.h}}))
                 }).collect();
-                let (app_id, title) = if let Some(x11) = window.x11_surface() {
-                    (x11.class(), x11.title())
+                let mut row = |app_id: &str, title: &str| {
+                    let mut value = old_windows.next().unwrap_or_else(|| json!({}));
+                    windows_changed |= update_window_text(&mut value, app_id, title);
+                    value
+                };
+                let mut value = if let Some(x11) = window.x11_surface() {
+                    row(&x11.class(), &x11.title())
                 } else { with_states(surface.as_ref()?, |states| {
                     let attributes = states
                         .data_map
@@ -1862,9 +1893,9 @@ impl Luma {
                         .unwrap()
                         .lock()
                         .unwrap();
-                    (
-                        attributes.app_id.clone().unwrap_or_default(),
-                        attributes.title.clone().unwrap_or_default(),
+                    row(
+                        attributes.app_id.as_deref().unwrap_or_default(),
+                        attributes.title.as_deref().unwrap_or_default(),
                     )
                 }) };
                 let maximized = self.window_is_maximized(window);
@@ -1882,7 +1913,6 @@ impl Luma {
                     "maximized_vertical":layout.maximized.1,
                     "fullscreen":layout.fullscreen,
                 }));
-                let mut value = old_windows.next().unwrap_or_else(|| json!({}));
                 // All eight directions use this window's current work area.
                 // Keep the result map, never a previous turn's layout inputs.
                 let area = self.window_work_area(window);
@@ -1899,9 +1929,7 @@ impl Luma {
                            "width":f64::from(geometry.size.w) * fit.scale,
                            "height":f64::from(geometry.size.h) * fit.scale})
                 });
-                update_window_fields!(value, windows_changed, {"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
-                "app_id_truncated": app_id.chars().count() > 512,
-                "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
+                update_window_fields!(value, windows_changed, {"id":id, "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
                 "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_switcher_preview(window) {Some("switcher_preview")} else if self.is_work_rail_status(window) {Some("work_rail_status")} else if self.is_notification(window) {Some("notification")} else if self.is_screencast_indicator(window) {Some("screen_sharing")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},

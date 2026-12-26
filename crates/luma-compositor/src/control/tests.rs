@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn unchanged_window_text_keeps_its_storage_and_tracks_truncated_ids() {
+    let mut row = json!({});
+    let id = "应".repeat(512);
+    let title = "😀".repeat(512);
+    assert!(update_window_text(&mut row, &id, &title));
+    assert_eq!(row["app_id_truncated"], false);
+    let original = row["title"].as_str().unwrap().as_ptr();
+    assert!(!update_window_text(&mut row, &id, &format!("{title}a")));
+    assert_eq!(row["title"].as_str().unwrap().as_ptr(), original);
+    assert!(update_window_text(&mut row, &format!("{id}x"), &title));
+    assert_eq!(row["app_id_truncated"], true);
+    assert_eq!(row["app_id"], id);
+    assert_eq!(row["title"], title);
+    assert!(!update_window_text(&mut row, &format!("{id}y"), &title));
+    assert!(update_window_text(&mut row, &id, &title));
+    assert_eq!(row["app_id_truncated"], false);
+    assert!(update_window_text(&mut row, "", ""));
+    assert_eq!(row["app_id"], "");
+    assert_eq!(row["title"], "");
+}
+
+#[test]
 fn reused_window_fields_report_changes_and_clear_optional_metadata() {
     let mut window = json!({"id": 5, "gtk_menu": {"path": "/menu"}, "buffer": null});
     assert!(!update_field(&mut window, "buffer", Value::Null));
