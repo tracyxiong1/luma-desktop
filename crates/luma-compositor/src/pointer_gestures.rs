@@ -25,7 +25,9 @@ use smithay::{
     },
 };
 
-use crate::{output::host_delta_to_logical, pointer_focus::PointerFocus, Luma};
+use crate::{
+    output::host_delta_to_logical, pointer_focus::PointerFocus, shell_gestures::GestureKind, Luma,
+};
 
 #[cfg(feature = "gesture-test-host")]
 pub(crate) mod test_host;
@@ -333,6 +335,12 @@ impl Luma {
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
+        // The release can reach the chooser before its control subscription
+        // reports the new geometry. Keep the actual grab until button-up, but
+        // withdraw the receipt that could confirm the old button position.
+        if self.held_panel_press(Self::is_content_dialog).is_some() {
+            self.shell_input.cancel_held(GestureKind::Button, 0x110);
+        }
         self.cancel_wallpaper_click();
         self.reset_hot_corner_visit();
         self.reset_fullscreen_dock_reveal();

@@ -404,8 +404,16 @@ Window {
                     cancel()
                     if (enabled && original === choice) root.controller.defaultApplications.save()
                 }
-                onPressed: arm(0)
-                onClicked: confirm()
+                onPressed: {
+                    if (root.bridge.captureInput()) arm(0)
+                    else cancel()
+                }
+                onClicked: {
+                    // A resize cancels the release receipt at the compositor,
+                    // even if the updated output has yet to reach this window.
+                    if (root.bridge.captureInput()) confirm()
+                    else cancel()
+                }
                 onCanceled: cancel()
                 onPointerBoundsChanged: cancelPointer()
                 onChoiceChanged: cancel()
