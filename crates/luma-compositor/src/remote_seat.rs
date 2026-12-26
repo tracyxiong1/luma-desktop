@@ -75,9 +75,9 @@ impl Luma {
                 pointer.frame(self);
             }
         }
-        if !crossing && !xwayland_drag {
-            self.cancel_xwayland_click(time);
-        }
+        // A crossing pairs the primary up first. Another held button can
+        // still keep the original X11 ClickGrab alive.
+        self.cancel_xwayland_click(time, None);
         // Keep the original Dock drop site in hit testing until the X11
         // source has received its paired release through the existing grab.
         self.update_dock_reveal(None);

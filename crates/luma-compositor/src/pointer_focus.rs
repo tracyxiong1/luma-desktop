@@ -193,16 +193,6 @@ impl PointerTarget<Luma> for PointerFocus {
     fn button(&self, seat: &Seat<Luma>, data: &mut Luma, event: &ButtonEvent) {
         // PointerTarget runs under Smithay's pointer lock. The receipt callback
         // must only inspect its captured origin and external resource metadata.
-        if event.state == ButtonState::Released
-            && event.button == 0x110
-            && seat == &data.seat
-            && data
-                .xwayland_cancel_up
-                .take_if(|(source, serial)| *source == self.surface && *serial == event.serial)
-                .is_some()
-        {
-            return;
-        }
         data.issue_shell_button(seat, &self.surface, event);
         if event.state == ButtonState::Pressed || event.button == 0x111 {
             data.observe_clipboard_menu_input(

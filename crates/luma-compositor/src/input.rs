@@ -459,7 +459,9 @@ impl Luma {
             && button == 0x110
             && self.menu_bar_reveal.is_some()
             && self.held_panel_press(Self::is_menu_bar).is_some();
-        if !pressed && self.system_keys.remote_input_cleanup {
+        let draining =
+            !self.pressed_pointer_buttons.is_empty() && Self::draining_xwayland_click(&pointer);
+        if !pressed && (self.system_keys.remote_input_cleanup || draining) {
             self.shell_input.cancel_held(GestureKind::Button, button);
         }
         // Keep ordinary X11 drags ordered if a second edge arrives before
@@ -471,13 +473,11 @@ impl Luma {
         let gesture = self
             .shell_input
             .observe(origin, GestureKind::Button, button, pressed);
-        if !pressed
-            && button == 0x110
+        if !draining
+            && !pressed
             && self.system_keys.remote_input_cleanup
-            && self.cancel_xwayland_click(time)
+            && self.cancel_xwayland_click(time, Some(button))
         {
-            // Wait for real input. Immediate re-entry could race the queued
-            // X11 release and turn a cancelled press back into a click.
             self.x11_title_clicks = Default::default();
             return;
         }
@@ -486,6 +486,22 @@ impl Luma {
             self.pressed_pointer_buttons.insert(button);
         } else {
             self.pressed_pointer_buttons.remove(&button);
+        }
+
+        if draining {
+            // Finish this sequence before hit testing, activating a window,
+            // or refreshing focus under the last physical release.
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    button,
+                    state: button_state,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+            return;
         }
 
         if self.wallpaper_click_button(button, button_state, pointer.current_location(), origin)
