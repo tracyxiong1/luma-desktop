@@ -3218,10 +3218,30 @@ ApplicationWindow {
                     function beginCurrent(key) {
                         if (pendingAction.length) return
                         cancelKeyboard()
+                        // Search updates the model immediately. A following Return
+                        // can arrive before ListView has applied the row changes.
+                        const typedApp = applicationSearch.activeFocus && applicationSearch.length > 0
+                            && searchMode === "app" && !fromPanel && !showingActions
+                        if (typedApp) {
+                            if (applicationSearch.inputMethodComposing || switchingCatalogPage || gridMode) return
+                            resultList.forceLayout()
+                            if (resultList.currentIndex < 0 && resultList.count === 1)
+                                resultList.currentIndex = 0
+                        }
                         const item = applicationList.currentItem
                         if (!item || !opened || desktop.launchMenuOpening(applicationDirectory) !== openingKey) {
                             confirmationStage = !item ? "no_result" : "opening_changed"
                             return
+                        }
+                        if (typedApp) {
+                            const index = resultList.currentIndex
+                            const row = desktop.directory.applicationSearchRow(applicationSearch.text, index)
+                            if (!applicationSearch.activeFocus || !row.id || !item.catalogInfo
+                                    || item.index !== index || item.catalogInfo.id !== row.id
+                                    || item.launchTarget !== row.desktop_id || item.launchFingerprint !== row.entry_fingerprint) {
+                                confirmationStage = "result_changed"
+                                return
+                            }
                         }
                         if (!allowLaunch(item)) {
                             confirmationStage = "unavailable"

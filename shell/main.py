@@ -327,6 +327,15 @@ class ApplicationDirectory(QObject):
     def count(self):
         return len(self._model.rows)
 
+    @Slot(str, int, result='QVariantMap')
+    def applicationSearchRow(self, query, index):
+        if (not self.ready or not self.popup_visible or not query or query != self.query
+                or self.systemMode or self.fileMode or self.system_menu or self.action_desktop_id
+                or not 0 <= index < len(self._model.rows)):
+            return {}
+        row = self._model.rows[index]
+        return {key: row[key] for key in ('id', 'desktop_id', 'entry_fingerprint')}
+
     @Property(bool, notify=changed)
     def systemMode(self):
         return self.query.lstrip().startswith('>')

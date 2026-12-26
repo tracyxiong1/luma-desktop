@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Observe real application directory changes without reopening the Launcher."""
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -12,8 +11,9 @@ import time
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import path_identity, source_digests, wait
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = 'nested-live.desktop'
@@ -207,6 +207,102 @@ def exercise(desk, process, external, record, evidence, *, worktree):
     record('Filtering and clearing resize the result panel without moving its search field')
 
 
+def exercise_quick_return(desk, record, evidence):
+    """Restore one filtered row and press Return in the same physical input burst."""
+    target = 'quick-result.desktop'
+    query = 'zqfastlaunch'
+    probe = ROOT/'tests/clients/launcher_probe.py'
+    for identity, title in ((target, query), ('quick-other.desktop', 'zqfastother')):
+        install_fixture_entry(desk.run/'data', identity, title, [ROOT/'.local/venv/bin/python', probe, title],
+                              visible=True, app_ids=[APP_ID])
+
+    def shell():
+        return helpers.read(desk.run/'shell-state.json')
+
+    def launches():
+        return helpers.read(desk.run/'application-service-state.json').get('launches', [])
+
+    def empty(text=query):
+        state = shell()
+        ui = state['switcher_ui']['catalog_actions']
+        return (state['catalog_query'] == text + 'x' and not state['filtered_catalog']
+                and ui.get('search_focused') and not ui.get('result_desktop_id'))
+
+    wait(lambda: shell().get('application_service_ready'), 'live application directory')
+    desk.click_panel_control('dock', lambda: shell()['switcher_ui']['buttons']['launcher'],
+                             'hover the Launcher control', hovered=lambda: shell()['switcher_ui']['launcher_hovered'])
+    wait(lambda: shell()['switcher_ui'].get('catalog_popup_native_focused')
+         and shell()['switcher_ui']['catalog_actions'].get('search_focused')
+         and target in [row['desktop_id'] for row in shell()['application_catalog']], 'search and fixture ready')
+    desk.send('type', '--clearmodifiers', query + 'x')
+    wait(empty, 'the query has no results')
+    desk.send('key', 'Return')
+    desk.send('key', 'BackSpace')
+    wait(lambda: shell()['switcher_ui']['catalog_actions'].get('result_desktop_id') == target,
+         'the matching application appears without executing the empty confirmation')
+    assert not launches()
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: shell()['launch_actions']['presses'] == 1, 'Return holds this application')
+        desk.send('key', 'x')
+        wait(empty, 'typing invalidates the held result')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: shell()['launch_actions']['presses'] == 0, 'the changed result cancels the old confirmation')
+    assert empty() and not launches()
+    record('no result and a changed query cannot spend a Return press')
+
+    # Empty and single-result menus use the same height. Isolate the
+    # delegate update from legitimate cancellation on popup relocation.
+    delays = () if desk.remote else ('--delay', '0')
+    evidence['held'] = []
+    for text, identity in (('zqfastother', 'quick-other.desktop'), (query, target)) * 3:
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', text + 'x')
+        wait(lambda: empty(text), 'the query has no visible or pending match')
+        desk.send('key', *delays, 'BackSpace', 'keydown', *delays, 'Return')
+        try:
+            def held():
+                state = shell()
+                return state if state['catalog_query'] == text and state['launch_actions']['presses'] == 1 else None
+            state = wait(held, 'a rapid Return holds the current result before release', 3)
+            actions = state['switcher_ui']['catalog_actions']
+            evidence['held'].append(actions.get('result_desktop_id'))
+            assert [row['desktop_id'] for row in state['filtered_catalog']] == [identity]
+            assert actions['result_desktop_id'] == identity
+            desk.send('key', 'x')
+            wait(lambda: empty(text) and not shell()['launch_actions']['presses'],
+                 'the held confirmation is revoked after a query change')
+        except AssertionError:
+            desk.record_launch_state('failed_quick_return', shell())
+            raise
+        finally:
+            desk.send('keyup', 'Return')
+        assert not launches()
+    record('successive quick confirmations follow the current result and cancel before release')
+
+    # No Shell poll or delegate wait between the edit and confirmation.
+    desk.send('key', *delays, 'BackSpace', 'Return')
+    try:
+        wait(lambda: any(row['desktop_id'] == target and row['state'] == 'running' for row in launches()),
+             'immediate Return launches the restored match', 6)
+        wait(lambda: not shell()['catalog_popup_visible'], 'successful launch closes the original popup')
+        window = wait(lambda: desk.window(APP_ID), 'the probe maps its real window')
+        launch, = launches()
+        assert launch['desktop_id'] == target and launch['pid'] == window['pid']
+        calls = [json.loads(line)['command'] for line in (desk.run/'application-authority.jsonl').read_text().splitlines()]
+        evidence['worker_actions'] = {key: calls.count(key) for key in
+                                      ('worker_prepare_plan', 'worker_claim_launch', 'worker_register_instance')}
+        assert all(count == 1 for count in evidence['worker_actions'].values())
+        record('an immediate Return launches only the current application once')
+    finally:
+        state = shell()
+        actions = state['switcher_ui']['catalog_actions']
+        evidence.update(query=state['catalog_query'], rows=[row['desktop_id'] for row in state['filtered_catalog']],
+                        stage=actions.get('confirmation_stage'), selected=actions.get('result_desktop_id'),
+                        launches=[row['desktop_id'] for row in launches()])
+
+
 def exercise_accessible_context(desk, record, evidence):
     def view():
         return helpers.read(desk.run/'shell-state.json')
@@ -330,7 +426,9 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--accessible-context', action='store_true',
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--quick-return', action='store_true', help='confirm a changed search without waiting for paint')
+    modes.add_argument('--accessible-context', action='store_true',
                         help='verify the Launcher dialog title while changing pages')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'launcher-catalog-live-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -339,14 +437,9 @@ def main():
     external = base/'new-system-root/share'
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
-    source_paths = (str(Path(__file__).relative_to(ROOT)), 'scripts/application_catalog_watch.py',
-                    'scripts/desktop_catalog.py', 'scripts/application_service.py', 'shell/Shell.qml',
-                    'shell/main.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py')
     output = dict(passed=False, checks=[], stale_activation={},
                   accessible_context=args.accessible_context,
-                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
-                  source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
-                                 for name in source_paths if (ROOT/name).is_file()})
+                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
         output['checks'].append(dict(name=name, passed=True))
@@ -355,8 +448,14 @@ def main():
     product, bundle, launch = ROOT, None, helpers.launch
     if args.installed_bundle:
         product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
-        output['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
-    output['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+        output['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+    output['source_sha256'] = source_digests(ROOT, product,
+        drivers=(str(Path(__file__).relative_to(ROOT)), 'scripts/verify-session-profile.py', 'scripts/validation.py',
+                 'scripts/validation_remote.py', 'scripts/validation_shell_supervision.py',
+                 'scripts/application_model.py', 'tests/clients/launcher_probe.py'),
+        runtime=('scripts/application_catalog_watch.py', 'scripts/desktop_catalog.py',
+                 'scripts/application_service.py', 'shell/Shell.qml', 'shell/main.py'))
+    output['shell_sha256'] = output['source_sha256']['shell/Shell.qml']
     environment = ({'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.accessible_context
                    else {'XDG_DATA_DIRS': str(external)})
     try:
@@ -370,7 +469,12 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
-                    if args.accessible_context:
+                    wait(lambda: presented_shell(control, run), 'presented Shell and current application service')
+                    if not remote:
+                        wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'native keyboard focus')
+                    if args.quick_return:
+                        exercise_quick_return(desk, record, output.setdefault('quick_return', {}))
+                    elif args.accessible_context:
                         evidence = output['context_observations'] = {}
                         exercise_accessible_context(desk, record, evidence)
                     else:
