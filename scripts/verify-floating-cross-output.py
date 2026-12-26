@@ -25,6 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 RECT = ('x', 'y', 'width', 'height')
 GTK_TRANSFER_MINIMUM = (432, 160)
+# The other fixture starts 40 logical pixels to the right of Notes. End
+# outside the alignment release distance even after crossing its left edge.
+MODE_RESIZE_DISTANCE = 64
 
 
 def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False,
@@ -760,6 +763,36 @@ def resize_handle(desk, window, output, edge='left'):
             round(y * output['scale']))
 
 
+def drag_left_edge(desk, state_of, window, point, scale, distance, sample):
+    # Receiving the button is not enough. The client must also have started
+    # the actual resize on this window before motion is meaningful.
+    def grabbed():
+        metrics = desk.control.request('metrics')
+        sample['grab'] = {key: metrics.get(key) for key in
+                          ('pointer_window', 'pointer_resize_window', 'pointer_grabbed', 'pointer_buttons_pressed')}
+        return (metrics['pointer_buttons_pressed'] == 1 and metrics['pointer_grabbed']
+                and metrics['pointer_resize_window'] == window['id'])
+
+    wait(grabbed, 'the compositor accepts the resize on the original window')
+    x, y = point
+    for step in (1, 2, 3):
+        desk.send('sleep', .08, 'mousemove', x + round(distance * scale * step / 3), y)
+    expected = sample['requested'] = [window['x'] + distance, window['y'], window['width'] - distance, window['height']]
+    observed = sample['observed'] = []
+
+    def matches():
+        current = state_of(window)
+        if current:
+            extent = [current[key] for key in RECT]
+            if not observed or observed[-1] != extent:
+                observed.append(extent)
+                del observed[:-8]
+            if extent == expected:
+                return current
+
+    return wait(matches, 'the held resize commits the exact requested extent')
+
+
 def exercise_switcher_window_gesture(desk, result, output, windows, state_of):
     def metrics():
         return desk.control.request('metrics')
@@ -1125,10 +1158,6 @@ def exercise_resize_mode_change(desk, result, outputs, windows, state_of, captur
     def metrics():
         return desk.control.request('metrics')
 
-    def drag(px, py, dx, scale):
-        for step in (1, 2, 3):
-            desk.send('sleep', .08, 'mousemove', px + round(dx * scale * step / 3), py)
-
     samples = result['resize_mode_changes'] = {}
     for label, original in windows:
         activate_window_menu(desk.control, desk.run, original['id'], desk.send,
@@ -1142,10 +1171,9 @@ def exercise_resize_mode_change(desk, result, outputs, windows, state_of, captur
         sample = samples[label] = dict(before=rect(before))
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
-            drag(x, y, 48, initial['scale'])
-            preview = [before['x'] + 48, before['y'], size[0] - 48, size[1]]
-            wait(lambda: rect(state_of(original)) == preview, 'the held resize commits its first extent')
-            sample['preview'] = preview
+            sample['initial'] = {}
+            held = drag_left_edge(desk, state_of, before, (x, y), initial['scale'], MODE_RESIZE_DISTANCE, sample['initial'])
+            sample['preview'] = rect(held)
             changed = set_mode(True)
             area = changed['work_area']
             target = (min(size[0], area['width']), min(size[1], area['height']))
@@ -1173,9 +1201,8 @@ def exercise_resize_mode_change(desk, result, outputs, windows, state_of, captur
         x, y = resize_handle(desk, restored, returned)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
-            drag(x, y, 16, returned['scale'])
-            fresh = [restored['x'] + 16, restored['y'], size[0] - 16, size[1]]
-            wait(lambda: rect(state_of(original)) == fresh, 'a fresh gesture can resize the same window')
+            sample['fresh'] = {}
+            drag_left_edge(desk, state_of, restored, (x, y), returned['scale'], 16, sample['fresh'])
         finally:
             desk.send('mouseup', 1)
         capture(label + '_fresh_resize_commits', original, returned, (size[0] - 16, size[1]))
@@ -1195,10 +1222,6 @@ def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of
         if current['scale'] == 1.25 and state['display_preview'] and state['display_preview']['presented']:
             return current
 
-    def drag_edge(x, y, dx, scale):
-        for step in (1, 2, 3):
-            desk.send('sleep', .08, 'mousemove', x + round(dx * scale * step / 3), y)
-
     observations = result['preview_hotplug_resizes'] = {}
     for label, original in windows:
         if attach:
@@ -1217,10 +1240,10 @@ def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of
         x, y = resize_handle(desk, before, trial)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
-            drag_edge(x, y, 44, trial['scale'])
-            preview = [before['x'] + 44, before['y'], size[0] - 44, size[1]]
-            preview_window = wait(lambda: w if (w := state_of(original)) and rect(w) == preview else None,
-                                  'the held edge gesture paints a smaller window before changing the connectors')
+            sample['initial'] = {}
+            preview_window = drag_left_edge(desk, state_of, before, (x, y), trial['scale'],
+                                            MODE_RESIZE_DISTANCE, sample['initial'])
+            preview = rect(preview_window)
             sample['before_connector_change'] = preview
             if label == 'notes':
                 pidfd = os.pidfd_open(original['pid'])
@@ -1259,9 +1282,8 @@ def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of
         x, y = resize_handle(desk, current, primary)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
-            drag_edge(x, y, 20, primary['scale'])
-            wait(lambda: rect(state_of(original)) == [current['x']+20, current['y'], size[0]-20, size[1]],
-                 'a fresh resize works under the reverted mode')
+            sample['fresh'] = {}
+            drag_left_edge(desk, state_of, current, (x, y), primary['scale'], 20, sample['fresh'])
         finally:
             desk.send('mouseup', 1)
         final = capture(label + '_fresh_resize_after_preview_hotplug', original, primary, (size[0]-20, size[1]))
