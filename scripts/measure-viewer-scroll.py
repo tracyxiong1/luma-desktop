@@ -135,8 +135,9 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
             burst = wheel(page, link, pointer, direction)
             report['runs'].append(burst)
             burst['offset'] = layout()['contentY'] - original
+            assert observer.poll() is None, 'Browser window pixel observer exited'
+            assert not link['closed'], 'Viewer connection closed during continuous scrolling'
             check_inputs(burst['events'], direction)
-            assert observer.poll() is None and not link['closed']
             assert desk.window('org.luma.Files')['id'] == window['id']
             assert adapter.canvas.bounding_box() == canvas
     samples = [json.loads(row) for row in path.read_bytes().splitlines(keepends=True) if row.endswith(b'\n')]
@@ -153,9 +154,8 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
     report['returned_to_start'] = down['offset'] > 0 and abs(up['offset']) <= 1 and report['final_text_difference'] < .1
     # Files applies 48 logical pixels per discrete notch. Starting at the
     # top can hide a missing down step once the reverse burst hits the edge.
-    if report['viewer']['interactive']:
-        report['expected_down_offset'] = STEPS * 48
-        report['full_down_distance'] = abs(down['offset'] - report['expected_down_offset']) <= 1
+    report['expected_down_offset'] = STEPS * 48
+    report['full_down_distance'] = abs(down['offset'] - report['expected_down_offset']) <= 1
 
 
 def sources(product):
@@ -236,9 +236,14 @@ def measure(args, flags, base, report):
         report['cleanup'] = not Path(live['runtime']).exists() and not (run/'remote-url').exists()
         assert report['cleanup']
         assert report['returned_to_start'], 'Files scroll offset or visible text did not return to the start'
-        assert report.get('full_down_distance', True), 'Files did not receive the full wheel distance'
+        assert report['full_down_distance'], 'Files did not receive the full wheel distance'
     finally:
         probe.unlink(missing_ok=True)
+        transport = run/'remote-transport.json'
+        if transport.is_file():
+            stats = json.loads(transport.read_bytes())
+            report['transport'] = {key: stats[key] for key in
+                ('reason', 'joined_wheel_messages', 'peak_input_bytes', 'peak_output_bytes') if key in stats}
         target.check_seal(report)
         report['sources_unchanged'] = report['sources'] == sources(target.root)
         assert report['sources_unchanged']

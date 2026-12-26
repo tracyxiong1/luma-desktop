@@ -523,6 +523,32 @@ try:
         assert stats['peak_key_batch'] <= 32
         record('buffered typing preserves key and pointer order without starving Pong', stats)
 
+    batches = []
+    with connection(capture_input=batches.append) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        # Once the compositor catches up a read can contain many unmodified
+        # wheel press/release pairs. Retain every notch and the intervening key.
+        pulses = [PointerEvent(mask, 77, 101) for direction in (16, 8) for _ in range(50)
+                  for mask in (direction, 0)]
+        burst = [frame(struct.pack('!BBHH', 5, p.mask, p.x, p.y)) for p in pulses]
+        burst.insert(100, frame(struct.pack('!BBxxI', 4, 1, ord('a'))))
+        pulses.insert(100, KeyEvent(ord('a'), True))
+        client.sendall(b''.join(burst) + frame(refresh))
+        assert read_exact(backend, len(refresh)) == refresh
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        assert [event for batch in batches for event in batch] == pulses
+        assert all(1 <= len(batch) <= 32 for batch in batches)
+        assert [batch for batch in batches if any(isinstance(e, KeyEvent) for e in batch)] == [[pulses[100]]]
+        assert stats['joined_wheel_messages'] > 0
+        record('buffered wheel bursts retain every detent and never cross a key', stats)
+
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        client.sendall(frame(pointer) * 65)
+        finished(thread, stats, {'frame_queue_limit'})
+        record('plain motion cannot bypass the decoded frame queue cap', stats)
+
     with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
         initialize_capture(client, backend)
         client.sendall(frame(b'') * 65)

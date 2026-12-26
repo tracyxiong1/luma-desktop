@@ -59,8 +59,9 @@ class Expired(Exception):
 class BoundedWebSocket(CompatibleWebSocket):
     def __init__(self):
         super().__init__()
-        self.batch_keys = False
+        self.batch_seat = False
         self.joined_key_messages = 0
+        self.joined_wheel_messages = 0
         self.pongs = deque()
         self.expected_pong = None
         self.ping_started = None
@@ -162,30 +163,46 @@ class BoundedWebSocket(CompatibleWebSocket):
                 self.message_started = None
         return frame
 
+    def _batch_seat_frames(self):
+        # The seat validates and dispatches one ordered batch per RPC. Only
+        # join complete adjacent messages from this read, never wait for more.
+        # A key, control frame, fragment, drag or position change ends a wheel
+        # burst. Preserve each press/release, including direction changes.
+        frames = []
+        keys = wheel = 0
+        point = None
+        for frame in self._recv_queue:
+            payload = frame['payload']
+            count = 0
+            button = None
+            if frame['fin'] and frame['opcode'] == 2:
+                if len(payload) in (8, 16) and payload[0] == 4 and (len(payload) == 8 or payload[8] == 4):
+                    count = len(payload) // 8
+                elif len(payload) == 12 and payload[:2] == b'\xff\x00':
+                    count = 1
+                elif len(payload) == 6 and payload[0] == 5:
+                    button = payload[1]
+            press = button in (8, 16, 32, 64)
+            if count and keys and keys + count <= 32:
+                frames[-1]['payload'] += payload
+                keys += count
+                self.joined_key_messages += 1
+            elif (0 < wheel < 32 and (button == 0 if wheel % 2 else press)
+                  and payload[2:] == point):
+                frames[-1]['payload'] += payload
+                wheel += 1
+                self.joined_wheel_messages += 1
+            else:
+                frames.append(frame)
+                keys = count
+                wheel = 1 if press else 0
+                point = payload[2:] if press else None
+        self._recv_queue = frames
+
     def _recv_frames(self):
         result = super()._recv_frames()
-        if self.batch_keys and len(self._recv_queue) > 1:
-            # RFB is a byte stream. Combine only adjacent, complete key
-            # messages already read together. Never wait for another key or
-            # cross a control frame, a fragment or a pointer event.
-            frames = []
-            count = 0
-            for frame in self._recv_queue:
-                payload = frame['payload']
-                keys = 0
-                if frame['fin'] and frame['opcode'] == 2:
-                    if len(payload) in (8, 16) and payload[0] == 4 and (len(payload) == 8 or payload[8] == 4):
-                        keys = len(payload) // 8
-                    elif len(payload) == 12 and payload[:2] == b'\xff\x00':
-                        keys = 1
-                if keys and count and count + keys <= 32:
-                    frames[-1]['payload'] += payload
-                    count += keys
-                    self.joined_key_messages += 1
-                else:
-                    frames.append(frame)
-                    count = keys
-            self._recv_queue = frames
+        if self.batch_seat and len(self._recv_queue) > 1:
+            self._batch_seat_frames()
         # One upstream recv is 4096 bytes. Bound its decoded object queue too.
         if len(self._recv_queue) > 64:
             raise Expired('frame_queue_limit')
@@ -453,7 +470,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     chunk = 16 * 1024 if adaptive else CHUNK
     sample = None
     capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
-    websocket.batch_keys = capture is not None
+    websocket.batch_seat = capture is not None
     watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
@@ -667,8 +684,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
     except OSError:
         stats['reason'] = 'socket_error'
     finally:
-        if websocket.batch_keys:
+        if websocket.batch_seat:
             stats['joined_key_messages'] = websocket.joined_key_messages
+            stats['joined_wheel_messages'] = websocket.joined_wheel_messages
         if stats['reason'] == 'peer_closed':
             # The adapter also reports an abnormal close on EOF. Keep the
             # frame observation separate and omit the peer's free-form text.
