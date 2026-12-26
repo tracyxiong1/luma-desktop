@@ -1122,10 +1122,15 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
          and dual.rect(w) == dual.rect(right), 'original probe is fullscreen on the right only')
     desk.browser_checked(page.locator('#fit'), True)
     desk.browser_checked(page.locator('#resize'), True)
-    viewport(1532, 940, 1.25)
+    # Firefox rounds innerWidth, while the viewer floors the fractional
+    # desktop width to a multiple of four. Aim inside [1532, 1536) so the
+    # canvas is always 1915 pixels wide at 125%, even at fractional zoom.
+    viewport(1534, 940, 1.25)
     measure = page.locator('#desktop').bounding_box()
     assert measure
     expanded_width, expanded_height = (int(measure[key]) // 4 * 4 for key in ('width', 'height'))
+    result['expanded_viewport'] = dict(css_width=measure['width'], aligned_width=expanded_width)
+    assert expanded_width == 1532, measure
     expanded, expanded_left, expanded_right = wait_mode(
         desk, expanded_width, expanded_height, 1.25, secondary_scale or 1.25)
     assert expanded_right['x'] > right['x']
