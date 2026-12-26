@@ -6,13 +6,14 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 import traceback
 
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from validation import DesktopTarget, record_bundle_seal, source_digests, wait
+from validation import DesktopTarget, record_bundle_seal, source_digests, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,46 @@ DESKTOP_ID = APP_ID + '.desktop'
 FIXTURE_DESKTOP_ID = 'org.luma.SettingsFirstFrameProbe.desktop'
 
 
-def delay_settings_connection(run, hold, product):
+def traced_entry(path):
+    # Only the delayed probe runs this code. The ordinary launch stays on
+    # the product's own desktop entry. Write once, after its event loop exits.
+    return f"""
+import json, os, time
+import main as settings
+
+timestamps = dict()
+def stamp(name):
+    if name not in timestamps:
+        timestamps[name] = dict(monotonic_ns=time.monotonic_ns(), process_ns=time.process_time_ns())
+
+show = settings.show_window_with_work_area
+def traced_show(window, *args, **kwargs):
+    stamp('qml_root_created')
+    once = settings.Qt.ConnectionType.SingleShotConnection
+    window.visibleChanged.connect(lambda visible: stamp('shown') if visible else None, once)
+    window.frameSwapped.connect(lambda: stamp('frame_swapped_callback'), once)
+    return show(window, *args, **kwargs)
+
+record = Displays.record
+def traced_record(self):
+    if self.ui.get('sections_open'):
+        stamp('drawer_open')
+    if self.ui.get('section') == 'appearance':
+        stamp('appearance_open')
+    if self.output.get('work_area'):
+        stamp('work_area_available')
+    return record(self)
+
+settings.show_window_with_work_area = traced_show
+Displays.record = traced_record
+stamp('main')
+code = main()
+Path({str(path)!r}).write_text(json.dumps(dict(pid=os.getpid(), timestamps=timestamps)))
+raise SystemExit(code)
+"""
+
+
+def delay_settings_connection(run, hold, product, *, trace=False):
     wrapper = run/'settings-layout-fixture.py'
     wrapper.write_text(f"""
 from pathlib import Path
@@ -47,7 +87,7 @@ def connect(self):
         self._layout_fixture.start(10)
 
 Displays.connect = connect
-raise SystemExit(main())
+{traced_entry(run/'settings-startup.json') if trace else 'raise SystemExit(main())'}
 """)
     data = run/'data'
     entry = data/'applications'/DESKTOP_ID
@@ -58,7 +98,32 @@ raise SystemExit(main())
                           visible=True, app_ids=[APP_ID])
 
 
-def exercise(desk, remote, result, record, product):
+def finish_startup_trace(run, result):
+    # Reuse the Launcher's original before_enter marker. The external waits
+    # bound when a state was first observed, not when it actually changed.
+    rows = [json.loads(line) for line in (run/'launcher-input.jsonl').read_text().splitlines()]
+    assert result['fallback']['pid'] != result['observed']['pid']
+    for label, entry in (('fallback', FIXTURE_DESKTOP_ID), ('observed', DESKTOP_ID)):
+        assert result[label]['launch_desktop_id'] == entry
+        stamps = result['startup_ns'][label]
+        enter, = [row['monotonic_ns'] for row in rows if row['phase'] == 'before_enter'
+                  and row['selected'] == result[label]['launch_desktop_id']]
+        stamps['before_enter'] = enter
+        assert enter <= stamps['mapped'] <= stamps['presented'] <= stamps['close_request'] <= stamps['removed']
+    assert result['startup_ns']['fallback']['removed'] <= result['startup_ns']['observed']['before_enter']
+    probe = json.loads((run/'settings-startup.json').read_text())
+    result['startup_ns']['probe'] = probe
+    assert probe['pid'] == result['fallback']['pid']
+    stamps = result['startup_ns']['fallback']
+    t = {key: value['monotonic_ns'] for key, value in probe['timestamps'].items()}
+    assert stamps['before_enter'] <= t['main'] <= t['qml_root_created'] <= t['shown'] <= stamps['drawer_request']
+    assert t['qml_root_created'] <= t['frame_swapped_callback'] <= stamps['close_request']
+    assert stamps['drawer_request'] <= t['drawer_open'] <= stamps['appearance_request']
+    assert stamps['appearance_request'] <= t['appearance_open'] <= stamps['release_work_area']
+    assert stamps['release_work_area'] <= t['work_area_available'] <= stamps['recovered'] <= stamps['close_request']
+
+
+def exercise(desk, remote, result, record, product, *, trace=False):
     if remote:
         reply = remote.configure_output(640, 480, 1.5)
     else:
@@ -71,7 +136,13 @@ def exercise(desk, remote, result, record, product):
     result['work_area'] = area
     hold = desk.run/'settings-layout.hold'
     hold.touch()
-    delay_settings_connection(desk.run, hold, product)
+    delay_settings_connection(desk.run, hold, product, trace=trace)
+    if trace:
+        result['startup_ns'] = dict(fallback={}, observed={})
+
+    def stamp(label, phase):
+        if trace:
+            result['startup_ns'][label][phase] = time.monotonic_ns()
 
     def view():
         return SESSION['read'](desk.run/'display-settings.json')
@@ -82,8 +153,10 @@ def exercise(desk, remote, result, record, product):
 
     def shown(label, width, height, desktop_id):
         mapped = desk.open_app('System Settings', APP_ID, desktop_id=desktop_id)
+        stamp(label, 'mapped')
         wait(lambda: mapped['id'] in desk.control.request('metrics')['presented_windows'],
              'the original Settings buffer is presented')
+        stamp(label, 'presented')
         observed = desk.window(APP_ID)
         assert (observed['id'], observed['pid']) == (mapped['id'], mapped['pid'])
         result[label] = view = {k: observed[k] for k in ('id','pid','x','y','width','height','buffer')}
@@ -94,9 +167,11 @@ def exercise(desk, remote, result, record, product):
         assert area['y'] <= observed['y'] and observed['y'] + height <= area['y'] + area['height']
         return view
 
-    def close(window):
+    def close(label, window):
+        stamp(label, 'close_request')
         desk.control_click('display-settings.json', APP_ID, 'close')
         wait(lambda: not desk.window(APP_ID), 'the real title-bar Close removes Settings')
+        stamp(label, 'removed')
         wait(lambda: (row := launched(window)) and row['exit_code'] == 0,
              'the application worker sees Settings exit normally')
 
@@ -104,10 +179,13 @@ def exercise(desk, remote, result, record, product):
     wait(lambda: hold.with_suffix('.observed').exists() and view().get('model', {}).get('ready') is False,
          'Settings still has no work-area connection')
     record('Settings has a usable compact first frame with its work-area connection withheld')
+    stamp('fallback', 'drawer_request')
     desk.control_click('display-settings.json', APP_ID, 'sections_button')
     wait(lambda: view()['ui']['sections_open'], 'the compact Settings sections drawer opens')
+    stamp('fallback', 'appearance_request')
     desk.control_click('display-settings.json', APP_ID, 'appearance')
     wait(lambda: view()['ui']['section'] == 'appearance', 'Appearance opens in the same compact Settings window')
+    stamp('fallback', 'release_work_area')
     hold.unlink()
 
     def recovered():
@@ -118,15 +196,18 @@ def exercise(desk, remote, result, record, product):
                 and view().get('model', {}).get('ready') and view()['ui']['section'] == 'appearance')
 
     wait(recovered, 'the original Settings restores its work-area size and keeps Appearance open')
+    stamp('fallback', 'recovered')
     window = desk.window(APP_ID)
     result['recovered_fallback'] = {key: window[key] for key in ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer')}
-    close(fallback)
+    close('fallback', fallback)
     record('the original Settings fits the late work area with Appearance still open and Close available')
 
     fitted = shown('observed', area['width'], area['height'], DESKTOP_ID)
     wait(lambda: view().get('model', {}).get('ready'), 'fresh Settings reports the actual output')
-    close(fitted)
+    close('observed', fitted)
     record('the normal Settings launch presents the actual work-area dimensions and closes normally')
+    if trace:
+        finish_startup_trace(desk.run, result)
 
 
 def output_description(output):
@@ -454,6 +535,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
+    parser.add_argument('--startup-trace', action='store_true',
+                        help='record the existing delayed and ordinary Settings launch checks without extra polls')
     parser.add_argument('--arrangement-atspi', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -461,7 +544,11 @@ def main():
         parser.error('Assertions required')
     if args.arrangement_atspi and not args.compact_primary:
         parser.error('--arrangement-atspi requires --compact-primary')
-    report = Path(tempfile.mkdtemp(prefix='settings-initial-layout-', dir=ROOT/'.local/verification'))
+    if args.startup_trace and args.compact_primary:
+        parser.error('--startup-trace requires the delayed and ordinary launch checks')
+    parent = verification_root(ROOT)
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    report = Path(tempfile.mkdtemp(prefix='settings-initial-layout-', dir=parent))
     print(report, flush=True)
     run = report/'live'
     home = report/'home'
@@ -505,7 +592,7 @@ def main():
                     if args.compact_primary:
                         exercise_compact(desk, result, record, accessibility)
                     else:
-                        exercise(desk, remote, result, record, product)
+                        exercise(desk, remote, result, record, product, trace=args.startup_trace)
                 finally:
                     if accessibility:
                         accessibility.close()
