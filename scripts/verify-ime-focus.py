@@ -111,11 +111,15 @@ def main():
     parser.add_argument('--ime-backports', action='store_true', help='use the original Debian Backports Fcitx in checkout runs')
     parser.add_argument('--reconnect-preedit', action='store_true',
                         help='alternate Disconnect and page reload with an uncommitted Fcitx candidate')
+    parser.add_argument('--restore-bandwidth-checkbox', action='store_true',
+                        help='model form restoration on HD reload without selecting a manual encoding')
     args = parser.parse_args()
     if not __debug__:
         parser.error('assertions are required')
     if not 1 <= args.cycles <= 100:
         parser.error('cycles must be in 1..100')
+    if args.restore_bandwidth_checkbox and not (args.direct_desktop and args.reconnect_preedit and args.cycles >= 2):
+        parser.error('--restore-bandwidth-checkbox requires HD preedit reconnects and at least two cycles')
     if args.installed_bundle and (args.stock_capture or args.stock_ime or args.ime_backports):
         parser.error('installed bundles select their own capture and input method runtimes')
     if args.direct_desktop and args.stock_capture:
@@ -138,6 +142,7 @@ def main():
               'ime_wayland_debug': env.get('LUMA_IME_WAYLAND_DEBUG', '0'),
               'text_input': 'paired XTest key events on the private browser display',
               'reconnect_preedit': args.reconnect_preedit, 'mode': mode,
+              'restore_bandwidth_checkbox': args.restore_bandwidth_checkbox,
               'browser_engine': 'firefox' if firefox else 'chromium', 'document_requests': 0,
               'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'browser_fixture_sha256': hashlib.sha256((ROOT / 'scripts/browser_fixture.py').read_bytes()).hexdigest()}
@@ -226,6 +231,21 @@ def main():
             page.goto(link)
             page.locator('body[data-state="connected"]').wait_for()
             result['viewer'] = viewer.read(mode)
+            if args.restore_bandwidth_checkbox:
+                # Model a restored form control before the Luma module runs.
+                # Do not dispatch a change event or write a user preference.
+                page.add_init_script('''(() => {
+                    const restore = new MutationObserver(() => {
+                        const field = document.querySelector('#bandwidth-saving');
+                        if (!field) return;
+                        restore.disconnect();
+                        if (field.dataset.mode === undefined) {
+                            field.checked = true;
+                            field.dataset.restoredForTest = '1';
+                        }
+                    });
+                    restore.observe(document, {childList: true, subtree: true});
+                })()''')
             browser.focus()
 
             def observe_document(request):
@@ -318,6 +338,14 @@ def main():
                     button('#reconnect')
                 page.locator('body[data-state="connected"]').wait_for(timeout=15000)
                 generation = wait(lambda: new_lease(stale, lease()), 'a new authenticated lease')
+                if args.direct_desktop and method == 'reload':
+                    encoding = attempt['encoding'] = page.locator('#bandwidth-saving').evaluate('''field => ({
+                        restored: field.dataset.restoredForTest === '1',
+                        mode: field.dataset.mode,
+                        saved: JSON.parse(sessionStorage.getItem('luma.viewer.encoding'))?.bandwidthSaving ?? null
+                    })''')
+                    if args.restore_bandwidth_checkbox:
+                        assert encoding == {'restored': True, 'mode': 'automatic', 'saved': None}
                 observed = viewer.read(mode)
                 assert observed['dpr'] == dpr and output()['scale'] == dpr
                 expect_editor(lambda: clean_preedit(focused=True),
@@ -343,6 +371,7 @@ def main():
                               'fresh English input reaches the same editor', expected_text=expected + ' x')
                 result.pop('reconnect_attempt')
                 return {'method': method, 'window': original['id'], 'retained_mode': bool(entered['preedit']),
+                        'encoding': attempt.get('encoding'),
                         'lease_generation': generation, 'viewer': observed}
 
             identity = result['editor'] = editor_identity(app())
