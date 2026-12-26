@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/canvas-damage.js', import.meta.url));
-const { installCanvasDamage, copyVisibleStrip } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+const { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
 class Display {
   constructor() {
@@ -157,4 +157,216 @@ test('side strips reuse only the untouched gap before another draw or flip', () 
     assert.equal(copy(change === 'strip' ? 199 : 800, change === 'prior' ? 499 : 520),
                  change === 'none');
   }
+});
+
+test('during HD scrolling, a buffered pair still accepts non-vertical or disjoint sources', () => {
+  const rect = {x:320, y:80, width:1024, height:640, rects:2};
+  const display = new Display();
+  const canvas = {width:2560, height:1600, getContext: () => ({
+    getImageData: () => ({data:new Uint8ClampedArray(rect.width * rect.height * 4)})
+  })};
+  let draws = 0;
+  display.blitImage = () => draws++;
+  for (const [sx, sy] of [[321,80], [320,80], [330,82], [320,720]]) {
+    const packet = Uint8Array.of(sx>>8,sx&255,sy>>8,sy&255, 0,0,0,0, 0,1,0,1, 0,0,0,0);
+    const socket = {rQlen:16, rQslice:(a,b) => packet.subarray(a,b),
+      rQskipBytes(n) { this.rQlen -= n; }};
+    const copy = props => copyVisibleStrip(display, canvas, socket, {...rect,...props}, true, false, true);
+    assert.equal(copy(), false);
+    packet[15] = 1;
+    socket.rQlen = 15;
+    assert.equal(copy(), false);
+    socket.rQlen = 16;
+    assert.equal(copy({rects:1}), false);
+    assert.equal(copy({height:1025}), false);
+    assert.equal(socket.rQlen, 16);
+    assert.ok(copy());
+    assert.equal(socket.rQlen, 12);
+  }
+  assert.equal(draws, 4);
+});
+
+test('large scroll readback needs sustained fast copies and retires after an expensive read', () => {
+  for (const duration of [0, -1, 1, 6.25, NaN]) assert.equal(scrollCopySamples(1, false, duration), 0);
+  let count = scrollCopySamples(0, false, 0.1);
+  assert.equal(count, 1);
+  assert.equal(scrollCopySamples(count, true, 0.2), 1);
+  count = scrollCopySamples(count, false, 0.3);
+  assert.equal(count, 2);
+  assert.equal(scrollCopySamples(count, true, 5.5), 2);
+  count = scrollCopySamples(count, true, 16);
+  assert.equal(count, null);
+  for (const ms of [0.1, 0.1, 0.1]) {
+    count = scrollCopySamples(count, false, ms);
+    assert.equal(count, null);
+  }
+});
+
+test('a split HD copy can switch decoders between frames without consuming the next header', () => {
+  const display = new Display();
+  installCanvasDamage(display);
+  const rect = {x:100, y:0, width:1024, height:512, rects:2};
+  const packet = Uint8Array.of(0,100,0,96,0x55);
+  let end = 3, offset = 0, reads = 0;
+  const socket = {
+    get rQlen() { return end - offset; },
+    rQslice: (a,b) => packet.subarray(offset+a, offset+b),
+    rQskipBytes(n) { assert.equal(n, 4); offset += n; }
+  };
+  const data = new Uint8ClampedArray(rect.width * rect.height * 4);
+  const canvas = {width:2560, height:1600, getContext: () => ({
+    getImageData() { reads++; return {data}; }
+  })};
+  display.blitImage = (x,y,w,h) => display._damage(x,y,w,h);
+  const canSample = () => largeScrollBand(display, canvas, socket, rect);
+  const copy = scrolling => copyVisibleStrip(display, canvas, socket, rect, true, false, scrolling);
+  assert.equal(canSample(), false);
+  assert.equal(copy(true), false);
+  assert.equal(offset, 0);
+
+  end = packet.length;
+  assert.ok(canSample());
+  assert.equal(copy(false), false);
+  assert.deepEqual(socket.rQslice(0,4), packet.subarray(0,4));
+  socket.rQskipBytes(4); // Ordinary decoder consumes the original source.
+  display._damage(rect.x, rect.y, rect.width, rect.height);
+  for (const sy of [80, 64]) {
+    assert.equal(socket.rQslice(0,1)[0], 0x55);
+    offset = 0;
+    packet[3] = sy;
+    assert.equal(canSample(), false);
+    display.flip();
+    canvas.width--;
+    assert.equal(canSample(), false);
+    assert.equal(copy(true), false);
+    canvas.width++;
+    assert.ok(canSample());
+    assert.ok(copy(true));
+    assert.equal(socket.rQlen, 1);
+  }
+  assert.equal(reads, 2);
+});
+
+test('large first HD scroll band reuses only valid, unchanged visible pixels', () => {
+  const display = new Display();
+  const socket = {rQlen: 4, rQslice: () => [0, 100, 0, 96], rQskipBytes(n) { this.rQlen -= n; }};
+  const rect = {x:100, y:0, width:1530, height:880, rects:2};
+  let draws = 0;
+  const data = new Uint8ClampedArray(1530 * 880 * 4);
+  const canvas = {width:2560, height:1600, getContext: () => ({
+    getImageData(...values) {
+      assert.deepEqual(values, [100,96,1530,880]);
+      return {data};
+    }
+  })};
+  display.blitImage = (x,y,w,h,pixels,offset) => {
+    assert.deepEqual([x,y,w,h,offset], [100,0,1530,880,0]);
+    assert.equal(pixels, data);
+    draws++;
+  };
+  const copy = (props, opts = [true,false,true]) =>
+    copyVisibleStrip(display, canvas, socket, {...rect,...props}, ...opts);
+  for (const change of [{x:101}, {y:96}, {y:976}, {width:160}, {width:2000}, {rects:1}])
+    assert.equal(copy(change), false);
+  for (const flags of [[false,false,true],[true,true,true],[true,false,false]])
+    assert.equal(copy({}, flags), false);
+  socket.rQlen = 3;
+  assert.equal(copy({}), false);
+  socket.rQlen = 4;
+  display.waiting = true;
+  assert.equal(copy({}), false);
+  display.waiting = false;
+  display._damage(34,57,20,6);
+  assert.equal(copy({}), false);
+  display.flip();
+  assert.equal(socket.rQlen, 4);
+  assert.equal(draws, 0);
+  assert.equal(copy({}), true);
+  assert.equal(socket.rQlen, 0);
+  assert.equal(draws, 1);
+});
+
+function scrollCopy(display, {x, y, width, height, sy}, leading = true) {
+  const packet = Uint8Array.of(x >> 8, x & 255, sy >> 8, sy & 255, 0x55);
+  const socket = {rQlen:packet.length, rQslice:(a,b) => packet.subarray(a,b),
+    rQskipBytes(n) { assert.equal(n, 4); this.rQlen -= n; }};
+  let data;
+  let reads = 0, draws = 0;
+  const canvas = {width:2560, height:1600, getContext: () => ({
+    getImageData(...args) {
+      assert.deepEqual(args, [x, sy, width, height]);
+      reads++;
+      data = new Uint8ClampedArray(width * height * 4);
+      return {data};
+    }
+  })};
+  display.blitImage = (dx,dy,w,h,pixels,offset) => {
+    assert.deepEqual([dx,dy,w,h,offset], [x,y,width,height,0]);
+    assert.equal(pixels, data);
+    draws++;
+    display._damage(dx,dy,w,h);
+  };
+  const copied = copyVisibleStrip(display, canvas, socket,
+    {x,y,width,height,rects:2}, leading, false, true);
+  assert.deepEqual([reads,draws,socket.rQlen], copied ? [1,1,1] : [0,0,5]);
+  return copied;
+}
+
+test('large HD scroll bands respect both viewport edges and inclusive area limits', () => {
+  const min = {x:1536, y:1088, width:1024, height:512, sy:1087};
+  const max = {x:1024, y:544, width:1536, height:1024, sy:576};
+  for (const rect of [min, max]) {
+    assert.ok(scrollCopy(new Display(), rect));
+    assert.ok(scrollCopy(new Display(), {...rect, y:rect.sy, sy:rect.y}));
+  }
+  for (const props of [{x:1537}, {y:1089}, {sy:1089}, {width:1023}])
+    assert.equal(scrollCopy(new Display(), {...min, ...props}), false);
+  assert.equal(scrollCopy(new Display(), {...max, x:1000, width:1537}), false);
+  for (const crop of [{x:1}, {y:1}, {w:2559}, {h:1599}]) {
+    const display = new Display();
+    Object.assign(display._viewportLoc, crop);
+    assert.equal(scrollCopy(display, {...min, x:512, y:80, sy:96}), false);
+  }
+});
+
+test('after a large scroll, only the exact untouched gap on the same display is safe', () => {
+  for (const x of [1535, 1536, 1537]) {
+    const display = new Display();
+    installCanvasDamage(display);
+    assert.ok(scrollCopy(display, {x:512, y:64, width:1024, height:768, sy:96}));
+    assert.ok(scrollCopy(display, {x:1640, y:96, width:96, height:80, sy:128}, false));
+    const gap = {x, y:96, width:104, height:80, sy:128};
+    const other = new Display();
+    installCanvasDamage(other);
+    Object.assign(other._damageBounds, display._damageBounds);
+    assert.equal(scrollCopy(other, gap, false), false);
+    assert.equal(scrollCopy(display, gap, false), x === 1536);
+  }
+});
+
+test('unavailable visible pixels leave a complete CopyRect for the normal decoder', () => {
+  const display = new Display();
+  const rect = {x:100, y:0, width:1024, height:512, rects:2};
+  const packet = Uint8Array.of(0,100,0,96,0x55);
+  const socket = {rQlen:packet.length, rQslice:(a,b) => packet.subarray(a,b),
+    rQskipBytes() { assert.fail('only the decoder may consume the coordinates'); }};
+  const canvas = {width:2560, height:1600};
+  const copy = () => copyVisibleStrip(display, canvas, socket, rect, true, false, true);
+  display.blitImage = () => assert.fail('missing pixels must not reach the display');
+  for (const context of [null, {isContextLost:() => true},
+      {getImageData() { throw new Error('readback unavailable'); }},
+      {getImageData:() => null}, {getImageData:() => ({data:new Uint8ClampedArray(4)})}]) {
+    canvas.getContext = () => context;
+    const result = copy();
+    assert.equal(result, null);
+    assert.equal(scrollCopySamples(2, result, 0.1), null);
+    assert.equal(socket.rQlen, packet.length);
+  }
+
+  // A failed write can already have modified the buffer. Never replay it.
+  const data = new Uint8ClampedArray(rect.width * rect.height * 4);
+  canvas.getContext = () => ({getImageData:() => ({data})});
+  display.blitImage = () => { throw new Error('write failed'); };
+  assert.throws(copy, /write failed/);
+  assert.equal(socket.rQlen, packet.length);
 });

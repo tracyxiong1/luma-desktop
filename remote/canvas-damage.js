@@ -91,18 +91,51 @@ export function installCanvasDamage(display) {
 }
 
 // A second canvas self-copy can force a snapshot of the entire HD buffer.
-// Read the first large band only when another CopyRect header is already
-// buffered. Never wait for that header or consume any part of it.
-export function copyVisibleStrip(display, canvas, socket, rect, leading = false, compact = false) {
+// Never wait for the next header or consume any part of it.
+function bufferedCopyPair(socket, {width, height, rects}, compact) {
+  const area = width * height;
+  if (area < (compact ? 64 : 384) * 1024 || area > (compact ? 384 : 1024) * 1024 ||
+      rects < 2 || socket.rQlen < 16) return false;
+  const next = socket.rQslice(12, 16);
+  return !next[0] && !next[1] && !next[2] && next[3] === 1;
+}
+
+// Use only a complete, overlapping vertical move as a timing sample.
+// The next rectangle may still be in transit.
+export function largeScrollBand(display, canvas, socket, {x, y, width, height, rects}) {
+  const area = width * height;
+  if (!(rects >= 2 && area >= 512 * 1024 && area <= 1536 * 1024) ||
+      socket.rQlen < 4 || display.pending()) return false;
+  const view = display._viewportLoc, dirty = display._damageBounds;
+  if (view.x || view.y || view.w !== canvas.width || view.h !== canvas.height ||
+      x + width > view.w || y + height > view.h ||
+      dirty.left < dirty.right || dirty.top < dirty.bottom) return false;
+  const coords = socket.rQslice(0, 4);
+  const sx = coords[0] * 256 + coords[1], sy = coords[2] * 256 + coords[3];
+  return sx === x && sy !== y && sy + height <= view.h && Math.abs(sy - y) < height;
+}
+
+// A large draw that returns in a fraction of a millisecond may defer a
+// costly snapshot to the end of this task. An eager renderer already paid
+// the cost. Require two fast draws, ignoring zero-resolution clocks.
+export function scrollCopySamples(previous, readback, ms) {
+  // A costly read can otherwise recur after every two fast draws.
+  // Leave single-band reads off until this preview ends.
+  if (previous === null || readback === null || (readback && ms >= 16)) return null;
+  if (readback) return previous;
+  return ms > 0 && ms < 1 ? Math.min(2, previous + 1) : 0;
+}
+
+export function copyVisibleStrip(display, canvas, socket, rect, leading = false, compact = false, scrolling = false) {
   const {x, y, width, height} = rect;
   const view = display._viewportLoc;
   const dirty = display._damageBounds;
-  if (leading) {
-    if (width * height < (compact ? 64 : 384) * 1024 || width * height > (compact ? 384 : 1024) * 1024 ||
-        rect.rects < 2 || socket.rQlen < 16) return false;
-    const next = socket.rQslice(12, 16);
-    if (next[0] || next[1] || next[2] || next[3] !== 1) return false;
-  } else if (width * height > (compact ? 384 : 96) * 1024) return false;
+  // A single tall vertical scroll can also trigger a snapshot of the entire
+  // backbuffer. Read the previous visible source only for the first band,
+  // before any decoder has changed the destination in this update.
+  if (leading && !bufferedCopyPair(socket, rect, compact) &&
+      !(scrolling && !compact && largeScrollBand(display, canvas, socket, rect))) return false;
+  if (!leading && width * height > (compact ? 384 : 96) * 1024) return false;
   if (!width || !height ||
       view.x || view.y || view.w !== canvas.width || view.h !== canvas.height ||
       x + width > view.w || y + height > view.h || display.pending() || socket.rQlen < 4)
@@ -117,7 +150,17 @@ export function copyVisibleStrip(display, canvas, socket, rect, leading = false,
     if (!previous || overlaps(previous.bounds) || overlaps(previous.strip)) return false;
   }
   const bounds = !leading && stripDamage.has(display) && {...dirty};
-  const pixels = canvas.getContext('2d').getImageData(sx, sy, width, height);
+  // A failed read returns null so the decoder gets the untouched packet
+  // and this preview pauses sampling. A failed write must never be replayed.
+  let pixels;
+  try {
+    const context = canvas.getContext('2d');
+    if (!context || context.isContextLost?.()) return null;
+    pixels = context.getImageData(sx, sy, width, height);
+  } catch {
+    return null;
+  }
+  if (pixels?.data?.byteLength !== width * height * 4) return null;
   display.blitImage(x, y, width, height, pixels.data, 0);
   if (bounds) stripDamage.set(display, {bounds, strip:{left:x, top:y, right:x+width, bottom:y+height}});
   socket.rQskipBytes(4);

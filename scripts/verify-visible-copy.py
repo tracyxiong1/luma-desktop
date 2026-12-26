@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Compare overlapping HD scroll copies with an independent canvas in Chromium."""
+"""Compare overlapping HD scroll copies with an independent canvas in a private browser."""
+import argparse
 import base64
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--firefox-executable', type=Path, help='Use a Playwright-compatible Firefox')
+args = parser.parse_args()
+
 source = Path(__file__).resolve().parents[1] / 'remote/canvas-damage.js'
 module = 'data:text/javascript;base64,' + base64.b64encode(source.read_bytes()).decode()
 
 with sync_playwright() as driver:
-    browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
+    if args.firefox_executable:
+        browser = driver.firefox.launch(executable_path=args.firefox_executable.resolve())
+    else:
+        browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
     try:
         page = browser.new_page()
         result = page.evaluate("""async url => {
@@ -41,7 +49,7 @@ with sync_playwright() as driver:
                 }
             }
             let checked = 0;
-            for (const dy of [-24,-5,5,24,-96,96]) {
+            for (const dy of [-24,-5,5,24,-96,96,-137,137]) {
                 back.putImageData(image,0,0);
                 expected.putImageData(image,0,0);
                 const display = new Display();
@@ -51,14 +59,19 @@ with sync_playwright() as driver:
                 const compact = Math.abs(dy) === 96;
                 const bands = [[144,516,888,140],[144,656,448,202],[808,656,224,202],[144,858,888,194]];
                 if (dy > 0) bands.reverse();
-                const copies = compact ? bands.map((r,i)=>[...r,i===0]) : [[311,286,1905,435,true],[311,760,273,68,false],[1144,760,1072,68,false]];
+                const single = Math.abs(dy) === 137;
+                const copies = single
+                    ? [[278,236,1530,880,true],[0,236,96,880,false],[1888,236,96,880,false]]
+                    : compact ? bands.map((r,i)=>[...r,i===0])
+                    : [[311,286,1905,435,true],[311,760,273,68,false],[1144,760,1072,68,false]];
                 for (const [x,y,width,height,leading] of copies) {
                     const sy = y-dy;
                     const packet = Uint8Array.of(x>>8,x,sy>>8,sy,0,0,0,0,0,0,0,0,0,0,0,1);
-                    const socket = {rQlen:packet.length, rQslice:(a,b)=>packet.subarray(a,b),
+                    const bytes = single ? packet.subarray(0,4) : packet;
+                    const socket = {rQlen:bytes.length, rQslice:(a,b)=>bytes.subarray(a,b),
                         rQskipBytes(n) { this.rQlen -= n; }};
-                    if (!copyVisibleStrip(display,front.canvas,socket,{x,y,width,height,rects:2},leading,compact)
-                        || socket.rQlen !== 12) throw Error('copy did not consume one source position');
+                    if (!copyVisibleStrip(display,front.canvas,socket,{x,y,width,height,rects:2},leading,compact,single)
+                        || socket.rQlen !== bytes.length-4) throw Error('copy did not consume one source position');
                     expected.drawImage(expected.canvas,x,sy,width,height,x,y,width,height);
                     const pixels = ctx => new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);
                     const reference = pixels(expected);
@@ -68,6 +81,6 @@ with sync_playwright() as driver:
             }
             return checked;
         }""", module)
-        print(f'{result} intermediate HD canvases matched')
+        print(f'{browser.browser_type.name} {browser.version} matched {result} intermediate HD canvases')
     finally:
         browser.close()

@@ -5,7 +5,7 @@ import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
-import { installCanvasDamage, copyVisibleStrip } from '/canvas-damage.js';
+import { installCanvasDamage, copyVisibleStrip, largeScrollBand, scrollCopySamples } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { wholePixels, wheelBurst, wheelUnit } from '/wheel-input.js';
 import { RemoteVideo } from '/video.js';
@@ -245,6 +245,7 @@ class ClearRFB extends RFB {
   constructor(...args) {
     super(...args);
     installCanvasDamage(this._display);
+    this.quickCopies = 0;
     this.initialUpdateReceived = false;
     this.initialPullDeferred = true;
     this.continuousStopPending = false;
@@ -828,11 +829,19 @@ class ClearRFB extends RFB {
   }
   _handleDataRect() {
     const compact = this._fbWidth * this._fbHeight <= 2 * 1024 * 1024;
-    const strip = this._FBU.encoding === encodings.encodingCopyRect &&
+    const canCopy = this._FBU.encoding === encodings.encodingCopyRect &&
       this.fullFrameReady && !this.waitingForOutputBoundary && (!compact || (hd.checked && this.pixelCarry)) &&
-      this._canvas.width === this._fbWidth && this._canvas.height === this._fbHeight &&
-      copyVisibleStrip(this._display, this._canvas, this._sock, this._FBU, compact ? !this.copiedPixels : !this.frameCopied, compact);
+      this._canvas.width === this._fbWidth && this._canvas.height === this._fbHeight;
+    const sample = canCopy && hd.checked && !compact && !this.frameCopied && this.scrollPreviewQuality &&
+      this.quickCopies !== null && performance.now() - this.lastWheelAt < 160 &&
+      largeScrollBand(this._display, this._canvas, this._sock, this._FBU);
+    const started = sample && performance.now();
+    const strip = canCopy && copyVisibleStrip(this._display, this._canvas, this._sock, this._FBU,
+      compact ? !this.copiedPixels : !this.frameCopied, compact, sample && this.quickCopies === 2);
     const complete = strip || super._handleDataRect();
+    if (sample && complete) {
+      this.quickCopies = scrollCopySamples(this.quickCopies, strip, performance.now() - started);
+    }
     if (complete && this.standardJPEG && !this.health?.limits?.recovery_quality &&
         this._FBU.encoding !== encodings.encodingCopyRect) {
       this.changedPixels = (this.changedPixels || 0) + this._FBU.width * this._FBU.height;
@@ -907,6 +916,7 @@ class ClearRFB extends RFB {
     return this.outputRefresh;
   }
   invalidateFrameCoverage(width, height) {
+    this.quickCopies = 0;
     clearTimeout(this.copyRepaint);
     this.fullFrameReady = false;
     this.unpaintedFrame = [[0, 0, width, height]];
@@ -1365,6 +1375,7 @@ class ClearRFB extends RFB {
     this.endHDScroll();
   }
   endHDScroll() {
+    if (this.quickCopies === null) this.quickCopies = 0;
     this.wheelTailTimer = null;
     this.lastWheelFrameStart = undefined;
     clearTimeout(this.scrollTailPull);
@@ -1980,6 +1991,7 @@ hd.addEventListener('change', () => {
     rfb.restoreTextTimer = null;
     clearTimeout(rfb.scrollEnd);
     rfb.scrollPreviewQuality = 0;
+    rfb.quickCopies = 0;
     rfb.standardScrollUntil = 0;
     rfb.standardScrollBitsPerMs = undefined;
     rfb._sendEncodings();
