@@ -307,6 +307,14 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         x11_box = wait(lambda: (helpers.read(run/'x11-geometry.json') or {}).get('file_drag_source'),
                        'actual XWayland drag widget')
 
+    def check_x11_source(source):
+        # A retired drag icon must not withdraw the still-mapped source.
+        binding = source.get('x11_owner')
+        assert (binding and binding == x11_window['x11_owner'] and source['visible']
+                and source['mapped'] and source['buffer']), dict(
+                    window=x11_id, visible=source.get('visible'), mapped=source.get('mapped'),
+                    initial=x11_window['x11_owner']['binding'], current=(binding or {}).get('binding'))
+
     def activate_source():
         window_menu(files_id)
         return wait(lambda: next((w for w in application.windows(control, application.FILES)
@@ -453,6 +461,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         else:
             x11_payload.write_text(''.join(path.as_uri()+'\r\n' for path in paths), encoding='ascii', newline='')
             origin = next(w for w in desk.state()['windows'] if w['id'] == x11_id)
+            if capability_change:
+                check_x11_source(origin)
             if fullscreen_source:
                 def source_geometry():
                     value = helpers.read(run/'x11-geometry.json') or {}
@@ -1593,9 +1603,22 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         entry.write_bytes(incompatible_entry)
         wait(lambda: declaration(False), 'the file capability changes while the original drag remains held')
         assert control.request('metrics')['pointer_internal_pressed_count'] == 1
+        released_ns = time.monotonic_ns() if previous is not None else None
         desk.send('mouseup', 1)
         wait(lambda: not dock_button(documents.DESKTOP, active=True), 'releasing the old drop clears its highlight')
         check_source(previous, False)
+        if previous is not None:
+            completed = time.monotonic_ns()
+            state = desk.state()
+            original = next((w for w in state['windows'] if w['id'] == x11_id), {})
+            (base/'dock-capability-source.json').write_text(json.dumps(dict(
+                release_to_finished_ms=(completed-released_ns)/1e6, window=x11_id,
+                mapped=original.get('mapped'), visible=original.get('visible'),
+                initial=x11_window['x11_owner']['binding'],
+                current=(original.get('x11_owner') or {}).get('binding'),
+                owners=state['window_owners'],
+            ), indent=2)+'\n')
+            check_x11_source(original)
         assert not review().get('request') and launches() == original_count
         entry.write_bytes(previous_entry)
         wait(lambda: declaration(True), 'the next drag can use the restored application capability')
