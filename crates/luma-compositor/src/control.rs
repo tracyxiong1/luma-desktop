@@ -1912,6 +1912,13 @@ impl Luma {
             _ => Vec::new(),
         }
         .into_iter();
+        // The stacking order cannot change during this snapshot. Resolve
+        // fullscreen occlusion once per output, never across control turns.
+        let fullscreen_by_output: Vec<_> = self
+            .space
+            .outputs()
+            .map(|output| (output, self.foreground_fullscreen_on(output)))
+            .collect();
         let mut windows_changed = false;
         let mut windows: Vec<_> = self
             .space
@@ -1993,7 +2000,9 @@ impl Luma {
                 let modal_target = self.modal_target(window);
                 let can_center = self.can_center_window(window);
                 let (files_receiver_version, showing_trash) = self.files_window_receiver(window);
-                let visible = self.window_is_presented(window);
+                let visible = fullscreen_by_output.iter().any(|(output, fullscreen)| {
+                    self.window_is_presented_on(window, output, fullscreen.as_ref())
+                });
                 let presentation = visible.then(|| self.presentation_fit(window)).flatten().map(|fit| {
                     let origin = fit.project(location.to_f64());
                     json!({"x":origin.x, "y":origin.y, "scale":fit.scale,
