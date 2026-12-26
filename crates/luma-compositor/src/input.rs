@@ -17,6 +17,7 @@ use crate::state::Luma;
 #[derive(PartialEq)]
 enum FileTarget {
     Wayland,
+    Sibling,
     X11,
 }
 
@@ -239,7 +240,7 @@ impl Luma {
                     // targets such as GTK3 wait for motion before negotiating
                     // the offer, even when the user stops at the entry point.
                     let entering = under.as_ref().is_some_and(|(focus, _)| {
-                        self.foreign_file_target(pos, focus) == Some(FileTarget::Wayland)
+                        self.file_target(pos, focus, None) == Some(FileTarget::Wayland)
                             && self
                                 .surface_under(pointer.current_location())
                                 .is_none_or(|(old, _)| old != *focus)
@@ -787,16 +788,18 @@ impl Luma {
         }
     }
 
-    fn foreign_file_target(
+    fn file_target(
         &self,
         pos: Point<f64, Logical>,
         focus: &crate::pointer_focus::PointerFocus,
+        start: Option<GrabStartData<Self>>,
     ) -> Option<FileTarget> {
         use smithay::reexports::wayland_server::Resource;
         use smithay::wayland::seat::WaylandFocus;
         let source = self.dock_file_drag_source.as_ref()?;
-        if !source.is_alive()
-            || source.id().same_client_as(&focus.surface.id())
+        let same_client = source.id().same_client_as(&focus.surface.id());
+        if (same_client && start.is_none())
+            || !source.is_alive()
             || !self.client_pointer_drag_active()
         {
             return None;
@@ -804,6 +807,24 @@ impl Luma {
         let (window, _) = self.window_under(pos)?;
         if self.is_shell(window) {
             return None;
+        }
+        if same_client {
+            // A delayed start can miss the whole crossing between two
+            // toplevels of one application. Leave local row handling,
+            // subsurfaces and ordinary pointer motion to the client.
+            let start = start?;
+            let origin = start.focus?.0.surface;
+            if start.button != 0x110
+                || !origin.is_alive()
+                || !source.id().same_client_as(&origin.id())
+                || window.toplevel()?.wl_surface() != &focus.surface
+            {
+                return None;
+            }
+            let from =
+                self.window_for_keyboard_focus(&crate::focus::KeyboardFocus::Wayland(origin))?;
+            return (from != *window && from.toplevel().is_some() && !self.is_shell(&from))
+                .then_some(FileTarget::Sibling);
         }
         if window.x11_surface().is_some() {
             return (window.wl_surface().as_deref() == Some(&focus.surface))
@@ -813,7 +834,7 @@ impl Luma {
     }
 
     // A slow source may start its drag after the last real motion has
-    // already crossed into another client. Give that grab its first focus.
+    // already crossed into another window. Give that grab its first focus.
     pub(crate) fn enter_stationary_file_target(&mut self, origin: crate::shell_input::InputOrigin) {
         if self.session_locked()
             || !self.cursor.inside
@@ -831,7 +852,7 @@ impl Luma {
         let Some(target) = self.surface_under(pos) else {
             return;
         };
-        let Some(kind) = self.foreign_file_target(pos, &target.0) else {
+        let Some(kind) = self.file_target(pos, &target.0, pointer.grab_start_data()) else {
             return;
         };
         let motion = MotionEvent {
@@ -841,9 +862,11 @@ impl Luma {
         };
         // XDND sends both Enter and Position on the first motion. Only a
         // native target needs a second motion after the Wayland enter.
-        if kind == FileTarget::Wayland {
+        if kind != FileTarget::X11 {
             pointer.motion(self, Some(target.clone()), &motion);
-            self.arm_file_drag_motion(&motion);
+            if kind == FileTarget::Wayland {
+                self.arm_file_drag_motion(&motion);
+            }
         }
         pointer.motion(self, Some(target), &motion);
         pointer.frame(self);
