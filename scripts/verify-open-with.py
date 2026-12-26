@@ -898,20 +898,25 @@ builtins.__import__=importing
                 access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = access(session, focus_report)
 
-                def stale_press(*, paused):
+                def stale_press(*, paused, middle=False):
                     # The registered Shell normally races the control snapshot.
                     # Also queue the release while it cannot observe the resize.
                     with ExitStack() as held:
-                        ev('mousemove', *first, 'mousedown', 1)
+                        ev('mousemove', *first)
+                        if middle:
+                            ev('mousedown', 2)
+                            held.callback(ev, 'mouseup', 2)
+                        ev('mousedown', 1)
                         try:
                             actor.node('Set as Default', 'push button', focused=True)
                             wait(lambda: chooser()['ui']['defaults'].get('pressed'), 'the chooser receives the held pointer')
                             down = control.request('metrics')
-                            assert down['pointer_buttons_pressed'] == down['pointer_internal_pressed_count'] == 1
+                            assert down['pointer_buttons_pressed'] == down['pointer_internal_pressed_count'] == 1 + middle
                             edge = down['shell_input']['last']
                             assert (edge['kind'], edge['code'], edge['state']) == ('button', 0x110, 1)
                             assert down['shell_registration']['pid'] == session['shell_pid']
-                            evidence = dict(original=first, shell_paused=paused, issued_at_press=down['shell_input']['issued'],
+                            evidence = dict(original=first, shell_paused=paused, middle_first=middle,
+                                            issued_at_press=down['shell_input']['issued'],
                                             revoked_before=down['shell_input']['revoked'])
                             result.setdefault('default_resize', []).append(evidence)
                             if paused:
@@ -926,11 +931,11 @@ builtins.__import__=importing
 
                         def released():
                             m = control.request('metrics')
-                            if not (m['pointer_buttons_pressed'] or m['pointer_internal_pressed_count']
-                                    or m['shell_input']['held_gestures']):
+                            if (m['pointer_buttons_pressed'] == m['pointer_internal_pressed_count']
+                                    == m['shell_input']['held_gestures'] == int(middle)):
                                 return m
 
-                        up = wait(released, 'the original pointer grab drains', 2)
+                        up = wait(released, 'Core processes the original left release', 2)
                         evidence.update(issued_at_release=up['shell_input']['issued'], revoked_after=up['shell_input']['revoked'])
                         assert up['shell_registration'] == down['shell_registration']
                         if paused:
@@ -953,6 +958,7 @@ builtins.__import__=importing
                 try:
                     stale_press(paused=False)
                     stale_press(paused=True)
+                    stale_press(paused=True, middle=True)
                 finally:
                     actor.close()
                 check('Set as Default rejects a moved press even when Core receives button-up before Shell can react')
