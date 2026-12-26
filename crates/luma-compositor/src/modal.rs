@@ -60,8 +60,11 @@ impl Luma {
             .x11_group_modal(window)
             .filter(|(dialog, _)| !self.is_window_descendant(window, dialog));
         let mut target = group_modal.map_or(window, |(dialog, _)| dialog).clone();
-        let mut visited = vec![target.clone()];
-        loop {
+        // Most windows have no transients. Check the reverse index before
+        // walking the stacking order, including after each nested dialog.
+        let mut visited = Vec::new();
+        while self.window_store.children(&target).next().is_some() {
+            visited.push(target.clone());
             let child = self.space.elements().rfind(|child| {
                 self.window_store.parent(*child) == Some(&target)
                     && self.trusted_transient_relation(child, &target)
@@ -73,7 +76,6 @@ impl Luma {
             });
             let Some(child) = child else { break };
             target = child.clone();
-            visited.push(target.clone());
         }
         (target, group_modal)
     }
@@ -303,6 +305,9 @@ impl Luma {
             }
             raised.push(window.clone());
             self.raise_window(&window);
+            if self.window_store.children(&window).next().is_none() {
+                continue;
+            }
             let mut children: Vec<_> = self
                 .space
                 .elements()
