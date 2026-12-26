@@ -100,21 +100,30 @@ def cancel_application(desktop, access, window, application, result, label):
     return cancel_first(desktop, access, window, button_box(access, title, 'Open'), result, label)
 
 
-@contextmanager
 def cancel_first(desktop, access, window, button, result, label):
-    access.node('Cancel', focused=True)
+    assert label in ('cancel_first', 'cancel_only')
+    return ordered_input(desktop, access, window, button, result, label)
+
+
+@contextmanager
+def ordered_input(desktop, access, window, button, result, label):
+    """Send one frame. A focused Share and a delayed click are separate approval controls."""
+    assert label in ('cancel_first', 'cancel_only', 'approve_first', 'delayed_click', 'click_only')
+    access.node('Share Display' if label == 'approve_first' else 'Cancel', focused=True)
     remote = desktop.remote
-    keys = b''.join(_transport.key(remote.symbol(key), down)
-                    for key in ('z', 'Return') for down in (True, False))
-    if label == 'cancel_first':
+    names = () if label == 'click_only' else ('z',) if label == 'delayed_click' else ('z', 'Return')
+    payload = b''.join(_transport.key(remote.symbol(key), down) for key in names for down in (True, False))
+    if label != 'cancel_only':
         remote.position = desktop.hit_point(window, button)
-        keys += b''.join(_transport.pointer(mask, *remote.position) for mask in (0, 1, 0))
-    else:
-        assert label == 'cancel_only'
+        payload += b''.join(_transport.pointer(mask, *remote.position) for mask in (0, 1, 0))
+    evidence = result.setdefault(label, {})
+    if not names:
+        remote.send(payload, label)
+        yield evidence
+        return
     assert access.request('consume_key', text='z', delay_ms=25)
-    evidence = result[label] = {}
     try:
-        remote.send(keys, label)
+        remote.send(payload, label)
         yield evidence
     finally:
         evidence['consumed'] = access.request('stop_consuming_key')

@@ -26,7 +26,8 @@ from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
 from session_profile import SessionProfile
-from validation import focus_control_center, record_bundle_seal, supervised_shell_entry, wait
+from validation import (chooser_libraries, focus_control_center, record_bundle_seal,
+                        supervised_shell_entry, upstream_qt_mappings, wait)
 from validation_remote import RemoteInput
 from validation_screencast import add_bundle_arguments, select_bundle
 
@@ -690,6 +691,71 @@ if sys.argv[0].endswith('scripts/portal_backend.py'):
     return {'PYTHONPATH': os.pathsep.join(filter(None, (str(hook), os.environ.get('PYTHONPATH'))))}
 
 
+async def check_source_order(desk, client, begin, prompt_pid, pipe, indicator, order):
+    from validation_portal_order import button_box, ordered_input
+    from validation_source_order import TRIALS, check_source
+
+    sessions, requests, windows, children = set(), set(), set(), set()
+    with closing(Accessibility(desk.session, desk.run)) as access:
+        for label in TRIALS:
+            share, handle = await begin()
+            window = desk.window(PROMPT)
+            pid = prompt_pid()
+            for seen, value in ((sessions, share), (requests, handle), (windows, window['id']), (children, pid)):
+                assert value not in seen, label
+                seen.add(value)
+            mapping = upstream_qt_mappings(pid, Path(order['libraries']))
+            access.request('retarget', pid=pid)
+            access.node('Cancel', focused=True)
+            choose_share_source(desk, 0)
+            assert 'enabled' in access.node('Share Display', 'push button')['states']
+            access.node('Cancel', focused=True)
+            focus = 'Cancel'
+            if label == 'approve_first':
+                desk.send('key', 'Tab')
+                focus = 'Share Display'
+                access.node(focus, focused=True)
+            button = button_box(access, window['title'], 'Share Display', 'push button')
+            current = desk.window(PROMPT)
+            assert current['active'] and current['id'] == window['id'] and not current['popup_count']
+            assert current['id'] in desk.control.request('metrics')['presented_windows']
+            assert pid == prompt_pid() and handle not in client.replies
+            check_source(desk, order)
+            point = desk.hit_point(window, button)
+            assert point == desk.hit_point(current, button)
+            if label != 'cancel_only':
+                assert point == order['cancel_only']['point'] and button == order['cancel_only']['button']
+            case = order[label] = dict(pid=pid, window=window['id'], mapping=mapping, point=point, button=button,
+                                      focus=focus, ready_us=time.monotonic_ns()//1000)
+            with ordered_input(desk, access, current, button, order, label):
+                code, details = await client.response(handle)
+                case.update(reply_us=time.monotonic_ns()//1000, status=code, outputs=list(details),
+                            pipe=pipe.exists(), indicator=bool(indicator()))
+            check_source(desk, order)
+            wait(lambda: not desk.window(PROMPT), 'the display chooser retires')
+            if label in ('cancel_only', 'cancel_first'):
+                assert code == 1 and details == {} and not case['pipe'] and not case['indicator'], case
+                await client.remote(share, allowed=False)
+                case['remote_denied'] = True
+                assert not pipe.exists() and not indicator() and desk.state()['screencast_generation'] is None, case
+                continue
+
+            assert code == 0, case
+            (_, properties), = details['streams'].value
+            output = desk.state()['outputs'][0]
+            case['position'] = properties['position'].value
+            assert properties['source_type'] == Variant('u', 1), case
+            assert properties['position'] == Variant('(ii)', [output['x'], output['y']]), case
+            assert properties['size'] == Variant('(ii)', [output['width'], output['height']]), case
+            wait(lambda: pipe.exists() and indicator(), 'the fresh approval starts the selected display')
+            case['generation'] = desk.state()['screencast_generation']
+            assert case['generation'] is not None
+            os.close(await client.remote(share, allowed=True))
+            await client.call(FRONTEND, share, SESSION, 'Close')
+            wait(lambda: not pipe.exists() and not indicator(), 'the fresh display share retires')
+            await client.remote(share, allowed=False)
+
+
 async def exercise_displays(desk, base, work, runtime, result, record):
     session = desk.session
     media = Path(session['runtime'])/'screencast'
@@ -793,20 +859,27 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator()
         record('canceling the two-display chooser never starts a stream')
 
+        def prompt_pid():
+            # The backend owns the Wayland socketpair. Peer credentials
+            # identify the parent rather than the Qt child.
+            backend = Path('/proc', str(session['portal_backend_pid']))
+            children = (backend/'task'/backend.name/'children').read_text().split()
+            prompt_path = os.fsencode(runtime.parents[2]/'scripts/portal_screenshot_ui.py')
+            pid, = (int(child) for child in children
+                    if prompt_path in Path('/proc', child, 'cmdline').read_bytes().split(b'\0'))
+            return pid
+
+        if order := result.get('source_order'):
+            await check_source_order(desk, client, begin, prompt_pid, pipe, indicator, order)
+            record('Cancel wins before a queued Share click and three independent approvals grant the left display')
+
         if result.get('hold_source'):
             from validation_portal_order import button_box, held_button
             share, handle = await begin()
             window = prompt()
             evidence = result['held_source'] = {}
             with closing(Accessibility(session, desk.run)) as access:
-                # The backend created the Wayland socketpair, so peer
-                # credentials identify the parent rather than its Qt child.
-                backend = Path('/proc', str(session['portal_backend_pid']))
-                children = (backend/'task'/backend.name/'children').read_text().split()
-                prompt_path = os.fsencode(runtime.parents[2]/'scripts/portal_screenshot_ui.py')
-                pid, = (int(child) for child in children
-                        if prompt_path in Path('/proc', child, 'cmdline').read_bytes().split(b'\0'))
-                access.request('retarget', pid=pid)
+                access.request('retarget', pid=prompt_pid())
                 access.node('Cancel', focused=True)
                 desk.send('key', 'Shift_L+Tab', 'space', 'Home', 'Return')
                 access.node('Source to share', focused=True)
@@ -1136,6 +1209,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--hold-source', action='store_true',
                         help='change the selected display during a held Share press')
+    parser.add_argument('--source-order', choices=('luma', 'upstream'), dest='chooser_runtime',
+                        help='check Cancel before Share with AT-SPI and verify the expected Qt runtime')
     add_bundle_arguments(parser)
     upstream = parser.add_mutually_exclusive_group()
     upstream.add_argument('--upstream-portal', action='store_true',
@@ -1150,6 +1225,8 @@ def main():
     options = parser.parse_args()
     if options.hold_source and not options.dual_output:
         parser.error('--hold-source requires --dual-output')
+    if options.chooser_runtime and not (options.dual_output and options.remote_input):
+        parser.error('--source-order requires --dual-output --remote-input')
     if (options.upstream_portal or options.upstream_portal_version) and options.installed_bundle:
         parser.error('--upstream-portal is available for workspace sessions')
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
@@ -1191,6 +1268,10 @@ def main():
                   controls_sha256=digest(product_root/'shell/ControlCenter.qml'))
     if options.hold_source:
         result['hold_driver_sha256'] = digest(ROOT/'scripts/validation_portal_order.py')
+    if options.chooser_runtime:
+        result['source_order'] = dict(qt=options.chooser_runtime, libraries=str(chooser_libraries(options, product_root)),
+                                      check_sha256=digest(ROOT/'scripts/validation_source_order.py'),
+                                      driver_sha256=digest(ROOT/'scripts/validation_portal_order.py'))
     if installed:
         result['installed_bundle'] = installed
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
@@ -1240,6 +1321,7 @@ def main():
                                    demo=not options.window, extra_args=flags,
                                    session_root=product_root, launcher=launcher,
                                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
+                                              **({'LUMA_TRACE_DELIVERY': 'segments'} if options.chooser_runtime else {}),
                                               **(withhold_frontend_owner_notice(base)
                                                  if options.frontend_owner_fault else {})}) as (_, session):
                 running_frontend = Path(f"/proc/{session['portal_frontend_pid']}/exe").resolve(strict=True)
@@ -1262,6 +1344,11 @@ def main():
                     finally:
                         if remote:
                             remote.close(control)
+                    if options.chooser_runtime:
+                        from validation_source_order import verify_batches
+                        wait(lambda: (live/'remote-delivery.json').exists(), 'the gateway publishes its seat trace')
+                        verify_batches(live, result['source_order'])
+                        record('each consent trial uses one exact RFB frame and one accepted seat RPC')
             assert not Path(session['runtime']).exists()
             result['passed'] = True
     finally:
