@@ -1291,7 +1291,22 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
             wait(lambda: ui()['trashRestoreToVisible'] and ui()['trashRestoreToField']['focused'],
                  'Restore To opens with a focused path field')
             original = ui()['trashRestoreToFolder']
-            control('trashRestoreToBrowse')
+
+            def browse_box():
+                # The field can have focus before its row moves clear of Cancel.
+                view = ui()
+                button, cancel = view['trashRestoreToBrowse'], view['trashRestoreToCancel']
+                if not (button and cancel):
+                    return None
+                boxes = [[box[k] for k in ('x', 'y', 'width', 'height')] for box in (button, cancel)]
+                history = menu_clicks.setdefault('browse_and_cancel', [])
+                if not history or history[-1] != boxes:
+                    history.append(boxes)
+                    del history[:-3]
+                if button['y'] + button['height'] <= cancel['y']:
+                    return button
+
+            desk.click_settled(FILES, browse_box, 'the enabled Browse button settles above Cancel')
             window = wait(lambda: (child := picker_window()) and child['active'] and child['parent'] == parent['id'] and child,
                           'the active folder chooser is attached to the original Files window')
             assert window['pid'] == parent['pid'] and window['id'] != parent['id']
