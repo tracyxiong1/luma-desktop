@@ -1,9 +1,12 @@
 // A link pause can deliver an entire window at once. When its ACKs arrive
-// together, return those credits at the capture cadence. Never queue speech.
+// together, return those credits within the gateway's rate budget. Never queue speech.
 export class MicrophoneWindow {
   constructor(limit, frameMs) {
     this.limit = limit;
     this.frameMs = frameMs;
+    // Match the gateway's charged time for a frame. The ACK is an
+    // upper bound on arrival; keep charging unacknowledged frames too.
+    this.frameCostMs = frameMs * 0.95;
     this.inFlight = 0;
     this.ackTail = 0;
   }
@@ -11,15 +14,16 @@ export class MicrophoneWindow {
   acknowledge(now) {
     if (!this.inFlight) return false;
     this.inFlight--;
-    this.ackTail = Math.max(now, this.ackTail) + this.frameMs;
+    this.ackTail = Math.max(now, this.ackTail) + this.frameCostMs;
     return true;
   }
 
   take(now) {
-    const spare = this.limit - this.inFlight - 1;
-    if (spare < 0) return false;
+    if (this.inFlight >= this.limit) return false;
+    const burst = this.limit * this.frameMs;
+    const pending = (this.inFlight + 1) * this.frameCostMs;
     // A legacy one-frame peer already runs in lockstep with each ACK.
-    if (this.limit > 1 && this.ackTail > now + spare * this.frameMs) return false;
+    if (this.limit > 1 && this.ackTail + pending > now + burst) return false;
     this.inFlight++;
     return true;
   }
