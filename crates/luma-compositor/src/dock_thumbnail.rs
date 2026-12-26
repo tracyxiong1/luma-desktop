@@ -18,6 +18,8 @@ pub(crate) struct DockThumbnail {
 
 const MAX_DOCK_PREVIEWS: usize = 32;
 
+type PreviewRegion<'a> = (&'a Window, Rectangle<i32, Logical>, Rectangle<i32, Logical>);
+
 #[derive(PartialEq)]
 pub(crate) struct MinimizedDockPreviews {
     dock: u64,
@@ -110,10 +112,7 @@ impl Luma {
         Ok(())
     }
 
-    pub(crate) fn minimized_dock_preview_regions(
-        &self,
-        dock: &Window,
-    ) -> Vec<(&Window, Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
+    pub(crate) fn minimized_dock_preview_regions(&self, dock: &Window) -> Vec<PreviewRegion<'_>> {
         let Some(previews) = self.minimized_dock_previews.as_ref().filter(|previews| {
             !self.session_locked()
                 && self.remote_input.allows_input()

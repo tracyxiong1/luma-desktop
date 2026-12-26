@@ -149,7 +149,10 @@ impl FrameExport {
         };
         self.pending_damage.set(None);
         self.last_size.set(Some(size));
-        self.send_frame(renderer, target, size, region, bands, request, trace)
+        let regions = bands
+            .as_ref()
+            .map_or(std::slice::from_ref(&region), |b| &b[..]);
+        self.send_frame(renderer, target, size, regions, request, trace)
             .map_err(|error| {
                 tracing::error!(%error, "Cannot deliver headless frame");
                 let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
@@ -162,8 +165,7 @@ impl FrameExport {
         renderer: &mut GlesRenderer,
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
-        region: Rectangle<i32, Physical>,
-        bands: Option<[Rectangle<i32, Physical>; 2]>,
+        regions: &[Rectangle<i32, Physical>],
         request: u8,
         trace: bool,
     ) -> Result<Option<ExportTiming>, Error> {
@@ -172,9 +174,6 @@ impl FrameExport {
             "luma-output",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?);
-        let regions = bands
-            .as_ref()
-            .map_or(std::slice::from_ref(&region), |b| &b[..]);
         let (mut copied, mut readback, mut count, mut reversed) = (0, 0, 0, false);
         for (index, region) in regions.iter().enumerate() {
             let begin = trace.then(Instant::now);
@@ -204,15 +203,17 @@ impl FrameExport {
         let mut header = [request; 9];
         header[1..5].copy_from_slice(&size.w.to_le_bytes());
         header[5..].copy_from_slice(&size.h.to_le_bytes());
-        if bands.is_some() || region != Rectangle::from_size(size) {
-            let bounds = if let Some([a, b]) = bands {
-                header[0] = b'B';
-                [a.loc.y, a.size.h, b.loc.y, b.size.h]
-            } else {
-                header[0] = b'P';
-                [region.loc.x, region.loc.y, region.size.w, region.size.h]
-            };
-            for (dst, value) in header[1..].chunks_exact_mut(2).zip(bounds) {
+        let partial = match regions {
+            [a, b] => Some((b'B', [a.loc.y, a.size.h, b.loc.y, b.size.h])),
+            [r] if *r != Rectangle::from_size(size) => {
+                Some((b'P', [r.loc.x, r.loc.y, r.size.w, r.size.h]))
+            }
+            [_] => None,
+            _ => return Err("Invalid headless frame region count".into()),
+        };
+        if let Some((kind, bounds)) = partial {
+            header[0] = kind;
+            for (dst, value) in header[1..].as_chunks_mut::<2>().0.iter_mut().zip(bounds) {
                 dst.copy_from_slice(&u16::try_from(value)?.to_le_bytes());
             }
         }

@@ -1006,7 +1006,7 @@ mod tests {
         let initial_rect = Rectangle::new((10, 20).into(), (640, 480).into());
         let narrower = PaintedSize::initial((540, 400).into());
         let original = PaintedSize::initial(initial_rect.size);
-        let final_serial = Some(Serial::from(15));
+        let final_serial = Serial::from(15);
         let preference = ResizePreference {
             size: Some((800, 520).into()),
             offset: Some((96, 72).into()),
@@ -1014,7 +1014,7 @@ mod tests {
         let mut state = ResizeSurfaceState::WaitingForLastCommit {
             edges: ResizeEdge::TOP_LEFT,
             initial_rect,
-            final_configure: final_serial.unwrap(),
+            final_configure: final_serial,
             target_size: original.actual,
             frame: ResizeFrame::new(original),
             save_placement: false,
@@ -1030,10 +1030,10 @@ mod tests {
             ResizeSurfaceState::WaitingForLastCommit { preference: saved, .. } if saved == preference
         ));
         // Even matching xdg window geometry can describe the previous buffer.
-        assert_eq!(state.commit(final_serial, original, false), None);
+        assert_eq!(state.commit(Some(final_serial), original, false), None);
         assert_ne!(state, ResizeSurfaceState::Idle);
         assert_eq!(
-            state.commit(final_serial, original, true),
+            state.commit(Some(final_serial), original, true),
             Some((ResizeEdge::TOP_LEFT, initial_rect, false))
         );
         assert_eq!(state, ResizeSurfaceState::Idle);

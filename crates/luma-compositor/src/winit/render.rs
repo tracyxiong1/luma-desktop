@@ -397,19 +397,11 @@ impl Canvas {
         // Compare the tracker rectangles with the single readback region
         // before pending damage from earlier frames is folded in.
         let area = |rect: &Rectangle<i32, Physical>| rect.size.w as u64 * rect.size.h as u64;
-        let damage_rect_pixels = trace_damage.then(|| {
-            result
-                .damage
-                .as_deref()
-                .into_iter()
-                .flatten()
-                .map(area)
-                .sum()
-        });
+        let damage_rect_pixels =
+            trace_damage.then(|| result.damage.into_iter().flatten().map(area).sum());
         let output_damage = if reuse {
             result
                 .damage
-                .as_deref()
                 .into_iter()
                 .flatten()
                 .copied()
@@ -419,7 +411,7 @@ impl Canvas {
         };
         let bands = output_damage
             .filter(|bounds| reuse && area(bounds) >= 512 * 1024)
-            .and_then(|bounds| damage_bands(size, result.damage.as_deref()?, area(&bounds)));
+            .and_then(|bounds| damage_bands(size, result.damage?, area(&bounds)));
         FrameRender {
             output_damage,
             bands,

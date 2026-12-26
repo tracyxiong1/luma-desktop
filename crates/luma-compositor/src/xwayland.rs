@@ -604,12 +604,9 @@ impl XwmHandler for Luma {
             let owner = data_device::current_data_device_selection_userdata(&self.seat)
                 .as_deref()
                 .cloned();
-            match owner {
-                Some(SelectionOwner::History(id)) => {
-                    self.deliver_history_entry(id, &mime_type, fd);
-                    return;
-                }
-                _ => {}
+            if let Some(SelectionOwner::History(id)) = owner {
+                self.deliver_history_entry(id, &mime_type, fd);
+                return;
             }
         }
         let result = match target {

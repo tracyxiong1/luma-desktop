@@ -19,8 +19,13 @@ struct Run {
     outputs: u64,
     start: f64,
     fraction: f64,
-    // Only surfaces visible on this output before hiding (or after restoring).
-    travel: HashMap<(u64, Output), i32>,
+    travel: HashMap<u64, WindowTravel>,
+}
+
+pub(crate) struct WindowTravel {
+    dx: i32,
+    // Only outputs where the window was visible before hiding (or after restoring).
+    outputs: Vec<Output>,
 }
 
 fn progress(start: f64, showing: bool, elapsed: f64) -> f64 {
@@ -49,7 +54,7 @@ impl Luma {
             && !self.grouped_work.enabled
     }
 
-    pub(crate) fn desktop_travel(&self) -> HashMap<(u64, Output), i32> {
+    pub(crate) fn desktop_travel(&self) -> HashMap<u64, WindowTravel> {
         let mut travel = HashMap::new();
         if !self.desktop_motion_allowed() {
             return travel;
@@ -85,14 +90,13 @@ impl Luma {
                 continue;
             };
             let dx = exit_offset(rect, area);
-            for (output, _) in visible {
-                travel.insert((*id, (*output).clone()), dx);
-            }
+            let outputs = visible.map(|(output, _)| (*output).clone()).collect();
+            travel.insert(*id, WindowTravel { dx, outputs });
         }
         travel
     }
 
-    pub(crate) fn begin_desktop_slide(&mut self, travel: HashMap<(u64, Output), i32>) {
+    pub(crate) fn begin_desktop_slide(&mut self, travel: HashMap<u64, WindowTravel>) {
         let old = self.desktop_slide.run.take();
         if travel.is_empty() {
             return;
@@ -141,10 +145,9 @@ impl Luma {
 
     pub(crate) fn slide_offset(&self, w: &Window, output: &Output) -> Option<i32> {
         let run = self.desktop_slide.run.as_ref()?;
-        let dx = run
-            .travel
-            .get(&(*self.window_ids.get(w)?, output.clone()))?;
-        if !self.window_workspace_admitted(w)
+        let travel = run.travel.get(self.window_ids.get(w)?)?;
+        if !travel.outputs.contains(output)
+            || !self.window_workspace_admitted(w)
             || !self.on_current_workspace(w)
             || !self.mapped_windows.contains(w)
             || self.minimized_windows.contains_key(w)
@@ -154,7 +157,7 @@ impl Luma {
         {
             return None;
         }
-        Some((*dx as f64 * run.fraction).round() as i32)
+        Some((travel.dx as f64 * run.fraction).round() as i32)
     }
 }
 

@@ -889,7 +889,7 @@ mod tests {
                 assert!(file.write_at(&[1], 0).is_err());
                 let mut output = vec![0; pixels.len()];
                 file.read_exact_at(&mut output, 0).unwrap();
-                for (y, row) in output.chunks_exact(12).enumerate() {
+                for (y, row) in output.as_chunks::<12>().0.iter().enumerate() {
                     let src = if reverse { height as usize - 1 - y } else { y };
                     assert_eq!(row, &pixels[src * 12..][..12]);
                 }
