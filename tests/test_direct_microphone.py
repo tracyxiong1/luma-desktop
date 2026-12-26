@@ -15,7 +15,7 @@ from unittest.mock import Mock, call, patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     MIC = runpy.run_path(str(SCRIPTS/'verify-remote-microphone.py'))
-    from microphone_recovery import _trace_resize, check_windows
+    from microphone_recovery import _gateway_interval, _trace_resize, check_windows
 AUDIO = MIC['AUDIO']
 BUNDLE = ['--installed-bundle', 'store', 'sealed']
 DIRECT = [*BUNDLE, '--direct-desktop']
@@ -69,6 +69,23 @@ class ResizeTraceTests(unittest.TestCase):
 
 
 class MicrophoneQueueTests(unittest.TestCase):
+    def test_only_slow_authorizations_contribute_to_the_stage_totals(self):
+        rows = [[0, 5, 7, True, 9], [10, 40010, 40011, False, 40012],
+                [40100, 85100, 85102, True, 85104], [85200, 130000, 130010, False, None]]
+        stamps = [[1, 3], [11, 13], [44900, 45100], [85250, 85280]]
+        report = _gateway_interval(dict(rows=rows, authorization_us=stamps), 10, 85200)
+        self.assertEqual(report, dict(received=2, pipe_full=1, median_auth_ms=42.5, max_auth_ms=45,
+                                     slow_auth=dict(count=1, total_us=45000, owner_wait_us=4800,
+                                                    request_us=200, reply_us=40000)))
+        old = _gateway_interval(dict(rows=rows), 10, 85200)
+        self.assertEqual(old, dict(report, slow_auth=dict(count=1, total_us=45000)))
+
+    def test_missing_or_reordered_stage_timestamps_cannot_explain_a_pause(self):
+        rows = [[12, 20, 25, False, 30]]
+        for marks in (None, [], [[11, 13]], [[15, 14]], [[13, 21]], [[12, 20], [12, 20]]):
+            with self.subTest(marks=marks), self.assertRaises(AssertionError):
+                _gateway_interval(dict(rows=rows, authorization_us=marks), 12, 30)
+
     def test_restoration_checks_both_windows_and_rejects_incomplete_traces(self):
         low, high = 256 * 1024, 512 * 1024
         trace = dict(events=[['read', 10], ['sent', 11], ['read', 12], ['sent', 13]],

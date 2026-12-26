@@ -4,6 +4,7 @@ import json
 from statistics import median
 import time
 
+from remote_audio import MICROPHONE_FORMAT
 from validation import wait
 
 
@@ -126,6 +127,39 @@ def check_windows(trace, peak, changed_us):
     return dict(impaired=low, restored=restored)
 
 
+def _gateway_interval(audio, start, stop):
+    # The browser and gateway count different events at the interval boundaries.
+    marks = audio.get('authorization_us')
+    if 'authorization_us' in audio:
+        assert isinstance(marks, list) and len(marks) == len(audio['rows'])
+    frame_us = MICROPHONE_FORMAT['frame_samples'] * 1_000_000 // MICROPHONE_FORMAT['rate']
+    auth = []
+    full = 0
+    slow = dict(count=0, total_us=0)
+    if marks is not None:
+        slow.update(owner_wait_us=0, request_us=0, reply_us=0)
+    for i, (received, authorized, pipe, dropped, ack) in enumerate(audio['rows']):
+        if not start <= received < stop:
+            continue
+        assert received <= authorized <= pipe <= ack and type(dropped) is bool
+        if marks is not None:
+            locked, written = marks[i]
+            assert received <= locked <= written <= authorized
+        elapsed = authorized - received
+        auth.append(elapsed / 1000)
+        full += dropped
+        if elapsed > frame_us:
+            slow['count'] += 1
+            slow['total_us'] += elapsed
+            if marks is not None:
+                slow['owner_wait_us'] += locked - received
+                slow['request_us'] += written - locked
+                slow['reply_us'] += authorized - written
+    assert auth
+    return dict(received=len(auth), pipe_full=full, median_auth_ms=round(median(auth), 3),
+                max_auth_ms=round(max(auth), 3), slow_auth=slow)
+
+
 def check_trace(run, report, peak):
     delivery = json.loads((run/'remote-delivery.json').read_text())
     report['peak_unconfirmed_bytes'] = check_windows(delivery, peak, report['changed_us'])
@@ -136,10 +170,4 @@ def check_trace(run, report, peak):
     assert sum(row[3] for row in audio['rows']) == audio['dropped']
     for key, start, stop in (('resizing', report['changed_us'], report['samples'][-1]['at_us']),
                              ('steady', report['steady_start_us'], report['steady_end_us'])):
-        # Intervals use gateway receive time. Frames just across a boundary
-        # need not coincide with frames sent in that browser time interval.
-        rows = [row for row in audio['rows'] if start <= row[0] < stop]
-        assert rows and all(received <= authorized <= pipe <= ack for received, authorized, pipe, _, ack in rows)
-        auth = [(row[1]-row[0])/1000 for row in rows]
-        report[key]['gateway'] = dict(received=len(rows), pipe_full=sum(row[3] for row in rows),
-                                     median_auth_ms=round(median(auth), 3), max_auth_ms=round(max(auth), 3))
+        report[key]['gateway'] = _gateway_interval(audio, start, stop)

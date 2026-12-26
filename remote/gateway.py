@@ -992,6 +992,7 @@ class Handler(ProxyRequestHandler):
         rows = [] if os.getenv('LUMA_TRACE_DELIVERY') == 'segments' else None
         if rows is not None:
             started_us = time.monotonic_ns() // 1000
+            authorization_us = []
         try:
             generation = owner.transfer_generation(connection.lease, 'audio')
             with self.server.microphone.microphone() as process:
@@ -1027,9 +1028,10 @@ class Handler(ProxyRequestHandler):
                     if len(frame) != MICROPHONE_FRAME_BYTES or ws.health_replies:
                         raise Expired('microphone_format')
                     trace_frame = rows is not None and frames < MICROPHONE_TRACE_LIMIT
+                    timing = [] if trace_frame else None
                     if trace_frame:
                         received_us = time.monotonic_ns() // 1000
-                    if owner.transfer_generation(connection.lease, 'audio') != generation:
+                    if owner.transfer_generation(connection.lease, 'audio', timing) != generation:
                         raise Expired('microphone_locked')
                     if connection.stop.is_set() or self.server.stopping.is_set():
                         break
@@ -1041,6 +1043,8 @@ class Handler(ProxyRequestHandler):
                     if trace_frame:
                         row = [received_us, int(last_frame * 1_000_000), None, None, None]
                         rows.append(row)
+                        # Parallel to rows, after acquiring the owner lock and after control sendall.
+                        authorization_us.append(timing)
                         previous_drops = dropped
                     try:
                         # One 40 ms frame fits atomically. Skip it if PulseAudio
@@ -1066,7 +1070,8 @@ class Handler(ProxyRequestHandler):
             self.microphone_delivery = dict(
                 started_us=started_us, finished_us=time.monotonic_ns() // 1000,
                 frames=frames, dropped=dropped, reason=reason, truncated=frames > len(rows),
-                fields=['received_us', 'authorized_us', 'pipe_us', 'dropped', 'ack_us'], rows=rows)
+                fields=['received_us', 'authorized_us', 'pipe_us', 'dropped', 'ack_us'], rows=rows,
+                authorization_us=authorization_us)
         self.server.record_event('microphone_stopped', reason=reason, frames=frames, dropped=dropped)
         if ws.socket is None:
             return

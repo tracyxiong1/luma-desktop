@@ -147,7 +147,7 @@ class InputOwner:
         with self._state_lock:
             return self._lease is not None and self._lease.browser_lease == browser_lease
 
-    def _rpc(self, command, deadline, **values):
+    def _rpc(self, command, deadline, *, _timing=None, **values):
         with self._state_lock:
             connection = self._socket
         if connection is None:
@@ -163,6 +163,8 @@ class InputOwner:
                 connection.settimeout(left)
             budget()
             connection.sendall((json.dumps(request, separators=(',', ':'), ensure_ascii=False) + '\n').encode())
+            if _timing is not None:
+                _timing.append(time.monotonic_ns() // 1000)
             def receive(size):
                 budget()
                 chunk = connection.recv(min(size, 16384))
@@ -516,8 +518,8 @@ class InputOwner:
                 raise OwnerError('text_input_unavailable')
             return result
 
-    def transfer_generation(self, lease, kind):
-        return self._transfer_state(lease, kind)['lock_generation']
+    def transfer_generation(self, lease, kind, timing=None):
+        return self._transfer_state(lease, kind, timing=timing)['lock_generation']
 
     def video_state(self, lease):
         reply = self._transfer_state(lease, 'video')
@@ -526,10 +528,12 @@ class InputOwner:
             raise OwnerError('video_layout_pending', 409)
         return reply['lock_generation'], configuration
 
-    def _transfer_state(self, lease, kind):
+    def _transfer_state(self, lease, kind, *, timing=None):
         with self._serial() as deadline:
+            if timing is not None:
+                timing.append(time.monotonic_ns() // 1000)
             self._active(lease)
-            reply = self._rpc('remote_' + kind, deadline, **lease.command_fields())
+            reply = self._rpc('remote_' + kind, deadline, _timing=timing, **lease.command_fields())
             self._active(lease)
             if reply.get('status') != 'accepted':
                 raise OwnerError(reply.get('reason', kind + '_unavailable'), 409)
