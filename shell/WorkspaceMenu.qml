@@ -416,7 +416,12 @@ Popup {
             handle = ""
             confirmKey = 0
         }
-        onHoveredChanged: if (hovered && menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
+        onHoveredChanged: {
+            if (hovered && menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
+            // Entering the already focused action changes neither keyboard
+            // focus nor the parent panel's frame. Refresh the popup snapshot.
+            if (menu.visible) menu.diagnosticsChanged()
+        }
         function pointerRelease(receipt) {
             cancel()
             if (localAction) { localAction(); return }

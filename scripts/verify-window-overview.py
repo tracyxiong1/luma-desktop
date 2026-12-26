@@ -92,8 +92,20 @@ def create_workspace(desk, *, after_activation=None):
             return menu['native_focused'] and menu['page'] == 'desktops' and any(
                 row['name'] == 'New Desktop' and row['hovered'] for row in menu['actions'])
 
-        desk.click_panel_control('menu_bar', presented_action, 'pointer over the presented New Desktop item',
-                                 popup=True, hovered=hovered)
+        try:
+            desk.click_panel_control('menu_bar', presented_action, 'pointer over the presented New Desktop item',
+                                     popup=True, hovered=hovered)
+        except AssertionError:
+            # Teardown closes the menu and overwrites the live Shell state.
+            menu = panel()['menu']
+            metrics = desk.control.request('metrics')
+            sample = dict(page=menu['page'], focused=menu['native_focused'], focused_action=menu['focused_action'],
+                          items=[row for row in menu['actions'] if row['name'] == 'New Desktop' or row['hovered']],
+                          popup=metrics.get('shell_popup_geometry'), owner=bar['id'],
+                          pointer_window=metrics.get('pointer_window'), grabbed=metrics.get('pointer_grabbed'),
+                          pressed=metrics.get('pointer_buttons_pressed'))
+            (desk.run.parent/'desktop-action-timeout.json').write_text(json.dumps(sample, indent=2)+'\n')
+            raise
     wait(lambda: not panel()['menu']['visible'] and desk.state()['workspaces']['active'] == '2',
          'new Desktop 2 becomes active')
 
