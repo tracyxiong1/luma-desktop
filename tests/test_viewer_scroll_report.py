@@ -20,7 +20,8 @@ def burst(start, direction, tail):
                for at, active, rect, size in ((2, 4, [0, 0, 32, 32], 300), (3, 9, [0, 0, 1, 1], 20),
                                                 (7, 20, [0, 0, 32, 32], 300))]
     return dict(direction=direction, commands_ns=commands, release_ns=commands[-1]+100_000,
-                offset=5760 if direction == 1 else 0, events=[dict(ms=1), dict(ms=5)],
+                settle_end_ns=commands[-1]+1_000_100_000, offset=5760 if direction == 1 else 0,
+                events=[dict(ms=1), dict(ms=5)],
                 input_duration_ms=2023.1, visible_changes=20, visible_changes_per_second=9.89,
                 p95_ms=105, longest_ms=121, last_active_to_release_ms=14, gaps_over_50ms=5,
                 tail_ms=tail, first_ms=88, bytes_down=130000, trace_overflow=False, updates=updates,
@@ -108,10 +109,10 @@ class ScrollReport(unittest.TestCase):
             (self.root/(slot+'-chromium.log')).write_text(str(run)+'\n1 5760.0 20 105 121\n')
             self.samples[slot] = sample(slot, (1+index*20)*1_000_000_000, tail)
 
-    def report(self, **options):
+    def report(self, browsers=('chromium',), **options):
         for slot, sample_data in self.samples.items():
             (self.root/('viewer-scroll-'+slot)/'result.json').write_text(json.dumps(sample_data))
-        return REPORT['compare'](self.root, '{slot}-{browser}.log', ['chromium'], **options)
+        return REPORT['compare'](self.root, '{slot}-{browser}.log', browsers, **options)
 
     def test_paired_directions_and_zero_tail(self):
         report = self.report(a='aaaa', b='bbbb')
@@ -186,6 +187,101 @@ class ScrollReport(unittest.TestCase):
         self.assertIn('duplicate result', report['samples'][0]['problems'])
         self.assertTrue(report['samples'][2]['problems'])
         self.assertFalse(report['summary']['chromium']['up']['pairs'])
+
+    def reverse_block(self):
+        for index, (slot, tail) in enumerate(zip(REPORT['ORDER'], [10, 110, 120, 180])):
+            run = self.root/('viewer-scroll-r-'+slot)
+            run.mkdir(exist_ok=True)
+            (self.root/('r-'+slot+'-chromium.log')).write_text(str(run)+'\n')
+            arm = 'b' if slot.startswith('a') else 'a'
+            self.samples['r-'+slot] = sample(arm, (81+index*20)*1_000_000_000, tail)
+        return 'r-{slot}-{browser}.log'
+
+    def test_reverse_uses_four_bursts_by_payload_and_preserves_local_paired_means(self):
+        reverse = self.reverse_block()
+        report = self.report(reverse_pattern=reverse, a='aaaa', b='bbbb')
+        self.assertTrue(report['complete'])
+        self.assertEqual(report['forward']['summary'], self.report()['summary'])
+        self.assertEqual(report['reverse']['summary']['chromium']['down']['metrics']['tail_ms']['delta'], 20)
+        for direction, tails in [('down', (105, 45)), ('up', (95, 155))]:
+            for arm, tail in zip('ab', tails):
+                entry = report['medians']['chromium'][direction][arm]
+                self.assertEqual(entry['version'], (arm*40, arm*64))
+                self.assertEqual(entry['n'], 4)
+                self.assertEqual(tuple(entry['metrics']), REPORT['VISIBLE'])
+                self.assertEqual(entry['metrics']['tail_ms'], tail)
+
+    def test_no_medians_for_valid_but_incomparable_blocks(self):
+        for key in ('same_order', 'payload', 'target', 'profile', 'time'):
+            reverse = self.reverse_block()
+            for slot in REPORT['ORDER']:
+                row = self.samples['r-'+slot]
+                if key == 'same_order':
+                    row['bundle'] = self.samples[slot]['bundle']
+                if key == 'payload':
+                    row['bundle']['payload']['sha256'] = 'c'*64
+                if key == 'target':
+                    row['pixel_target'] = dict(pointer_x11=[10, 20])
+                if key == 'profile':
+                    row.update(link='rtt80-5mbps', propagation_rtt_ms=80, bits_per_second_each_direction=5_000_000)
+                if key == 'time' and slot == 'a1':
+                    row['runs'] = self.samples['a2']['runs']
+            with self.subTest(key=key):
+                report = self.report(reverse_pattern=reverse)
+                self.assertTrue(report['forward']['complete'] and report['reverse']['complete'])
+                self.assertFalse(report['complete'])
+                self.assertFalse(report['medians'])
+                self.assertTrue(report['problems'])
+
+    def test_partial_timing_or_a_failed_forward_slot_cannot_be_pooled(self):
+        reverse = self.reverse_block()
+        run = self.samples['r-b2']['runs'][0]
+        for change in (dict(settle_end_ns=run['release_ns']), dict(tail_ms=2000),
+                       dict(settle_end_ns=self.samples['r-b2']['runs'][1]['commands_ns'][0])):
+            with patch.dict(run, change):
+                self.assertFalse(self.report(reverse_pattern=reverse)['medians'])
+        with patch.dict(self.samples['a2'], passed=False):
+            report = self.report(reverse_pattern=reverse)
+            self.assertFalse(report['complete'])
+            self.assertFalse(report['medians'])
+            self.assertTrue(report['reverse']['complete'])
+        del run['settle_end_ns']
+        self.assertFalse(self.report(reverse_pattern=reverse)['medians'])
+
+    def test_no_medians_for_duplicate_or_incomplete_reverse_results(self):
+        reverse = self.reverse_block()
+        log = self.root/'r-a1-chromium.log'
+        log.write_text((self.root/'b1-chromium.log').read_text())
+        report = self.report(reverse_pattern=reverse)
+        self.assertIn('duplicate result across blocks', report['problems'])
+        self.assertFalse(report['medians'])
+        log.unlink()
+        for pattern in (reverse, 'missing-{slot}-{browser}.log'):
+            report = self.report(reverse_pattern=pattern)
+            self.assertFalse(report['complete'])
+            self.assertTrue(report['forward']['complete'])
+            self.assertFalse(report['reverse']['complete'])
+            self.assertFalse(report['medians'])
+
+    def test_sequential_browsers_may_have_distinct_regions_but_not_overlap_during_settling(self):
+        reverse = self.reverse_block()
+        for shift in (10, 9):
+            for slot, data in self.samples.items():
+                run = self.root/('viewer-scroll-ff-'+slot)
+                run.mkdir(exist_ok=True)
+                (self.root/(slot+'-firefox.log')).write_text(str(run)+'\n')
+                start = data['runs'][0]['commands_ns'][0] + shift*1_000_000_000
+                other = sample('a', start, 7)
+                other.update(browser='firefox', browser_version='157', pixel_region=[15, 15, 200, 100],
+                             bundle=data['bundle'])
+                (run/'result.json').write_text(json.dumps(other))
+            report = self.report(browsers=REPORT['BROWSERS'], reverse_pattern=reverse)
+            if shift == 10:
+                self.assertEqual(report['medians']['firefox']['down']['a']['metrics']['tail_ms'], 7)
+                self.assertEqual(report['medians']['chromium']['down']['a']['metrics']['tail_ms'], 105)
+            else:
+                self.assertIn('overlapping browser measurements', report['problems'])
+                self.assertFalse(report['medians'])
 
     def test_release_inference_needs_complete_seat_counts(self):
         window = dict(commands_ns=[1_000_000], release_ns=4_000_000)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a single HD ABBA block from measure-viewer-scroll.py without launching a desktop."""
+"""Compare an HD ABBA block and optionally the following reversed block without launching a desktop."""
 import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from statistics import fmean
+from statistics import fmean, median
 
 from delivery_measurement import PULL_REASONS, streams
 from measurement_clock import CLOCK_GUARD_NS, CLOCK_MAX_WIDTH_NS, clock_bounds
@@ -209,7 +209,7 @@ def inspect(report, browser, expected, path):
                 up=metrics(up, trace, report['notches'], report['input_method']))
 
 
-def read_sample(log, browser, slot, expected):
+def read_sample(log, browser, slot, expected, *, settling=False):
     sample = dict(slot=slot, browser=browser, log=str(log), passed=None, problems=[])
     try:
         if log.is_dir() or log.name == 'result.json':
@@ -231,6 +231,17 @@ def read_sample(log, browser, slot, expected):
                 sample[key] = report[key]
         require(report.get('passed') is True, 'failed run: ' + str(report.get('failure', 'unknown')))
         sample.update(inspect(report, browser, expected, path))
+        if settling:
+            down, up = report['runs']
+            for run in (down, up):
+                commands = run['commands_ns']
+                require(type(run['settle_end_ns']) is int and
+                        all(a < b for a, b in zip(commands, commands[1:])) and
+                        commands[-1] <= run['release_ns'] < run['settle_end_ns'] and
+                        run['tail_ms'] <= (run['settle_end_ns'] - run['release_ns']) / 1e6,
+                        'invalid input or settling interval')
+            require(down['settle_end_ns'] < up['commands_ns'][0], 'overlapping settling intervals')
+            sample['settle_end_ns'] = up['settle_end_ns']
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         sample['problems'].append(str(exc))
     return sample
@@ -255,9 +266,10 @@ def paired(samples, direction):
     return dict(pairs=[i for i, _, _ in pairs], metrics=result)
 
 
-def compare(directory, pattern, browsers=BROWSERS, a=None, b=None):
+def block_report(directory, pattern, browsers, a, b, *, settling):
     samples = [read_sample(directory/pattern.format(slot=slot, browser=browser), browser, slot,
-                           a if slot.startswith('a') else b) for browser in browsers for slot in ORDER]
+                           a if slot.startswith('a') else b, settling=settling)
+               for browser in browsers for slot in ORDER]
     paths = Counter(s.get('result') for s in samples)
     for s in samples:
         if 'result' in s and paths[s['result']] > 1:
@@ -286,7 +298,71 @@ def compare(directory, pattern, browsers=BROWSERS, a=None, b=None):
     return dict(complete=not any(s['problems'] for s in samples), samples=samples, summary=summary)
 
 
+def combined_medians(forward, reverse):
+    require(forward['complete'] and reverse['complete'], 'both blocks must be complete')
+    first, second = forward['samples'], reverse['samples']
+    samples = first + second
+    require(len({s['result'] for s in samples}) == len(samples), 'duplicate result across blocks')
+    require(max(s['settle_end_ns'] for s in first) < min(s['start'] for s in second),
+            'reverse block must follow the entire forward block')
+    timeline = sorted(samples, key=lambda s: s['start'])
+    require(all(left['settle_end_ns'] < right['start'] for left, right in zip(timeline, timeline[1:])),
+            'overlapping browser measurements')
+    # Each complete block has a single version per arm. Compare payloads
+    # as well as commit IDs, even when the caller supplies no prefixes.
+    a, b = first[0]['version'], first[1]['version']
+    require((second[0]['version'], second[1]['version']) == (b, a), 'versions were not swapped')
+    common = ('link', 'viewer', 'endpoint', 'input_method', 'interval_ns', 'notches', 'fixtures')
+    require(all(s['context'][k] == first[0]['context'][k] for k in common for s in samples),
+            'different measurement scenarios')
+    medians = {}
+    for browser in forward['summary']:
+        runs = [s for s in samples if s['browser'] == browser]
+        require(all(s['context'] == runs[0]['context'] for s in runs), f'{browser} context changed between blocks')
+        medians[browser] = {}
+        for direction in ('down', 'up'):
+            table = medians[browser][direction] = {}
+            for arm, version in (('a', a), ('b', b)):
+                bursts = [s[direction] for s in runs if s['version'] == version]
+                require(len(bursts) == 4, 'expected four bursts per version')
+                table[arm] = dict(version=version, n=4, metrics={k: median(r[k] for r in bursts) for k in VISIBLE})
+    return medians
+
+
+def compare(directory, pattern, browsers=BROWSERS, a=None, b=None, reverse_pattern=None):
+    forward = block_report(directory, pattern, browsers, a, b, settling=reverse_pattern is not None)
+    if reverse_pattern is None:
+        return forward
+    reverse = block_report(directory, reverse_pattern, browsers, b, a, settling=True)
+    result = dict(complete=False, forward=forward, reverse=reverse, problems=[], medians={})
+    try:
+        result['medians'] = combined_medians(forward, reverse)
+        result['complete'] = True
+    except ValueError as exc:
+        result['problems'].append(str(exc))
+    return result
+
+
 def show(report, details=False):
+    if 'medians' not in report:
+        return show_block(report, details)
+    for key in ('forward', 'reverse'):
+        print(f'{key.capitalize()} block (local A and B)')
+        show_block(report[key], details)
+    if not report['complete']:
+        print('No combined medians:', *report['problems'])
+        return
+    print('Medians of four bursts per version. P95 rows use burst P95s. A and B follow the forward block.')
+    for browser, directions in report['medians'].items():
+        for direction, table in directions.items():
+            a, b = table['a'], table['b']
+            print(browser, direction, 'n=4', 'A', *a['version'], 'B', *b['version'])
+            print(f"{'metric':<27} {'A':>11} {'B':>11}")
+            for name in VISIBLE:
+                print(f"{name:<27} {a['metrics'][name]:11.3f} {b['metrics'][name]:11.3f}")
+
+
+def show_block(report, details):
     samples = report['samples']
     print(f"Usable runs {sum(not s['problems'] for s in samples)}/{len(samples)}")
     for s in samples:
@@ -315,6 +391,8 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--pattern', default='{slot}-hd-{browser}.log',
                         help='relative log or result.json template with {slot} and {browser}')
+    parser.add_argument('--reverse-pattern',
+                        help='template for a later block with A and B swapped, to compute four-burst medians')
     parser.add_argument('--browser', choices=BROWSERS, help='restrict to one browser')
     parser.add_argument('--a', help='expected sealed A commit prefix')
     parser.add_argument('--b', help='expected sealed B commit prefix')
@@ -323,7 +401,7 @@ def main():
     options = parser.parse_args()
     browsers = [options.browser] if options.browser else BROWSERS
     try:
-        report = compare(options.directory, options.pattern, browsers, options.a, options.b)
+        report = compare(options.directory, options.pattern, browsers, options.a, options.b, options.reverse_pattern)
     except (KeyError, IndexError, ValueError) as exc:
         parser.error(str(exc))
     if options.json:
