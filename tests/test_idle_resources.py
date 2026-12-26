@@ -9,6 +9,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 IDLE = runpy.run_path(str(SCRIPTS / 'measure-idle-resources.py'))
+WINDOWS = runpy.run_path(str(SCRIPTS / 'measure-idle-windows.py'))
 
 
 def process(start, own, waited=0):
@@ -148,3 +149,34 @@ class ConnectionTests(unittest.TestCase):
         self.remote.update(phase='fenced', terminal_count=1, allows_input=False)
         self.assertEqual(self.observe(None)['connections'], 0)
         self.assertEqual(self.observe(None)['sent_down'], 0)
+
+
+class IdleWindowTests(unittest.TestCase):
+    def test_count_only_the_original_editor_and_buffered_fixture_windows(self):
+        app = dict(role='application', mapped=True, buffer={'width': 80})
+        state = dict(windows=[dict(app, id=42, pid=100), dict(app, id=43, pid=102, role='shell')])
+        read = WINDOWS['window_ids']
+        self.assertEqual(read(state, 100, None), [42])
+        state['windows'].extend(dict(app, id=i, pid=101, title='😀'*512) for i in range(22))
+        self.assertIsNone(read(state, 100, None))
+        self.assertEqual(read(state, 100, 101), [*range(22), 42])
+        last = state['windows'][-1]
+        for change in (dict(id=42), dict(pid=102), dict(title='😀'*511), dict(buffer=None), dict(mapped=False)):
+            state['windows'][-1] = dict(last, **change)
+            self.assertIsNone(read(state, 100, 101))
+
+    def test_idle_counters_allow_damage_but_detect_export_or_new_lease(self):
+        read = WINDOWS['counters']
+        remote = dict(phase='fenced', allows_input=False, lease_generation=2, terminal_count=2)
+        trace = dict(enabled=True, generation=1, total=0, samples=[], overwritten=0)
+        metrics = dict(remote_input=remote, frame_trace=trace)
+        before = read(metrics)
+        trace.update(total=1, samples=[{'index': 1}])
+        self.assertEqual(read(metrics), before)
+        for field in ('lease_generation', 'terminal_count'):
+            self.assertNotEqual(read(dict(metrics, remote_input=dict(remote, **{field: 3}))), before)
+        trace['samples'][0]['headless_export'] = dict(pixels=512)
+        self.assertNotEqual(read(metrics), before)
+        for change in (dict(phase='active'), dict(allows_input=True)):
+            with self.assertRaises(ValueError):
+                read(dict(metrics, remote_input=dict(remote, **change)))
