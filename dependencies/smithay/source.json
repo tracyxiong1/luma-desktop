@@ -245,10 +245,6 @@
       "sha256": "0e2505932e3af1e46c276768e3f64bbfe6c5162bcd09b3588b6bf863ee718557"
     },
     {
-      "path": "dependencies/smithay/0063-reset-text-input-state-on-field-change.patch",
-      "sha256": "26839e3c35428826c6fcc54828d85496d1c7a1543cacbe75758c0a1507bcf3e7"
-    },
-    {
       "path": "dependencies/smithay/0064-reset-input-popup-caret-across-fields.patch",
       "sha256": "e12d57cdbd027422a8b06d09213b733ea0cb52440fce80182631922c8b488367"
     },

@@ -259,69 +259,57 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Luma {
         display: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        let mut focused = false;
-        if state.input_method_connected {
-            if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
-                handle.with_focused_text_input(|input, _| focused |= input == resource);
-            }
-        }
-        // Mirror only requests accepted by Smithay's focused-client guard.
-        let enabling = if focused {
-            match &request {
-                zwp_text_input_v3::Request::Enable => {
-                    state
-                        .ime_gate
-                        .pending_text_input
-                        .insert(resource.id(), true);
-                    false
-                }
-                zwp_text_input_v3::Request::Disable => {
-                    state
-                        .ime_gate
-                        .pending_text_input
-                        .insert(resource.id(), false);
-                    false
-                }
-                zwp_text_input_v3::Request::Commit => {
-                    state.ime_gate.pending_text_input.remove(&resource.id()) == Some(true)
-                }
-                _ => false,
-            }
-        } else {
-            false
-        };
-        let observe = state.remote_input.enabled()
-            && state.input_method_connected
+        use zwp_text_input_v3::Request;
+        // The focused client can own several distinct text-input objects.
+        let id = resource.id();
+        let focused = state.input_method_connected
             && state
                 .seat
                 .user_data()
                 .get::<TextInputHandle>()
                 .and_then(TextInputHandle::focus)
-                .is_some_and(|surface| surface.id().same_client_as(&resource.id()));
-        let committed = observe && matches!(request, zwp_text_input_v3::Request::Commit);
+                .is_some_and(|surface| surface.is_alive() && surface.id().same_client_as(&id));
+        let observe = focused && state.remote_input.enabled();
         if observe {
             state
                 .remote_text_input
-                .observe_context(resource.id(), &request);
+                .observe_context(id.clone(), &request);
         }
+        if !matches!(request, Request::Commit | Request::Destroy) {
+            if focused {
+                state
+                    .ime_gate
+                    .pending_text_input
+                    .entry(id)
+                    .or_default()
+                    .update(request);
+            }
+            return;
+        }
+        let committing = matches!(request, Request::Commit);
+        let updates = state.ime_gate.pending_text_input.remove(&id);
+        let mut enabling = false;
+        if let Some(field) = updates.filter(|_| committing && focused) {
+            enabling = field.enabling();
+            for update in field.into_updates() {
+                <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
+                    state, client, resource, update, data, display, init,
+                );
+            }
+        }
+        // Even an empty or unfocused commit advances the client's serial.
         <TextInputManagerState as Dispatch<ZwpTextInputV3, TextInputUserData, Self>>::request(
             state, client, resource, request, data, display, init,
         );
-        if committed {
+        if committing && (observe || enabling) {
             let mut active = false;
             if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
                 handle.with_active_text_input(|input, _| active = input == resource);
             }
-            state
-                .remote_text_input
-                .finish_context(resource.id(), active);
-        }
-        if enabling {
-            let mut accepted = false;
-            if let Some(handle) = state.seat.user_data().get::<TextInputHandle>() {
-                handle.with_active_text_input(|input, _| accepted = input == resource);
+            if observe {
+                state.remote_text_input.finish_context(id, active);
             }
-            if accepted {
+            if enabling && active {
                 state.ime_gate.required_grab_generation = state
                     .ime_gate
                     .required_grab_generation

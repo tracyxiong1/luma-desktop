@@ -28,6 +28,8 @@ use smithay::{
 
 use crate::{focus::KeyboardFocus, remote_input::InputSource, shell_input::F10_EVDEV, Luma};
 
+mod field;
+
 const MAX_KEYS: usize = 128;
 const WAIT_LIMIT: Duration = Duration::from_secs(1);
 // Winit/evdev key codes include the XKB offset of eight.
@@ -84,7 +86,7 @@ pub struct ImeGate {
     focus_grab_generation: u64,
     pub grab_generation: u64,
     pub ime_epoch: u64,
-    pub pending_text_input: HashMap<ObjectId, bool>,
+    pub(crate) pending_text_input: HashMap<ObjectId, field::PendingField>,
     // The session's pinned Fcitx creates one grab for every activate/done.
     // Count all activations: the first reply may belong to an older context.
     pub required_grab_generation: u64,
