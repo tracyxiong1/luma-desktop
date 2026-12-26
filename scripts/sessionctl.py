@@ -51,12 +51,13 @@ elif args.command in ('restart-logind', 'restart-locker'):
             raise SystemExit("This session does not support locker retry; no signal sent")
         sys.dont_write_bytecode = True
         from control_client import ControlClient
+        from control_status import RuntimeStatus
         try:
             with ControlClient(manifest['runtime']) as control:
-                metrics = control.request('metrics')
+                runtime = RuntimeStatus.read(control)
         except (OSError, RuntimeError, ValueError, KeyError) as error:
             raise SystemExit(f"Could not read locker state: {error}") from None
-        if metrics.get('locker_retry_available') is not True:
+        if not runtime.locker_retry_available:
             raise SystemExit("Session locker is not waiting for a retry")
         retry_signal = signal.SIGRTMIN + 3
     try:

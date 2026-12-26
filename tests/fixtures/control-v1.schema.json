@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "runtime_status": {
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "event": {
+          "const": "reply"
+        },
+        "id": {},
+        "locker_retry_available": {
+          "type": "boolean"
+        },
+        "remote_input": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_lock": {
+          "type": "string"
+        },
+        "sleep_lock": {
+          "type": "string"
+        },
+        "status": {
+          "const": "accepted"
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "id",
+        "locker_retry_available",
+        "remote_input",
+        "revision",
+        "session_lock",
+        "sleep_lock",
+        "status"
+      ],
+      "type": "object"
+    },
+    "snapshot": {
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "event": {
+          "const": "snapshot"
+        },
+        "revision": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "type": "object"
+        },
+        "version": {
+          "const": 1
+        }
+      },
+      "required": [
+        "epoch",
+        "event",
+        "revision",
+        "state",
+        "version"
+      ],
+      "type": "object"
+    },
+    "snapshot_stream": {
+      "properties": {
+        "bytes": {
+          "maximum": 4194304,
+          "minimum": 65537,
+          "type": "integer"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "event": {
+          "const": "snapshot_stream"
+        },
+        "revision": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "const": 1
+        }
+      },
+      "required": [
+        "bytes",
+        "epoch",
+        "event",
+        "revision",
+        "version"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/snapshot"
+    },
+    {
+      "$ref": "#/$defs/snapshot_stream"
+    },
+    {
+      "$ref": "#/$defs/runtime_status"
+    }
+  ],
+  "title": "Luma v1 snapshots, stream headers and accepted runtime status replies"
+}

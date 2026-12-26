@@ -179,11 +179,40 @@ fn rfb_key_press(
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum RemoteEvent {
+pub(crate) enum RemoteEvent {
     Key { keycode: u8, pressed: bool },
     Keysym { keysym: u32, pressed: bool },
     Pointer { x: u16, y: u16, mask: u8 },
     Scroll { x: u16, y: u16, dx: i16, dy: i16 },
+}
+
+impl RemoteEvent {
+    pub(crate) fn parse_batch(value: &Value) -> Result<Vec<Self>, &'static str> {
+        let values = value
+            .as_array()
+            .filter(|values| (1..=MAX_EVENTS).contains(&values.len()))
+            .ok_or("invalid_remote_seat_batch")?;
+        // Validate the entire batch before forwarding its first event.
+        let events: Vec<RemoteEvent> = values
+            .iter()
+            .map(RemoteEvent::deserialize)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "invalid_remote_seat_event")?;
+        if events.iter().any(|event| match event {
+            RemoteEvent::Key { keycode, .. } => *keycode < 8 || u32::from(*keycode) == TERMINAL_KEY,
+            RemoteEvent::Keysym { keysym, .. } => *keysym == keysyms::KEY_F23,
+            RemoteEvent::Pointer { .. } | RemoteEvent::Scroll { .. } => false,
+        }) {
+            return Err("invalid_remote_seat_keycode");
+        }
+        if events.iter().any(|event| {
+            matches!(event, RemoteEvent::Scroll { dx, dy, .. }
+            if (*dx == 0 && *dy == 0) || dx.unsigned_abs() > 800 || dy.unsigned_abs() > 800)
+        }) {
+            return Err("invalid_remote_seat_event");
+        }
+        Ok(events)
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -334,29 +363,7 @@ impl Luma {
         if !self.remote_input.uses_control_events() {
             return Err("remote_seat_input_disabled");
         }
-        let values = value
-            .as_array()
-            .filter(|values| (1..=MAX_EVENTS).contains(&values.len()))
-            .ok_or("invalid_remote_seat_batch")?;
-        // Validate the entire batch before forwarding its first event.
-        let events: Vec<RemoteEvent> = values
-            .iter()
-            .map(|value| serde_json::from_value(value.clone()))
-            .collect::<Result<_, _>>()
-            .map_err(|_| "invalid_remote_seat_event")?;
-        if events.iter().any(|event| match event {
-            RemoteEvent::Key { keycode, .. } => *keycode < 8 || u32::from(*keycode) == TERMINAL_KEY,
-            RemoteEvent::Keysym { keysym, .. } => *keysym == keysyms::KEY_F23,
-            RemoteEvent::Pointer { .. } | RemoteEvent::Scroll { .. } => false,
-        }) {
-            return Err("invalid_remote_seat_keycode");
-        }
-        if events.iter().any(|event| {
-            matches!(event, RemoteEvent::Scroll { dx, dy, .. }
-            if (*dx == 0 && *dy == 0) || dx.unsigned_abs() > 800 || dy.unsigned_abs() > 800)
-        }) {
-            return Err("invalid_remote_seat_event");
-        }
+        let events = RemoteEvent::parse_batch(value)?;
         for event in events {
             let at = self.start_time.elapsed().as_micros() as u64;
             match event {

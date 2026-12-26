@@ -10,7 +10,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde::Serialize;
 use serde_json::{json, Value};
 use smithay::reexports::calloop::{
     generic::Generic, Interest, Mode, PostAction, RegistrationToken,
@@ -23,10 +22,14 @@ use smithay::{
 };
 
 use crate::{
-    dock_visibility::DockOutputLayout, focus::KeyboardFocus, grabs::move_grab::MoveSurfaceGrab,
-    shell_gestures::GestureKind, Luma,
+    dock_visibility::DockOutputLayout, focus::KeyboardFocus, shell_gestures::GestureKind, Luma,
 };
 use smithay::wayland::input_method::InputMethodSeat;
+
+#[cfg(test)]
+mod contract_tests;
+mod diagnostics;
+mod protocol;
 
 /// These mutation RPCs carried no original input authority. Standard client
 /// protocols and the registered Shell action API are separate paths.
@@ -90,15 +93,6 @@ struct SnapshotWire {
 
 impl SnapshotWire {
     fn encode(epoch: &str, revision: u64, state: &Value) -> Option<Rc<Self>> {
-        #[derive(Serialize)]
-        struct Snapshot<'a> {
-            epoch: &'a str,
-            event: &'static str,
-            revision: u64,
-            state: &'a Value,
-            version: u32,
-        }
-
         #[derive(Default)]
         struct Body(Vec<u8>);
 
@@ -117,23 +111,13 @@ impl SnapshotWire {
         }
 
         let mut body = Body::default();
-        serde_json::to_writer(
-            &mut body,
-            &Snapshot {
-                epoch,
-                event: "snapshot",
-                revision,
-                state,
-                version: 1,
-            },
-        )
-        .ok()?;
+        let snapshot = protocol::Snapshot::new(epoch, revision, state);
+        serde_json::to_writer(&mut body, &snapshot).ok()?;
         let mut body = body.0;
         body.push(b'\n');
         let header = if body.len() > MAX_QUEUE {
-            let mut bytes = serde_json::to_vec(&json!({"event":"snapshot_stream", "version":1,
-                "epoch":epoch, "revision":revision, "bytes":body.len()}))
-            .expect("serializable header");
+            let mut bytes =
+                serde_json::to_vec(&snapshot.header(body.len())).expect("serializable header");
             bytes.push(b'\n');
             bytes
         } else {
@@ -181,6 +165,60 @@ struct Peer {
 }
 
 impl Peer {
+    fn new(id: u64, pid: i32, stream: UnixStream) -> Self {
+        Self {
+            id,
+            stream,
+            input_wake: None,
+            pid,
+            input: Vec::new(),
+            output: Vec::new(),
+            snapshot_write: None,
+            snapshot_streams: false,
+            authenticated: false,
+            subscribed_revision: None,
+            subscribed_lock: None,
+            shell: false,
+            input_method: false,
+            closed: false,
+            connected: Instant::now(),
+        }
+    }
+
+    fn answer_snapshot(
+        &mut self,
+        subscribe: bool,
+        revision: u64,
+        wire: Option<&Rc<SnapshotWire>>,
+        reply: &mut Value,
+    ) {
+        match self.queue_snapshot(wire) {
+            Ok(()) => {
+                if subscribe || self.subscribed_revision.is_some() {
+                    self.subscribed_revision = Some(revision);
+                }
+                reply["status"] = json!("accepted");
+            }
+            Err(reason) => reply["reason"] = json!(reason),
+        }
+    }
+
+    fn publish_snapshot<'a>(
+        &mut self,
+        revision: u64,
+        snapshot: impl FnOnce() -> Option<&'a Rc<SnapshotWire>>,
+    ) {
+        // Preserve queued frames, including partially written streams. Once
+        // they drain, only the latest complete snapshot is needed.
+        if self.wants_snapshot(revision) {
+            // An oversized revision cannot be delivered to this subscriber.
+            // Skip it once, keeping the connection for the next revision.
+            // Explicit requests always receive the error via answer_snapshot.
+            let _ = self.queue_snapshot(snapshot());
+            self.subscribed_revision = Some(revision);
+        }
+    }
+
     fn wants_snapshot(&self, revision: u64) -> bool {
         !self.closed
             && self.output.is_empty()
@@ -297,6 +335,7 @@ mod tests;
 pub struct Control {
     listener: UnixListener,
     token: String,
+    diagnostics: bool,
     peers: Vec<Peer>,
     next_peer_id: u64,
     epoch: String,
@@ -322,6 +361,7 @@ impl Control {
         Ok(Self {
             listener,
             token,
+            diagnostics: std::env::var("LUMA_CONTROL_DIAGNOSTICS").as_deref() != Ok("0"),
             peers: Vec::new(),
             next_peer_id: 1,
             epoch: format!(
@@ -351,16 +391,11 @@ impl Control {
                 peer.queue(&json!({"event":"session_lock", "epoch":self.epoch, "locked":locked}));
                 peer.subscribed_lock = Some(locked);
             }
-            // A full subscription snapshot supersedes earlier revisions that
-            // have not been queued. Leave queued replies and partial frames in
-            // order, then send the newest revision once their bytes drain.
-            if peer.wants_snapshot(self.revision) {
-                let wire = self
-                    .snapshot
-                    .get_or_init(|| SnapshotWire::encode(&self.epoch, self.revision, &self.model));
-                let _ = peer.queue_snapshot(wire.as_ref());
-                peer.subscribed_revision = Some(self.revision);
-            }
+            peer.publish_snapshot(self.revision, || {
+                self.snapshot
+                    .get_or_init(|| SnapshotWire::encode(&self.epoch, self.revision, &self.model))
+                    .as_ref()
+            });
         }
         changed
     }
@@ -386,23 +421,11 @@ impl Control {
                         tracing::error!("control peer identity exhausted");
                         continue;
                     };
-                    self.peers.push(Peer {
-                        id: self.next_peer_id,
+                    self.peers.push(Peer::new(
+                        self.next_peer_id,
+                        credentials.pid.as_raw_nonzero().get(),
                         stream,
-                        input_wake: None,
-                        pid: credentials.pid.as_raw_nonzero().get(),
-                        input: Vec::new(),
-                        output: Vec::new(),
-                        snapshot_write: None,
-                        snapshot_streams: false,
-                        authenticated: false,
-                        subscribed_revision: None,
-                        subscribed_lock: None,
-                        shell: false,
-                        input_method: false,
-                        closed: false,
-                        connected: Instant::now(),
-                    });
+                    ));
                     self.next_peer_id = next_peer_id;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -423,8 +446,7 @@ impl Control {
                 if peer.closed {
                     break;
                 }
-                let id = request.get("id").cloned().unwrap_or(Value::Null);
-                let mut reply = json!({"event":"reply", "id":id, "epoch":self.epoch, "revision":self.revision, "status":"rejected"});
+                let mut reply = protocol::reply(&request, &self.epoch, self.revision);
                 let command = request["command"].as_str().unwrap_or("");
                 if command == "shell_action" {
                     reply["action_id"] = request.get("action_id").cloned().unwrap_or(Value::Null);
@@ -461,12 +483,9 @@ impl Control {
                     Ok(())
                 };
                 if !peer.authenticated {
-                    if command == "hello"
-                        && request["version"] == 1
-                        && request["token"].as_str() == Some(&self.token)
-                    {
+                    if let Some(hello) = protocol::Hello::authenticate(&request, &self.token) {
                         peer.authenticated = true;
-                        peer.snapshot_streams = request["snapshot_streams"].as_bool() == Some(true);
+                        peer.snapshot_streams = hello.snapshot_streams;
                         reply["status"] = json!("accepted");
                     } else {
                         peer.closed = true;
@@ -523,16 +542,12 @@ impl Control {
                             let wire = self.snapshot.get_or_init(|| {
                                 SnapshotWire::encode(&self.epoch, self.revision, &self.model)
                             });
-                            match peer.queue_snapshot(wire.as_ref()) {
-                                Ok(()) => {
-                                    if command == "subscribe" || peer.subscribed_revision.is_some()
-                                    {
-                                        peer.subscribed_revision = Some(self.revision);
-                                    }
-                                    reply["status"] = json!("accepted");
-                                }
-                                Err(reason) => reply["reason"] = json!(reason),
-                            }
+                            peer.answer_snapshot(
+                                command == "subscribe",
+                                self.revision,
+                                wire.as_ref(),
+                                &mut reply,
+                            );
                         }
                         "subscribe_session_lock" => {
                             let locked = state.session_locked();
@@ -1032,106 +1047,18 @@ impl Control {
                                 reply["reason"] = json!("invalid_window");
                             }
                         }
-                        "metrics" => {
-                            reply["status"] = json!("accepted");
-                            reply["session_lock"] = json!(state.lock_status());
-                            reply["locker_retry_available"] = json!(state.locker_retry_available());
-                            reply["sleep_lock"] = json!(state.sleep_lock_status());
-                            reply["popup_grid"] = json!(state.popup_grid);
-                            reply["shell_popup_geometry"] = json!(state.shell_popup_geometry());
-                            let origin = state.capture_shell_input_origin();
-                            reply["shell_input"] = state.shell_input.snapshot(origin, &state.seat);
-                            reply["shell_registration"] = state
-                                .shell_identity
-                                .current()
-                                .map(|registration| {
-                                    json!({
-                                        "peer_id": registration.peer_id,
-                                        "pid": registration.pid,
-                                        "generation": registration.generation,
-                                    })
-                                })
-                                .unwrap_or(Value::Null);
-                            let pointer = state.seat.get_pointer();
-                            let location =
-                                pointer.as_ref().map(|pointer| pointer.current_location());
-                            reply["pointer_window"] = json!(location.and_then(|point| {
-                                state
-                                    .window_under(point)
-                                    .and_then(|(window, _)| state.window_ids.get(window).copied())
-                            }));
-                            reply["pointer_move_window"] =
-                                json!(pointer.as_ref().and_then(|pointer| {
-                                    pointer
-                                        .with_grab(|_, grab| {
-                                            let window = grab
-                                                .downcast_ref::<MoveSurfaceGrab>()?
-                                                .window
-                                                .as_ref()
-                                                .filter(|window| {
-                                                    state.mapped_windows.contains(*window)
-                                                })?;
-                                            state.window_ids.get(window).copied()
-                                        })
-                                        .flatten()
-                                }));
-                            reply["pointer_resize_window"] = json!(state
-                                .held_resize_window()
-                                .and_then(|window| state.window_ids.get(&window).copied()));
-                            reply["pointer_grabbed"] =
-                                json!(pointer.as_ref().is_some_and(|p| p.is_grabbed()));
-                            if let Some((sequence, validated, elapsed)) = state.file_drag_outcome {
-                                reply["file_drag_outcome"] = json!({
-                                    "sequence": sequence,
-                                    "validated": validated,
-                                    "since_entry_us": elapsed,
-                                });
-                            }
-                            reply["file_drag_motion_pending"] =
-                                json!(state.file_drag_motion_timer.is_some());
-                            reply["pointer_buttons_pressed"] =
-                                json!(state.pressed_pointer_buttons.len());
-                            reply["pointer_internal_pressed_count"] =
-                                json!(pointer.map_or(0, |p| p.pressed_buttons().len()));
-                            reply["rendered_frames"] = json!(state.rendered_frames);
-                            reply["remote_key_redraw_requests"] =
-                                json!(state.remote_key_redraw.requests);
-                            reply["remote_pointer_redraw_enabled"] =
-                                json!(state.remote_pointer_redraw.enabled);
-                            reply["remote_pointer_redraw_requests"] =
-                                json!(state.remote_pointer_redraw.requests);
-                            reply["render_backend"] = state.render_backend.clone();
-                            reply["clipboard_generation"] = json!(state.clipboard_generation);
-                            reply["clipboard_snapshot_formats"] =
-                                json!(state.clipboard_snapshot_formats());
-                            reply["primary_generation"] = json!(state.primary_generation);
-                            reply["presented_windows"] = json!(state.presented_windows);
-                            reply["frame_trace"] = state.frame_trace.snapshot(state.start_time);
-                            reply["ime_gate"] = state.ime_gate.snapshot();
-                            reply["system_keys"] = state.system_keys.snapshot();
-                            reply["overview"] = state.overview_snapshot();
-                            reply["native_host_keys"] = state.native_host_keys.snapshot();
-                            reply["remote_input"] = state.remote_input.snapshot();
-                            let keyboard = state.seat.get_keyboard().unwrap();
-                            reply["keyboard_pressed_count"] = json!(keyboard.pressed_keys().len());
-                            reply["keyboard_forwarded_pressed_count"] =
-                                json!(keyboard.forwarded_pressed_keys().len());
-                            reply["keyboard_ctrl"] = json!(keyboard.modifier_state().ctrl);
-                            let mods = keyboard.modifier_state();
-                            reply["keyboard_modifiers"] = json!({
-                                "ctrl": mods.ctrl, "alt": mods.alt, "shift": mods.shift,
-                                "logo": mods.logo, "caps_lock": mods.caps_lock,
-                                "num_lock": mods.num_lock,
-                                "serialized": {
-                                    "depressed": mods.serialized.depressed,
-                                    "latched": mods.serialized.latched,
-                                    "locked": mods.serialized.locked,
-                                    "layout": mods.serialized.layout_effective,
-                                },
-                            });
+                        "runtime_status" | "metrics" => {
+                            protocol::RuntimeStatus::read(state).write(
+                                &mut reply,
+                                command,
+                                self.diagnostics,
+                                |reply| diagnostics::append(state, reply),
+                            );
                         }
                         "trace_frames" => {
-                            if let Some(enabled) = request["enabled"].as_bool() {
+                            if !self.diagnostics {
+                                reply["reason"] = json!("diagnostics_disabled");
+                            } else if let Some(enabled) = request["enabled"].as_bool() {
                                 state.frame_trace.configure(enabled);
                                 reply["status"] = json!("accepted");
                             } else {

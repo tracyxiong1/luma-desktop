@@ -1,0 +1,74 @@
+{
+  "v5_commands": {
+    "subscriptions": ["hello", "subscribe", "snapshot", "subscribe_session_lock", "usage_foreground"],
+    "shell": [
+      "register_shell", "shell_action", "focus_files_content_dialog", "stop_screencast", "clipboard_history",
+      "set_menu_bar_material", "set_dock_items", "set_application_material", "set_popup_columns",
+      "set_dock_material", "set_popup_material", "dock_thumbnail", "minimized_dock_previews",
+      "dock_window_menu", "dock_launcher", "dock_workspace_menu", "dock_folder_reserve",
+      "dock_folder_deliver", "dock_trash_accept"
+    ],
+    "display": [
+      "set_scale", "configure_output", "preview_output", "preview_virtual_output",
+      "confirm_output_preview", "revert_output_preview", "configure_virtual_output_scale",
+      "configure_virtual_output", "set_virtual_secondary_rotation", "set_virtual_secondary_connected"
+    ],
+    "preferences": [
+      "set_menu_bar_auto_hide", "set_drag_layout_preferences", "set_tile_margins",
+      "set_title_bar_double_click", "set_wallpaper_click", "set_hot_corners",
+      "set_dock_auto_hide", "set_dock_layout", "set_reverse_scrolling", "set_keyboard_layout", "set_shortcuts"
+    ],
+    "input": [
+      "register_input_method", "remote_seat_input", "register_remote_owner", "register_remote_supervisor",
+      "remote_input_source_failed", "remote_input_acquire", "remote_input_begin_retire", "remote_input_status",
+      "remote_keyboard_layout_status", "remote_keyboard_layout_commit", "remote_clipboard",
+      "remote_text_input", "remote_audio", "remote_files", "remote_video"
+    ],
+    "applications": [
+      "worker_bind_native_window_owner", "worker_retire_native_window_owner",
+      "worker_window_owner_challenge", "worker_bind_window_owner", "worker_poll_window_owner",
+      "worker_cancel_window_owner_pending", "worker_retire_window_owner",
+      "worker_register", "worker_prepare_plan", "worker_finish_plan", "worker_claim_launch",
+      "worker_complete_bus_invocation", "worker_register_instance", "worker_portal_lock_generation",
+      "worker_register_portal_instance", "worker_adopt_instance", "worker_register_process",
+      "worker_retire_process", "worker_bind_window", "worker_window_challenge", "worker_instance_status",
+      "retire_instance", "cancel_launch_foreground", "bind_application", "unbind_application"
+    ],
+    "diagnostics": ["metrics", "trace_frames"]
+  },
+  "added_commands": ["runtime_status"],
+  "retired": [
+    "activate", "activate_application", "minimize", "maximize", "unmaximize", "fullscreen", "unfullscreen",
+    "switcher_start", "switcher_cycle", "switcher_select", "switcher_confirm", "switcher_cancel",
+    "cancel_switcher_input"
+  ],
+  "hello": {
+    "id": 1, "command": "hello", "version": 1, "epoch": null, "snapshot_streams": true,
+    "token": "0123456789abcdef0123456789abcdef"
+  },
+  "hello_reply": {"event": "reply", "id": 1, "epoch": "core-1", "revision": 4, "status": "accepted"},
+  "subscribe": {"id": 2, "command": "subscribe", "epoch": "core-1"},
+  "snapshot": {
+    "event": "snapshot", "version": 1, "epoch": "core-1", "revision": 4,
+    "state": {"windows": [], "outputs": [{"name": "display", "width": 1280, "height": 800, "scale": 1}]}
+  },
+  "subscribe_reply": {"event": "reply", "id": 2, "epoch": "core-1", "revision": 4, "status": "accepted"},
+  "stream_header": {"event": "snapshot_stream", "version": 1, "epoch": "core-1", "revision": 4, "bytes": 65701},
+  "status": {"id": 3, "command": "runtime_status", "epoch": "core-1"},
+  "status_reply": {
+    "event": "reply", "id": 3, "epoch": "core-1", "revision": 4, "status": "accepted",
+    "remote_input": {"enabled": true}, "session_lock": "locker_unavailable",
+    "sleep_lock": "awake", "locker_retry_available": true
+  },
+  "seat_input": {
+    "id": 4, "command": "remote_seat_input", "epoch": "core-1",
+    "source_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "owner_generation": 7, "browser_lease": "test", "lease_generation": 11,
+    "events": [
+      {"kind": "keysym", "keysym": 97, "pressed": true},
+      {"kind": "pointer", "x": 420, "y": 60, "mask": 1},
+      {"kind": "scroll", "x": 420, "y": 60, "dx": -32, "dy": 160},
+      {"kind": "keysym", "keysym": 97, "pressed": false}
+    ]
+  }
+}

@@ -12,6 +12,7 @@ sys.path.append(str(ROOT / 'shell'))
 from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from control_frames import ControlFrames
+from control_status import RuntimeStatus
 from default_applications import DefaultApplications
 from output_observer import show_window_with_work_area
 from session_recovery import SessionRecovery
@@ -215,17 +216,20 @@ class Displays(QObject):
                 return
             self.epoch = value['epoch']
             self.send('subscribe')
-            self.send('metrics')
+            self.send('runtime_status')
         elif command == 'subscribe' and value.get('status') != 'accepted':
             self.socket.abort()
-        elif command == 'metrics':
-            if value.get('status') == 'accepted':
-                self.remote = bool(value['remote_input']['enabled'])
-                self.ready = self.snapshot_received and bool(self.output)
-                self.error = bool(self.change_error)
-                self.message = self.change_error or (
-                    'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
-                self.publish()
+        elif command in ('runtime_status', 'metrics'):
+            status = RuntimeStatus.decode(value, self.epoch, command)
+            if status is None:
+                self.send('metrics')
+                return
+            self.remote = status.remote_enabled
+            self.ready = self.snapshot_received and bool(self.output)
+            self.error = bool(self.change_error)
+            self.message = self.change_error or (
+                'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
+            self.publish()
         elif command == 'set_keyboard_layout':
             self.keyboard.applied(value)
         elif command == 'set_shortcuts':
