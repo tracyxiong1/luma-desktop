@@ -7,11 +7,46 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from delivery_measurement import capture_interval, correlate, gateway_interval, streams
+from delivery_measurement import capture_interval, correlate, gateway_interval, scroll_delivery, streams
 
 
 def connection(*events):
     return streams(dict(truncated=False, events=events))
+
+
+class ScrollDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.run = Path(self.enterContext(TemporaryDirectory()))
+        trace = dict(events=[('read', 1200, 23, 20, None), ('sent', 2200, 34, 20, 15)],
+                     seat=[(999, 1200, 1), (1000, 1100, 3), (2001, 2100, 4)], truncated=False)
+        (self.run/'remote-delivery.json').write_text(json.dumps(trace))
+        (self.run/'compositor.log').write_text(
+            'delivery_export 19 1000 1300 120 240 50\n'
+            'delivery_export 20 2001 2300 80 190 77\n')
+        (self.run/'remote-exporter-1.log').write_text(
+            'delivery_capture 19 1280 1290 1400 200 0\n'
+            'delivery_encode 19 2000 2100 1 1 10\n')
+        self.burst = dict(commands_ns=[1_000_000], release_ns=2_000_000, trace_overflow=False,
+                          updates=[dict(start_byte=0, end_byte=8), dict(start_byte=8, end_byte=20)])
+
+    def test_shared_blocks_and_independent_server_intervals(self):
+        scroll_delivery([self.burst], self.run)
+        first, second = self.burst['updates']
+        self.assertEqual([row['gateway']['rfb_bytes'] for row in (first, second)], [8, 12])
+        self.assertIsNone(second['gateway']['websocket_payload_bytes'])
+        server = self.burst['server']
+        self.assertEqual([row['events'] for row in server['seat']], [3])
+        self.assertEqual([row['pixels'] for row in server['exports']], [50])
+        self.assertEqual([row['size'] for row in server['captures']], [200])
+        self.assertEqual([row['start_us'] for row in server['encodes']], [2000])
+        self.assertNotIn('capture', first)
+
+    def test_overflow_missing_frames_and_duplicate_intervals_are_errors(self):
+        for changes in (dict(trace_overflow=True), dict(updates=[])):
+            with self.assertRaises(ValueError):
+                scroll_delivery([dict(self.burst, **changes)], self.run)
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            scroll_delivery([self.burst, self.burst], self.run)
 
 
 class GatewayTests(unittest.TestCase):

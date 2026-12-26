@@ -1,4 +1,4 @@
-"""Correlate private Headless click traces using RFB byte offsets and sealed frame inodes."""
+"""Correlate private Headless viewer traces using RFB byte offsets and sealed frame inodes."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
@@ -84,6 +84,46 @@ def stages(run):
                 elif kind == 'delivery_encode':
                     encodes.append((inode, *fields))
     return exports, captures, encodes
+
+
+def scroll_delivery(bursts, run):
+    """Join viewer updates by byte range. Server activity is a separate time series.
+
+    A wheel burst has no unique marker per input. Several gestures, captures
+    and encodes can contribute to one visible change.
+    """
+    trace = json.loads((run/'remote-delivery.json').read_text())
+    blocks = streams(trace)
+    exports, captures, encodes = stages(run)
+    previous_end = 0
+    for burst in bursts:
+        if burst['trace_overflow']:
+            raise ValueError('Viewer delivery trace overflow')
+        if not burst['updates']:
+            raise ValueError('No viewer updates recorded during scroll and settling')
+        for update in burst['updates']:
+            start, end = update['start_byte'], update['end_byte']
+            if start < previous_end:
+                raise ValueError('Overlapping scroll updates')
+            update['gateway'] = gateway_interval(blocks, start, end)
+            previous_end = end
+        # Use only the local monotonic clock here. The DOM times above use
+        # performance.now(), with a different origin and resolution.
+        start_ns, end_ns = burst['commands_ns'][0], burst['release_ns']
+
+        def during(at_us):
+            return start_ns <= at_us*1000 <= end_ns
+
+        burst['server'] = dict(
+            seat=[dict(start_us=a, response_us=b, events=n) for a, b, n in trace['seat'] if during(a)],
+            exports=sorted((dict(start_us=a, sent_us=b, copy_us=c, readback_us=d, pixels=n)
+                            for rows in exports.values() for a, b, c, d, n in rows if during(a)),
+                           key=lambda row: row['start_us']),
+            captures=sorted((dict(received_us=a, refresh_us=b, ready_us=c, size=n, pending=p)
+                             for rows in captures.values() for a, b, c, n, p in rows if during(a)),
+                            key=lambda row: row['received_us']),
+            encodes=[dict(start_us=a, end_us=b, frames=n, success=ok, rectangle_bytes=size)
+                     for _, a, b, n, ok, size in encodes if during(a)])
 
 
 def capture_interval(logs, gateway, marks):

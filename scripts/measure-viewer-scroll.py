@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from control_client import ControlClient
+from delivery_measurement import scroll_delivery
 from network_fault import FaultProxy
 from remote_measurement import (MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
                                 framebuffer_update_mode, frame_encoding_history, launch_flags,
@@ -52,16 +53,32 @@ def check_inputs(events, direction):
         raise ValueError('Browser wheel distance did not match the input burst')
 
 
-def wheel(page, live, pointer, direction):
-    trace = page.evaluate_handle("""() => {
-        const events = [];
+def wheel(page, live, pointer, direction, timing=False):
+    trace = page.evaluate_handle("""timing => {
+        const events = [], updates = [];
+        let overflow = false;
+        const canvas = document.querySelector('#desktop canvas');
+        const delivered = e => {
+            if (updates.length < 512) updates.push(e.detail);
+            else overflow = true;
+        };
+        if (timing) {
+            canvas.dataset.lumaDeliveryTrace = '1';
+            canvas.addEventListener('luma-delivery', delivered);
+        }
         const onWheel = e => events.push({
             trusted: e.isTrusted, canvas: e.target === document.querySelector('#desktop canvas'),
             mode: e.deltaMode, delta: e.deltaY, ms: performance.now()
         });
         window.addEventListener('wheel', onWheel, {capture: true, passive: true});
-        return {events, stop: () => window.removeEventListener('wheel', onWheel, true)};
-    }""")
+        return {events, updates, get overflow() { return overflow; }, stop() {
+            window.removeEventListener('wheel', onWheel, true);
+            if (timing) {
+                canvas.removeEventListener('luma-delivery', delivered);
+                delete canvas.dataset.lumaDeliveryTrace;
+            }
+        }};
+    }""", timing)
     sent, received = live['sent_up'], live['sent_down']
     starts = []
     try:
@@ -75,13 +92,14 @@ def wheel(page, live, pointer, direction):
         end = time.monotonic_ns()
         page.wait_for_timeout(2200)
         events = trace.evaluate('t => t.events')
+        delivery = trace.evaluate('t => ({updates:t.updates, trace_overflow:t.overflow})') if timing else {}
     finally:
         trace.evaluate('t => t.stop()')
         trace.dispose()
     return dict(direction=direction, commands_ns=starts, release_ns=end, events=events,
                 browser_events=len(events), delta_sum=sum(e['delta'] for e in events),
                 input_duration_ms=(end - starts[0])/1e6,
-                bytes_up=live['sent_up']-sent, bytes_down=live['sent_down']-received)
+                bytes_up=live['sent_up']-sent, bytes_down=live['sent_down']-received, **delivery)
 
 
 def exercise(browser, run, live, control, report, proxy, probe, base):
@@ -132,7 +150,7 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
         if observer.poll() is not None:
             raise RuntimeError('Browser window pixel observer failed')
         for direction in (1, -1):
-            burst = wheel(page, link, pointer, direction)
+            burst = wheel(page, link, pointer, direction, report['delivery_timing'])
             report['runs'].append(burst)
             burst['offset'] = layout()['contentY'] - original
             assert observer.poll() is None, 'Browser window pixel observer exited'
@@ -162,6 +180,7 @@ def sources(product):
     paths = [Path(__file__).resolve(), ROOT/'tests/clients/x11_scroll_pixels.c',
              *(ROOT/'scripts'/name for name in ('measurement_window.py', 'remote_measurement.py', 'network_fault.py',
                  'validation.py', 'validation_remote.py', 'verify-session-profile.py', 'browser_fixture.py',
+                 'delivery_measurement.py',
                  'control_client.py', 'display_lease.py', 'capture.py', 'verify-remote-input.py',
                  'verify-remote-input-integration.py', 'releasectl.py'))]
     runtime = [product/path for path in ('remote/viewer.js', 'remote/gateway.py', 'remote/transport.py',
@@ -192,8 +211,11 @@ def measure(args, flags, base, report):
     try:
         # A new, private profile installs the same first-login Dock pins for
         # all modes. --desktop-preview would silently turn Headless RFB interactive.
+        env = {'LUMA_FILES_SETTLED_SCROLL_LOG': '1'}
+        if args.delivery_timing:
+            env['LUMA_TRACE_DELIVERY'] = 'segments'
         with (target.launch(run, home, base/'profile', demo=False, extra_args=[*flags, '--profile', 'release'],
-                            extra_env={'LUMA_FILES_SETTLED_SCROLL_LOG': '1'}) as (_, live),
+                            extra_env=env) as (_, live),
               ControlClient(live['runtime']) as control,
               closing(FaultProxy(live['remote']['port'], delay=delay, bits_per_second=rate)) as proxy,
               sync_playwright() as driver,
@@ -235,6 +257,8 @@ def measure(args, flags, base, report):
                 assert report['reconnections'] == 0
         report['cleanup'] = not Path(live['runtime']).exists() and not (run/'remote-url').exists()
         assert report['cleanup']
+        if args.delivery_timing:
+            scroll_delivery(report['runs'], run)
         assert report['returned_to_start'], 'Files scroll offset or visible text did not return to the start'
         assert report['full_down_distance'], 'Files did not receive the full wheel distance'
     finally:
@@ -256,7 +280,11 @@ def main():
     parser.add_argument('--firefox-executable', type=Path)
     parser.add_argument('--link', choices=('rtt20-50mbps', 'rtt80-5mbps'), default='rtt20-50mbps')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--delivery-timing', action='store_true',
+                        help='Record bounded Headless server stages and viewer update byte ranges')
     args = parser.parse_args()
+    if args.delivery_timing and args.backend != 'headless':
+        parser.error('--delivery-timing requires a Headless exporter')
     try:
         flags = launch_flags(args.backend, args.viewer_mode)
     except ValueError as error:
@@ -267,7 +295,7 @@ def main():
                   backend=args.backend, viewer_mode=args.viewer_mode, link=args.link,
                   endpoint='visible text changes on a private browser X11 window',
                   input_method='XTest wheel on the private browser display', interval_ns=INTERVAL_NS, notches=STEPS,
-                  load_average_before=os.getloadavg(), runs=[])
+                  delivery_timing=args.delivery_timing, load_average_before=os.getloadavg(), runs=[])
     try:
         measure(args, flags, base, report)
         report['passed'] = True
