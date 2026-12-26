@@ -8,7 +8,37 @@ import sys
 from qt_runtime import preload_python_gui
 
 
-def frame_picker(app, engine, request):
+class CaptureDecision:
+    """Freeze the first completed decision before asking Qt to stop dispatching."""
+
+    def __init__(self, app):
+        self.reply = None
+        self.quit = app.quit
+        app.lastWindowClosed.connect(self.close)
+
+    def close(self):
+        if self.reply is None:
+            self.reply = 'canceled'
+
+    def _complete(self, reply):
+        if self.reply is not None:
+            return
+        # A single Wayland dispatch can complete a key and a later pointer
+        # gesture before app.exec() returns. Freeze selection coordinates too.
+        self.reply = reply
+        self.quit()
+
+    def finish(self, value=None):
+        self._complete('canceled' if value is None else json.dumps(value))
+
+    def review(self, allowed, source, sources):
+        if sources is None:
+            self._complete('approved' if allowed else 'canceled')
+        else:
+            self.finish(source if allowed and 0 <= source < len(sources) else None)
+
+
+def frame_picker(decision, engine, request):
     from PySide6.QtCore import QObject, Property, Signal, Slot
     from PySide6.QtGui import QImage
     from PySide6.QtQuick import QQuickImageProvider
@@ -33,7 +63,6 @@ def frame_picker(app, engine, request):
 
     class Picker(QObject):
         changed = Signal()
-        decision = None
         _x, _y = width//2, height//2
 
         @Property(int, notify=changed)
@@ -57,8 +86,7 @@ def frame_picker(app, engine, request):
 
         @Slot(bool)
         def finish(self, allowed):
-            self.decision = [self._x, self._y] if allowed else None
-            app.quit()
+            decision.finish([self._x, self._y] if allowed else None)
 
     class Region(QObject):
         changed = Signal()
@@ -71,7 +99,6 @@ def frame_picker(app, engine, request):
                 self.rectangle = [width//4, height//4, max(1, width//2), max(1, height//2)]
             self.scope_index = 0
             self.drag = None
-            self.decision = None
 
         @Property('QVariantList', notify=changed)
         def bounds(self):
@@ -137,8 +164,7 @@ def frame_picker(app, engine, request):
         def finish(self, allowed):
             if allowed and self.drag is not None:
                 return
-            self.decision = self.rectangle if allowed else None
-            app.quit()
+            decision.finish(self.rectangle if allowed else None)
 
     engine.addImageProvider('snapshot', Snapshot())
     picker = Picker() if request['mode'] == 'color' else Region()
@@ -170,25 +196,17 @@ def main():
     casting = request['mode'] == 'screen-share'
     app.setApplicationName('Luma Screen Sharing' if casting else 'Luma Screenshot')
     app.setDesktopFileName('org.luma.ScreencastConsent' if casting else 'org.luma.ScreenshotConsent')
+    decision = CaptureDecision(app)
 
     class Review(QObject):
-        allowed = False
-        source = 0
-
         @Slot(bool, int)
         def finish(self, allowed, source):
-            self.allowed = allowed
-            self.source = source
-            app.quit()
+            decision.review(allowed, source, request['sources'] if casting else None)
 
     class WindowReview(QObject):
-        decision = None
-
         @Slot(int)
         def finish(self, choice):
-            if 0 <= choice < len(request['windows']):
-                self.decision = choice
-            app.quit()
+            decision.finish(choice if 0 <= choice < len(request['windows']) else None)
 
     appearance = Appearance(app)
     engine = QQmlApplicationEngine()
@@ -198,7 +216,7 @@ def main():
     context.setContextProperty('forTextRecognition', request.get('purpose') == 'screen-text')
     context.setContextProperty('windowCapture', bool(request.get('window_capture')))
     if 'frame_fd' in request:
-        picker = frame_picker(app, engine, request)
+        picker = frame_picker(decision, engine, request)
         qml = 'PickColor.qml' if request['mode'] == 'color' else 'SelectRegion.qml'
     elif request['mode'] == 'window-list':
         picker = WindowReview()
@@ -206,7 +224,6 @@ def main():
         context.setContextProperty('windowChoices', request['windows'])
         qml = 'ChooseTextWindow.qml'
     else:
-        picker = None
         review = Review()
         context.setContextProperty('review', review)
         context.setContextProperty('captureMode', request['mode'])
@@ -222,13 +239,7 @@ def main():
         app.exec()
     finally:
         shiboken6.delete(engine)
-    if picker is not None:
-        reply = json.dumps(picker.decision) if picker.decision is not None else 'canceled'
-    elif casting:
-        reply = json.dumps(review.source) if review.allowed else 'canceled'
-    else:
-        reply = 'approved' if review.allowed else 'canceled'
-    print(reply, flush=True)
+    print(decision.reply or 'canceled', flush=True)
     return 0
 
 
