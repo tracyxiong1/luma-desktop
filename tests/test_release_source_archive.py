@@ -86,6 +86,31 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'noVNC assets differ'):
                 releases.validate('stock')
 
+    def test_remote_staging_rejects_a_bundled_browser_before_publication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            releases = releasectl.Releases(Path(temporary)/'releases')
+            for kind in ('directory', 'dangling-link'):
+                def build(candidate, *args):
+                    runtime = candidate/releasectl.CHROMIUM_RUNTIME
+                    runtime.parent.mkdir()
+                    if kind == 'directory':
+                        runtime.mkdir()
+                        (runtime/'chrome').touch(mode=0o755)
+                    else:
+                        runtime.symlink_to('missing-browser')
+
+                with (self.subTest(kind=kind),
+                      patch.object(releasectl, 'resolve_revision', return_value='1'*40),
+                      patch.object(releasectl, 'archive_revision'),
+                      patch.object(releasectl, 'prepare_runtime'),
+                      patch.object(releasectl, 'prepare_remote', return_value={}),
+                      patch.object(releasectl, 'build', side_effect=build),
+                      patch.object(releases, '_reuse_local_runtime') as reuse):
+                    with self.assertRaisesRegex(ValueError, 'system browser'):
+                        releases.stage('desktop', 'HEAD', 'release', with_remote=True, without_gtk3=True)
+                    reuse.assert_not_called()
+                    self.assertFalse((releases.versions/'desktop').exists())
+
     def test_bundled_chromium_requires_an_explicit_historical_launch(self):
         with tempfile.TemporaryDirectory() as temporary:
             releases = releasectl.Releases(Path(temporary)/'releases')
