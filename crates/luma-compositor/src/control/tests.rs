@@ -23,6 +23,59 @@ fn unchanged_window_text_keeps_its_storage_and_tracks_truncated_ids() {
 }
 
 #[test]
+fn window_text_bounds_apply_to_scalars_even_at_the_utf8_byte_limit() {
+    let mut row = json!({});
+    for ch in ['a', 'ü', '界', '😀'] {
+        let short = ch.to_string().repeat(511);
+        assert!(update_window_text(&mut row, &short, &short));
+        let prefix = ch.to_string().repeat(512);
+        let longer = format!("{prefix}x");
+        assert!(update_window_text(&mut row, &longer, &longer));
+        assert_eq!(row["app_id"], prefix);
+        assert_eq!(row["title"], prefix);
+        assert_eq!(row["app_id_truncated"], true);
+        assert!(update_window_text(&mut row, &prefix, &prefix));
+        assert_eq!(row["app_id_truncated"], false);
+        assert!(!update_window_text(&mut row, &prefix, &longer));
+    }
+}
+
+#[test]
+fn window_records_preserve_missing_buffers_and_replace_stale_shapes() {
+    let mut row = json!({});
+    let buffer = |width: Option<i32>, height: Option<i32>, scale: i32| {
+        [
+            ("width", json!(width)),
+            ("height", json!(height)),
+            ("scale", json!(scale)),
+        ]
+    };
+    assert!(update_field(&mut row, "buffer", Value::Null));
+    let mut previous = row.clone();
+    for next in [
+        buffer(None, None, 1),
+        buffer(Some(360), Some(240), 1),
+        buffer(Some(360), Some(240), 2),
+        buffer(Some(360), Some(240), 2),
+        buffer(None, None, 2),
+    ] {
+        let expected = json!({"width":next[0].1, "height":next[1].1, "scale":next[2].1});
+        assert_eq!(
+            update_record(&mut row, "buffer", next),
+            update_field(&mut previous, "buffer", expected)
+        );
+        assert_eq!(row, previous);
+    }
+    assert!(update_field(&mut row, "buffer", Value::Null));
+    assert_eq!(row["buffer"], Value::Null);
+    row["geometry_offset"] = json!({"x": -4, "y": 3, "stale": true});
+    let offset = [("x", json!(-4)), ("y", json!(3))];
+    assert!(update_record(&mut row, "geometry_offset", offset.clone()));
+    assert!(!update_record(&mut row, "geometry_offset", offset));
+    assert_eq!(row["geometry_offset"], json!({"x": -4, "y": 3}));
+}
+
+#[test]
 fn reused_window_fields_report_changes_and_clear_optional_metadata() {
     let mut window = json!({"id": 5, "gtk_menu": {"path": "/menu"}, "buffer": null});
     assert!(!update_field(&mut window, "buffer", Value::Null));

@@ -74,29 +74,50 @@ fn update_field(model: &mut Value, key: &str, value: Value) -> bool {
 }
 
 fn update_window_text(model: &mut Value, app_id: &str, title: &str) -> bool {
-    // The protocol bounds both fields by Unicode scalar count. Stop at the
-    // first omitted character and only own a new string if its prefix changed.
-    fn prefix(text: &str) -> &str {
-        if text.len() > 512 {
-            if let Some((end, _)) = text.char_indices().nth(512) {
-                return &text[..end];
+    let prefix_len = |key: &str, text: &str| {
+        if text.len() <= 512 {
+            return text.len();
+        }
+        // Reuse the UTF-8 boundary only for an exact, full-length prefix.
+        // A shorter previous title may have been extended by the client.
+        if let Some(previous) = model[key].as_str() {
+            if (512..=4 * 512).contains(&previous.len())
+                && text.starts_with(previous)
+                && previous.chars().count() == 512
+            {
+                return previous.len();
             }
         }
-        text
-    }
-    let id = prefix(app_id);
+        text.char_indices()
+            .nth(512)
+            .map_or(text.len(), |(end, _)| end)
+    };
+    let id = &app_id[..prefix_len("app_id", app_id)];
+    let title = &title[..prefix_len("title", title)];
     let mut changed = update_field(
         model,
         "app_id_truncated",
         Value::Bool(id.len() < app_id.len()),
     );
-    for (key, value) in [("app_id", id), ("title", prefix(title))] {
+    for (key, value) in [("app_id", id), ("title", title)] {
         if model[key].as_str() != Some(value) {
             model[key] = Value::String(value.to_owned());
             changed = true;
         }
     }
     changed
+}
+
+// Compare fixed-shape subobjects without first allocating a new JSON map
+// and owned keys. A missing or stale shape must still replace the whole field.
+fn update_record<const N: usize>(model: &mut Value, key: &str, fields: [(&str, Value); N]) -> bool {
+    if let Some(previous) = model.get(key).and_then(Value::as_object) {
+        if previous.len() == N && fields.iter().all(|(k, v)| previous.get(*k) == Some(v)) {
+            return false;
+        }
+    }
+    model[key] = Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    true
 }
 
 fn update_optional_field(model: &mut Value, key: &str, value: Option<Value>) -> bool {
@@ -1908,7 +1929,8 @@ impl Luma {
             let geometry = window.geometry();
             let buffer = surface.as_ref().and_then(|surface| with_renderer_surface_state(surface, |state| {
                 let size = state.buffer().and_then(|buffer| buffer_dimensions(buffer));
-                json!({"width":size.map(|s| s.w), "height":size.map(|s| s.h), "scale":state.buffer_scale()})
+                [("width", json!(size.map(|s| s.w))), ("height", json!(size.map(|s| s.h))),
+                 ("scale", json!(state.buffer_scale()))]
             }));
             let input_popups: Vec<_> = surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface))
                 .filter_map(|(popup, offset)| {
@@ -2011,15 +2033,18 @@ impl Luma {
                 "can_open_files_trash": files_receiver_version >= 3, "showing_trash": showing_trash,
                 "layout_pending":pending_layout.is_some(),
                 "active":self.active_window.as_ref() == Some(window)});
-                windows_changed |= update_field(&mut value, "geometry_offset",
-                    json!({"x":geometry.loc.x,"y":geometry.loc.y}));
+                windows_changed |= update_record(&mut value, "geometry_offset",
+                    [("x", json!(geometry.loc.x)), ("y", json!(geometry.loc.y))]);
                 windows_changed |= update_optional_field(&mut value, "presentation", presentation);
                 windows_changed |= update_optional_field(&mut value, "requested_mode", requested_mode);
                 let x11_owner = self.window_owners.window_snapshot(window);
                 let has_x11_owner = x11_owner.is_object();
                 windows_changed |= update_field(&mut value, "x11_owner", x11_owner);
                 windows_changed |= update_field(&mut value, "input_popups", Value::Array(input_popups));
-                windows_changed |= update_field(&mut value, "buffer", buffer.unwrap_or(Value::Null));
+                windows_changed |= match buffer {
+                    Some(fields) => update_record(&mut value, "buffer", fields),
+                    None => update_field(&mut value, "buffer", Value::Null),
+                };
                 windows_changed |= update_optional_field(&mut value, "x11_document_root",
                     window.x11_surface().map(|_| json!(self.x11_document_window_key(window).is_some())));
                 windows_changed |= update_optional_field(&mut value, "explicit_srgb",
