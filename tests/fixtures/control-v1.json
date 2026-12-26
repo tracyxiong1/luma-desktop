@@ -53,6 +53,8 @@
     "state": {"windows": [], "outputs": [{"name": "display", "width": 1280, "height": 800, "scale": 1}]}
   },
   "subscribe_reply": {"event": "reply", "id": 2, "epoch": "core-1", "revision": 4, "status": "accepted"},
+  "conditional": {"id": 3, "command": "snapshot", "epoch": "core-1", "if_revision": 4},
+  "unchanged_reply": {"event": "reply", "id": 3, "epoch": "core-1", "revision": 4, "status": "accepted", "unchanged": true},
   "stream_header": {"event": "snapshot_stream", "version": 1, "epoch": "core-1", "revision": 4, "bytes": 65701},
   "status": {"id": 3, "command": "runtime_status", "epoch": "core-1"},
   "status_reply": {

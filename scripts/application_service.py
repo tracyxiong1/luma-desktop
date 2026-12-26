@@ -34,7 +34,7 @@ from portal_launch_lifetime import (
     PortalRequestClosed, require_live_request, reveal_activation_token, validate_launch_request, validate_reader,
 )
 from application_journal import ApplicationJournal, JournalConflict, JournalError
-from control_client import ControlClient
+from control_client import ControlClient, SnapshotPoller
 from desktop_catalog import EntryError, desktop_paths, scan_catalog,read_entry,resolve_entry_path
 from launcher_pinyin import pinyin_forms
 from application_content import FOLDER_HANDLER,TERMINAL_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
@@ -2241,7 +2241,7 @@ class ApplicationService(NativeWindowOwners):
                 if time.monotonic() >= next_update:
                     try:
                         if control is None:
-                            control = ControlClient(self.runtime)
+                            control = SnapshotPoller(self.runtime)
                         self.core_state = self.model.update(control, metadata_request=self.worker_request,
                             portal_presentations=self.portal_presentations.values())
                         if self.worker_control is not None:

@@ -257,11 +257,26 @@ impl Peer {
 
     fn answer_snapshot(
         &mut self,
-        subscribe: bool,
+        request: &Value,
         revision: u64,
         wire: Option<&Rc<SnapshotWire>>,
         reply: &mut Value,
     ) {
+        // Only a one-shot reader of the same epoch may acknowledge a complete
+        // snapshot it already holds. Keep subscriptions and size errors intact.
+        let subscribe = request["command"] == "subscribe";
+        if !subscribe
+            && self.snapshot_streams
+            && self.subscribed_revision.is_none()
+            && self.snapshot_write.is_none()
+            && self.output.is_empty()
+            && wire.is_some()
+            && request["if_revision"].as_u64() == Some(revision)
+        {
+            reply["status"] = json!("accepted");
+            reply["unchanged"] = json!(true);
+            return;
+        }
         match self.queue_snapshot(wire) {
             Ok(()) => {
                 if subscribe || self.subscribed_revision.is_some() {
@@ -660,7 +675,7 @@ impl Control {
                                 SnapshotWire::encode(&self.epoch, self.revision, &self.model)
                             });
                             peer.answer_snapshot(
-                                command == "subscribe",
+                                &request,
                                 self.revision,
                                 wire.as_ref(),
                                 &mut reply,

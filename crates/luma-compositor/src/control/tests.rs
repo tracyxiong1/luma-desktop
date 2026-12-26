@@ -299,7 +299,7 @@ fn legacy_subscriber_recovers_while_a_streaming_peer_is_backpressured() {
     let reject = |peer: &mut Peer, expected: &str| {
         let request = json!({"command":"snapshot","id":7,"epoch":"epoch"});
         let mut reply = protocol::reply(&request, "epoch", 3);
-        peer.answer_snapshot(false, 3, Some(&oversized), &mut reply);
+        peer.answer_snapshot(&request, 3, Some(&oversized), &mut reply);
         assert_eq!(reply["reason"], expected);
         assert_eq!(reply["status"], "rejected");
         peer.queue(&reply);

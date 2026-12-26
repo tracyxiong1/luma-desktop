@@ -69,7 +69,7 @@ fn subscription_skips_oversized_updates_and_recovers_in_order() {
             sample["snapshot"]
         );
         let mut reply = protocol::reply(&sample["subscribe"], "core-1", 4);
-        peer.answer_snapshot(true, 4, Some(&first), &mut reply);
+        peer.answer_snapshot(&sample["subscribe"], 4, Some(&first), &mut reply);
         assert_eq!(reply, sample["subscribe_reply"]);
         peer.queue(&reply);
         peer.publish_snapshot(5, || panic!("queued snapshots must drain first"));
@@ -80,8 +80,9 @@ fn subscription_skips_oversized_updates_and_recovers_in_order() {
         peer.publish_snapshot(6, || large.as_ref());
         peer.publish_snapshot(6, || panic!("do not retry an oversized revision"));
         assert!(peer.output.is_empty() && peer.snapshot_write.is_none());
-        let mut rejected = protocol::reply(&json!({"id":3,"command":"snapshot"}), "core-1", 6);
-        peer.answer_snapshot(false, 6, large.as_ref(), &mut rejected);
+        let request = json!({"id":3,"command":"snapshot","if_revision":6});
+        let mut rejected = protocol::reply(&request, "core-1", 6);
+        peer.answer_snapshot(&request, 6, large.as_ref(), &mut rejected);
         assert_eq!(rejected["status"], "rejected");
         assert_eq!(rejected["reason"], "snapshot_too_large");
         peer.queue(&rejected);
@@ -244,5 +245,78 @@ fn seat_batches_accept_gateway_events_and_reject_an_invalid_suffix() {
             RemoteEvent::parse_batch(&json!([key, bad])).err(),
             Some(reason)
         );
+    }
+}
+
+#[test]
+fn conditional_poll_matches_the_shared_reply_and_keeps_pending_output() {
+    let sample = samples();
+    let request = &sample["conditional"];
+    let wire = SnapshotWire::encode("core-1", 4, &sample["snapshot"]["state"]).unwrap();
+    let (mut peer, _reader) = peer();
+    peer.snapshot_streams = true;
+    let mut reply = protocol::reply(request, "core-1", 4);
+    peer.answer_snapshot(request, 4, Some(&wire), &mut reply);
+    assert_eq!(reply, sample["unchanged_reply"]);
+    assert!(peer.snapshot_write.is_none() && peer.output.is_empty());
+
+    peer.queue(&reply);
+    let queued = peer.output.clone();
+    let mut next = protocol::reply(request, "core-1", 4);
+    peer.answer_snapshot(request, 4, Some(&wire), &mut next);
+    assert_eq!(next["status"], "accepted");
+    assert!(next.get("unchanged").is_none());
+    assert_eq!(peer.output, [queued.as_slice(), &wire.body[..]].concat());
+    assert!(peer.snapshot_write.is_none() && !peer.closed);
+}
+
+#[test]
+fn conditional_snapshot_only_skips_an_idle_poll_for_the_exact_revision() {
+    let wire = SnapshotWire::encode("core-1", 4, &json!({"title":"x".repeat(MAX_QUEUE)})).unwrap();
+    for (command, known, subscribed, skip) in [
+        ("snapshot", json!(4), false, true),
+        ("snapshot", json!(4), true, false),
+        ("snapshot", json!(3), false, false),
+        ("snapshot", json!(5), false, false),
+        ("snapshot", json!("4"), false, false),
+        ("snapshot", json!(4.0), false, false),
+        ("snapshot", Value::Null, false, false),
+        ("subscribe", json!(4), false, false),
+    ] {
+        let (mut peer, _reader) = peer();
+        peer.snapshot_streams = true;
+        peer.subscribed_revision = subscribed.then_some(4);
+        let request = json!({"command":command, "epoch":"core-1", "id":9, "if_revision":known});
+        let mut reply = protocol::reply(&request, "core-1", 4);
+        peer.answer_snapshot(&request, 4, Some(&wire), &mut reply);
+        assert_eq!(reply["status"], "accepted");
+        assert_eq!(reply.get("unchanged").is_some(), skip);
+        assert_eq!(peer.snapshot_write.is_none(), skip);
+        assert_eq!(
+            peer.subscribed_revision.is_some(),
+            subscribed || command == "subscribe"
+        );
+    }
+}
+
+#[test]
+fn conditional_snapshot_preserves_unavailable_and_pending_errors() {
+    let wire = SnapshotWire::encode("core-1", 4, &json!({"title":"x".repeat(MAX_QUEUE)})).unwrap();
+    let request = json!({"command":"snapshot", "id":5, "if_revision":4});
+    let (mut peer, _reader) = peer();
+    for (streams, snapshot, reason) in [
+        (false, Some(&wire), "snapshot_too_large"),
+        (true, None, "snapshot_too_large"),
+        (true, Some(&wire), "snapshot_pending"),
+    ] {
+        peer.snapshot_streams = streams;
+        if reason == "snapshot_pending" {
+            peer.queue_snapshot(Some(&wire)).unwrap();
+        }
+        let mut reply = protocol::reply(&request, "core-1", 4);
+        peer.answer_snapshot(&request, 4, snapshot, &mut reply);
+        assert_eq!(reply["status"], "rejected");
+        assert_eq!(reply["reason"], reason);
+        assert!(reply.get("unchanged").is_none());
     }
 }

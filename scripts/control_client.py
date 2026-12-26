@@ -68,3 +68,33 @@ class ControlClient:
 
     def __exit__(self, *_):
         self.close()
+
+
+class SnapshotPoller(ControlClient):
+    """A dedicated polling connection. Callers must treat its snapshots as read-only."""
+
+    def state(self):
+        previous = self.snapshot
+        condition = {} if previous is None else {"if_revision": previous["revision"]}
+        self.snapshot = None
+        try:
+            reply = self.request("snapshot", **condition)
+        finally:
+            current, self.snapshot = self.snapshot, None
+        # Older compositors ignore the hint and always send a complete snapshot.
+        # An absent frame alone never confirms that a revision is current.
+        if reply.get("unchanged") is True and previous is not None and current is None:
+            current = previous
+        elif "unchanged" in reply:
+            raise RuntimeError("Unexpected conditional desktop snapshot reply")
+        revision = reply.get("revision")
+        if (reply.get("status") != "accepted" or reply.get("epoch") != self.epoch
+                or type(revision) is not int or not 0 <= revision < 2**64
+                or (previous is not None and revision < previous["revision"])
+                or current is None or current.get("epoch") != self.epoch
+                or type(current.get("version")) is not int or current["version"] != 1
+                or type(current.get("revision")) is not int or current["revision"] != revision
+                or not isinstance(current.get("state"), dict)):
+            raise RuntimeError("Invalid conditional desktop snapshot")
+        self.snapshot = current
+        return current
