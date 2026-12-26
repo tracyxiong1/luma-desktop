@@ -1490,7 +1490,9 @@ def main():
     stage.add_argument('name', type=version_name)
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
-    stage.add_argument('--with-remote', action='store_true', help='include the Debian capture and browser packages')
+    stage.add_argument('--with-remote', action='store_true',
+                       help='include the remote gateway, Debian capture tools and noVNC web client. '
+                            'Desktop applications use the system browser.')
     stage.add_argument('--with-stock-capture', action='store_true',
                        help='explicitly select the default Debian capture with Luma input')
     terminal = stage.add_mutually_exclusive_group()
