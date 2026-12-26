@@ -633,13 +633,11 @@ pub fn init(display: &DisplayHandle) {
 }
 
 impl Luma {
-    pub(crate) fn desktop_selection_modifiers(&self) -> SelectionModifiers {
+    pub(crate) fn desktop_selection_modifiers(&mut self) -> SelectionModifiers {
         let mut modifiers = SelectionModifiers::empty();
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            let state = keyboard.modifier_state();
-            modifiers.set(SelectionModifiers::Shift, state.shift);
-            modifiers.set(SelectionModifiers::Control, state.ctrl);
-        }
+        let state = self.pointer_modifier_state();
+        modifiers.set(SelectionModifiers::Shift, state.shift);
+        modifiers.set(SelectionModifiers::Control, state.ctrl);
         modifiers
     }
 

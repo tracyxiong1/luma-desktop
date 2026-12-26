@@ -89,6 +89,10 @@ impl SystemKeys {
         self.physical.is_empty()
     }
 
+    pub(crate) fn physical_input_held(&self, key: Keycode) -> bool {
+        self.physical.contains(&key) && !self.consumed.contains(&key)
+    }
+
     pub(crate) fn drag_lock_pending(&self) -> bool {
         self.prefix_scope == PrefixScope::DragLock
     }

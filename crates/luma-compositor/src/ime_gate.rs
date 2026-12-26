@@ -29,6 +29,7 @@ use smithay::{
 use crate::{focus::KeyboardFocus, remote_input::InputSource, shell_input::F10_EVDEV, Luma};
 
 mod field;
+mod modifiers;
 
 const CLICK_LIMIT: Duration = Duration::from_millis(40);
 const MAX_KEYS: usize = 128;
