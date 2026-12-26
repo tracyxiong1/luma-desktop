@@ -569,11 +569,14 @@ Popup {
         radius: controls.frameRadius
     }
     contentItem: Item {
-        // Keep the first Tab on audio when available. Subsequent Tab presses
-        // follow the normal focus chain, including the appearance choices.
+        // Keep Stop reachable in one Tab while sharing, including from a
+        // fullscreen app. Otherwise retain the usual first audio control.
         Keys.onTabPressed: event => {
-            event.accepted = activeFocus && controlPage.visible && volumeSlider.visible
-            if (event.accepted)
+            event.accepted = activeFocus && controlPage.visible && (stopSharingButton.visible || volumeSlider.visible)
+            if (!event.accepted) return
+            if (stopSharingButton.visible)
+                stopSharingButton.forceActiveFocus(Qt.TabFocusReason)
+            else
                 (volumeDown.enabled ? volumeDown : volumeSlider).forceActiveFocus(Qt.TabFocusReason)
         }
         implicitWidth: viewport.implicitWidth
@@ -2358,6 +2361,7 @@ Popup {
             Accessible.role: Accessible.AlertMessage
         }
         ReceiptButton {
+            id: stopSharingButton
             Layout.columnSpan: controlPage.columns
             visible: targetRevision.length > 0
             Layout.fillWidth: true
