@@ -1,3 +1,4 @@
+use crate::backend::SceneRenderer;
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -11,7 +12,7 @@ use smithay::{
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
                 AsRenderElements, Id, Kind,
             },
-            gles::{GlesError, GlesRenderer, GlesTarget, GlesTexture},
+            gles::{GlesError, GlesTarget, GlesTexture},
             utils::CommitCounter,
             Bind, Blit, Frame, Offscreen, Renderer, TextureFilter,
         },
@@ -44,10 +45,10 @@ mod shadow;
 use backdrop::{Backdrop, BackdropKind, BackdropShape};
 
 type CanvasSurface =
-    RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>;
+    RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<SceneRenderer>>>;
 
 render_elements! {
-    DesktopElement<=GlesRenderer>;
+    DesktopElement<=SceneRenderer>;
     Surface=CanvasSurface,
     Tile=SolidColorRenderElement,
     Shadow=smithay::backend::renderer::gles::element::PixelShaderElement,
@@ -167,7 +168,7 @@ impl Canvas {
         &mut self,
         state: &Luma,
         scene: Scene<'_>,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         framebuffer: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
         mut host: HostFrame<'_>,
@@ -194,7 +195,7 @@ impl Canvas {
             let limit = f64::from(size.w.max(size.h)) + 32768.0;
             if origin.x.abs().max(origin.y.abs()) < limit {
                 let origin = origin.to_i32_round();
-                let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                let surfaces: Vec<WaylandSurfaceRenderElement<SceneRenderer>> =
                     render_elements_from_surface_tree(
                         renderer,
                         surface,
@@ -435,7 +436,7 @@ impl Canvas {
 
     fn render_retained_host(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         framebuffer: &mut GlesTarget<'_>,
         elements: &[CropRenderElement<DesktopElement>],
         size: Size<i32, Physical>,
@@ -497,7 +498,7 @@ impl Canvas {
 
     fn compose_backdrops(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         scene: (&mut Vec<CropRenderElement<DesktopElement>>, usize),
         materials: Vec<(Range<usize>, BackdropShape)>,
         output: (&Output, Rectangle<i32, Physical>),
@@ -538,7 +539,7 @@ fn output_elements(
     output: &Output,
     clip: Rectangle<i32, Physical>,
     window_scene: Scene<'_>,
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) -> Vec<(Range<usize>, BackdropShape)> {
     let logical = state.space.output_geometry(output).unwrap();
@@ -767,7 +768,7 @@ fn output_elements(
         let mut logical = logical;
         logical.loc.x -= state.slide_offset(window, output).unwrap_or(0);
         let thumbnail = thumbnail.filter(|(dock, _, _)| *dock == window);
-        let paint_thumbnail = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
+        let paint_thumbnail = |renderer: &mut SceneRenderer, elements: &mut Vec<_>| {
             if let Some((_, target, viewport)) = thumbnail {
                 let pixels = output_pixels(viewport, logical.loc, clip.loc, scale);
                 append_thumbnail(state, renderer, target, pixels, clip, elements);
@@ -777,7 +778,7 @@ fn output_elements(
             .is_dock(window)
             .then(|| state.presentation_fit(window))
             .flatten();
-        let paint_dock_previews = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
+        let paint_dock_previews = |renderer: &mut SceneRenderer, elements: &mut Vec<_>| {
             // A request to omit an application also omits its retained
             // presentation in the Dock, including detached XWayland buffers.
             if !window_scene.omitted_clients.is_empty() {
@@ -1113,7 +1114,7 @@ fn append_window(
     logical: Rectangle<i32, Logical>,
     scale: f64,
     clip: Rectangle<i32, Physical>,
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
     let origin = state.space.element_location(window).unwrap() - window.geometry().loc;
@@ -1141,7 +1142,7 @@ fn append_window(
 }
 
 fn append_surfaces(
-    surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    surfaces: Vec<WaylandSurfaceRenderElement<SceneRenderer>>,
     scale: f64,
     clip: Rectangle<i32, Physical>,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
@@ -1150,7 +1151,7 @@ fn append_surfaces(
 }
 
 fn append_surfaces_at(
-    surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    surfaces: Vec<WaylandSurfaceRenderElement<SceneRenderer>>,
     scale: f64,
     clip: Rectangle<i32, Physical>,
     origin: Point<i32, Physical>,
@@ -1169,7 +1170,7 @@ fn overview_elements(
     board: &crate::overview::Board,
     (scale, clip): (f64, Rectangle<i32, Physical>),
     window_scene: Scene<'_>,
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
     let logical = board.area();
@@ -1407,7 +1408,7 @@ fn overview_label(
 
 fn append_thumbnail(
     state: &Luma,
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     target: &Window,
     viewport: Rectangle<i32, Physical>,
     clip: Rectangle<i32, Physical>,
@@ -1438,7 +1439,7 @@ fn append_thumbnail(
 }
 
 fn render_thumbnail(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     window: &Window,
     viewport: Rectangle<i32, Physical>,
     clip: Rectangle<i32, Physical>,
@@ -1456,7 +1457,7 @@ fn render_thumbnail(
         return;
     };
     let offset = fitted.loc - geometry.loc.to_physical_precise_round(ratio);
-    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+    let surfaces: Vec<WaylandSurfaceRenderElement<SceneRenderer>> =
         render_elements_from_surface_tree(renderer, &surface, (0, 0), 1.0, 1.0, Kind::Unspecified);
     elements.extend(surfaces.into_iter().filter_map(|element| {
         let scaled = RescaleRenderElement::from_element(element, (0, 0).into(), ratio);
@@ -1477,7 +1478,7 @@ fn thumbnail_fit(
 }
 
 pub(crate) fn capture_thumbnail(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     window: &Window,
 ) -> Option<RetainedDockThumbnail> {
     let size = window.geometry().size;
@@ -1499,7 +1500,7 @@ pub(crate) fn capture_thumbnail(
 }
 
 fn render_window_snapshot(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     window: &Window,
     size: Size<i32, Physical>,
     clear: [f32; 4],
@@ -1523,7 +1524,7 @@ fn render_window_snapshot(
 }
 
 pub(crate) fn capture_screenshot_window(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     request: crate::screenshot::Request,
     scale: f64,
 ) {

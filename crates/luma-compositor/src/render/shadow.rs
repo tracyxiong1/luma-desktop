@@ -30,7 +30,7 @@ pub(super) enum Style {
 }
 
 pub(super) fn append(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     window: &Window,
     bounds: Rectangle<i32, Physical>,
     clip: Rectangle<i32, Physical>,

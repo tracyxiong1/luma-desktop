@@ -273,7 +273,7 @@ impl Backdrop {
 
     pub(super) fn layer(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         above: &[CropRenderElement<DesktopElement>],
         below: &[CropRenderElement<DesktopElement>],
         (output, region): (&Output, Rectangle<i32, Physical>),
@@ -320,7 +320,7 @@ impl Backdrop {
 
     fn compose(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         above: &[CropRenderElement<DesktopElement>],
         below: &[CropRenderElement<DesktopElement>],
         (output, sample, band, radius): (&Output, Rectangle<i32, Physical>, usize, i32),
@@ -511,7 +511,7 @@ impl FilterShape {
 
     fn element(
         self,
-        renderer: &GlesRenderer,
+        renderer: &SceneRenderer,
         source: &OffscreenTarget,
         program: &GlesTexProgram,
         location: Point<i32, Physical>,
@@ -564,7 +564,7 @@ impl FilterShape {
 impl FilteredBackdrop {
     fn refresh(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         source: &OffscreenTarget,
         program: &GlesTexProgram,
         filter: FilterShape,
@@ -578,7 +578,14 @@ impl FilteredBackdrop {
             .expect("material has a visible intersection with the sample");
         frame.clear([0.0; 4].into(), &[area])?;
         let damage = Rectangle::new(area.loc - filter.bounds.loc, area.size);
-        layer.draw(&mut frame, layer.src(), filter.bounds, &[damage], &[])?;
+        RenderElement::<SceneRenderer>::draw(
+            &layer,
+            &mut frame,
+            layer.src(),
+            filter.bounds,
+            &[damage],
+            &[],
+        )?;
         let _ = frame.finish()?;
         drop(target);
         // The retained output can keep the rest of the glass when only

@@ -23,15 +23,16 @@ use smithay::{
     utils::{Physical, Rectangle, Size},
 };
 
+use super::SceneRenderer;
 use crate::output::MIN_DUAL_CANVAS_WIDTH;
 use crate::Luma;
 
 type Error = Box<dyn std::error::Error>;
 
 pub(super) enum OutputBackend {
-    Windowed(Box<WinitGraphicsBackend<GlesRenderer>>),
+    Windowed(Box<WinitGraphicsBackend<SceneRenderer>>),
     Headless {
-        renderer: Box<GlesRenderer>,
+        renderer: Box<SceneRenderer>,
         target: GlesRenderbuffer,
         presented: bool,
         redraw: Ping,
@@ -167,7 +168,7 @@ impl OutputBackend {
         let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay)? };
         let context = EGLContext::new(&display)?;
         // SAFETY: this fresh context is owned exclusively by the event-loop renderer.
-        let mut renderer = Box::new(unsafe { GlesRenderer::new(context)? });
+        let mut renderer = Box::new(SceneRenderer::from(unsafe { GlesRenderer::new(context)? }));
         let target = Self::allocate(
             &mut renderer,
             saved_size.unwrap_or_else(|| (1280, 800).into()),
@@ -194,7 +195,7 @@ impl OutputBackend {
         Ok(target)
     }
 
-    pub fn renderer(&mut self) -> &mut GlesRenderer {
+    pub fn renderer(&mut self) -> &mut SceneRenderer {
         match self {
             Self::Windowed(backend) => backend.renderer(),
             Self::Headless { renderer, .. } => renderer,
@@ -258,7 +259,7 @@ impl OutputBackend {
         }
     }
 
-    pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>), SwapBuffersError> {
+    pub fn bind(&mut self) -> Result<(&mut SceneRenderer, GlesTarget<'_>), SwapBuffersError> {
         match self {
             Self::Windowed(backend) => backend.bind(),
             Self::Headless {

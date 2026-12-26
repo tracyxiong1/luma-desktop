@@ -23,10 +23,12 @@ use std::{
 };
 mod frame_export;
 mod input_redraw;
+mod scene_renderer;
 mod target;
 mod thumbnails;
 
 pub(crate) use input_redraw::RemoteInputRedraw;
+pub(crate) use scene_renderer::SceneRenderer;
 use target::{Events, OutputBackend};
 pub(crate) use thumbnails::DockThumbnailCache;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
