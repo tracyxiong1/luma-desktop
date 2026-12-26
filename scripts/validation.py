@@ -23,6 +23,11 @@ def verification_root(repo_root):
     return (repo_root/'.local/verification').resolve()
 
 
+def verification_path(repo_root, path):
+    """Use the checkout-relative spelling in the evidence index."""
+    return str(Path('.local/verification') / path.relative_to(verification_root(repo_root)))
+
+
 def _identity(value):
     return [value.st_dev, value.st_ino, value.st_uid]
 

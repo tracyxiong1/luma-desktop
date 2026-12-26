@@ -25,7 +25,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from validation import path_identity, pin_paths, verification_root, wait, x11_display_paths
+from validation import path_identity, pin_paths, verification_path, verification_root, wait, x11_display_paths
 from validation_dock import activate_window_menu
 from validation_files import invoke_file_action
 from validation_remote import RemoteInput, _transport
@@ -306,7 +306,7 @@ if sys.argv[0].endswith('/files/scan.py'):
 
     os.scandir = _scan
 '''.replace('GATES', repr(reader_gates)))
-            result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
+            result['private_sources']={verification_path(ROOT, module):digest(module)}
         task_gate_needed = (args.startup_history or args.task_recovery or args.batch_tasks or args.retry_destination_race
                             or args.rename_draft or args.publication_replacement or args.undo_source_race
                             or args.target_parent_race or args.relocated_publication_recovery or args.new_folder)
@@ -387,7 +387,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         return _open(file,mode,*args,**kwargs)
     builtins.open=_open_payload
 """.replace('TASK_GATE',repr(str(task_gate))))
-            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
+            result.setdefault('private_sources',{})[verification_path(ROOT, module)]=digest(module)
         if args.preview:
             from preview_fixtures import PDF_SCAN_TEXT, animated, bookmarked_pdf, create, pdf_page_text_fixture
             preview_folder=fixture/'Preview'
@@ -523,7 +523,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 """.replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGETS',repr(held_targets))
                  .replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt')))
                  .replace('LINKED_PDF_DIRECTORY', repr(str(fixture/'Linked preview') if args.preview_pdf_target else None)))
-            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
+            result.setdefault('private_sources',{})[verification_path(ROOT, module)]=digest(module)
         for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
         with ControlClient(session['runtime'])as control:
             def state():return control.state()['state']

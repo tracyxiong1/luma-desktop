@@ -12,7 +12,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]/'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import software_matrix
-from validation import verification_root
+from validation import verification_path, verification_root
 
 
 class MatrixTests(unittest.TestCase):
@@ -28,6 +28,10 @@ class MatrixTests(unittest.TestCase):
             fixture.symlink_to(shared)
             self.assertTrue(fixture.is_symlink())
             self.assertNotEqual(fixture.as_uri(), fixture.resolve().as_uri())
+            self.assertEqual(verification_path(root, fixture), '.local/verification/fixture')
+            self.assertEqual(root/verification_path(root, fixture), root/'.local/verification/fixture')
+            with self.assertRaises(ValueError):
+                verification_path(root, shared/'unrelated')
 
     def test_release_provenance_uses_installed_modules_and_local_drivers(self):
         sources = runpy.run_path(str(SCRIPTS/'verify-application-recovery.py'))['sources']

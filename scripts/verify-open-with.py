@@ -18,7 +18,7 @@ from PIL import Image
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 from control_client import ControlClient
-from validation import verification_root, wait
+from validation import verification_path, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput,_transport
 from validation_shell_supervision import presented_shell
@@ -202,7 +202,7 @@ def importing(name,*args,**kwargs):
  return result
 builtins.__import__=importing
 '''.replace('CAPTURE',repr(str(hook/'actual-prepared.json'))))
-            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=sha(module)
+            result.setdefault('private_sources',{})[verification_path(ROOT, module)]=sha(module)
             launch_env['PYTHONPATH']=str(hook)
         process=subprocess.Popen([*launcher,'--output-dir',str(desktop),*flags],env=launch_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -248,7 +248,7 @@ def importing(name,*args,**kwargs):
  return result
 builtins.__import__=importing
 '''.replace('REQUEST_PATH',repr(str(gate/'actual-source.json'))))
-            result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=sha(module)
+            result.setdefault('private_sources',{})[verification_path(ROOT, module)]=sha(module)
             argv.insert(1,'PYTHONPATH='+str(gate))
 
         install_fixture_entry(desktop/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
