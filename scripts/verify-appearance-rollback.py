@@ -180,7 +180,8 @@ def main():
         parser.error('Verification requires Python assertions')
     base = ROOT/'.local/verification'
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
-    report = Path(tempfile.mkdtemp(prefix='t14-appearance-', dir=base))
+    # SessionProfile records the canonical path of the locked directory.
+    report = Path(tempfile.mkdtemp(prefix='t14-appearance-', dir=base)).resolve(strict=True)
     print(report, flush=True)
     sources = ('appearance_rollback.py', 'appearance_preferences.py', 'profilectl.py', 'releasectl.py',
                'verify-session-profile.py', 'verify-remote-release-bundle.py', 'verify-release-bundle.py')

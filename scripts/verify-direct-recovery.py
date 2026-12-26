@@ -417,7 +417,8 @@ def main():
         args.firefox_executable = args.firefox_executable.resolve(strict=True)
     root = ROOT/'.local/verification'
     root.mkdir(parents=True, exist_ok=True)
-    base = Path(tempfile.mkdtemp(prefix='t13-', dir=root))
+    # The launcher records canonical run paths even when a checkout shares .local.
+    base = Path(tempfile.mkdtemp(prefix='t13-', dir=root)).resolve(strict=True)
     print(base, flush=True)
     result = dict(passed=False, gpu_validation=False, cases=[], mode='hd',
                   timing='monotonic ms from fault or initial launch observation, automated link opening',
