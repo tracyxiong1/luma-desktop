@@ -430,8 +430,11 @@ def main():
                         assert state()['dock_keyboard'] == before
                     finally:
                         send_owned(pid, signal.SIGCONT)
+                attempts = None
+                if args.startup_trace:
+                    attempts = result.setdefault('presentation_attempts_ns', {})[cycle] = []
                 details, roots, ui, shell_generation = wait(
-                    lambda: presented_shell(control, run, previous=previous),
+                    lambda: presented_shell(control, run, previous=previous, attempts=attempts),
                     f'generation {cycle} authenticated and presented', 5)
                 if args.installed_bundle:
                     assert Path('/proc', str(details['shell_pid']), 'cwd').resolve(strict=True) == product

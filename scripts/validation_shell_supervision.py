@@ -16,8 +16,9 @@ RESTART_GRACE_NS = 2_000_000_000
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def presented_shell(control, run, *, previous=None):
+def presented_shell(control, run, *, previous=None, attempts=None):
     """Observe the acknowledged Shell and its own presented Dock and menu bar."""
+    started = time.monotonic_ns() if attempts is not None else None
     try:
         session = json.loads((run/'session.json').read_text())
     except FileNotFoundError:
@@ -26,30 +27,50 @@ def presented_shell(control, run, *, previous=None):
     if pid == previous or session['shell_status'] != 'running' or session['shell_ready_ns'] is None:
         return None
 
+    # Keep only observations after the new supervisor generation reports ready.
+    # Record timestamps in memory so a timeout preserves the last completed check.
+    attempt = None
+    if attempts is not None:
+        attempt = {'start': started}
+        attempts.append(attempt)
+
+    def mark(name):
+        if attempt is not None:
+            attempt[name] = time.monotonic_ns()
+
     def panels(state):
         return {window['shell_panel']: window for window in state['windows']
                 if window['pid'] == pid and window['mapped'] and window['visible'] and window['buffer']}
 
+    mark('session')
     state = control.state()['state']
+    mark('snapshot')
     roots = panels(state)
     required = {'dock', 'menu_bar'}
     if not state['shell_connected'] or not required <= roots.keys():
         return None
+    mark('panels')
     try:
         ui = json.loads((run/'shell-state.json').read_text())
     except FileNotFoundError:
         return None
+    mark('diagnostic')
     if not ui.get('application_service_ready') or not required <= panels(ui['state']).keys():
         return None
+    mark('directory')
     metrics = control.request('metrics')
+    mark('metrics')
     registration = metrics['shell_registration']
     if not registration or registration['pid'] != pid:
         return None
+    mark('registration')
     generation = registration['generation']
     if str(ui['dock_actions'].get('shell_generation')) != str(generation):
         return None
+    mark('generation')
     if not all(roots[role]['id'] in metrics['presented_windows'] for role in required):
         return None
+    mark('presented')
     return session, roots, ui, generation
 
 
