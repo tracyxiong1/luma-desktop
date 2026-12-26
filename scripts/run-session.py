@@ -1328,7 +1328,10 @@ def launch_generation(parser, args, core_recovery=None):
             reserve_bus_activation(xdg_runtime, queue_permission_calls=modern_portal is not None)
         bus_socket = runtime/'bus'
         bus_address = f'unix:path={bus_socket}'
-        env['DBUS_SESSION_BUS_ADDRESS'] = bus_address
+        # In a Flatpak session only the child mount namespace sees the
+        # /run/user/<uid> alias. Applications verify the bus against their
+        # XDG_RUNTIME_DIR. Outside clients need the original socket path.
+        env['DBUS_SESSION_BUS_ADDRESS'] = f'unix:path={xdg_runtime / "bus"}'
         bus_env = env.copy()
         popup_preedit = args.with_remote and args.stock_ime and args.with_x11_ime
         if popup_preedit:
@@ -2191,7 +2194,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "remote_exporter": exporter_identity, "recover_exporter": args.recover_exporter,
                     "remote_exporter_restarts": 0, "remote_exporter_recovery_error": None,
                     "remote_pids": remote_pids(),
-                    "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
+                    "dbus_address": bus_address,
                     "backend": backend_label, "gpu_validation": False}
         manifest["shell_restarts"] = 0
         manifest["shell_status"] = "starting"

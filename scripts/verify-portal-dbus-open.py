@@ -205,6 +205,10 @@ async def exercise(desk, base, sandbox, result, record):
         document = base/'home'/'原文档.luma-bus'
         document.write_bytes(b'exact OpenFile bytes\n')
         handle, uri = await request_file(document)
+        if sandbox and result['upstream_portal']:
+            # Luma cannot bind the untrusted caller's FUSE descriptor to a
+            # host path. The stock frontend prompts for the D-Bus handler.
+            select(handle, PRIMARY, 'Open File With')
         await response(handle)
         assert arrived(PRIMARY, [first, second, uri]) == identity
         assert probe(PRIMARY)['files'] == [dict(uri=uri, sha256=sha(document))]
@@ -275,6 +279,8 @@ async def exercise(desk, base, sandbox, result, record):
         fresh_file = base/'home'/'fresh.luma-cancel'
         fresh_file.write_bytes(b'Fresh request can be delivered\n')
         fresh_handle, fresh_uri = await request_file(fresh_file)
+        if sandbox and result['upstream_portal']:
+            select(fresh_handle, CLOSED, 'Open File With')
         await response(fresh_handle)
         arrived(CLOSED, [fresh_uri])
         if sandbox:
@@ -379,6 +385,15 @@ def main():
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra,
                     extra_env=environment) as (_, session):
             result['core'] = session['compositor_build']
+            backing = Path(session['runtime'])/'bus'
+            assert session['dbus_address'] == 'unix:path='+str(backing) and backing.is_socket()
+            if args.flatpak_fixture:
+                inside = Path(session['xdg_runtime_dir'])/'bus'
+                proc = Path('/proc', str(session['portal_backend_pid']))
+                assert inside != backing and (proc/'root'/inside.relative_to('/')).samefile(backing)
+                env = (proc/'environ').read_bytes().split(b'\0')
+                assert b'DBUS_SESSION_BUS_ADDRESS=unix:path='+os.fsencode(inside) in env
+                record('the backend uses its own XDG runtime bus and the outer caller reaches the same socket')
             if bundle:
                 proof['verify_compositor'](session, product, bundle)
                 result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
