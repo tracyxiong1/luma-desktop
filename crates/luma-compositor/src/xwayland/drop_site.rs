@@ -55,6 +55,13 @@ impl DropSite {
 }
 
 impl Luma {
+    // A completed owner check without a drag is an ordinary button hold.
+    pub(crate) fn awaiting_xwayland_drag_owner(&self) -> bool {
+        self.xwayland_drop_target
+            .as_ref()
+            .is_some_and(|site| !site.published && site.pending.is_some())
+    }
+
     pub(super) fn check_xwayland_crossing(&mut self, location: Point<f64, Logical>) {
         if self.xwm.is_none() || !self.pressed_pointer_buttons.contains(&0x110) {
             return;

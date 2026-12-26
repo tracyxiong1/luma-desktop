@@ -368,6 +368,9 @@ impl Luma {
         let pressed = event.state == KeyState::Pressed;
         if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
+                if self.system_keys.drag_lock_pending() {
+                    self.system_keys.cancel_prefix();
+                }
                 if event.code.raw() == u32::from(POINTER_CANCEL_KEY) {
                     if self.pressed_pointer_buttons.contains(&FIRST_BUTTON_CODE) {
                         // Withdraw the target before the browser's synthetic release.
@@ -712,7 +715,7 @@ impl Luma {
             && self.pressed_pointer_buttons.contains(&FIRST_BUTTON_CODE)
             && (self.client_pointer_drag_active()
                 || self.xwayland_file_drag_has_grab()
-                || self.xwayland_drop_target.is_some())
+                || self.awaiting_xwayland_drag_owner())
             && self.shell_input.fresh_key_press(event, origin)
         {
             self.system_keys.prefix_scope = PrefixScope::DragLock;

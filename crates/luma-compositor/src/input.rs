@@ -155,6 +155,10 @@ impl Luma {
                     self.discard_inactive_fullscreen_dock_reveal();
                     if cancelled {
                         self.cancel_pending_protected_paste();
+                        // DnD consumes Escape before system_key can break the chord.
+                        if self.system_keys.drag_lock_pending() {
+                            self.flush_system_prefix();
+                        }
                         return;
                     }
                 }
