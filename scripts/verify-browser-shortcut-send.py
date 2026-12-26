@@ -318,11 +318,55 @@ def exercise(base, session, run, home, result, record, extended):
                 record('wide and narrow output negotiation return keyboard access to the shortcut dialog without sending keys')
 
                 start = len(frames)
+                # Direct HD immediately schedules a reconnect. Capture the lost
+                # state at the real focus event, before that state can advance.
+                if direct:
+                    measure.close()
+                    measure = ViewerMeasurement(page)
+                    loss = page.evaluate_handle("""() => {
+                        const observed = {};
+                        document.querySelector('#reconnect').addEventListener('focus', () => {
+                            observed.focus = {
+                                active: document.activeElement.id, has_focus: document.hasFocus(),
+                                dialog_open: Boolean(document.querySelector('dialog[open]')),
+                                shortcuts_disabled: document.querySelector('#shortcut-open').disabled,
+                                state: document.body.dataset.state, reason: document.body.dataset.healthReason,
+                            };
+                            queueMicrotask(() => { observed.next = document.body.dataset.state; });
+                        }, {once: true});
+                        return observed;
+                    }""")
                 response = page.request.post(desk.base+'/disconnect', data={'lease': lease},
                                              headers={'Origin': desk.base})
                 assert response.status == 202, response.status
-                expect(page.locator('body')).to_have_attribute('data-state', 'lost')
-                expect(page.locator('body')).to_have_attribute('data-health-reason', 'transport_closed')
+                if direct:
+                    wait(lambda: loss.json_value().get('next'), 'HD offers reconnect after the loss')
+                    result['auto_loss'] = loss.json_value()
+                    loss.dispose()
+                    assert result['auto_loss'] == dict(next='retrying', focus=dict(
+                        active='reconnect', has_focus=True, dialog_open=False, shortcuts_disabled=True,
+                        state='lost', reason='transport_closed')), result['auto_loss']
+                    # Drive the Playwright event loop while awaiting the new
+                    # websocket. Sleeping on the Python list holds its events.
+                    desk.ready()
+                    assert len(desk.leases) == 2
+                    result['auto_reconnected'] = measure.hd_connection(
+                        session, control, desk.owner(), desk.leases[-1], scale=2)
+                    assert result['auto_reconnected']['lease_generation'] > result['hd']['lease_generation']
+                    assert desk.leases[-1] != lease and remote_context.pages == [original_tab]
+                    assert guest_window()['active'] and not desk.errors
+                    record('direct HD closes the dialog and automatically reconnects on a new lease')
+                    # A deliberate disconnect suppresses automatic recovery.
+                    # Require a second, keyboard-only reconnect on this path.
+                    lease = desk.leases[-1]
+                    disconnect = page.locator('#disconnect')
+                    disconnect.focus()
+                    expect(disconnect).to_be_focused()
+                    drive('key', 'Return')
+                    expect(page.locator('body')).to_have_attribute('data-state', 'disconnected')
+                else:
+                    expect(page.locator('body')).to_have_attribute('data-state', 'lost')
+                    expect(page.locator('body')).to_have_attribute('data-health-reason', 'transport_closed')
                 expect(panel).to_be_hidden()
                 result['loss_focus'] = page.evaluate("""() => ({
                     active: document.activeElement.id || document.activeElement.tagName,
@@ -340,7 +384,7 @@ def exercise(base, session, run, home, result, record, extended):
                     result['reconnected'] = measure.hd_connection(
                         session, control, desk.owner(), desk.leases[-1], scale=2)
                     measure.close()
-                    assert result['reconnected']['lease_generation'] > result['hd']['lease_generation']
+                    assert result['reconnected']['lease_generation'] > result['auto_reconnected']['lease_generation']
                 assert desk.owner()['browser_lease'] != lease
                 assert not any(symbol in (ord('t'), ord('w')) for symbol, _ in frames[start:])
                 assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
