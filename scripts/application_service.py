@@ -244,6 +244,7 @@ class ApplicationService(NativeWindowOwners):
         self.catalog, self.catalog_errors = {}, []
         self.catalog_rows = []
         self.catalog_rows_until = 0
+        self.catalog_cache = None
         self.catalog_watch = CatalogWatch(self.environment)
         self.slots, self.plans, self.preparations, self.commits, self.peers = {}, {}, {}, {}, {}
         self.journal = None
@@ -2096,22 +2097,47 @@ class ApplicationService(NativeWindowOwners):
             if pronunciation:
                 public['pronunciation'] = pronunciation
             rows.append((entry.desktop_id, public, fingerprint, launch_error))
-        self.catalog_rows = rows
+        # Compare fresh metadata once per refresh, not on every worker tick.
+        if rows != self.catalog_rows:
+            self.catalog_rows = rows
         self.catalog_rows_until = now + 1
-        return rows
+        return self.catalog_rows
+
+    def snapshot_catalog(self, launches, budget):
+        # Keep lifecycle and display checks live. Only reuse the published rows
+        # if all visible inputs and the remaining wire budget still match.
+        rows = self.display_catalog()
+        mapped = {}
+        for app in self.core_state['applications']:
+            if app['mapped_window_ids']:
+                mapped.setdefault(app['desktop_id'], []).append(app['id'])
+        latest = {item['desktop_id']: (item['state'], item['detail'], item['instance'],
+                                       tuple(item['application_ids'])) for item in launches}
+        key = rows, mapped, latest, budget
+        if self.catalog_cache is not None and self.catalog_cache[0] == key:
+            return self.catalog_cache[1]
+
+        entries = []
+        for desktop_id, public, fingerprint, launch_error in rows:
+            if desktop_id in latest:
+                state, detail, instance, ids = latest[desktop_id]
+            else:
+                ids = mapped.get(desktop_id, ())
+                state = 'running' if ids else 'unavailable' if launch_error else 'available'
+                detail = 'Running' if ids else ''
+                instance = ''
+            entry = dict(public, entry_fingerprint=fingerprint, launch_blocked=bool(launch_error),
+                         state=state, detail=launch_error or detail, instance=instance, application_ids=list(ids))
+            size = len(json.dumps(entry, ensure_ascii=False).encode())+2
+            if size > budget:
+                break
+            entries.append(entry)
+            budget -= size
+        self.catalog_cache = key, (entries, len(entries) == len(rows))
+        return self.catalog_cache[1]
 
     def snapshot(self):
         launches = [*self.recent_launches, *[slot.public() for slot in self.slots.values() if slot.spawned]]
-        entries = []
-        for desktop_id, public, fingerprint, launch_error in self.display_catalog():
-            item = next((launch for launch in reversed(launches) if launch['desktop_id'] == desktop_id), None)
-            applications = [app for app in self.core_state['applications']
-                            if app['desktop_id'] == desktop_id and app['mapped_window_ids']]
-            entries.append(dict(public, entry_fingerprint=fingerprint, launch_blocked=bool(launch_error),
-                state=item['state'] if item else ('running' if applications else 'unavailable' if launch_error else 'available'),
-                detail=launch_error or (item['detail'] if item else 'Running' if applications else ''),
-                instance=item['instance'] if item else '',
-                application_ids=item['application_ids'] if item else [app['id'] for app in applications]))
         # Budget the complete wire envelope, including every diagnostic and
         # launch record. Reserve the overflow explanation before adding rows.
         errors = list(self.catalog_errors)
@@ -2131,13 +2157,8 @@ class ApplicationService(NativeWindowOwners):
             **(self.journal.stats if self.journal else {}))
         envelope = dict(event='snapshot', epoch=self.epoch, revision=self.revision+1, state=state)
         budget = MAX_OUTPUT-8192-len((json.dumps(envelope, ensure_ascii=False)+'\n').encode())
-        for entry in entries:
-            size = len(json.dumps(entry, ensure_ascii=False).encode())+2
-            if size > budget:
-                break
-            state['catalog'].append(entry)
-            budget -= size
-        if len(state['catalog']) == len(entries):
+        state['catalog'], complete = self.snapshot_catalog(launches, budget)
+        if complete:
             state['catalog_errors'] = errors
         return state
 
