@@ -131,7 +131,8 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
     wait(lambda: (ui := layout()).get('visibleRows') and ui['listing'], 'Files listing')
     page.wait_for_timeout(1200)
     window = desk.window('org.luma.Files')
-    box = layout()['listing']
+    initial_ui = layout()
+    box = initial_ui['listing']
     viewer_window, calibration = calibrate_browser_window(browser)
     canvas = adapter.canvas.bounding_box()
     mid_y = box['y'] + box['height']/2
@@ -144,8 +145,11 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
     x, y = point(box['x'] + 45, mid_y - 70)
     right, bottom = point(box['x'] + min(236, box['width']*.43), mid_y + 70)
     region = [x, y, right-x, bottom-y]
-    report.update(calibration=calibration, pixel_region=region, files_id=window['id'])
     center = point(box['x'] + box['width']/2, mid_y)
+    report.update(calibration=calibration, pixel_region=region, files_id=window['id'],
+                  pixel_target=dict(canvas_css=canvas, pointer_x11=center,
+                                    listing={key: box[key] for key in ('x', 'y', 'width', 'height')},
+                                    row_height=initial_ui.get('rowHeight')))
     subprocess.run(['xdotool', 'mousemove', '--window', str(viewer_window), *map(str, center)],
                    env=browser.env, timeout=5, check=True)
     wait(lambda: control.request('metrics')['pointer_window'] == window['id'], 'wheel over the Files window')
@@ -196,8 +200,13 @@ def sources(product):
                  'verify-remote-input-integration.py', 'releasectl.py'))]
     runtime = [product/path for path in ('remote/viewer.js', 'remote/gateway.py', 'remote/transport.py',
                                         'scripts/run-session.py', 'files/Files.qml', 'files/main.py', 'ui/Luma/PixelScroll.qml')]
-    if (product/'remote/wheel-input.js').exists():
-        runtime.append(product/'remote/wheel-input.js')
+    # Include the code that publishes damaged pixels and schedules pulls,
+    # and the assets that determine where the X11 observer samples them.
+    for name in ('wheel-input.js', 'canvas-damage.js', 'connection-health.js', 'style.css', 'index.html',
+                 'headless_capture.c'):
+        path = product/'remote'/name
+        if path.is_file():
+            runtime.append(path)
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for group, root in ((paths, ROOT), (runtime, product)) for p in group}
 

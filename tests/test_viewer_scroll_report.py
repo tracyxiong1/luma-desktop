@@ -149,6 +149,23 @@ class ScrollReport(unittest.TestCase):
         self.assertEqual(report['samples'][1]['propagation_rtt_ms'], 80)
         self.assertFalse(report['summary']['chromium']['down']['pairs'])
 
+    def test_same_observer_box_cannot_hide_a_changed_wheel_target(self):
+        for item in self.samples.values():
+            item['pixel_target'] = dict(pointer_x11=[522, 347], row_height=26)
+        self.assertTrue(self.report()['complete'])
+        self.samples['b1']['pixel_target']['pointer_x11'][0] += 2
+        self.assertFalse(self.report()['complete'])
+        del self.samples['b1']['pixel_target']
+        self.assertFalse(self.report()['complete'])
+
+    def test_observer_and_input_sources_must_match_even_for_sealed_products(self):
+        for key in ('scripts/measurement_window.py', 'scripts/verify-remote-input.py', 'scripts/measurement_clock.py'):
+            for sample_data in self.samples.values():
+                sample_data['sources'][key] = 'base'
+            self.assertTrue(self.report()['complete'])
+            with self.subTest(helper=key), patch.dict(self.samples['b1']['sources'], {key: 'changed'}):
+                self.assertFalse(self.report()['complete'])
+
     def test_rejects_wrong_order_direction_version_and_incomplete_measurements(self):
         for change in (dict(bits_per_second_each_direction=5_000_000), dict(sealed_after_run=False),
                        dict(runs=self.samples['b2']['runs']), dict(runs=self.samples['b1']['runs'][::-1]),

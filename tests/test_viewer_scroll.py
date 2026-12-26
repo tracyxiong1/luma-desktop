@@ -1,6 +1,7 @@
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import unittest
 
 
@@ -10,6 +11,25 @@ SCROLL = runpy.run_path(str(SCRIPTS/'measure-viewer-scroll.py'))
 
 
 class ViewerScrollTests(unittest.TestCase):
+    def test_source_identity_follows_the_product_canvas_and_pull_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('remote/viewer.js', 'remote/gateway.py', 'remote/transport.py', 'scripts/run-session.py',
+                         'files/Files.qml', 'files/main.py', 'ui/Luma/PixelScroll.qml'):
+                path = root/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            previous = SCROLL['sources'](root)
+            for name in ('canvas-damage.js', 'connection-health.js', 'style.css', 'index.html', 'wheel-input.js',
+                         'headless_capture.c'):
+                relative = 'remote/' + name
+                self.assertNotIn(relative, previous)
+                (root/relative).write_text('first')
+                original = SCROLL['sources'](root)
+                (root/relative).write_text('second')
+                changed = SCROLL['sources'](root)
+                self.assertNotEqual(original[relative], changed[relative])
+
     def test_coalesced_events_need_the_same_trusted_wheel_distance(self):
         check = SCROLL['check_inputs']
         pair = dict(trusted=True, canvas=True, mode=0, delta=24)

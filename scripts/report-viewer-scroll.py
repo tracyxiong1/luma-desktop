@@ -21,6 +21,9 @@ VISIBLE = ('visible_changes_per_second', 'p95_ms', 'longest_ms', 'tail_ms', 'fir
 CONTEXT = ('browser_version', 'browser_sha256', 'link', 'propagation_rtt_ms', 'bits_per_second_each_direction',
            'viewer', 'pixel_region', 'endpoint', 'input_method', 'interval_ns', 'notches')
 FIXTURES = ('scripts/measure-viewer-scroll.py', 'scripts/network_fault.py', 'tests/clients/x11_scroll_pixels.c')
+OBSERVERS = ('scripts/measurement_window.py', 'scripts/verify-session-profile.py', 'scripts/verify-remote-input.py',
+             'scripts/browser_fixture.py', 'scripts/measurement_clock.py', 'scripts/delivery_measurement.py',
+             'scripts/remote_measurement.py')
 
 
 def require(ok, message):
@@ -189,7 +192,12 @@ def inspect(report, browser, expected, path):
         require(len(run['commands_ns']) == report['notches'] and
                 run['commands_ns'][0] < run['release_ns'], 'bad input window')
     context = {k: report[k] for k in CONTEXT}
+    if 'pixel_target' in report:
+        context['pixel_target'] = report['pixel_target']
     context['fixtures'] = {k: report['sources'][k] for k in FIXTURES}
+    # Older series may predate individual helpers. Keep those intact, but
+    # never silently combine different coordinates, XTest drivers or clocks.
+    context['fixtures'].update({k: report['sources'][k] for k in OBSERVERS if k in report['sources']})
     trace = None
     raw = path.parent/'session/remote-delivery.json'
     if raw.is_file():
