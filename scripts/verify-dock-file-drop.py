@@ -22,7 +22,7 @@ from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, verification_root, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, dock_drop_timeout
 from validation_remote import RemoteInput
 
 
@@ -358,27 +358,15 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         try:
             wait(lambda: dock_button(desktop_id, active=True)
                  and (previous is None or x11_state()['file_drag_accepted']), 'the exact Dock target accepts the offered files')
-        except AssertionError:
-            metrics = control.request('metrics')
-            x11_observed = None
-            if previous is not None:
-                env = os.environ | {'DISPLAY': desk.session['xwayland_display'],
-                                    'XAUTHORITY': desk.session['xwayland_authority']}
-                server = {}
-                for name, command in (('pointer', ['xdotool', 'getmouselocation']),
-                                      ('windows', ['xwininfo', '-root', '-tree', '-int'])):
-                    try:
-                        server[name] = subprocess.run(command, env=env, capture_output=True,
-                                                      text=True, timeout=5).stdout
-                    except (OSError, subprocess.TimeoutExpired):
-                        pass
-                x11_observed = dict(source=x11_state(), server=server)
-            (base/'dock-hover-timeout.json').write_text(json.dumps(dict(
-                desktop_id=desktop_id, dock=dock['id'], requested=(tx+2 if previous is None else tx, ty),
-                pointer=metrics['pointer_window'],
-                grabbed=metrics['pointer_grabbed'], buttons=metrics['pointer_buttons_pressed'],
-                observed=dock_button(desktop_id), x11=x11_observed,
-            ), indent=2)+'\n')
+        except AssertionError as error:
+            try:
+                details = dock_drop_timeout(desk, desktop_id, dock['id'], (tx+2 if previous is None else tx, ty),
+                                            dock_button, previous, x11_state)
+                if previous is not None:
+                    details['x11'].update(origin=(sx, sy), last_source_motion=(sx+delta, sy))
+                (base/'dock-hover-timeout.json').write_text(json.dumps(details, indent=2)+'\n')
+            except Exception as diagnostic_error:
+                error.add_note(f'Could not capture Dock drag state: {type(diagnostic_error).__name__}')
             raise
         return previous
 

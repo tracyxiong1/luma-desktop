@@ -1,8 +1,52 @@
 """Activate an unambiguous application through actual native Dock input."""
 import json
+import os
+import re
+import subprocess
 import time
 
 from validation import wait
+
+
+def dock_drop_timeout(desk, desktop_id, dock, requested, dock_button, previous, x11_state):
+    """Snapshot the held offer before querying the private XWayland server."""
+    details = dict(monotonic_ns=time.monotonic_ns(), desktop_id=desktop_id, dock=dock, requested=requested, x11=None)
+
+    def probe(name, read):
+        try:
+            return read()
+        except Exception as error:
+            details.setdefault('errors', {})[name] = type(error).__name__
+
+    def counters(state):
+        return {key: state.get(key) for key in ('file_drags_started', 'file_drags_finished',
+                                                'file_drag_reads', 'file_drag_accepted')}
+
+    if previous is not None:
+        details['x11'] = dict(previous=counters(previous), source=probe('source', lambda: counters(x11_state())))
+    details['observed'] = probe('dock', lambda: dock_button(desktop_id))
+    metrics = probe('metrics', lambda: desk.control.request('metrics')) or {}
+    details.update(pointer=metrics.get('pointer_window'), grabbed=metrics.get('pointer_grabbed'),
+                   buttons=metrics.get('pointer_buttons_pressed'), pressed=metrics.get('pointer_internal_pressed_count'))
+    if previous is not None:
+        def query(*args):
+            env = os.environ | {'DISPLAY': desk.session['xwayland_display'],
+                                'XAUTHORITY': desk.session['xwayland_authority']}
+            return subprocess.run(args, env=env, capture_output=True, check=True, text=True, timeout=2).stdout
+
+        server = {}
+        details['x11']['server'] = server
+        server['pointer'] = probe('pointer', lambda: query('xdotool', 'getmouselocation'))
+        # A hit on the Dock does not prove the X11 window beneath the pointer
+        # advertised XDND. Resolve the live XID, not the Wayland window id.
+        match = re.search(r'\bwindow:([1-9][0-9]*)\b', server['pointer'] or '')
+        if match:
+            server['xdnd'] = probe('xdnd', lambda: query('xprop', '-id', match[1],
+                                                       '32c', 'XdndAware', '32x', 'XdndProxy'))
+        server['windows'] = probe('windows', lambda: query('xwininfo', '-root', '-tree', '-int'))
+        details['x11']['after_queries_ns'] = time.monotonic_ns()
+        details['x11']['after_queries'] = probe('after_queries', lambda: counters(x11_state()))
+    return details
 
 
 def side_dock_height(state, output_height, size='medium'):

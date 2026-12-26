@@ -2,11 +2,51 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from validation_dock import hover_window_control, open_window_menu, window_control_point
+from validation_dock import dock_drop_timeout, hover_window_control, open_window_menu, window_control_point
+
+
+class DockDropTimeoutTests(unittest.TestCase):
+    def test_xdnd_records_the_held_source_before_probing_its_private_server(self):
+        control = Mock()
+        control.request.return_value = dict(pointer_window=3, pointer_grabbed=True, pointer_buttons_pressed=1)
+        desk = SimpleNamespace(control=control, session=dict(xwayland_display=':17', xwayland_authority='fixture'))
+        before = dict(file_drags_started=0, file_drags_finished=0, file_drag_reads=0, file_drag_accepted=False)
+        held = dict(before, file_drags_started=1, file_drop_data='private')
+        source = Mock(side_effect=[held, dict(held, file_drag_accepted=True)])
+
+        def query(command, env, **options):
+            self.assertEqual(source.call_count, 1)
+            self.assertEqual((env['DISPLAY'], env['XAUTHORITY']), (':17', 'fixture'))
+            if command[0] == 'xdotool':
+                return SimpleNamespace(stdout='x:605 y:756 screen:0 window:2097160\n')
+            if command[0] == 'xprop':
+                self.assertEqual(command[1:3], ('-id', '2097160'))
+                return SimpleNamespace(stdout='XdndAware(ATOM) = 5')
+            raise OSError('unavailable')
+
+        with patch('validation_dock.subprocess.run', side_effect=query):
+            details = dock_drop_timeout(desk, 'reader', 3, (605, 756), lambda _: dict(drop_active=False), before, source)
+        self.assertEqual(details['pointer'], 3)
+        self.assertFalse(details['x11']['source']['file_drag_accepted'])
+        self.assertTrue(details['x11']['after_queries']['file_drag_accepted'])
+        self.assertEqual(details['x11']['server']['xdnd'], 'XdndAware(ATOM) = 5')
+        self.assertEqual(details['errors'], dict(windows='OSError'))
+        self.assertNotIn('private', json.dumps(details))
+
+    def test_native_timeout_survives_a_failed_control_query_without_contacting_x11(self):
+        desk = SimpleNamespace(control=Mock())
+        desk.control.request.side_effect = OSError('closed')
+        with patch('validation_dock.subprocess.run') as command:
+            details = dock_drop_timeout(desk, 'reader', 3, (607, 756), lambda _: dict(drop_active=True), None, None)
+        command.assert_not_called()
+        self.assertTrue(details['observed']['drop_active'])
+        self.assertEqual(details['errors'], dict(metrics='OSError'))
+        self.assertIsNone(details['x11'])
 
 
 class DockWindowMenuTests(unittest.TestCase):
