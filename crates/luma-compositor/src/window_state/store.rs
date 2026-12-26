@@ -26,6 +26,9 @@ struct Record<W> {
     // children of each row in a snapshot must not rescan every window.
     children: Vec<W>,
     retained: Option<(Retained, Origin)>,
+    // Once a window has completed external launch feedback, it cannot
+    // match another sequence by WM_CLASS. An explicit startup ID still can.
+    x11_startup_matched: bool,
     // The requested work-area offset while output geometry clamps the window.
     // It survives minimization but belongs only to the current mapping.
     floating_offset: Option<Origin>,
@@ -70,6 +73,7 @@ impl<W: Eq + Hash> WindowStore<W> {
             Record {
                 parent: None,
                 children: Vec::new(),
+                x11_startup_matched: false,
                 floating_offset: None,
                 move_fit: None,
                 resize_output: None,
@@ -86,6 +90,18 @@ impl<W: Eq + Hash> WindowStore<W> {
             if let Some(fit) = record.move_fit {
                 fit.cancel();
             }
+        }
+    }
+
+    pub(crate) fn can_match_x11_startup_class(&self, window: &W) -> bool {
+        self.records
+            .get(window)
+            .is_some_and(|record| !record.x11_startup_matched)
+    }
+
+    pub(crate) fn mark_x11_startup_matched(&mut self, window: &W) {
+        if let Some(record) = self.records.get_mut(window) {
+            record.x11_startup_matched = true;
         }
     }
 
@@ -300,6 +316,25 @@ mod tests {
                 model: name.into(),
             },
         )
+    }
+
+    #[test]
+    fn x11_startup_class_matches_once_per_window_identity() {
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        store.register(2, None);
+        assert!(store.can_match_x11_startup_class(&1));
+        store.mark_x11_startup_matched(&1);
+        store.begin_restore(&1, (30, 40).into());
+        assert_eq!(store.take_restoring(&1), Some((30, 40).into()));
+        assert!(!store.can_match_x11_startup_class(&1));
+        assert!(store.can_match_x11_startup_class(&2));
+
+        store.remove(&1);
+        store.mark_x11_startup_matched(&1);
+        assert!(!store.can_match_x11_startup_class(&1));
+        store.register(1, None);
+        assert!(store.can_match_x11_startup_class(&1));
     }
 
     #[test]

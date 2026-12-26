@@ -1,9 +1,8 @@
 //! Startup feedback for other X11 launchers. Wire messages carry no activation authority.
 use crate::Luma;
 use serde::Serialize;
-use smithay::desktop::Window;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -151,7 +150,6 @@ struct Record {
 pub(crate) struct ExternalStartups {
     partials: HashMap<u32, PartialMessage>,
     records: HashMap<String, Record>,
-    observed_windows: HashSet<Window>,
     order: u64,
 }
 
@@ -302,9 +300,6 @@ impl Luma {
         let now = Instant::now();
         let state = &mut self.external_startups;
         state.expire(now);
-        state
-            .observed_windows
-            .retain(|window| self.window_ids.contains_key(window));
         if state.active().next().is_none() {
             return;
         }
@@ -325,7 +320,7 @@ impl Luma {
             let state = &mut self.external_startups;
             let sequence = if let Some(id) = startup_id.as_deref() {
                 state.active().find(|(active_id, _)| *active_id == id)
-            } else if !state.observed_windows.contains(&window) {
+            } else if self.window_store.can_match_x11_startup_class(&window) {
                 let instance = surface.instance();
                 let class = surface.class();
                 state
@@ -347,7 +342,7 @@ impl Luma {
                     .as_ref()
                     .is_some_and(|hint| !hint.is_empty());
                 let id = id.to_owned();
-                state.observed_windows.insert(window);
+                self.window_store.mark_x11_startup_matched(&window);
                 state.update(id.clone(), Message::Remove, 0, now);
                 if acknowledge {
                     self.send_x11_startup_remove(&id);
