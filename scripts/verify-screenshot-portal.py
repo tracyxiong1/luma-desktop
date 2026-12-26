@@ -108,7 +108,13 @@ async def exercise(desktop, directory, commands, result, record):
         wait(lambda: not prompt(), 'consent window closed')
 
     def active_request():
-        return HELPERS['read'](directory/'portal-state.json').get('requests')
+        return HELPERS['read'](directory/'portal-state.json').get('requests', [])
+
+    def consent(handle, description):
+        window = wait(active_prompt, description)
+        if qt := result.get('consent_qt'):
+            snapshot_process(active_request, handle, qt)
+        return window
 
     wait(lambda: desktop.window('org.luma.Probe'), 'Notes is visible on the captured desktop')
     bus = await MessageBus(bus_address=session['dbus_address']).connect()
@@ -128,7 +134,7 @@ async def exercise(desktop, directory, commands, result, record):
         record('the public screenshot portal is exported and a direct backend request is rejected')
 
         handle = await client.request()
-        window = wait(active_prompt, 'real screenshot consent window')
+        window = consent(handle, 'real screenshot consent window')
         assert not list(images.iterdir())
         frame('01-consent')
         concurrent = await client.request()
@@ -141,7 +147,7 @@ async def exercise(desktop, directory, commands, result, record):
         record('capture is deferred, the default action cancels, and a second request cannot replace the open prompt')
 
         handle = await client.request()
-        wait(active_prompt, 'controller waits for Close test prompt')
+        consent(handle, 'controller waits for Close test prompt')
         await client.call(FRONTEND, handle, REQUEST, 'Close')
         no_prompt()
         wait(lambda: not active_request(), 'closed request retires its backend state')
@@ -152,8 +158,7 @@ async def exercise(desktop, directory, commands, result, record):
         try:
             other = PortalClient(other_bus)
             await other.init()
-            await other.request()
-            wait(active_prompt, 'separate caller opens its own consent prompt')
+            consent(await other.request(), 'separate caller opens its own consent prompt')
         finally:
             other_bus.disconnect()
             await other_bus.wait_for_disconnect()
@@ -163,7 +168,7 @@ async def exercise(desktop, directory, commands, result, record):
         record('caller disconnect dismisses its permission window without publishing a PNG')
 
         handle = await client.request()
-        window = wait(active_prompt, 'new real consent for approval')
+        window = consent(handle, 'new real consent for approval')
         if desktop.remote:
             desktop.send('key', 'Tab', 'space')
         else:
@@ -202,7 +207,7 @@ async def exercise(desktop, directory, commands, result, record):
             record('the approved PNG matches pixels independently decoded from authenticated RFB')
 
         handle = await client.request()
-        wait(active_prompt, 'open prompt before locking')
+        consent(handle, 'open prompt before locking')
         desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
         wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'the real lock is active')
         assert not control.request('metrics')['presented_windows']
@@ -219,7 +224,7 @@ async def exercise(desktop, directory, commands, result, record):
         record('the compositor rejects a new screenshot request while a protected desktop is active')
 
         handle = await client.request()
-        wait(active_prompt, 'new prompt to test lock epoch')
+        consent(handle, 'new prompt to test lock epoch')
         for marker in commands.iterdir():
             marker.unlink()
         desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
@@ -240,7 +245,7 @@ async def exercise(desktop, directory, commands, result, record):
         desktop.send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
         wait(lambda: not desktop.window('org.luma.Probe'), 'Show Desktop hides the original app')
         handle = await client.request()
-        wait(active_prompt, 'confirmation is visible on the shown desktop')
+        consent(handle, 'confirmation is visible on the shown desktop')
         assert not desktop.window('org.luma.Probe')
         desktop.send('key', 'Tab', 'space')
         response, values = await client.response(handle)
@@ -319,11 +324,13 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
 
         async def request():
             handle = await client.request()
-            pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](directory/'portal-state.json').get('requests', [])
-                                     if row['handle'] == handle and row['pid']), None), 'the consent process')
+            requests = lambda: HELPERS['read'](directory/'portal-state.json').get('requests', [])
+            pid = snapshot_process(requests, handle)
             a11y.request('retarget', pid=pid)
             window = wait(lambda: (w := desktop.window(PROMPT)) and w['active'] and w, 'actual consent')
             wait(lambda: window['id'] in control.request('metrics')['presented_windows'], 'consent frame presented')
+            if qt := result.get('consent_qt'):
+                assert pid == snapshot_process(requests, handle, qt)
             return handle
 
         handle = await request()
@@ -348,6 +355,35 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         assert await client.response(handle) == [1, {}] and not list(images.iterdir())
         record('the same prompt can expand and shrink again before an actual Cancel click')
 
+        if result['consent_order']:
+            from validation_remote import _transport
+
+            remote = desktop.remote
+            keys = b''.join(_transport.key(remote.symbol(key), down)
+                            for key in ('z', 'Return') for down in (True, False))
+            # Establish that Return actually selects Cancel before appending
+            # a complete pointer gesture to the same WebSocket message.
+            for label in ('cancel_only', 'cancel_first'):
+                handle = await request()
+                current, _, buttons = inspect(label)
+                a11y.node('Cancel', focused=True)
+                payload = keys
+                if label == 'cancel_first':
+                    remote.position = desktop.hit_point(current, buttons['Allow Once'])
+                    payload += b''.join(_transport.pointer(mask, *remote.position) for mask in (0, 1, 0))
+                assert a11y.request('consume_key', text='z', delay_ms=25)
+                evidence = result[label] = {}
+                try:
+                    remote.send(payload, label)
+                    response = await client.response(handle)
+                    evidence.update(status=response[0], outputs=list(response[1]), files=len(list(images.iterdir())))
+                finally:
+                    evidence['consumed'] = a11y.request('stop_consuming_key')
+                assert response == [1, {}] and not evidence['files'], evidence
+                assert evidence['consumed'] == [0, 1], evidence
+                record('the default Cancel key dismisses the prompt while AT-SPI consumes the previous key'
+                       if label == 'cancel_only' else 'the cancellation survives a later Allow Once click')
+
         handle = await request()
         current, _, buttons = inspect('confirm')
         desktop.click(current, buttons['Allow Once'])
@@ -368,7 +404,7 @@ def snapshot_process(requests, handle, qt=None, previous=None):
     pid = wait(lambda: next((row['pid'] for row in requests() if row['handle'] == handle
                              and row['pid'] and row['pid'] != previous), None),
                'the active request owns the expected dialog process')
-    if qt:
+    if qt and (previous is None or qt.get('picker_lib')):
         stage = 'consent' if previous is None else 'picker'
         qt[stage][pid] = upstream_qt_mappings(pid, Path(qt[stage+'_lib']))
     return pid
@@ -482,6 +518,8 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
 
         canceled = await client.request('PickColor')
         wait(lambda: active('Color Request'), 'rejectable color consent window')
+        if qt := result.get('color_qt'):
+            snapshot_process(requests, canceled, qt)
         desktop.send('key', 'Return')
         assert await client.response(canceled) == [1, {}]
         no_portal_window()
@@ -919,8 +957,12 @@ def main():
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--consent-qt', choices=('luma', 'upstream'),
+                        help='check the runtime of each standard screenshot approval process')
+    parser.add_argument('--consent-order', action='store_true',
+                        help='exercise a default cancellation ahead of a click with an active AT-SPI key listener')
     parser.add_argument('--picker-qt', choices=('luma', 'upstream'),
-                        help='check consent uses Luma Qt and the color or region picker uses the selected runtime')
+                        help='check the picker runtime and verify consent (defaults to Luma Qt)')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -934,6 +976,8 @@ def main():
         parser.error('compact tests use a single output')
     if args.picker_qt and not (args.pick_color or args.compact_color or args.region or args.compact_region):
         parser.error('--picker-qt requires a color or region picker')
+    if args.consent_order and not (args.compact_consent and args.remote_input):
+        parser.error('--consent-order requires --compact-consent --remote-input')
     product, launch = ROOT, HELPERS['launch']
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -957,6 +1001,7 @@ def main():
     if args.upstream_portal_version:
         inputs.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
+                  consent_order=args.consent_order,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
                   profile=args.profile, compositor_sha256=sha(product/'target'/args.profile/'luma-compositor'),
@@ -968,14 +1013,15 @@ def main():
             'portal/ScreenshotConsent.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'portal/ConsentButton.qml')}
     if (product/'scripts/portal_qt.py').is_file():
         result['portal_qt_sha256'] = sha(product/'scripts/portal_qt.py')
-    if args.picker_qt:
+    if args.consent_qt or args.picker_qt:
         from qt_runtime import PREFIX, PREFIX_ENV
 
         prefix = product/'.local/qt-wayland' if args.installed_bundle else Path(os.environ.get(PREFIX_ENV) or PREFIX)
         libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
-        qt_key = 'color_qt' if result['pick_color'] else 'region_qt'
-        result[qt_key] = dict(consent_lib=str(prefix/'lib'), consent={}, picker={},
-                              picker_lib=str(libraries if args.picker_qt == 'upstream' else prefix/'lib'))
+        qt_key = 'color_qt' if result['pick_color'] else 'region_qt' if result['region_mode'] else 'consent_qt'
+        result[qt_key] = dict(consent_lib=str(libraries if args.consent_qt == 'upstream' else prefix/'lib'), consent={})
+        if args.picker_qt:
+            result[qt_key].update(picker_lib=str(libraries if args.picker_qt == 'upstream' else prefix/'lib'), picker={})
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
 
@@ -985,8 +1031,10 @@ def main():
 
     try:
         asyncio.run(run(args, base, result, record, launch, product))
+        if args.consent_qt or args.picker_qt:
+            assert result[qt_key]['consent'], 'missing consent dialog Qt evidence'
         if args.picker_qt:
-            assert result[qt_key]['consent'] and result[qt_key]['picker'], 'missing snapshot dialog Qt evidence'
+            assert result[qt_key]['picker'], 'missing picker Qt evidence'
         assert before == [path_identity(path) for path in reference]
         record('the reference display paths retain their identities')
         result['passed'] = True
