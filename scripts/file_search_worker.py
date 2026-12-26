@@ -480,6 +480,10 @@ class Index:
             self.queue(path)
 
     def retry(self, *, refresh_roots=False):
+        # Retry once per polling interval. Queued unwatched directories will
+        # install watches as part of their regular identity-checked rescan.
+        if self.fd < 0:
+            self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
         # A configured root may appear or change through an unwatched ancestor.
         # On filesystems without watches, periodically refresh affected branches.
         for path in self.roots:
@@ -579,7 +583,6 @@ def main():
     index = Index(args.home, args.roots, contents=args.mode == 'contents', exclude=args.exclude,
                   preference=args.cache_policy)
     os.set_blocking(0, False)
-    reads = [0] if index.fd < 0 else [0, index.fd]
     incoming = b''
     request, query, sent = 0, '', None
     next_progress = 0
@@ -587,6 +590,7 @@ def main():
     next_root_reconcile = time.monotonic() + ROOT_RECONCILE_SECONDS
     while True:
         now = time.monotonic()
+        reads = [0] if index.fd < 0 else [0, index.fd]
         ready, _, _ = select.select(reads, [], [], 0 if index.busy else max(0, next_scan-now))
         now = time.monotonic()
         if 0 in ready:
