@@ -333,6 +333,80 @@ def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
     return menu, opened, visited
 
 
+def _action_target(control):
+    return control['operation'], control.get('workspace') or None
+
+
+def window_control_point(button, shell, popup, scale):
+    """Return physical coordinates inside the presented popup, including older Dock-relative UI."""
+    if not popup:
+        return None
+    if rect := button.get('popup_geometry'):
+        x, y = popup['x'] + rect['x'], popup['y'] + rect['y']
+    else:
+        rect = button['geometry']
+        offset = shell['geometry_offset']
+        x = shell['x'] - offset['x'] + rect['x']
+        y = shell['y'] - offset['y'] + rect['y']
+    if not (popup['x'] <= x <= popup['x'] + popup['width'] - rect['width']
+            and popup['y'] <= y <= popup['y'] + popup['height'] - rect['height']):
+        return None
+    return round((x + rect['width']/2)*scale), round((y + rect['height']/2)*scale)
+
+
+def hover_window_control(control, menu, opening, window_id, send_input, operation, workspace=None):
+    """Aim at the original window button and wait for its hover before click or hold."""
+    requested_control = (operation, workspace)
+
+    def presented_pointer_target():
+        current_menu = menu()
+        if (not current_menu or current_menu['opening'] != opening
+                or not current_menu['native_focused']):
+            return None
+        button = next((item for item in current_menu['state_controls']
+                       if _action_target(item) == requested_control
+                       and item['window'] == str(window_id)
+                       and item['focused'] and item['in_view']
+                       and item['geometry']['enabled']), None)
+        if not button:
+            return None
+        state = control.state()['state']
+        shell = next((w for w in state['windows'] if w['shell_panel'] == 'dock'
+                      and w['mapped'] and w['visible'] and w['buffer']), None)
+        metrics = control.request('metrics')
+        popup = metrics.get('shell_popup_geometry')
+        if not shell:
+            return None
+        scale = state['outputs'][0]['scale']
+        point = window_control_point(button, shell, popup, scale)
+        if point is None:
+            return None
+        hovered = button.get('hovered', metrics.get('pointer_window') == shell['id'])
+        return dict(x=point[0], y=point[1], scale=scale, dock=shell['id'], control=button, popup=popup,
+                    hovered=hovered, pointer_window=metrics.get('pointer_window'),
+                    pointer_buttons_pressed=metrics.get('pointer_buttons_pressed'))
+
+    aimed_at = None
+
+    def hovered_pointer_target():
+        nonlocal aimed_at
+        target = presented_pointer_target()
+        if target is None:
+            return None
+        position = (target['x'], target['y'])
+        if position != aimed_at:
+            aimed_at = position
+            # Reopening at the last click position leaves X11
+            # stationary. Approach from within the same button.
+            if target['control']['geometry']['width'] >= 6:
+                send_input('mousemove', position[0] - 1, position[1])
+            send_input('mousemove', *position)
+            return None
+        return target if target['hovered'] else None
+
+    return wait(hovered_pointer_target, 'the original state button receives pointer hover')
+
+
 def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
                          operation='activate', pointer=False, inspect_action=None, wait_for_focus=True,
                          after_submit=None, workspace=None):
@@ -350,9 +424,6 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                          'tile_bottom_left', 'tile_bottom_right', 'untile',
                          'arrange_left_right', 'arrange_right_left', 'arrange_top_bottom', 'arrange_bottom_top')
     assert (workspace is not None) == (operation == 'move_window_to_workspace')
-
-    def action_target(control):
-        return control['operation'], control.get('workspace') or None
 
     requested_control = (operation, workspace)
     expected = window_id if expected_window_id is None else expected_window_id
@@ -382,64 +453,10 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         wait(lambda: any(c['focused'] for c in menu()['state_controls']), 'state control focus')
                         continue
                     assert chosen['window']==str(window_id)
-                    if action_target(chosen) == requested_control:
+                    if _action_target(chosen) == requested_control:
                         if pointer:
-                            def presented_pointer_target():
-                                current_menu = menu()
-                                if (not current_menu or current_menu['opening'] != opening
-                                        or not current_menu['native_focused']):
-                                    return None
-                                button = next((item for item in current_menu['state_controls']
-                                               if action_target(item) == requested_control
-                                               and item['window'] == str(window_id)
-                                               and item['focused'] and item['in_view']
-                                               and item['geometry']['enabled']), None)
-                                if not button:
-                                    return None
-                                state = control.state()['state']
-                                shell = next((w for w in state['windows'] if w['shell_panel'] == 'dock'
-                                              and w['mapped'] and w['visible'] and w['buffer']), None)
-                                metrics = control.request('metrics')
-                                popup = metrics.get('shell_popup_geometry')
-                                if not shell or not popup:
-                                    return None
-                                if rect := button.get('popup_geometry'):
-                                    x, y = popup['x'] + rect['x'], popup['y'] + rect['y']
-                                else:
-                                    rect = button['geometry']
-                                    offset = shell['geometry_offset']
-                                    x = shell['x'] - offset['x'] + rect['x']
-                                    y = shell['y'] - offset['y'] + rect['y']
-                                if not (popup['x'] <= x <= popup['x'] + popup['width'] - rect['width']
-                                        and popup['y'] <= y <= popup['y'] + popup['height'] - rect['height']):
-                                    return None
-                                scale = state['outputs'][0]['scale']
-                                hovered = button.get('hovered', metrics.get('pointer_window') == shell['id'])
-                                return dict(x=round((x + rect['width']/2)*scale),
-                                            y=round((y + rect['height']/2)*scale),
-                                            scale=scale, dock=shell['id'], control=button, popup=popup,
-                                            hovered=hovered)
-
-                            aimed_at = None
-
-                            def hovered_pointer_target():
-                                nonlocal aimed_at
-                                target = presented_pointer_target()
-                                if target is None:
-                                    return None
-                                position = (target['x'], target['y'])
-                                if position != aimed_at:
-                                    aimed_at = position
-                                    # Reopening at the last click position leaves X11
-                                    # stationary. Approach from within the same button.
-                                    if target['control']['geometry']['width'] >= 6:
-                                        send_input('mousemove', position[0] - 1, position[1])
-                                    send_input('mousemove', *position)
-                                    return None
-                                return target if target['hovered'] else None
-
-                            pointer_attempt = wait(hovered_pointer_target,
-                                                   'the original state button receives pointer hover')
+                            pointer_attempt = hover_window_control(
+                                control, menu, opening, window_id, send_input, operation, workspace)
                             chosen = pointer_attempt['control']
                         if inspect_action is not None:
                             inspect_action(chosen)
@@ -448,9 +465,9 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         else:
                             send_input('key','Return')
                         break
-                    previous = action_target(chosen)
+                    previous = _action_target(chosen)
                     send_input('key','Right')
-                    wait(lambda: any(c['focused'] and action_target(c) != previous for c in menu()['state_controls']), 'state control advances')
+                    wait(lambda: any(c['focused'] and _action_target(c) != previous for c in menu()['state_controls']), 'state control advances')
                 else:
                     raise AssertionError('Original window operation not reachable')
             if after_submit:

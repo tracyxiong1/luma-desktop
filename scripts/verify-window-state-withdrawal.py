@@ -18,11 +18,17 @@ from application_model import install_fixture_entry
 from control_client import ControlClient
 from qt_runtime import PREFIX_ENV, prepare
 from validation import path_identity, pin_paths, wait, x11_display_paths
-from validation_dock import activate_window_menu, open_window_menu
+from validation_dock import activate_window_menu, hover_window_control, open_window_menu, window_control_point
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def pointer_evidence(control):
+    metrics = control.request('metrics')
+    return {key: metrics.get(key) for key in ('pointer_window', 'pointer_buttons_pressed',
+                                             'pointer_grabbed', 'shell_popup_geometry')}
 
 
 def main():
@@ -182,11 +188,18 @@ def main():
                 assert menu()['opening']==original['opening']
                 return menu, original['opening']
 
+            def ready_at_scale(scale, configuration):
+                state = control.state()['state']
+                output = state['outputs'][0]
+                return (output['configuration_id'] == output['presented_configuration_id'] == configuration
+                        and output['scale'] == scale
+                        and any(w['shell_panel'] == 'dock' and w['mapped'] and w['visible'] and w['buffer']
+                                and all(w['buffer'][axis] == w[axis] * scale for axis in ('width', 'height'))
+                                for w in state['windows']))
+
             def point(item, scale):
                 root = next(w for w in windows() if w['shell_panel']=='dock' and w['mapped'])
-                box = item['geometry']
-                return (round((root['x']+box['x']+box['width']/2)*scale),
-                        round((root['y']+box['y']+box['height']/2)*scale))
+                return window_control_point(item, root, control.request('metrics')['shell_popup_geometry'], scale)
 
             def layout_snapshot():
                 keys = ('id','pid','window_generation','mapped','minimized','maximized','fullscreen',
@@ -232,6 +245,7 @@ def main():
                     control.request('configure_output',width=1280,height=800,scale=scale))
                 assert reply['status']=='accepted'
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
+                wait(lambda: ready_at_scale(scale, reply['configuration_id']), 'new scale presented with the Dock buffer')
                 for kind in cases:
                     parent = wait(lambda: (w := window('parent')) and w['mapped'] and w,
                                   'original parent mapped')
@@ -249,12 +263,18 @@ def main():
                     if keyboard_press:
                         ev('keydown','Return')
                     else:
-                        press_point = point(fill, scale)
-                        ev('mousemove',*press_point,'mousedown',1)
+                        attempt = dict(kind=kind, scale=scale, window=parent['id'], opening=opening)
+                        result.setdefault('pointer_attempts', []).append(attempt)
+                        target = hover_window_control(control, menu, opening, parent['id'], ev, operation)
+                        attempt['before_press'] = target
+                        assert target['scale'] == scale and target['hovered'] and target['pointer_buttons_pressed'] == 0
+                        press_point = (target['x'], target['y'])
+                        ev('mousedown', 1)
                     held = wait(lambda: (d if (d:=diagnostic())['window_actions']['pending']==1 else None), 'real press retained before withdrawal')
                     assert held['window_actions']['inflight']==0
                     if not keyboard_press:
-                        assert control.request('metrics')['pointer_buttons_pressed']==1
+                        attempt['after_press'] = pointer_evidence(control)
+                        assert attempt['after_press']['pointer_buttons_pressed'] == 1
                     stage = dict(kind=kind,scale=scale,original=parent,opening=opening,held=held)
                     result.setdefault('stages',[]).append(stage)
                     if keyboard_press or kind == 'unrelated-pointer':
@@ -318,7 +338,7 @@ def main():
                             if current:
                                 button = next(c for c in current['state_controls'] if c['operation'] == operation)
                                 current_point = point(button, scale)
-                                if current_point != press_point:
+                                if current_point is not None and current_point != press_point:
                                     return current_point
                         stage['original_press_point'] = press_point
                         stage['moved_button_point'] = wait(moved_fill, 'Fill moved under the held pointer after the row withdrew')
@@ -338,7 +358,8 @@ def main():
                         # Return under the still-held mouse button to the same
                         # Fill control, now displaying the other window target.
                         fill = next(c for c in menu()['state_controls'] if c['operation']=='maximize')
-                        ev('mousemove',*point(fill,scale))
+                        position = wait(lambda: point(fill, scale), 'Fill in the same presented popup')
+                        ev('mousemove', *position)
                     canceled = wait(lambda: (d if (d:=diagnostic())['window_actions']['pending']==0 else None), 'original QML press canceled')
                     stage['before_release'] = canceled
                     protected = layout_snapshot()
@@ -399,6 +420,7 @@ def main():
                 result['failure_shell'] = json.loads((run/'shell-state.json').read_text())
                 with ControlClient(session['runtime']) as control:
                     result['failure_state'] = control.state()['state']
+                    result['failure_pointer'] = pointer_evidence(control)
                 capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as secondary:
                 result['capture_error'] = repr(secondary)
