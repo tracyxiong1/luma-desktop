@@ -77,6 +77,14 @@ def resize(control, lease, width, height, scale):
 
 
 async def capture(client, session, control, lease, destination):
+    # Consent takes keyboard focus. Keep the discs colored through the focus
+    # transition with a real hover between Close and Minimize, without a click.
+    notes = wait(lambda: visible(control, 'org.luma.Probe'), 'Notes before consent')
+    output = control.state()['state']['outputs'][0]
+    scale = output['scale']
+    point = (round((notes['x']+32)*scale), round((notes['y']+22)*scale))
+    send(control, lease, SEAT['pointer'](point))
+    wait(lambda: control.request('metrics')['pointer_window'] == notes['id'], 'pointer over Notes')
     handle = await client.request()
     wait(lambda: (window := visible(control, PORTAL['PROMPT'])) and window['active'], 'focused consent dialog')
     # As with the RFB test, move from the default Cancel to Allow Once, then press Space.
@@ -85,18 +93,17 @@ async def capture(client, session, control, lease, destination):
     assert response == 0 and set(values) == {'uri'}, (response, values)
     path = Path(unquote(urlsplit(values['uri'].value).path))
     assert path.parent == Path(session['runtime'])/'screenshots'
-    output = control.state()['state']['outputs'][0]
+    shutil.copyfile(path, destination)
     with Image.open(path) as shot:
         assert shot.size == (output['physical_width'], output['physical_height'])
         # Check orientation and actual window contents using the three title-bar buttons.
-        notes = visible(control, 'org.luma.Probe')
-        scale = output['scale']
+        assert visible(control, 'org.luma.Probe')['id'] == notes['id']
         rgb = shot.convert('RGB')
-        colors = [rgb.getpixel((round((notes['x']+x)*scale), round((notes['y']+20)*scale)))
-                  for x in (22, 42, 62)]
+        # Sample clear of the hover glyphs, especially the green diagonal.
+        colors = [rgb.getpixel((round((notes['x']+x)*scale), round((notes['y']+19)*scale)))
+                  for x in (22, 42, 64)]
         (r, g, b), (r2, g2, b2), (r3, g3, b3) = colors
         assert r > g+70 and r > b+70 and r2 > b2+90 and g2 > b2+70 and g3 > r3+70 and g3 > b3+50, colors
-    shutil.copyfile(path, destination)
     return dict(width=shot.width, height=shot.height, scale=scale, colors=colors,
                 file=destination.name, sha256=hashlib.sha256(destination.read_bytes()).hexdigest())
 
