@@ -491,7 +491,7 @@ def audit_report(directory):
     input_mode, warmup = result['input'], result['warmup_cycles']
     requested = result['requested_seconds']
     if (driver_status not in ('running', 'finished', 'failed', 'interrupted')
-            or input_mode not in ('native', 'rfb') or type(warmup) is not int or warmup < 1
+            or input_mode not in ('native', 'rfb', 'hd') or type(warmup) is not int or warmup < 1
             or type(requested) is not int or requested < 1):
         raise ValueError('Invalid driver status, input mode, warmup count or requested duration')
     try:
@@ -500,19 +500,22 @@ def audit_report(directory):
         if driver_status == 'finished':
             raise
         sample_data = b''
-    steady, partial = audit_samples(sample_data, input_mode=input_mode, warmup_cycles=warmup,
-                                    running=driver_status == 'running')
-    memory = memory_summary(steady)
-    times = [row['elapsed_seconds'] for row in steady]
-    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
     audit = dict(status=driver_status, driver_status=driver_status, input=input_mode,
-                 requested_seconds=requested, steady_cycles=len(steady),
-                 first_sampled_seconds=times[0] if times else None,
-                 sampled_seconds=times[-1] if times else None, memory=memory, memory_trends=memory_trends(steady),
-                 component_growth=component_growth(steady), phase_growth=phase_growth(steady),
-                 max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
-                 trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
+                 requested_seconds=requested, result_sha256=hashlib.sha256(result_data).hexdigest(),
                  samples_sha256=hashlib.sha256(sample_data).hexdigest())
+    if input_mode == 'hd':
+        from endurance_hd import audit_direct, direct_checks
+        audit.update(audit_direct(sample_data, result, memory_summary, memory_trends))
+    else:
+        steady, partial = audit_samples(sample_data, input_mode=input_mode, warmup_cycles=warmup,
+                                        running=driver_status == 'running')
+        times = [row['elapsed_seconds'] for row in steady]
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        audit.update(steady_cycles=len(steady), first_sampled_seconds=times[0] if times else None,
+                     sampled_seconds=times[-1] if times else None, memory=memory_summary(steady),
+                     memory_trends=memory_trends(steady), component_growth=component_growth(steady),
+                     phase_growth=phase_growth(steady), max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
+                     trailing_partial_record=partial)
     if driver_status != 'finished':
         if driver is not None:
             audit.update(status=driver['status'], driver_observation=driver)
@@ -524,14 +527,18 @@ def audit_report(directory):
     if type(elapsed) not in (int, float) or not math.isfinite(elapsed):
         raise ValueError('Invalid reported duration')
     bundle = result.get('installed_bundle')
+    sampled = audit['sampled_seconds']
     checks = dict(
         completed_workload=result.get('workload_finished', True) is True and elapsed >= requested,
-        sample_sequence=bool(times) and result.get('steady_cycles') == len(times) and elapsed >= times[-1],
-        sampled_duration=bool(times) and times[-1] >= requested,
+        sample_sequence=sampled is not None and result.get('steady_cycles') == audit['steady_cycles'] and elapsed >= sampled,
+        sampled_duration=sampled is not None and sampled >= requested,
         clean_shutdown=result.get('session_status') == 'stopped' and result.get('session_failure', True) is None
         and not result.get('first_process_exit_observation'),
-        growth_budget=memory['budget_status'] == 'within_budget',
     )
+    if input_mode == 'hd':
+        checks.update(direct_checks(result, audit, ENDURANCE_SECONDS))
+    else:
+        checks['growth_budget'] = audit['memory']['budget_status'] == 'within_budget'
     if bundle is not None:
         checks['sealed_installation'] = bundle.get('sealed_after_run') is True
     if not all(checks.values()):
@@ -705,9 +712,12 @@ def main():
     parser.add_argument('--seconds', type=int, default=ENDURANCE_SECONDS)
     parser.add_argument('--require-memory-budget', action='store_true',
                         help='require complete PSS samples and the growth budget even in short runs')
-    parser.add_argument('--period', type=int, default=60, help='idle seconds between measured cycles')
+    parser.add_argument('--period', type=int, default=60,
+                        help='idle seconds per cycle, split between connected and disconnected in HD')
     parser.add_argument('--warmup', type=int, default=5, help='number of cycles before steady measurement')
-    parser.add_argument('--input', choices=('native', 'rfb'), default='native')
+    parser.add_argument('--input', choices=('native', 'rfb', 'hd'), default='native',
+                        help='hd uses the direct Headless viewer with a private Chromium display')
+    parser.add_argument('--chromium-executable', default='/usr/bin/chromium', help='browser for --input hd')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='launch an explicitly named and verified installation')
@@ -724,6 +734,8 @@ def main():
         return 0 if audit['status'] == 'duration_met' else 1
     if min(args.seconds, args.period, args.warmup) < 1:
         parser.error('seconds, period and warmup must be positive')
+    if args.input == 'hd' and (args.chromium_trace or not __debug__):
+        parser.error('HD requires assertions and uses a browser viewer instead of the Chromium input probe')
     product = ROOT
     bundle = None
     launch_options = {}
@@ -760,17 +772,35 @@ def main():
     write_private_json(report, result)
     print(base, flush=True)
     try:
-        exercise(args, run, home, result, product, launch_options)
+        if args.input == 'hd':
+            from endurance_hd import run_direct
+            result['hd_driver_sha256'] = RESOURCE['digest'](ROOT/'scripts/endurance_hd.py')
+            run_direct(args, run, home, result, product, launch_options, bundle, SESSION, RESOURCE, log_sample)
+        else:
+            exercise(args, run, home, result, product, launch_options)
         assert result['elapsed_seconds'] >= args.seconds
         assert [path_identity(p) for p in REFERENCE] == identities, 'reference display changed'
         result['workload_finished'] = True
-        if memory_required:
+        if args.input == 'hd':
+            from endurance_hd import audit_direct, direct_checks
+            hd = audit_direct((base/'samples.jsonl').read_bytes(), result, memory_summary, memory_trends)
+            result['phases'] = hd['phases']
+            result['hd_checks'] = direct_checks(result, hd, ENDURANCE_SECONDS)
+            if memory_required and not all(result['hd_checks'].values()):
+                raise AssertionError('HD endurance checks did not pass')
+        elif memory_required:
             require_memory_budget(result['memory'])
         result['status'] = 'finished'
     except KeyboardInterrupt:
         result['status'] = 'interrupted'
     except Exception as error:
-        result.update(status='failed', error=str(error), traceback=traceback.format_exc())
+        if args.input == 'hd':
+            # Browser errors can contain the private launch URL.
+            result.update(status='failed', error=type(error).__name__,
+                          traceback=[f'{Path(f.filename).name}:{f.lineno}'
+                                     for f in traceback.extract_tb(error.__traceback__)])
+        else:
+            result.update(status='failed', error=str(error), traceback=traceback.format_exc())
     finally:
         # Read after the launcher context has finished cleanup. Client errors
         # alone cannot distinguish a session failure from a workload failure.
