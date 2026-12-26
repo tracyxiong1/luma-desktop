@@ -201,9 +201,12 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   .fixed-size-fields input { margin-top: 2px; padding: 4px 5px; }
   .fixed-size-utilities { margin-top: 6px; }
   .fixed-size-footer { margin-top: 2px; }
-  #clipboard-panel { width: min(480px, calc(100% - 12px)); padding: 6px; }
-  #clipboard-panel .dialog-heading { margin-bottom: 2px; }
-  #clipboard-title { font-size: 15px; }
+  #shortcut-panel, #clipboard-panel { width: min(480px, calc(100% - 12px)); padding: 6px; }
+  #shortcut-panel .dialog-heading, #clipboard-panel .dialog-heading { margin-bottom: 2px; }
+  #shortcut-title, #clipboard-title { font-size: 15px; }
+  #shortcut-panel { max-width: 100%; }
+  #shortcut-panel button { padding: 4px 6px; font-size: 12px; line-height: 1.25; }
+  #shortcut-panel .shortcut-actions { margin-block: 0; }
   #clipboard-panel button { padding: 2px 4px; font-size: 12px; line-height: 1.25; }
   #clipboard-text { max-height: 30dvh; margin-top: 2px; padding: 4px 6px; }
   #clipboard-image { max-height: 28dvh; margin-top: 4px; }
