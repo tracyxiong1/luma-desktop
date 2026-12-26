@@ -271,15 +271,21 @@ Smithay 0.7.0 带窗口状态、焦点、XWM 元数据/选择传输隔离及虚�
 
 Luma 的 Qt Wayland Client 6.11.3 带输入与焦点顺序补丁，修复应用繁忙时鼠标释放撤销后续全选、
 输入法提交越过已排队删除、重新聚焦时重复启用输入法，以及关闭后快速重开的菜单被迟到激活通知关闭的问题。
-`bootstrap.sh` 会从固定官方源码构建该组件，
-只供本项目的 Shell/Notes 使用。已有环境升级时先运行 `scripts/bootstrap-qt-wayland.sh`。
-已有会话仍在使用旧版 Qt 时，可以运行 `scripts/bootstrap-qt-wayland.sh --no-activate`，再将构建输出的绝对前缀传给新会话。
+`bootstrap.sh` 从锁定的官方源码构建项目私有运行库，供 Shell、Notes、Files 等进程使用。已有环境升级时运行 `scripts/bootstrap-qt-wayland.sh`。如果旧会话仍在使用当前 Qt，先保留它的库和插件路径，再构建独立版本。
 
 ```bash
+scripts/bootstrap-qt-wayland.sh --no-activate
 LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-demo
 ```
 
-启动器会校验所选前缀的源码锁和运行库摘要。
+需要让后续 `./luma desktop` 和开发测试复用新版本时，选择本工作区 `.local/qt-wayland-builds/build-*/runtime` 下已封存的前缀。在新终端使用，或在尚未加载开发环境的终端执行 `source scripts/env.sh`。
+
+```bash
+python3 -B scripts/select-workspace-qt.py --select /absolute/path/to/runtime
+```
+
+显式传入的 `LUMA_QT_RUNTIME_PREFIX` 优先。启动器会校验源码锁和运行库摘要。工作区选择只影响新加载开发环境的进程，原会话继续使用原路径，已安装版本使用各自的封存库。正常激活其他 Qt 后旧选择自动失效。可用 `python3 -B scripts/select-workspace-qt.py --clear` 清除本地选择。
+
 [Shell popup授权](docs/verification/2026-11-14-m1-popup-authority.md)同时锁定Gui、WaylandClient和xdg-shell插件，核对实际加载三产物。窗口菜单与Launcher打开使用原始输入，远程旧副本拒绝已有实测；长会话AT查询超时仍开放。
 
 启动前会核对补丁、构建配置、Qt wheel 和组件的摘要；不匹配时要求重建，避免混用私有 ABI。
