@@ -20,7 +20,7 @@ import traceback
 from application_model import install_fixture_entry, process_start
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import record_bundle_seal, source_digests, supervised_shell_entry, verification_root, wait
 from validation_dock import activate_window
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
@@ -72,30 +72,37 @@ def popup_subtree(nodes, name='Applications'):
     return result
 
 
-def source_hashes(with_orca=False):
+def source_hashes(with_orca=False, product=ROOT):
+    drivers = ['scripts/control_client.py', 'scripts/control_frames.py', 'scripts/validation.py',
+               'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/validation_accessible_entry.py',
+               'scripts/verify-remote-input-integration.py', 'scripts/verify-shell-accessibility.py',
+               'scripts/capture.py', 'tests/clients/atspi_probe.py']
+    if with_orca:
+        drivers.append('scripts/validation_orca.py')
+    if product != ROOT:
+        drivers.append('scripts/releasectl.py')
     paths = ['shell/main.py', 'shell/catalog_search.py', 'shell/input_receipts.py', 'shell/Shell.qml', 'shell/Probe.qml',
+             supervised_shell_entry(product), 'shell/popup_authority.py',
              'scripts/run-session.sh', 'scripts/run-session.py', 'scripts/env.sh',
-             'scripts/qt_runtime.py', 'scripts/control_client.py', 'scripts/validation.py', 'scripts/validation_dock.py',
-             'scripts/validation_remote.py', 'scripts/verify-remote-input-integration.py',
-             'scripts/capture.py', 'scripts/display_lease.py', 'scripts/application_model.py',
+             'scripts/qt_runtime.py', 'scripts/display_lease.py', 'scripts/application_model.py',
              'scripts/application_service.py', 'scripts/application_process.py',
-             'scripts/desktop_catalog.py', 'scripts/verify-shell-accessibility.py',
-             'tests/clients/atspi_probe.py', 'tests/clients/launcher_probe.py',
+             'scripts/desktop_catalog.py', 'tests/clients/launcher_probe.py', 'tests/clients/qt_bootstrap.py',
              'scripts/launch-ime.py', 'dependencies/ime-host-packages.tsv',
              'scripts/bootstrap-qt-wayland.sh', 'dependencies/qt-wayland-sources.sha256',
              'protocols/luma-shell-input-v1.xml',
              'dependencies/qt-build-packages.txt', 'dependencies/qt-build-packages.sha256',
              'dependencies/build-tools.txt', 'shell/requirements.txt',
              'dependencies/smithay/source.json', 'Cargo.toml', 'Cargo.lock']
-    if with_orca:
-        paths.append('scripts/validation_orca.py')
-    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'dependencies/smithay').glob('*.patch'))]
-    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT/'dependencies/qt-wayland').iterdir()) if p.is_file()]
-    return {name: digest(ROOT/name) for name in paths}
+    paths += [str(p.relative_to(product)) for p in sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
+    paths += [str(p.relative_to(product)) for p in sorted((product/'dependencies/smithay').glob('*.patch'))]
+    paths += [str(p.relative_to(product)) for p in sorted((product/'dependencies/qt-wayland').iterdir()) if p.is_file()]
+    hashes = source_digests(ROOT, product, drivers=drivers, runtime=paths)
+    if product != ROOT:
+        hashes['driver/scripts/application_model.py'] = digest(ROOT/'scripts/application_model.py')
+    return hashes
 
 
-def qt_mapping(pid, build):
+def qt_mapping(pid, build, product=None):
     expected = {'/libQt6WaylandClient.so.': build['library_sha256'],
                 '/libQt6Gui.so.': build['gui_library_sha256'],
                 '/wayland-shell-integration/libxdg-shell.so': build['xdg_shell_plugin_sha256']}
@@ -106,8 +113,12 @@ def qt_mapping(pid, build):
         return paths if all(paths.values()) else None
 
     values = {}
+    if product:
+        assert Path('/proc', str(pid), 'cwd').resolve(strict=True) == product
     for name, paths in wait(mapped, 'the session process has loaded Qt Wayland and its shell plugin').items():
         assert not any(path.endswith(' (deleted)') for path in paths), (name, paths)
+        if product:
+            assert all(Path(path).resolve(strict=True).is_relative_to(product/'.local/qt-wayland') for path in paths)
         hashes = {path: digest(Path(path)) for path in paths}
         assert all(value == expected[name] for value in hashes.values()), hashes
         values.update(hashes)
@@ -181,6 +192,7 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--with-ime', action='store_true', help='also verify fresh Fcitx preedit/commit after popup close')
     parser.add_argument('--orca-runtime', type=Path, help='also verify speech in an entry suite')
     parser.add_argument('--orca-pointer-first', action='store_true',
@@ -197,16 +209,29 @@ def main():
         parser.error('--orca-pointer-first requires the authenticated RFB entry suite with Orca')
     if args.rapid_reopen_only is not None and not 1 <= args.rapid_reopen_only <= 100:
         parser.error('--rapid-reopen-only must be between 1 and 100')
-    run = (args.output_dir or ROOT/'.local/verification'/
+    product, bundle = ROOT, None
+    command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+    if args.installed_bundle:
+        from releasectl import Releases
+
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(bundle_name)
+        command = ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                   'launch', '--bundle', bundle_name, '--']
+    run = (args.output_dir or verification_root(ROOT)/
            f'shell-accessibility-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     session_dir = run/'session'
-    result = dict(scope=__doc__, source_sha256=source_hashes(args.orca_runtime), checks=[], passed=False,
+    result = dict(scope=__doc__, source_sha256=source_hashes(args.orca_runtime, product), checks=[], passed=False,
                   with_ime=args.with_ime, with_orca=bool(args.orca_runtime), orca_pointer_first=args.orca_pointer_first,
                   mode='remote-entry-gate-only' if args.remote_entry_gate_only else
                   'accessible-entry-only' if args.accessible_entry_only else
                   'rapid-reopen-only' if args.rapid_reopen_only else 'full',
                   gpu_validation=False, limitations=['Private software session; full I06 and hardware acceptance pending'])
+    if bundle:
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
     references = {str(pid): process_start(pid) for pid in (4011, 4870)}
     reference_display = {str(p): (p.stat().st_dev, p.stat().st_ino) for p in
                          (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')) if p.exists()}
@@ -252,7 +277,7 @@ def main():
         return control.state()['state']
 
     def note():
-        return next(w for w in state()['windows'] if w['pid'] == session['demo_pid'] and w['mapped'])
+        return next((w for w in state()['windows'] if w['pid'] == session['demo_pid'] and w['mapped']), None)
 
     def note_text():
         return read(session_dir/'qt-ime.json').get('text')
@@ -440,7 +465,7 @@ def main():
 
         stage = 'live repair withdraws the failure and a fresh keyboard action runs the original entry'
         install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
-            [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
+            [str(product/'.local/venv/bin/python'), str(product/'tests/clients/launcher_probe.py')],
             visible=True, app_ids=['org.luma.LauncherProbe'])
         wait(lambda: (row := launcher_result()) and not row['launch_blocked'], 'the open query receives the repaired entry')
         wait(lambda: accessibility.find(failure) is None, 'stale failure feedback is withdrawn')
@@ -515,8 +540,7 @@ def main():
                                   f'A11y Result {index:02}', ['/bin/true'], visible=True)
         install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry', [str(run/'missing-executable')],
                               visible=True, app_ids=['org.luma.LauncherProbe'])
-        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--output-dir', str(session_dir),
-                   '--profile', args.profile]
+        command += ['--with-demo', '--output-dir', str(session_dir)]
         command += ['--with-remote'] if args.remote_entry_gate_only else ['--max-output-size', '3200x2400']
         if args.with_ime:
             command.append('--with-ime')
@@ -524,7 +548,7 @@ def main():
         result['host_packages'] = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n',
             'at-spi2-core', 'libatspi2.0-0', 'gsettings-desktop-schemas', 'dbus', 'libglib2.0-0'], text=True)
         with (run/'supervisor.log').open('wb') as log:
-            supervisor = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log,
+            supervisor = subprocess.Popen(command, cwd=product, env=environment, stdout=log,
                                           stderr=subprocess.STDOUT, start_new_session=True)
         own(supervisor.pid)
         wait(lambda: (session_dir/'session.json').exists() or supervisor.poll() is not None, 'session manifest', 40)
@@ -536,9 +560,14 @@ def main():
         result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
         result['running_compositor_sha256'] = digest(Path(f'/proc/{session["compositor_pid"]}/exe'))
         assert result['running_compositor_sha256'] == session['compositor_build']['sha256']
+        if bundle:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                product/'target'/bundle['profile']/'luma-compositor')
+            assert result['compositor_build']['profile'] == bundle['profile']
+            assert result['running_compositor_sha256'] == result['compositor_build']['sha256']
         if args.expected_compositor_sha256:
             assert result['running_compositor_sha256'] == args.expected_compositor_sha256
-        result['running_qt_mappings'] = [qt_mapping(session[key], session['qt_build'])
+        result['running_qt_mappings'] = [qt_mapping(session[key], session['qt_build'], product if bundle else None)
                                         for key in ('shell_pid', 'demo_pid')]
         number = session['display'].split(':')[1]
         display_paths = {path: path_identity(path) for path in
@@ -549,7 +578,8 @@ def main():
         else:
             ev('windowfocus', '--sync', session['host_window'])
         wait(lambda: diagnostic().get('application_service_ready'), 'application catalog')
-        editor = note()
+        # The session manifest and catalog can precede Notes' first buffer.
+        editor = wait(note, 'the supervised Notes window maps before the baseline click')
         ev('mousemove', editor['x']+160, editor['y']+200, 'click', 1)
         ev('type', '--clearmodifiers', '--', expected_text)
         wait(lambda: note_text() == expected_text, 'original real editor baseline')
@@ -617,6 +647,8 @@ def main():
                 open_directory()
                 exercise_orca_catalog_feedback()
         elif args.accessible_entry_only:
+            from validation_accessible_entry import check_accessible_entry
+
             if args.orca_runtime:
                 stage = 'private screen reader starts while Notes is focused'
                 start_screen_reader()
@@ -710,6 +742,9 @@ def main():
             assert not diagnostic()['catalog_popup_visible'] and note_text() == expected_text
             record('AT-SPI opens, searches and launches Settings through the original popup context',
                    opening=third, settings=settings['id'])
+            stage = 'native Launcher roles from the initial AT-SPI opening through Settings launch'
+            record('The first popup needs no cached input and every opening has its own context',
+                   wire=check_accessible_entry(wire.read_text(), [first, second, third]))
             if orca:
                 stage = 'Orca reads the keyboard Launcher entry and search field from Settings'
                 checkpoint = orca.checkpoint()
@@ -795,7 +830,7 @@ def main():
             search('A11y Retry', atspi=True)
             assert launcher_result()['launch_blocked']
             install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
-                [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
+                [str(product/'.local/venv/bin/python'), str(product/'tests/clients/launcher_probe.py')],
                 visible=True, app_ids=['org.luma.LauncherProbe'])
             wait(lambda: (candidate := launcher_result()) and not candidate['launch_blocked'],
                  'the open accessible search receives the repaired entry')
@@ -941,7 +976,8 @@ def main():
 
             replacement = wait(recovered_shell, 'replacement Shell mapped, presented and synchronized', 20)
             session = replacement['manifest']
-            result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build']))
+            result['running_qt_mappings'].append(qt_mapping(session['shell_pid'], session['qt_build'],
+                                                             product if bundle else None))
             descendants(supervisor.pid)
             assert control.epoch == old_epoch
             assert not any(w['id'] in old_shell_ids for w in replacement['state']['windows'])
@@ -1083,7 +1119,9 @@ def main():
             reference_unchanged=references == {str(pid): process_start(pid) for pid in (4011, 4870)}
                 and reference_display == {path: (Path(path).stat().st_dev, Path(path).stat().st_ino)
                                           for path in reference_display if Path(path).exists()})
-        result['source_end_sha256'] = source_hashes(args.orca_runtime)
+        if bundle:
+            record_bundle_seal(result, releases.store, bundle_name, product, bundle)
+        result['source_end_sha256'] = source_hashes(args.orca_runtime, product)
         result['source_unchanged'] = result['source_end_sha256'] == result['source_sha256']
         result['qt_library_unchanged'] = all(digest(Path(path)) == expected
             for mapping in result.get('running_qt_mappings', []) for path, expected in mapping['library_sha256'].items())
