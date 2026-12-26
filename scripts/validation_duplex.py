@@ -126,7 +126,7 @@ class Monitor:
         assert len(data) == self.width * frames
         return array('h', data)
 
-    def summary(self, end, before):
+    def summary(self, end, before, *, stereo_tones=None):
         samples = self.read(end)
         result = dict(peak=max(map(abs, samples)), frames=end, before=before)
         if result['peak'] >= SILENCE:
@@ -134,8 +134,19 @@ class Monitor:
             channels = self.width // 2
             first = next(i for i, value in enumerate(samples) if abs(value) >= SILENCE)
             last = next(i for i in reversed(range(len(samples))) if abs(samples[i]) >= SILENCE)
-            result.update(first=first//channels, last=last//channels, ready=end-3*WINDOW,
-                          before_peak=max(map(abs, samples[:before*channels])))
+            ready = end - 3*WINDOW
+            peak_frame = next(i for i, value in enumerate(samples) if abs(value) == result['peak']) // channels
+            # File offsets at click and UI readiness are local to each monitor.
+            result.update(first=first//channels, last=last//channels, ready=ready, peak_frame=peak_frame,
+                          before_peak=max(map(abs, samples[:before*channels])),
+                          starting_peak=max(map(abs, samples[before*channels:ready*channels]), default=0),
+                          ready_peak=max(map(abs, samples[ready*channels:])))
+            if stereo_tones is not None:
+                # One whole 100 ms window around the peak. These are diagnostics, never pass criteria.
+                start = min(max(0, peak_frame - WINDOW//2), end-WINDOW)
+                window = samples[start*2:(start+WINDOW)*2]
+                result['peak_window'] = dict(start=start, frames=WINDOW, desktop=stereo_tones(window.tobytes()),
+                                             microphone=[microphone_level(window[ch::2]) for ch in (0, 1)])
         return result
 
 
@@ -240,7 +251,9 @@ class DuplexCheck:
                 wait(lambda: all(m.frames() >= end for m, end in zip(monitors, ends)),
                      'both monitors cover the new stream', 6)
             self.check_clicks()
-            sent, received = (m.summary(end, start) for m, end, start in zip(monitors, ends, before))
+            sent = monitors[0].summary(ends[0], before[0])
+            received = monitors[1].summary(ends[1], before[1],
+                                           stereo_tones=None if microphone else self.audio['tone_powers'])
             report = dict(channel='microphone' if microphone else 'speaker', sent=sent, **received)
             if microphone:
                 report.update(wire=wire, playback_muted=mute_reference)

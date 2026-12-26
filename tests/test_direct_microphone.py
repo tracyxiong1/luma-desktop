@@ -1,8 +1,10 @@
 """Check microphone verification without starting a desktop, browser or sound server."""
+from array import array
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from collections import deque
 import io
 import json
+import math
 import os
 from pathlib import Path
 import runpy
@@ -429,13 +431,46 @@ class DuplexRestartTests(DuplexFixture):
                         self.restart(microphone, change=inject)
                     report = self.desk.direct['restart_observations'][-1]
                     point = report['sent'] if offset == -2 else report
-                    self.assertEqual(point['before_peak'], 0)
+                    self.assertEqual((point['before_peak'], point['starting_peak'], point['ready_peak']), (0, 20, 0))
+                    self.assertEqual(point['peak_frame'], point['before'])
+                    self.assertEqual('peak_window' in point, not microphone and offset == -1)
                     self.assertEqual(point['first'], point['before'])
                     self.assertEqual(point['first'], point['last'])
                     self.assertLess(point['last'], point['ready'])
                     self.assertEqual(self.command.call_args.args[-1], '0')
                     self.assertIsNone(self.probe.observe_wire)
         self.assertFalse(self.probe.restarts)
+
+    def test_muted_restart_failure_preserves_both_reference_levels_without_audio(self):
+        self.desk.direct = {}
+        samples = array('h', (round(11000*math.sin(math.tau*hz*i/duplex.RATE))
+                              for i in range(duplex.WINDOW) for hz in (440, 617)))
+        samples[duplex.WINDOW+1] = -11615
+        def inject():
+            os.write(self.recorder.call_args_list[-1].kwargs['stdout'].fileno(), samples.tobytes())
+        with self.assertRaisesRegex(AssertionError, 'non-silent output'):
+            self.restart(False, change=inject)
+        report, = self.desk.direct['restart_observations']
+        self.assertEqual(report['starting_peak'], 11615)
+        window = report['peak_window']
+        self.assertEqual((window['start'], window['frames']), (report['before'], duplex.WINDOW))
+        self.assertGreater(window['desktop'][0][0], 10000)
+        self.assertLess(window['desktop'][1][0], 300)
+        self.assertGreater(window['microphone'][1], 10000)
+        self.assertLess(window['microphone'][0], 300)
+        json.dumps(report)
+
+    def test_peak_window_includes_first_and_last_frames_even_with_no_click_samples(self):
+        before = duplex.WINDOW
+        end = before + 3*duplex.WINDOW
+        for frame, start, levels in ((0, 0, (20, 0, 0)), (end-1, end-duplex.WINDOW, (0, 0, 20))):
+            samples = array('h', [0]) * (2*end)
+            samples[2*frame+1] = -20
+            monitor = SimpleNamespace(width=4, read=lambda _: samples)
+            report = duplex.Monitor.summary(monitor, end, before, stereo_tones=AUDIO['tone_powers'])
+            self.assertEqual(report['peak_frame'], frame)
+            self.assertEqual(report['peak_window']['start'], start)
+            self.assertEqual((report['before_peak'], report['starting_peak'], report['ready_peak']), levels)
 
     def test_silence_needs_an_open_transport_and_real_frames(self):
         for frame in (None, b'', b'bad'):

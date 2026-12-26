@@ -312,10 +312,17 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     stopped()
     if probe:
         retired = probe.retired(previous, reconnect=True)
-        assert desk.post(lease=former) == (409, {'error': 'stale_connection'})
+        stale_playback = desk.post(lease=former)
+        assert stale_playback == (409, {'error': 'stale_connection'})
     assert desk.leases[-1] != former
-    assert not upgrade(page, former)
+    stale_capture = upgrade(page, former)
+    assert not stale_capture
     if probe:
+        # Keep the independent pre-consent checks even if the next click fails.
+        target = desk.direct if desk.direct is not None else diagnostics
+        if target is not None:
+            target['before_playback_restart'] = dict(retired=retired, stale_playback_status=stale_playback[0],
+                                                     stale_microphone_opened=stale_capture)
         resumed = probe.play(microphone_off=True)
         assert not sink_input()
     reconnect_peak = start(restart=True)
