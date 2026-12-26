@@ -631,6 +631,40 @@ try:
         assert stats['peak_unconfirmed_bytes'] <= LIMITS['receipt_window_bytes']
         record('a pending wheel reply allows graphics only, with input kept in order', stats)
 
+    # Force the two halves into distinct reads. A lone zero-mask release
+    # must not stall graphics while its seat reply is outstanding.
+    captured = []
+    wheel_started.clear()
+    allow_reply.clear()
+    releasing = threading.Event()
+
+    def split_wheel(events):
+        captured.extend(events)
+        if events == [PointerEvent(16, 77, 101)]:
+            wheel_started.set()
+        elif events == [PointerEvent(0, 77, 101)]:
+            releasing.set()
+            assert allow_reply.wait(3)
+
+    with connection(capture_input=split_wheel, receipts=True) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        try:
+            client.sendall(frame(wheel_down))
+            assert wheel_started.wait(1)
+            client.sendall(frame(pointer))
+            assert releasing.wait(1)
+            client.settimeout(.8)
+            client.sendall(frame(key_down) + frame(refresh))
+            send_capture_bytes(client, backend, b'pixels')
+            assert captured == [PointerEvent(16, 77, 101), PointerEvent(0, 77, 101)]
+        finally:
+            allow_reply.set()
+        assert read_exact(backend, len(refresh)) == refresh
+        assert captured == [PointerEvent(16, 77, 101), PointerEvent(0, 77, 101), KeyEvent(ord('a'), True)]
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        record('a split wheel release allows graphics without reordering later input', stats)
+
     captured = []
 
     def rejected_wheel(events):

@@ -501,6 +501,7 @@ class SeatDelivery:
         self.trace = trace
         self.worker = self.signal = self.pending = None
         self.queued = deque()
+        self.wheel_release = None
 
     @staticmethod
     def _scroll_point(events):
@@ -542,10 +543,18 @@ class SeatDelivery:
             else:
                 self.queued.append((events, time.monotonic(), point))
             return
-        if not any(isinstance(e, ScrollEvent) or (isinstance(e, PointerEvent) and e.mask & 0x78)
-                   for e in events):
+        # A wheel press and its zero-mask release can arrive in separate
+        # reads. Keep just that next same-point release on the same worker
+        # so its reply cannot block pixels or receipts on the proxy thread.
+        release = len(events) == 1 and events[0] == self.wheel_release
+        self.wheel_release = None
+        if not release and not any(isinstance(e, ScrollEvent) or (isinstance(e, PointerEvent) and e.mask & 0x78)
+                                   for e in events):
             self._call(events)
             return
+        last = events[-1]
+        if isinstance(last, PointerEvent) and last.mask in (8, 16, 32, 64):
+            self.wheel_release = PointerEvent(0, last.x, last.y)
         # No work queues on the worker. Use a pollable completion so neither
         # idle nor a blocked frame requires a timer to resume input.
         if self.worker is None:
