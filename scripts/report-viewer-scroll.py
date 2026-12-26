@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Compare a single HD ABBA block from measure-viewer-scroll.py without launching a desktop."""
+import argparse
+from bisect import bisect_left, bisect_right
+from collections import Counter
+import hashlib
+import json
+import math
+from pathlib import Path
+from statistics import fmean
+
+from delivery_measurement import PULL_REASONS, streams
+from remote_measurement import NETWORK_PROFILES
+
+
+ORDER = ('a1', 'b1', 'b2', 'a2')
+BROWSERS = ('chromium', 'firefox')
+VISIBLE = ('visible_changes_per_second', 'p95_ms', 'longest_ms', 'tail_ms', 'first_ms',
+           'last_active_to_release_ms', 'gaps_over_50ms', 'input_duration_ms', 'visible_changes', 'bytes_down')
+CONTEXT = ('browser_version', 'browser_sha256', 'link', 'propagation_rtt_ms', 'bits_per_second_each_direction',
+           'viewer', 'pixel_region', 'endpoint', 'input_method', 'interval_ns', 'notches')
+FIXTURES = ('scripts/measure-viewer-scroll.py', 'scripts/network_fault.py', 'tests/clients/x11_scroll_pixels.c')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def p95(values):
+    values = sorted(values)
+    return values[math.ceil(.95 * len(values)) - 1] if values else None
+
+
+def split_releases(run, trace, notches):
+    # The gateway records counts, not button values. Infer the phase only
+    # for a complete, ordered 2*N sequence in this fixed-point wheel fixture.
+    data = dict(inferred_releases=None, release_io_overlap=None, release_p95_ms=None)
+    if not trace:
+        return data
+    seat, io = trace
+    start, stop = run['commands_ns'][0], run['release_ns'] + 1_000_000_000
+    rows = [(a, b, n) for a, b, n in seat if start <= a * 1000 < stop]
+    if sum(n for a, b, n in rows) != 2 * notches:
+        return data
+    require(all(a <= b and n > 0 for a, b, n in rows) and
+            all(x[1] <= y[0] for x, y in zip(rows, rows[1:])), 'invalid seat trace')
+    offset = 0
+    releases = []
+    for a, b, n in rows:
+        if n == 1 and offset % 2:
+            releases.append((a, b))
+        offset += n
+    return dict(inferred_releases=len(releases), release_p95_ms=p95((b-a)/1000 for a, b in releases),
+                release_io_overlap=sum(bisect_right(io, a) < bisect_left(io, b) for a, b in releases))
+
+
+def metrics(run, trace, notches):
+    # Measurement already brackets XDamage against physical input. Do not
+    # subtract browser timestamps from that clock, even for the tail.
+    data = {k: run[k] for k in VISIBLE}
+    require(all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in data.values()),
+            'invalid visible metric')
+    duration = run['release_ns'] - run['commands_ns'][0]
+    require(run['visible_changes'] >= 2 and run['p95_ms'] <= run['longest_ms'] and
+            run['input_duration_ms'] == duration / 1e6 and
+            run['visible_changes_per_second'] == round(run['visible_changes'] * 1e9 / duration, 2),
+            'inconsistent movement or physical input duration')
+    require(run['trace_overflow'] is False and run['updates'], 'missing or overflowed delivery trace')
+    server = run['server']
+    seat, exports = server['seat'], server['exports']
+    damage = [c.get('damage') for c in server['captures']]
+    # Events and updates both use the browser clock. Count only complete
+    # content updates in this interval. An idle 1x1 probe is not motion.
+    start, end = run['events'][0]['ms'], run['events'][-1]['ms']
+    updates = [u for u in run['updates'] if start <= u['complete_ms'] <= end and u['rectangles']
+               and not (u['rectangles'] == [[0, 0, 1, 1]] and u['gateway']['rfb_bytes'] == 20)]
+    data.update(split_releases(run, trace, notches))
+    data.update(exports=len(exports), seat_calls=len(seat), seat_singletons=sum(s['events'] == 1 for s in seat),
+                seat_p95_ms=p95((s['response_us'] - s['start_us']) / 1000 for s in seat),
+                readback_p95_ms=p95(e['readback_us'] / 1000 for e in exports),
+                export_p95_ms=p95((e['sent_us'] - e['start_us']) / 1000 for e in exports),
+                captures=len(damage), dom_updates=len(updates),
+                viewer_active_p95_ms=p95(u['active_ms'] for u in updates),
+                gateway_p95_ms=p95(u['gateway']['gateway_window_ms'] for u in updates))
+    requests = server.get('requests')
+    for reason in (PULL_REASONS[2], PULL_REASONS[3], PULL_REASONS[4]):
+        data[reason] = sum(r['reason'] == reason for r in requests) if requests is not None else None
+    for key in ('copy_pixels', 'modified_pixels'):
+        data[key] = sum(d[key] for d in damage) if damage and all(d and key in d for d in damage) else None
+    data['input_pulls'] = (sum(u['input_pulls'] for u in updates)
+                           if updates and all('input_pulls' in u for u in updates) else None)
+    require(all(v is None or (type(v) in (int, float) and math.isfinite(v) and v >= 0) for v in data.values()),
+            'invalid delivery metric')
+    return data
+
+
+def identity(report):
+    if 'bundle' in report:
+        require(report.get('sealed_after_run') is True, 'unsealed bundle')
+        bundle = report['bundle']
+        version = bundle['commit'], bundle['payload']['sha256']
+        require(all(isinstance(v, str) and v for v in version), 'invalid bundle identity')
+        return version
+    # Unbundled trials have no verified Git revision. Keep them identifiable
+    # by the binaries and sources actually measured, never by the current HEAD.
+    measured = [report[key] for key in ('capture', 'compositor_build', 'sources')]
+    return ('source', hashlib.sha256(json.dumps(measured, sort_keys=True).encode()).hexdigest())
+
+
+def inspect(report, browser, expected, path):
+    require(report['browser'] == browser, 'browser differs from slot')
+    require(report['backend'] == 'headless' and report['viewer_mode'] == 'hd' and
+            report['delivery_timing'] is True and report['framebuffer_updates'] == 'pull', 'wrong measurement mode')
+    viewer = report['viewer']
+    require(viewer['mode'] == 'hd' and viewer['hd'] and viewer['interactive'] and viewer['connected'] and
+            (viewer['width'], viewer['height'], viewer['dpr']) == (2560, 1600, 2), 'wrong viewer negotiation')
+    require(report['link'] in NETWORK_PROFILES, 'unknown network profile')
+    delay, rate = NETWORK_PROFILES[report['link']]
+    require((report['propagation_rtt_ms'], report['bits_per_second_each_direction']) ==
+            (round(2000 * delay), rate), 'network profile mismatch')
+    require(report['sources_unchanged'] is True and report['cleanup'] is True and report['reconnections'] == 0 and
+            set(report['encodings']) == {'tight'}, 'changed sources, cleanup, reconnect or encoding failure')
+    version = identity(report)
+    require(not expected or (version[0] != 'source' and version[0].startswith(expected)), 'unexpected commit')
+    down, up = report['runs']
+    require((down['direction'], up['direction']) == (1, -1), 'expected one down then one up')
+    require(down['release_ns'] < up['commands_ns'][0], 'overlapping directions')
+    require(report['returned_to_start'] and report['full_down_distance'] and report['final_text_difference'] < .1
+            and abs(down['offset'] - 48 * report['notches']) <= 1 and abs(up['offset']) <= 1, 'bad text or distance')
+    for run in (down, up):
+        require(len(run['commands_ns']) == report['notches'] and
+                run['commands_ns'][0] < run['release_ns'], 'bad input window')
+    context = {k: report[k] for k in CONTEXT}
+    context['fixtures'] = {k: report['sources'][k] for k in FIXTURES}
+    trace = None
+    raw = path.parent/'session/remote-delivery.json'
+    if raw.is_file():
+        delivery = json.loads(raw.read_bytes())
+        streams(delivery)  # validate completeness and monotonic order
+        trace = delivery['seat'], [mark[1] for mark in delivery['events']]
+    return dict(version=version, context=context, start=down['commands_ns'][0], end=up['release_ns'],
+                down=metrics(down, trace, report['notches']), up=metrics(up, trace, report['notches']))
+
+
+def read_sample(log, browser, slot, expected):
+    sample = dict(slot=slot, browser=browser, log=str(log), passed=None, problems=[])
+    try:
+        if log.is_dir() or log.name == 'result.json':
+            path = log if log.name == 'result.json' else log/'result.json'
+        else:
+            roots = [Path(line.strip()) for line in log.read_text(errors='replace').splitlines()
+                     if Path(line.strip()).name.startswith('viewer-scroll-')]
+            require(len(roots) == 1, 'expected exactly one measurement directory')
+            root, = roots
+            path = (root if root.is_absolute() else log.parent/root)/'result.json'
+        sample['result'] = str(path.resolve())
+        report = json.loads(path.read_bytes())
+        require(isinstance(report, dict), 'invalid report')
+        sample['actual_browser'] = report.get('browser')
+        for key in ('passed', 'failure', 'bundle', 'browser_version', 'backend', 'viewer_mode', 'link',
+                    'propagation_rtt_ms', 'bits_per_second_each_direction', 'delivery_timing', 'load_average_before',
+                    'final_text_difference', 'reconnections', 'capture', 'compositor_build', 'transport'):
+            if key in report:
+                sample[key] = report[key]
+        require(report.get('passed') is True, 'failed run: ' + str(report.get('failure', 'unknown')))
+        sample.update(inspect(report, browser, expected, path))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        sample['problems'].append(str(exc))
+    return sample
+
+
+def paired(samples, direction):
+    # Exclude BOTH sides when a metric is missing. Each pair, not each
+    # individual frame, has equal weight. Mean(p95) is not a pooled p95.
+    pairs = [(i, samples['a'+i][direction], samples['b'+i][direction]) for i in ('1', '2')
+             if not any(samples[arm+i]['problems'] for arm in 'ab')]
+    result = {}
+    for key in (pairs[0][1] if pairs else ()):
+        rows = [(i, a[key], b[key]) for i, a, b in pairs if a[key] is not None and b[key] is not None]
+        diffs = {i: b-a for i, a, b in rows}
+        result[key] = dict(n=len(rows), a=fmean(a for _, a, _ in rows) if rows else None,
+                           b=fmean(b for _, _, b in rows) if rows else None,
+                           delta=fmean(diffs.values()) if rows else None, differences=diffs)
+    return dict(pairs=[i for i, _, _ in pairs], metrics=result)
+
+
+def compare(directory, pattern, browsers=BROWSERS, a=None, b=None):
+    samples = [read_sample(directory/pattern.format(slot=slot, browser=browser), browser, slot,
+                           a if slot.startswith('a') else b) for browser in browsers for slot in ORDER]
+    paths = Counter(s.get('result') for s in samples)
+    for s in samples:
+        if 'result' in s and paths[s['result']] > 1:
+            s['problems'].append('duplicate result')
+    for arm in 'ab':
+        valid = [s for s in samples if s['slot'][0] == arm and not s['problems']]
+        if len({s['version'] for s in valid}) > 1:
+            for s in valid:
+                s['problems'].append('inconsistent version in arm ' + arm)
+    summary = {}
+    for browser in browsers:
+        block = {s['slot']: s for s in samples if s['browser'] == browser}
+        valid = [s for s in block.values() if not s['problems']]
+        problems = []
+        if any(left['end'] >= right['start'] for left, right in zip(valid, valid[1:])):
+            problems.append('measurements overlap or are out of ABBA order')
+        if len({json.dumps(s['context'], sort_keys=True) for s in valid}) > 1:
+            problems.append('mixed links, browsers, viewer settings or fixtures')
+        if len({s['slot'][0] for s in valid}) == 2 and len({s['version'] for s in valid}) == 1:
+            problems.append('identical A and B versions')
+        if len({s['version'][0] == 'source' for s in valid}) > 1:
+            problems.append('mixed sealed and unbundled versions')
+        for s in valid:
+            s['problems'].extend(problems)
+        summary[browser] = {d: paired(block, d) for d in ('down', 'up')}
+    return dict(complete=not any(s['problems'] for s in samples), samples=samples, summary=summary)
+
+
+def show(report, details=False):
+    samples = report['samples']
+    print(f"Usable runs {sum(not s['problems'] for s in samples)}/{len(samples)}")
+    for s in samples:
+        bundle = s['bundle'] if isinstance(s.get('bundle'), dict) else {}
+        version, payload = s.get('version', (bundle.get('commit', '?'), '?'))
+        rate = s.get('bits_per_second_each_direction', '?')
+        link = f"{s.get('link', '?')} {s.get('propagation_rtt_ms', '?')}ms {rate}bps/dir"
+        status = ', '.join(s['problems']) or 'OK'
+        print(s['browser'], s['slot'], str(version)[:10], str(payload)[:10], link, status, s.get('result', s['log']))
+    print('Equal-weight paired means. P95 rows average burst P95s. Deltas are B minus A.')
+    for browser, directions in report['summary'].items():
+        for direction, table in directions.items():
+            print(f"{browser} {direction}   pairs={len(table['pairs'])}/2")
+            print(f"{'metric':<27} n {'A':>11} {'B':>11} {'delta':>11} {'B1-A1':>11} {'B2-A2':>11}")
+            for name, row in table['metrics'].items():
+                if not details and name not in VISIBLE:
+                    continue
+                values = [row['a'], row['b'], row['delta'], *(row['differences'].get(i) for i in ('1', '2'))]
+                print(f"{name:<27} {row['n']}", *(f'{v:11.3f}' if v is not None else f"{'-':>11}" for v in values))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--pattern', default='{slot}-hd-{browser}.log',
+                        help='relative log or result.json template with {slot} and {browser}')
+    parser.add_argument('--browser', choices=BROWSERS, help='restrict to one browser')
+    parser.add_argument('--a', help='expected sealed A commit prefix')
+    parser.add_argument('--b', help='expected sealed B commit prefix')
+    parser.add_argument('--details', action='store_true', help='include diagnostic stage metrics')
+    parser.add_argument('--json', action='store_true', help='include raw per-sample measurements and metadata')
+    options = parser.parse_args()
+    browsers = [options.browser] if options.browser else BROWSERS
+    try:
+        report = compare(options.directory, options.pattern, browsers, options.a, options.b)
+    except (KeyError, IndexError, ValueError) as exc:
+        parser.error(str(exc))
+    if options.json:
+        print(json.dumps(report, indent=2, allow_nan=False))
+    else:
+        show(report, options.details)
+    return 0 if report['complete'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
