@@ -740,18 +740,35 @@ async def exercise_region(desktop, directory, commands, result, record):
             assert controls[selection]['y']+controls[selection]['height'] <= controls['Screenshot preview']['y'], evidence
             record('the compact work area leaves the preview and every action fully visible')
 
-            def resized_window(width, height):
-                current = portal_window('Select Screenshot Area')
-                if current and not current['layout_pending'] and (current['width'], current['height']) == (width, height):
-                    assert current['id'] == window['id'], current
-                    return current
+            def resize_picker(size, phase):
+                resize_private_output(desktop, size)
 
-            resize_private_output(desktop, (640, 490))
-            larger = wait(lambda: resized_window(640, 342), 'same picker expands to the larger work area')
-            evidence['expanded_window'] = {key: larger[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
+                def fitted():
+                    state = desktop.state()
+                    output, = state['outputs']
+                    if (output['width'], output['height']) != size or output.get('pending_configuration_id') is not None:
+                        return None
+                    if output['configuration_id'] != output['presented_configuration_id']:
+                        return None
+                    area = evidence[phase+'_work_area'] = output['work_area']
+                    current = next((w for w in state['windows'] if w['id'] == window['id']
+                                    and w['active'] and w['mapped'] and w['visible'] and w['buffer']
+                                    and w['app_id'] == PROMPT and w['title'] == 'Select Screenshot Area'), None)
+                    if not current or current['layout_pending']:
+                        return None
+                    evidence[phase+'_window'] = {k: current[k] for k in ('x', 'y', 'width', 'height', 'buffer')}
+                    # Both sizes fit below the selector's 860 x 590 cap. The
+                    # Dock can change its reservation between these two modes.
+                    if all(current[k] == area[k] for k in ('x', 'y', 'width', 'height')):
+                        return current
+
+                return wait(fitted, f'the same picker fills the {phase} work area')
+
+            larger = resize_picker((640, 490), 'expanded')
+            assert larger['width'] > window['width'] and larger['height'] > window['height'], evidence
             a11y.node(selection)
-            resize_private_output(desktop, (320, 360))
-            window = wait(lambda: resized_window(window['width'], window['height']), 'same picker returns to the compact work area')
+            window = resize_picker((320, 360), 'restored')
+            assert evidence['restored_work_area'] == area and evidence['restored_window'] == evidence['window'], evidence
             bounds = a11y.node('Select Screenshot Area')['rect']
             preset = a11y.node('Select All')['rect']
             a11y.node(selection)
