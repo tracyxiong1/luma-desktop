@@ -19,7 +19,7 @@ import time
 
 from application_model import process_start
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 from validation import wait
 from validation_files import invoke_file_action
 from validation_dock import activate_window_menu
@@ -2047,7 +2047,7 @@ onfocus="document.title='Alpha | rich editor'"><b>{escape(str(home/DOWNLOADS))}/
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 viewer = browser.new_page(viewport=dict(width=1280, height=896))
                 report['viewer_mode'] = 'standard' if args.standard else 'hd'
-                query = '/?lite=1#' if args.standard else '/?lite=1&hd=1#'
+                mode = 'low-bandwidth' if args.standard else 'hd'
                 url = (run/'remote-url').read_text().strip()
                 if args.mbps:
                     proxy = stack.enter_context(closing(FaultProxy(urlsplit(url).port, delay=.045,
@@ -2075,7 +2075,7 @@ onfocus="document.title='Alpha | rich editor'"><b>{escape(str(home/DOWNLOADS))}/
                 # Close the browser before the relay so teardown cannot
                 # manufacture a transport failure in the viewer.
                 stack.callback(browser.close)
-                viewer.goto(url.replace('/#', query))
+                viewer.goto(viewer_url(url, mode))
                 viewer.locator('body[data-state=connected]').wait_for(timeout=25000)
                 viewer.wait_for_function('''() => {const c = document.querySelector("#desktop canvas");
                     return c?.width === 1280 && c.height === 800}''')

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 from validation import wait
 from validation_dock import activate_window
 from validation_remote import ViewerInput
@@ -351,8 +351,8 @@ def main():
                 page = browser.new_page(viewport=dict(width=1280, height=896))
                 sockets = []
                 page.on('websocket', lambda ws: sockets.append(ws) if urlsplit(ws.url).path == '/websocket' else None)
-                query = '/?lite=1#' if args.standard else '/?lite=1&hd=1#'
-                page.goto(proxy.url(url).replace('/#', query))
+                mode = 'low-bandwidth' if args.standard else 'hd'
+                page.goto(viewer_url(proxy.url(url), mode))
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 exercise(page, run, control, result, proxy)
                 assert len(sockets) == 1 and not sockets[0].is_closed()

@@ -5,6 +5,19 @@ import select
 import socket
 import threading
 import time
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+
+def viewer_url(link, mode):
+    """Override only the viewer mode when the test explicitly asks for one."""
+    url = urlsplit(link)
+    other = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True)
+             if key not in ('lite', 'hd')]
+    if mode in ('hd', 'low-bandwidth'):
+        other.extend([('lite', '1'), ('hd', '1' if mode == 'hd' else '0')])
+    elif mode != 'rfb':
+        raise ValueError('Unknown viewer mode')
+    return url._replace(query=urlencode(other)).geturl()
 
 
 class _StreamingRequest:
@@ -76,7 +89,8 @@ class FaultProxy:
         self.acceptor.start()
 
     def url(self, link):
-        return f'http://127.0.0.1:{self.port}/' + ('#' + link.split('#', 1)[1] if '#' in link else '')
+        url = urlsplit(link)
+        return url._replace(scheme='http', netloc=f'127.0.0.1:{self.port}', path=url.path or '/').geturl()
 
     def accept(self):
         while not self.stopped.is_set():

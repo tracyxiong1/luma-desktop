@@ -15,6 +15,7 @@ import traceback
 from PIL import Image, ImageChops
 
 from capture import capture
+from network_fault import viewer_url
 from profile_record import write_private_json
 from control_client import ControlClient
 from validation import wait
@@ -333,8 +334,8 @@ def main():
                 browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
                 stack.callback(browser.close)
                 page = browser.new_page(viewport=dict(width=1280, height=896))
-                query = '/?lite=1#' if args.viewer == 'standard' else '/?lite=1&hd=1#'
-                page.goto((run/'remote-url').read_text().strip().replace('/#', query))
+                mode = 'low-bandwidth' if args.viewer == 'standard' else 'hd'
+                page.goto(viewer_url((run/'remote-url').read_text().strip(), mode))
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 remote = ViewerInput(page)
                 assert remote.canvas.evaluate('c => [c.width,c.height]') == [1280, 800]

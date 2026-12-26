@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 from validation import wait
 from validation_remote import ViewerInput
 
@@ -64,7 +64,7 @@ def connect(stack, page, live, run, tiger, bps):
             client.addEventListener('disconnect', () => document.body.dataset.state = 'disconnected');
         }""", password)
     else:
-        page.goto(proxy.url(url).replace('/#','/?lite=1&hd=1#'))
+        page.goto(viewer_url(proxy.url(url), 'hd'))
         page.locator('body[data-state=connected]').wait_for(timeout=25000)
     page.wait_for_function("document.querySelector('#desktop canvas')?.width === 1280")
     page.wait_for_timeout(3500)

@@ -683,7 +683,7 @@ def measure(page, proxy, url, password, screenshot, chrome, tab, sidebar, grid, 
                 window.feedReady = () => rfb.fullFrameReady && !rfb._display.pending();
                 """
             page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
-        page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#' if scale == 2 else '/?lite=1#'))
+        page.goto(viewer_url(proxy.url(url), 'hd' if scale == 2 else 'low-bandwidth'))
         page.locator('body[data-state=connected]').wait_for(timeout=25000)
     canvas = page.locator('canvas' if stock else '#desktop canvas').first
     canvas.wait_for()
@@ -1604,7 +1604,7 @@ def main():
         parser.error('--idle, --sidebar, --large-window and --trace-pointer require --tab, --chrome or --chromium')
     executable = '/usr/bin/chromium' if args.chromium else '/usr/bin/google-chrome-stable'
     from playwright.sync_api import sync_playwright
-    from network_fault import FaultProxy
+    from network_fault import FaultProxy, viewer_url
 
     launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
     base = Path(tempfile.mkdtemp(prefix='scroll-pair-', dir=ROOT/'.local/verification'))

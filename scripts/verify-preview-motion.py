@@ -19,7 +19,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 from validation import wait
 from profile_record import read_private_json, write_private_json
 
@@ -920,7 +920,7 @@ window.markSettings = name => {
 };
 """
                 page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=modified))
-            page.goto(proxy.url(url).replace('/#', '/?lite=1#' if args.standard else '/?lite=1&hd=1#'))
+            page.goto(viewer_url(proxy.url(url), 'low-bandwidth' if args.standard else 'hd'))
             page.locator('body[data-state=connected]').wait_for(timeout=25000)
             page.wait_for_timeout(1000)
             canvas = page.locator('#desktop canvas').first

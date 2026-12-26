@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +36,7 @@ def check(page, url, result, scale):
             pulls.append(struct.unpack('!4H', frame[2:]))
 
     page.on('websocket', lambda ws: ws.on('framesent', sent) if ws.url.split('?')[0].endswith('/websocket') else None)
-    page.goto(url.replace('/#', '/?lite=1#'))
+    page.goto(viewer_url(url, 'low-bandwidth'))
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=25000)
     canvas = page.locator('#desktop canvas').first

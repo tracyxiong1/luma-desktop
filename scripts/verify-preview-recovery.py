@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['launch']
@@ -297,9 +297,9 @@ def exercise(run, runtime, page, proxy, results):
     started = time.monotonic()
     # Preserve the generated preview mode through the fault proxy. Other
     # cases still start in standard resolution to exercise the HD toggle.
-    link = urlsplit(url)._replace(netloc=urlsplit(proxy.url(url)).netloc)
+    link = proxy.url(url)
     if not results['repeated'] and not results['cold_hd']:
-        link = link._replace(query='lite=1')
+        link = viewer_url(link, 'low-bandwidth')
     if results['fullscreen']:
         probes = []
         replies = []
@@ -363,7 +363,7 @@ window.dockDelivery = () => ({
 '''
     if results['trace_grid'] or results['trace_dock']:
         page.route('**/viewer.js*', lambda route: route.fulfill(content_type='application/javascript', body=source))
-    page.goto(link.geturl())
+    page.goto(link)
     connected = page.locator('body[data-state=connected]')
     connected.wait_for(timeout=20000)
     connected_at = time.monotonic()

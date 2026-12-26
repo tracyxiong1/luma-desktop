@@ -173,11 +173,8 @@ def main():
                 proxy = FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=args.mbps * 1e6,
                                    path='/websocket')
                 stack.callback(proxy.close)
-                # Keep the launcher's preview settings when only the relay
-                # origin changes. FaultProxy.url preserves the fragment alone.
-                original = urlsplit(url)
-                url = original._replace(netloc=urlsplit(proxy.url(url)).netloc).geturl()
-                assert original.query == 'lite=1&hd=1'
+                url = proxy.url(url)
+                assert urlsplit(url).query == 'lite=1&hd=1'
             browser = BrowserFixture(run, playwright, chromium_executable='/usr/bin/google-chrome' if args.chrome else None)
             try:
                 desk = FILES['Viewer'](run, session, control, browser.page, viewer_url=url)

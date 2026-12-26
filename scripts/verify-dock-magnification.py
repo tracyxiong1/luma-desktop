@@ -49,7 +49,7 @@ def browser_detail(run, control, record, chrome):
     from io import BytesIO
     from urllib.parse import urlsplit
     from playwright.sync_api import sync_playwright
-    from network_fault import FaultProxy
+    from network_fault import FaultProxy, viewer_url
 
     url = (run/'remote-url').read_text().strip()
     with closing(FaultProxy(urlsplit(url).port, delay=.045, bits_per_second=4000000,
@@ -57,7 +57,7 @@ def browser_detail(run, control, record, chrome):
         browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
         try:
             page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
-            page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#'))
+            page.goto(viewer_url(proxy.url(url), 'hd'))
             page.wait_for_function("""() => document.body.dataset.state === 'connected'
                 && document.querySelector('#desktop canvas')?.width === 1280""", timeout=25000)
             canvas = page.locator('#desktop canvas').first

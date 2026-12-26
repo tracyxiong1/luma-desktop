@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 
 ROOT = Path(__file__).resolve().parents[1]
 launch = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))['launch']
@@ -139,7 +139,7 @@ def main():
                                 path='/websocket')) as proxy, sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True)
             page = browser.new_page(viewport={'width': 640, 'height': 854}, device_scale_factor=2)
-            page.goto(proxy.url(url).replace('/#', '/?lite=1&hd=1#'))
+            page.goto(viewer_url(proxy.url(url), 'hd'))
             page.locator('body[data-state=connected]').wait_for(timeout=25000)
             page.wait_for_timeout(1000)
             canvas = page.locator('#desktop canvas').first

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
 from validation import wait
 from validation_remote import ViewerInput
 
@@ -289,7 +289,7 @@ def main():
                 if args.trace_pulls or args.probe_after_input:
                     page.route('**/viewer.js*', lambda route: route.fulfill(
                         content_type='application/javascript', body=source))
-                page.goto(urlsplit(proxy.url(url))._replace(query='lite=1').geturl())
+                page.goto(viewer_url(proxy.url(url), 'low-bandwidth'))
                 page.locator('body[data-state=connected]').wait_for(timeout=25000)
                 exercise(page, live, run, control, report, proxy.latest())
                 assert sum(c['websocket'] for c in proxy.connections) == 1

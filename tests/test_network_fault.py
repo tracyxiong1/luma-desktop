@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,7 +10,25 @@ import unittest
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from network_fault import FaultProxy
+from network_fault import FaultProxy, viewer_url
+
+
+class ViewerRelayTests(unittest.TestCase):
+    def test_proxy_preserves_mode_path_and_auth_fragment(self):
+        with closing(FaultProxy(1)) as proxy:
+            origin = f'http://127.0.0.1:{proxy.port}'
+            self.assertEqual(proxy.url(''), origin + '/')
+            for suffix in ('/#token=fixture', '/?lite=1&hd=1#token=fixture',
+                           '/?lite=1&hd=0#token=fixture', '/page?a=%2f&a=2#key=a%2Bb'):
+                self.assertEqual(proxy.url('http://127.0.0.1:1' + suffix), origin + suffix)
+
+    def test_explicit_override_replaces_only_mode_fields(self):
+        link = 'http://localhost:1/path?hd=0&lite=1&a=2&hd=0&a=3&b=#token=fixture'
+        for mode, suffix in [('rfb', ''), ('hd', '&lite=1&hd=1'), ('low-bandwidth', '&lite=1&hd=0')]:
+            self.assertEqual(viewer_url(link, mode),
+                             'http://localhost:1/path?a=2&a=3&b=' + suffix + '#token=fixture')
+        with self.assertRaises(ValueError):
+            viewer_url(link, 'unknown')
 
 
 class SharedRelayTests(unittest.TestCase):
