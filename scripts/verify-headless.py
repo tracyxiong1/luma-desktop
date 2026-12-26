@@ -76,7 +76,35 @@ def resize(control, lease, width, height, scale):
     wait(presented, f'presented {width}x{height} at {scale}')
 
 
-async def capture(client, session, control, lease, destination):
+def notes_chrome(run):
+    # Probe.qml publishes this state on frameSwapped.
+    return SESSION['read'](run/'qt-ime.json').get('chrome', {}).get('chrome', {})
+
+
+def position_notes(run, control, lease, notes):
+    # Keep the title controls clear of the next cascading consent window.
+    # Move the floating window through the real title grab, without resizing.
+    output = control.state()['state']['outputs'][0]
+    assert output['scale'] == 1
+    left = output['work_area']['x'] + 8
+    drag = wait(lambda: notes_chrome(run).get('drag'), 'Notes title drag area')
+    x = round(notes['x'] + drag['x'] + drag['width']/2)
+    y = round(notes['y'] + drag['y'] + drag['height']/2)
+    pointer = SEAT['pointer']
+    held = (x-24, y)
+    send(control, lease, pointer((x, y)), pointer((x, y), 1), pointer(held, 1))
+    try:
+        wait(lambda: control.request('metrics')['pointer_move_window'] == notes['id'], 'Notes owns the title drag')
+        held = (x-notes['x']+left, y)
+        send(control, lease, pointer(held, 1))
+    finally:
+        send(control, lease, pointer(held))
+    wait(lambda: (w := visible(control, 'org.luma.Probe')) and w['id'] == notes['id']
+         and w['x'] == left and w['width'] == notes['width'] and w['height'] == notes['height']
+         and not control.request('metrics')['pointer_grabbed'], 'floating Notes moved and released')
+
+
+async def capture(client, run, session, control, lease, destination):
     # Consent takes keyboard focus. Keep the discs colored through the focus
     # transition with a real hover between Close and Minimize, without a click.
     notes = wait(lambda: visible(control, 'org.luma.Probe'), 'Notes before consent')
@@ -86,7 +114,17 @@ async def capture(client, session, control, lease, destination):
     send(control, lease, SEAT['pointer'](point))
     wait(lambda: control.request('metrics')['pointer_window'] == notes['id'], 'pointer over Notes')
     handle = await client.request()
-    wait(lambda: (window := visible(control, PORTAL['PROMPT'])) and window['active'], 'focused consent dialog')
+    prompt = wait(lambda: (w := visible(control, PORTAL['PROMPT'])) and w['active'] and w, 'focused consent dialog')
+    assert not prompt['fullscreen'] and control.request('metrics')['pointer_window'] == notes['id']
+
+    def inactive_hover():
+        chrome = notes_chrome(run)
+        return chrome and not chrome['active'] and all(
+            symbol['target'] == symbol['progress'] == 1 and not symbol['running']
+            for symbol in (chrome[name]['symbol'] for name in ('close', 'minimize', 'fullscreen')))
+
+    wait(inactive_hover, 'inactive Notes renders the real hover on all three controls')
+    assert control.request('metrics')['pointer_window'] == notes['id']
     # As with the RFB test, move from the default Cancel to Allow Once, then press Space.
     send(control, lease, *(SEAT['key'](code, pressed) for code in (23, 65) for pressed in (True, False)))
     response, values = await client.response(handle)
@@ -105,6 +143,8 @@ async def capture(client, session, control, lease, destination):
         (r, g, b), (r2, g2, b2), (r3, g3, b3) = colors
         assert r > g+70 and r > b+70 and r2 > b2+90 and g2 > b2+70 and g3 > r3+70 and g3 > b3+50, colors
     return dict(width=shot.width, height=shot.height, scale=scale, colors=colors,
+                notes_origin=[notes['x'], notes['y']], consent_origin=[prompt['x'], prompt['y']],
+                pointer=point, inactive_hover=True,
                 file=destination.name, sha256=hashlib.sha256(destination.read_bytes()).hexdigest())
 
 
@@ -125,6 +165,8 @@ async def exercise(base, run, session, control, result, product):
     send(control, lease, pointer(point), pointer(point, 1), pointer(point))
     wait(lambda: (w := visible(control, 'org.luma.Probe')) and w['active'], 'Notes is raised')
     result['checks'].append('GTK text entry and Notes focus through the supervised seat')
+    position_notes(run, control, lease, notes)
+    result['checks'].append('real title drag keeps Notes controls clear of screenshot consent')
 
     bus = await PORTAL['MessageBus'](bus_address=session['dbus_address']).connect()
     try:
@@ -147,7 +189,7 @@ async def exercise(base, run, session, control, result, product):
                 wait(replaced, 'new Shell Dock on original Core', 20)
                 assert visible(control, 'org.luma.Probe')['id'] == notes['id']
                 result['checks'].append('Shell restart preserves Core and Notes')
-            receipt = await capture(client, session, control, lease, base/f'frame-{index}.png')
+            receipt = await capture(client, run, session, control, lease, base/f'frame-{index}.png')
             assert (receipt['width'], receipt['height']) == (mode[0]*mode[2], mode[1]*mode[2])
             result['frames'].append(receipt)
             result['checks'].append(f'approved screenshot with oriented Notes controls at {mode}')
