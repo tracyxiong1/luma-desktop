@@ -5942,10 +5942,14 @@ ApplicationWindow {
                                     onDropped: drop => {
                                         const owner = dropOwner
                                         dropOwner = ""
+                                        if (owner !== currentOwner) {
+                                            drop.accepted = false
+                                            if (owner) desktop.contentOpen.rejectChangedDockDrop(drop.formats)
+                                            return
+                                        }
                                         const bindingFormat = "application/x-luma-desktop-file-copy+json"
                                         const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
                                         if (!applicationButton.rejectsFileDrop && shellWindow.offersDockFiles(drop)
-                                                && owner === currentOwner
                                                 && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
                                                     applicationButton.fileDropCapability, applicationInfo.name, applicationTarget,
                                                     drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,

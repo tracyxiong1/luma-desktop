@@ -1075,7 +1075,10 @@ impl Control {
                             Ok(()) => reply["status"] = json!("accepted"),
                             Err(reason) => reply["reason"] = json!(reason),
                         },
-                        "dock_folder_reserve" | "dock_folder_deliver" | "dock_trash_accept" => {
+                        "dock_folder_reserve"
+                        | "dock_folder_deliver"
+                        | "dock_trash_accept"
+                        | "dock_x11_reject" => {
                             reply["action_id"] = request["action_id"].clone();
                             match state.dock_folder_command(peer.id, peer.pid, &request) {
                                 Ok(()) => reply["status"] = json!("accepted"),

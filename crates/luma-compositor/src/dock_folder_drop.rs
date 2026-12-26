@@ -18,7 +18,9 @@ use smithay::{
         protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch,
         New, Resource,
     },
-    wayland::{compositor::with_states, seat::WaylandFocus},
+    wayland::{
+        compositor::with_states, seat::WaylandFocus, selection::data_device::ExternalOfferEvent,
+    },
 };
 
 use crate::{
@@ -55,11 +57,49 @@ pub(crate) enum FilesWindowView {
     Trash,
 }
 
+struct DockRelease {
+    origin: InputOrigin,
+    at: Instant,
+    // Bind the exact source generation as well as the target serial. A
+    // replacement XWayland can restart its serial counter during the TTL.
+    unread_x11: Option<(u64, u64)>,
+}
+
+impl DockRelease {
+    fn current(&self, origin: InputOrigin) -> bool {
+        self.origin == origin && self.at.elapsed() < RELEASE_TTL
+    }
+}
+
+fn offer_tag(generation: u64, id: u64) -> String {
+    format!("{generation:016x}{id:016x}")
+}
+
 #[derive(Default)]
 pub(crate) struct FolderDrop {
-    release: Option<(InputOrigin, Instant)>,
+    release: Option<DockRelease>,
     pending: Option<PendingDrop>,
     new_window: Option<PendingFilesWindow>,
+}
+
+impl FolderDrop {
+    pub(crate) fn end_x11_refusal(&mut self, id: u64) {
+        if let Some(release) = self.release.as_mut() {
+            if release.unread_x11.is_some_and(|(_, target)| target == id) {
+                release.unread_x11 = None;
+            }
+        }
+    }
+
+    fn take_x11_refusal(&mut self, origin: InputOrigin, generation: u64, tag: &str) -> Option<u64> {
+        let release = self.release.as_ref()?;
+        let (source, id) = release.unread_x11?;
+        if !release.current(origin) || generation != source || tag != offer_tag(source, id) {
+            return None;
+        }
+        self.release = None;
+        Some(id)
+    }
 }
 
 struct PendingFilesWindow {
@@ -109,18 +149,33 @@ impl Luma {
         }
     }
 
-    pub(crate) fn record_dock_folder_release(&mut self, target: Option<&WlSurface>, valid: bool) {
+    fn dock_drop_target(&self, target: &WlSurface) -> bool {
+        self.space
+            .elements()
+            .any(|window| self.is_dock(window) && window.wl_surface().as_deref() == Some(target))
+    }
+
+    pub(crate) fn dock_x11_offer_marker(&self, target: &WlSurface, id: u64) -> Option<String> {
+        self.dock_drop_target(target).then(|| {
+            let tag = offer_tag(self.xwayland_generation, id);
+            format!("application/x-luma-dock-x11-{tag}")
+        })
+    }
+
+    pub(crate) fn record_dock_folder_release(
+        &mut self,
+        target: Option<&WlSurface>,
+        valid: bool,
+        unread_x11: Option<u64>,
+    ) {
         self.dock_folder_drop.release = None;
-        if valid
-            && target.is_some_and(|target| {
-                self.space.elements().any(|window| {
-                    self.is_dock(window) && window.wl_surface().as_deref() == Some(target)
-                })
-            })
-        {
-            self.dock_folder_drop.release = self
-                .capture_shell_input_origin()
-                .map(|origin| (origin, Instant::now()));
+        if valid && target.is_some_and(|t| self.dock_drop_target(t)) {
+            self.dock_folder_drop.release =
+                self.capture_shell_input_origin().map(|origin| DockRelease {
+                    origin,
+                    at: Instant::now(),
+                    unread_x11: unread_x11.map(|id| (self.xwayland_generation, id)),
+                });
         }
     }
 
@@ -279,16 +334,32 @@ impl Luma {
             .as_str()
             .filter(|value| crate::placement_protocol::valid_identity(value))
             .ok_or("invalid_folder_drop_action")?;
+        if request["command"] == "dock_x11_reject" {
+            let wm = self
+                .xwm
+                .as_mut()
+                .filter(|wm| wm.xdnd_import_pending())
+                .ok_or("drop_release_unavailable")?;
+            let offer = self
+                .dock_folder_drop
+                .take_x11_refusal(origin, self.xwayland_generation, action)
+                .ok_or("drop_release_unavailable")?;
+            // Match the exact dropped offer. Finished without a Receive sends
+            // XdndFinished(false), without starting a selection transfer.
+            wm.xdnd_import_reply(offer, ExternalOfferEvent::Finished, &self.loop_handle)
+                .map_err(|_| "drop_reply_failed")?;
+            return Ok(());
+        }
         if matches!(
             request["command"].as_str(),
             Some("dock_folder_reserve" | "dock_trash_accept")
         ) {
-            let (released_origin, age) = self
+            let release = self
                 .dock_folder_drop
                 .release
                 .take()
                 .ok_or("drop_release_unavailable")?;
-            if released_origin != origin || age.elapsed() >= RELEASE_TTL {
+            if !release.current(origin) {
                 return Err("drop_release_unavailable");
             }
             if request["command"] == "dock_trash_accept" {
@@ -491,5 +562,70 @@ impl Dispatch<LumaFolderTargetV1, AtomicBool> for Luma {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use crate::{remote_input::InputSource, shell_identity::ShellRegistration};
+
+    fn origin(lease: u64, shell: u64) -> InputOrigin {
+        InputOrigin {
+            source: InputSource::Remote {
+                owner_generation: 4,
+                lease_generation: lease,
+            },
+            shell: ShellRegistration {
+                peer_id: 1,
+                pid: 42,
+                generation: shell,
+            },
+        }
+    }
+
+    fn dropped(id: Option<u64>) -> FolderDrop {
+        FolderDrop {
+            release: Some(DockRelease {
+                origin: origin(1, 2),
+                at: Instant::now(),
+                unread_x11: id.map(|id| (3, id)),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn refuse_only_the_same_unread_dock_offer_once() {
+        let mut drop = dropped(Some(42));
+        let tag = offer_tag(3, 42);
+        assert_eq!(drop.take_x11_refusal(origin(2, 2), 3, &tag), None);
+        assert_eq!(drop.take_x11_refusal(origin(1, 3), 3, &tag), None);
+        assert_eq!(drop.take_x11_refusal(origin(1, 2), 4, &tag), None);
+        assert_eq!(
+            drop.take_x11_refusal(origin(1, 2), 4, &offer_tag(4, 42)),
+            None
+        );
+        assert_eq!(
+            drop.take_x11_refusal(origin(1, 2), 3, &offer_tag(3, 41)),
+            None
+        );
+        drop.end_x11_refusal(41);
+        assert_eq!(drop.take_x11_refusal(origin(1, 2), 3, &tag), Some(42));
+        assert_eq!(drop.take_x11_refusal(origin(1, 2), 3, &tag), None);
+    }
+
+    #[test]
+    fn native_read_and_expired_drops_cannot_be_refused() {
+        let tag = offer_tag(3, 42);
+        for id in [None, Some(42)] {
+            let mut drop = dropped(id);
+            drop.end_x11_refusal(42);
+            assert_eq!(drop.take_x11_refusal(origin(1, 2), 3, &tag), None);
+            assert!(drop.release.unwrap().current(origin(1, 2)));
+        }
+        let mut expired = dropped(Some(42));
+        expired.release.as_mut().unwrap().at -= RELEASE_TTL;
+        assert_eq!(expired.take_x11_refusal(origin(1, 2), 3, &tag), None);
     }
 }

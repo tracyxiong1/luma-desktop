@@ -186,6 +186,15 @@ class ContentOpen(QObject):
         self.start_lookup(dict(desktop_reveal=source) if reveal else dict(sources=[source], desktop_item=True))
         return True
 
+    @Slot('QStringList')
+    def rejectChangedDockDrop(self, formats):
+        if not self.desktop.ready:
+            return
+        prefix = 'application/x-luma-dock-x11-'
+        tags = [fmt[len(prefix):] for fmt in formats if fmt.startswith(prefix)]
+        if len(tags) == 1 and len(tags[0]) == 32 and all(c in '0123456789abcdef' for c in tags[0]):
+            self.desktop.command('dock_x11_reject', action_id=tags[0])
+
     @Slot(str,str,str,str,str,QByteArray,bool,QByteArray,result=bool)
     def openDockDrop(self, desktop_id, fingerprint, capability, name, application, payload, desktop_copy, binding):
         if not self.desktop.ready or not self.desktop._directory.ready:

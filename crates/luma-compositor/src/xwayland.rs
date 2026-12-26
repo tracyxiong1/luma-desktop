@@ -575,8 +575,12 @@ impl XwmHandler for Luma {
                     return;
                 };
                 self.withdraw_xwayland_file_offer();
+                let mut mime_types = vec!["text/uri-list".to_owned()];
+                // Only the Dock can refuse a stale, already negotiated drop
+                // without requesting the source's file list.
+                mime_types.extend(self.dock_x11_offer_marker(&target.surface, id));
                 let metadata = data_device::SourceMetadata {
-                    mime_types: vec!["text/uri-list".to_owned()],
+                    mime_types,
                     dnd_action: DndAction::Copy,
                 };
                 let mut drag = data_device::ServerDnDGrab::new_external(
@@ -609,7 +613,11 @@ impl XwmHandler for Luma {
                         offer.drag.external_cancel();
                         false
                     };
-                    self.record_dock_folder_release(Some(&offer.target.surface), validated);
+                    self.record_dock_folder_release(
+                        Some(&offer.target.surface),
+                        validated,
+                        Some(id),
+                    );
                     if validated {
                         return;
                     }

@@ -250,7 +250,7 @@ impl ClientDndGrabHandler for Luma {
                 self.file_drag_outcome = Some((sequence, validated, elapsed));
             }
             self.dock_file_drag_source = None;
-            self.record_dock_folder_release(target.as_ref(), validated);
+            self.record_dock_folder_release(target.as_ref(), validated, None);
         }
     }
 
@@ -295,6 +295,12 @@ impl ServerDndGrabHandler for Luma {
     fn external_offer(&mut self, id: u64, event: ExternalOfferEvent, seat: Seat<Self>) {
         if seat != self.seat || !self.remote_input.allows_input() {
             return;
+        }
+        if matches!(
+            &event,
+            ExternalOfferEvent::Receive(_) | ExternalOfferEvent::Finished
+        ) {
+            self.dock_folder_drop.end_x11_refusal(id);
         }
         let Some(wm) = self.xwm.as_mut() else {
             return;
