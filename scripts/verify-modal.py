@@ -185,9 +185,12 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                     ev('click', 1)
             def text(name, expected):
                 wait(lambda: client()['windows'][name]['text'] == expected, 'text in ' + name)
-            def create(name, parent=None, modal=False, size=None):
+            def admitted(name):
+                return wait(lambda: w if (w := window(name)) and w['visible'] else None,
+                            'visible after owner admission: ' + name)
+            def create(name, parent=None, modal=False, size=None, *, held=False):
                 command('create', name=name, parent=parent, modal=modal, size=size or [320, 180])
-                return wait(lambda: window(name), 'mapped ' + name)
+                return wait(lambda: window(name), 'mapped ' + name) if held else admitted(name)
             def create_before_admission(name, foreground, during_hold=None):
                 # Hold the worker's original request before it leaves the
                 # isolated session process. The compositor keeps running.
@@ -195,7 +198,7 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                     (gate/file).unlink(missing_ok=True)
                 (gate/'arm').write_text(str(fixture.pid))
                 try:
-                    modal = create(name, 'parent', True)
+                    modal = create(name, 'parent', True, held=True)
                     waiting = gate/'waiting.json'
                     wait(waiting.is_file, 'original native owner request held', 4)
                     owner = json.loads(waiting.read_text())
@@ -214,7 +217,7 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                 command('destroy', name=name)
                 wait(lambda: not window(name), 'destroyed ' + name)
 
-            wait(lambda: window('parent'), 'parent mapped')
+            admitted('parent')
             maps = Path(f'/proc/{fixture.pid}/maps').read_text()
             assert all(result['qt_build'][name] in maps for name in ('gui_library', 'receipt_library', 'xdg_shell_plugin'))
             if bundle:
@@ -369,14 +372,19 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                 closing_preview = open_switcher('grave')
                 assert closing_preview['selected'] == tool_id and active('parent'), closing_preview
                 destroy('tool')
-                refreshed = wait(lambda: model if (model := switcher())['active'] and tool_id not in names(model) else None,
-                                 'the withdrawn tool disappears from the current preview')
-                assert refreshed['generation'] == closing_preview['generation'] and parent_id in names(refreshed)
-                ev('key', 'Escape')
+                # A withdrawn selection cancels the round. Do not send Escape,
+                # which would hide a stale confirmation on the Super release.
+                retired = wait(lambda: model if not (model := switcher())['active'] else None,
+                               'withdrawing the selected tool cancels the preview')
+                assert retired['generation'] == closing_preview['generation']
+                assert retired['selected'] is None and not retired['entries'] and active('parent')
+                result['nonmodal_switcher'].update(closing_preview=closing_preview, retired=retired)
             finally:
                 ev('keyup', 'Super_L')
-            assert active('parent')
-            record('withdrawing the selected non-modal transient preserves the parent focus and the preview generation')
+            assert not switcher()['active'] and active('parent') and client()['windows']['parent']['active']
+            ev('type', '--clearmodifiers', ' after withdrawal')
+            text('parent', 'nonmodal after withdrawal')
+            record('withdrawing the selected tool cancels the round and Super release keeps input on its parent')
 
             if args.live_parent:
                 dialog = create('live-parent', 'parent', True)
@@ -449,7 +457,7 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
             activate('parent')
             assert window('parent')['blocked_by'] is None
             command('show', name='hidden')
-            wait(lambda: window('hidden'), 'hidden dialog remapped')
+            admitted('hidden')
             activate('parent', 'hidden')
             destroy('hidden')
             wait(lambda: active('parent'), 'remapped dialog closes')
