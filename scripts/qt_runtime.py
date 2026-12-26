@@ -23,7 +23,6 @@ DOCK_ENTRY_PATCH = 'dependencies/qt-wayland/0008-dock-keyboard-entry.patch'
 POSITION_PATCH = 'dependencies/qt-wayland/0009-explicit-popup-position.patch'
 ENTRY_ROOTS_PATCH = 'dependencies/qt-wayland/0010-shell-entry-roots.patch'
 POINTER_MENU_PATCH = 'dependencies/qt-wayland/0011-pointer-menu-release.patch'
-NOTIFY_PATCH = 'dependencies/qt-wayland/0012-release-gil-during-native-notify.patch'
 DESTROYED_RECEIPT_PATCH = 'dependencies/qt-wayland/0013-reject-destroyed-receipt-surface.patch'
 POINTER_ENTER_PATCH = 'dependencies/qt-wayland/0014-preserve-first-wayland-pointer-move.patch'
 ACCESSIBLE_POPUP_PATCH = 'dependencies/qt-wayland/0015-accessible-popup-without-cached-input.patch'
@@ -35,7 +34,7 @@ POPUP_ACCESSIBLE_TREE_PATCH = 'dependencies/qt-wayland/0021-expose-visible-popup
 ATSPI_INPUT_ORDER_PATCH = 'dependencies/qt-wayland/0022-order-atspi-keys-before-pointer-input.patch'
 DESKTOP_POINTER_PATCH = 'dependencies/qt-wayland/0023-desktop-pointer-selection-modifiers.patch'
 PATCHES = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH,
-           DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH,
+           DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH,
            DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, POINTER_DRAG_PATCH,
            LIST_SELECTION_PATCH, CARET_PATCH, TRANSIENT_PARENT_PATCH,
            POPUP_ACCESSIBLE_TREE_PATCH, ATSPI_INPUT_ORDER_PATCH, DESKTOP_POINTER_PATCH)
@@ -47,7 +46,10 @@ BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,
                 'dependencies/qt-build-packages.sha256', 'dependencies/build-tools.txt',
                 'dependencies/qt-gui-build-packages.txt', 'dependencies/qt-gui-build-packages.sha256',
                 'dependencies/native-packages.txt', 'dependencies/native-packages.sha256',
+                'shell/gui_notify.cpp', 'scripts/build-gui-notify.sh',
                 'shell/requirements.txt', 'scripts/bootstrap-qt-wayland.sh', 'scripts/qt_runtime.py')
+GUI_NOTIFY_FILE = 'libluma-gui-notify.so.1'
+GUI_NOTIFY_SHA256_ENV = 'LUMA_GUI_NOTIFY_SHA256'
 GUI_LIBRARY_ENV = 'LUMA_QT_GUI_LIBRARY'
 GUI_SHA256_ENV = 'LUMA_QT_GUI_LIBRARY_SHA256'
 PLUGIN_ENV = 'LUMA_QT_XDG_SHELL_PLUGIN'
@@ -199,10 +201,25 @@ def elf_abi(path):
     return {'symbols': defined, 'soname': re.findall(r'\(SONAME\).*\[(.*?)\]', dynamic)}
 
 
+def verify_gui_notify(path):
+    """The Luma C ABI has its own SONAME. No Qt private symbols or Qt plugin dependency."""
+    abi = elf_abi(path)
+    dynamic = subprocess.check_output(['/usr/bin/readelf', '-W', '-d', str(path)], text=True)
+    symbols = subprocess.check_output(['/usr/bin/readelf', '-W', '--dyn-syms', str(path)], text=True)
+    needed = sorted(re.findall(r'\(NEEDED\).*\[(.*?)\]', dynamic))
+    if (abi['soname'] != [GUI_NOTIFY_FILE] or set(abi['symbols']) != {'luma_gui_notify_v1'}
+            or abi['symbols']['luma_gui_notify_v1']['type'] != 'FUNC'
+            or needed != ['libQt6Core.so.6', 'libQt6Gui.so.6']
+            or 'PRIVATE_API' in symbols or 'RPATH' in dynamic or 'RUNPATH' in dynamic):
+        raise RuntimeError('Unexpected Luma GUI notifier ABI or dependencies')
+    return {**abi, 'needed': needed}
+
+
 def runtime_output_paths(prefix):
     return {'Gui': prefix / 'lib/libQt6Gui.so.6',
             'WaylandClient': prefix / 'lib/libQt6WaylandClient.so.6',
-            'XdgShell': prefix / PLUGIN_PATH}
+            'XdgShell': prefix / PLUGIN_PATH,
+            'GuiNotify': prefix / 'lib' / GUI_NOTIFY_FILE}
 
 
 def verify_abi(prefix, libraries):
@@ -210,7 +227,7 @@ def verify_abi(prefix, libraries):
     required = {
         'Gui': ['luma_atspi_install_key_copy_factory_v1', 'luma_atspi_remove_key_copy_factory_v1',
                 'luma_atspi_key_diagnostics_v1'],
-        'WaylandClient': ['luma_input_deliver_notify_v1', 'luma_input_install', 'luma_input_begin_notify', 'luma_input_end_notify',
+        'WaylandClient': ['luma_input_install', 'luma_input_begin_notify', 'luma_input_end_notify',
                           'luma_input_current_receipt', 'luma_input_disabled', 'luma_input_diagnostics',
                           'luma_input_remove', 'luma_popup_capture_input_v1', 'luma_popup_capture_trigger_v1',
                           'luma_popup_release_capture_v1', 'luma_popup_begin_input_v1',
@@ -221,8 +238,13 @@ def verify_abi(prefix, libraries):
     }
     baseline_paths = runtime_output_paths(libraries.parent)
     for module, path in runtime_output_paths(prefix).items():
+        if module == 'GuiNotify':
+            continue  # The wheel has no Luma library. Verify this ABI separately.
         old_path = baseline_paths[module]
         baseline, candidate = elf_abi(old_path), elf_abi(path)
+        if module == 'WaylandClient' and any(
+                name.partition('@')[0] == 'luma_input_deliver_notify_v1' for name in candidate['symbols']):
+            raise RuntimeError('Retired GUI notifier still exported by Qt WaylandClient')
         missing = sorted(set(baseline['symbols']) - set(candidate['symbols']))
         changed = []
         for symbol in sorted(set(baseline['symbols']) & set(candidate['symbols'])):
@@ -258,6 +280,7 @@ def build_outputs(directory, prefix):
         features[name] = actual
     generated = ('CMakeCache.txt', 'compile_commands.json', 'build.ninja', 'config.summary')
     return {'abi': verify_abi(prefix, runtime_libraries()), 'gui_features': features,
+            'gui_notify_abi': verify_gui_notify(runtime_output_paths(prefix)['GuiNotify']),
             'build_files': {name: file_info(build / name) for name in generated},
             'compiler_dependencies_sha256': hashlib.sha256(subprocess.check_output([
                 str(ROOT / '.local/venv/bin/ninja'), '-C', str(build), '-t', 'deps'])).hexdigest()}
@@ -268,7 +291,7 @@ def validate_build(prefix, libraries):
     library = prefix / 'lib/libQt6WaylandClient.so.6'
     actual_libraries = {name: file_info(path) for name, path in runtime_output_paths(prefix).items()}
     lock = source_lock()
-    if (manifest['schema'] != 'luma.qt-wayland-build.v4' or manifest['version'] != VERSION
+    if (manifest['schema'] != 'luma.qt-wayland-build.v5' or manifest['version'] != VERSION
             or manifest['inputs'] != inputs(libraries)
             or manifest['source']['patched_files'] != lock['patched_files']
             or manifest['archives'] != lock['archives']
@@ -347,6 +370,29 @@ def preload_python_gui():
             'xdg_shell_plugin': str(plugin), 'xdg_shell_plugin_sha256': plugin_expected}
 
 
+def load_gui_notify():
+    """Bind the Luma notifier next to the already verified and mapped Gui."""
+    import ctypes
+    expected = os.environ.get(GUI_NOTIFY_SHA256_ENV, '')
+    if _preloaded_gui is None or not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise RuntimeError('No pinned Luma GUI notifier')
+    path = Path(_preloaded_gui._name).with_name(GUI_NOTIFY_FILE)
+    if path.is_symlink() or digest(path) != expected:
+        raise RuntimeError('Luma GUI notifier changed')
+    info = path.stat()
+    exact = {(str(path), (os.major(info.st_dev), os.minor(info.st_dev)), info.st_ino)}
+    if mapped_qt_libraries(GUI_NOTIFY_FILE) - exact:
+        raise RuntimeError('A different Luma GUI notifier is already mapped')
+    # CDLL releases the GIL even for dispatch on a QML loader thread.
+    library = ctypes.CDLL(str(path), mode=ctypes.RTLD_LOCAL | os.RTLD_NOW)
+    if mapped_qt_libraries(GUI_NOTIFY_FILE) != exact:
+        raise RuntimeError('Unexpected Luma GUI notifier mapping')
+    notify = library.luma_gui_notify_v1
+    notify.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    notify.restype = ctypes.c_bool
+    return notify
+
+
 def prepare(environment, mode):
     libraries = runtime_libraries()
     library = libraries / 'libQt6WaylandClient.so.6'
@@ -381,6 +427,7 @@ def prepare(environment, mode):
         metadata['receipt_library'] = str(library.resolve())
         metadata['gui_library'] = str((prefix / 'lib/libQt6Gui.so.6').resolve())
         metadata['gui_library_sha256'] = manifest['libraries']['Gui']['sha256']
+        metadata['gui_notify_sha256'] = manifest['libraries']['GuiNotify']['sha256']
         metadata['xdg_shell_plugin'] = str((prefix / PLUGIN_PATH).resolve())
         metadata['xdg_shell_plugin_sha256'] = manifest['libraries']['XdgShell']['sha256']
     elif mode != 'upstream':
@@ -392,6 +439,7 @@ def prepare(environment, mode):
     selected.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     selected.pop(GUI_LIBRARY_ENV, None)
     selected.pop(GUI_SHA256_ENV, None)
+    selected.pop(GUI_NOTIFY_SHA256_ENV, None)
     selected.pop(PLUGIN_ENV, None)
     selected.pop(PLUGIN_SHA256_ENV, None)
     # A prior explicit project selection must not survive upstream preparation.
@@ -409,6 +457,7 @@ def prepare(environment, mode):
             selected[PREFIX_ENV] = str(prefix)
         selected[GUI_LIBRARY_ENV] = metadata['gui_library']
         selected[GUI_SHA256_ENV] = metadata['gui_library_sha256']
+        selected[GUI_NOTIFY_SHA256_ENV] = metadata['gui_notify_sha256']
         selected[PLUGIN_ENV] = metadata['xdg_shell_plugin']
         selected[PLUGIN_SHA256_ENV] = metadata['xdg_shell_plugin_sha256']
     search.extend(filter(None, environment.get('LD_LIBRARY_PATH', '').split(':')))
@@ -490,7 +539,7 @@ if __name__ == '__main__':
         if manifest != build_state(args.source_dir):
             raise RuntimeError('Qt build inputs changed during compilation; refusing to seal')
         library = args.prefix / 'lib/libQt6WaylandClient.so.6'
-        manifest.update(schema='luma.qt-wayland-build.v4', version=VERSION, inputs_unchanged=True,
+        manifest.update(schema='luma.qt-wayland-build.v5', version=VERSION, inputs_unchanged=True,
                         library_sha256=digest(library), library_bytes=library.stat().st_size,
                         libraries={name: file_info(path) for name, path in runtime_output_paths(args.prefix).items()},
                         generated=build_outputs(args.source_dir, args.prefix))

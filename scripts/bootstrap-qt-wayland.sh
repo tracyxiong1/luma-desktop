@@ -25,7 +25,9 @@ qt_unpack_packages() {
     (
         cd "$qt_cache_dir"
         mapfile -t qt_packages < "$LUMA_ROOT/$qt_lock_base.txt"
-        apt-get download "${qt_packages[@]}"
+        if ! sha256sum --check --status "$LUMA_ROOT/$qt_lock_base.sha256"; then
+            apt-get download "${qt_packages[@]}"
+        fi
         sha256sum --check "$LUMA_ROOT/$qt_lock_base.sha256"
         while read -r checksum package; do
             dpkg-deb -x "$package" "$qt_destination"
@@ -89,8 +91,14 @@ cmp protocols/luma-shell-input-v1.xml "$qt_source_dir/src/plugins/platforms/wayl
     -DOPENGL_glx_LIBRARY="$qt_work_dir/tools/usr/lib/x86_64-linux-gnu/libGLX.so.0" \
     -DLUMA_QT_RUNTIME_LIBS="$qt_runtime_libs" -DLUMA_QT_SDK="$qt_work_dir/sdk" \
     -DLUMA_QT_SOURCE_DIR="$qt_source_dir"
-ninja -C "$qt_work_dir/build" -j 6 Gui WaylandClient QWaylandXdgShellIntegrationPlugin
+qt_jobs="${LUMA_QT_BUILD_JOBS:-6}"
+if [[ ! "$qt_jobs" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'LUMA_QT_BUILD_JOBS must be a positive integer\n' >&2
+    exit 2
+fi
+ninja -C "$qt_work_dir/build" -j "$qt_jobs" Gui WaylandClient QWaylandXdgShellIntegrationPlugin
 "$qt_work_dir/tools/usr/bin/cmake" --install "$qt_work_dir/build" --component LumaRuntime
+bash scripts/build-gui-notify.sh "$qt_work_dir/sdk" "$qt_runtime_libs" "$qt_work_dir/runtime/lib"
 mkdir -p "$qt_work_dir/runtime/licenses"
 cp -a "$qt_source_dir/LICENSES/." "$qt_work_dir/runtime/licenses/"
 cp "$qt_work_dir/vulkan-headers/LICENSE.md" "$qt_work_dir/runtime/licenses/Vulkan-Headers-LICENSE.md"

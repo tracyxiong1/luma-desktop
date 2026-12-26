@@ -780,6 +780,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_REMOTE_FILE_ROOT', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
     env.pop('LUMA_QT_GUI_LIBRARY_SHA256', None)
+    env.pop('LUMA_GUI_NOTIFY_SHA256', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
     env.pop('LUMA_HEADLESS', None)
@@ -1431,7 +1432,7 @@ def launch_generation(parser, args, core_recovery=None):
         if args.network_manager_socket:
             shell_env['LUMA_NETWORK_MANAGER_ADDRESS'] = 'unix:path=' + quote(str(args.network_manager_socket.absolute()))
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
-                    'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
+                    'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256', 'LUMA_GUI_NOTIFY_SHA256'):
             shell_env[key] = shell_qt_environment[key]
         # The first validation hashes every locked asset. Replacement Shells
         # can reuse it only while the exact on-disk profile still matches.
@@ -1511,7 +1512,7 @@ def launch_generation(parser, args, core_recovery=None):
         files_command = ['/usr/bin/env', *[
             key + '=' + qt_base_environment[key]
             for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
-                        'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
+                        'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256', 'LUMA_GUI_NOTIFY_SHA256')
             if key in qt_base_environment
         ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',

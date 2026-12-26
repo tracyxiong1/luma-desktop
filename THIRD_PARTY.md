@@ -29,11 +29,12 @@ The unmodified wheel is pinned by version and SHA-256 in
 `shell/search-requirements.txt` and retains its bundled MIT notice and data.
 [Source and distribution](https://pypi.org/project/pypinyin/0.55.0/).
 
-Luma builds a replacement **Qt Wayland Client 6.11.3** from the official QtBase
-source archive. The SDK archive supplies matching headers, CMake helpers and
-build tools; Core, Gui, DBus and QPA/shell plugins remain the pinned PySide wheel
-libraries. `scripts/bootstrap-qt-wayland.sh` contains the exact download URLs;
-`dependencies/qt-wayland-sources.sha256` locks both archives. The source SHA-256
+Luma builds **Qt 6.11.3** Gui, Wayland Client and the xdg-shell integration
+plugin from the official QtBase source archive. The SDK archive supplies
+matching headers, CMake helpers and build tools. Core, DBus and the remaining
+Qt modules come from the pinned PySide wheel. `scripts/bootstrap-qt-wayland.sh`
+contains the download URLs. `dependencies/qt-wayland-sources.sha256` locks the
+archives. The source SHA-256
 and SDK SHA-1 were also checked against Qt's published sidecars before locking.
 
 `dependencies/qt-wayland/0001-order-native-keys-before-ime.patch` changes native
@@ -45,10 +46,16 @@ https://github.com/qt/qtbase/tree/v6.11.3/src/plugins/platforms/wayland .
 `qwaylandtextinputv3.cpp`: publish keyboard focus before subsequent native keys,
 wait for a matching Qt focus before enabling text input, and avoid enabling an
 already enabled surface twice. Both patches are included in the build manifest.
-Qt's source SPDX notices are retained; the complete source LICENSES directory is
-copied beside the local library. The source archive and applied source stay
-available under `.local/`; no Qt binary is committed. Rebuilding/upgrading this
+Qt's source SPDX notices are retained. The complete source LICENSES directory
+is copied beside the local libraries. The archive, source lock and ordered
+patches allow the source to be reconstructed. Rebuilding or upgrading this
 private-API component requires the input and application regression checks.
+
+The active patch set is listed in [the Qt source lock](dependencies/qt-wayland/source.json).
+Historical builds retain `0012-release-gil-during-native-notify.patch` for
+reproduction. Builds with the v5 manifest use Luma's [notification helper](shell/gui_notify.cpp)
+and its separate ABI check. The helper calls the public Qt Gui event API and
+is loaded only by Luma clients using input receipts.
 
 The module build uses Qt's original source list, protocol generation, private
 headers and symbol version script, with the small wrapper in

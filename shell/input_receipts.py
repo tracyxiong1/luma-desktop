@@ -23,9 +23,10 @@ class InputReceipts:
         # RTLD_NOLOAD prevents loading a second WaylandClient with different
         # private Qt types. A missing library or C ABI is a startup failure.
         self.library = ctypes.CDLL('libQt6WaylandClient.so.6', mode=os.RTLD_NOLOAD | ctypes.RTLD_LOCAL)
+        from qt_runtime import load_gui_notify
+        self._notify = load_gui_notify()
         signatures = {
             'luma_input_install': ([], ctypes.c_bool),
-            'luma_input_deliver_notify_v1': ([ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_bool),
             'luma_input_begin_notify': ([ctypes.c_void_p, ctypes.c_void_p], ctypes.c_uint64),
             'luma_input_end_notify': ([ctypes.c_uint64], ctypes.c_bool),
             'luma_input_current_receipt': ([], ctypes.c_uint64),
@@ -57,7 +58,7 @@ class InputReceipts:
     def deliver(self, receiver, event):
         # CDLL drops the GIL while Qt may synchronously wait for its QML loader.
         # Dispatch through the qualified native base, never the Python override.
-        return self.library.luma_input_deliver_notify_v1(
+        return self._notify(
             shiboken6.getCppPointer(self.application)[0],
             shiboken6.getCppPointer(receiver)[0], shiboken6.getCppPointer(event)[0])
 
