@@ -121,8 +121,7 @@ pub fn init_output(
     let capabilities = backend.capabilities();
     let retain_host = capabilities.damage_policy == target::DamagePolicy::RetainedScene;
     let export_cursor = std::env::var_os("LUMA_HEADLESS_CURSOR").is_some();
-    let exporter =
-        frame_export::FrameExport::install(&state.loop_handle, capabilities.frame_export)?;
+    let exporter = frame_export::FrameExport::install(state, capabilities.frame_export)?;
     state.render_backend = backend.report(&capabilities);
     initial.map(state, backend.size(), capabilities.model);
     let presenter = backend
@@ -299,15 +298,18 @@ pub fn init_output(
                     }
                     let mut backend = backend.borrow_mut();
                     let locked = state.session_locked();
+                    let mut full_frame_owner = None;
                     let icon = if locked {
                         None
                     } else {
                         state.host_cursor_icon()
                     };
-                    if applied_cursor != icon {
-                        if let Some(exporter) = exporter.as_ref().filter(|_| export_cursor) {
+                    if let Some(exporter) = exporter.as_ref().filter(|_| export_cursor) {
+                        if applied_cursor != icon || exporter.full_requested() {
                             exporter.cursor(icon.unwrap_or(CursorIcon::Default).name());
                         }
+                    }
+                    if applied_cursor != icon {
                         if let Some(window) = backend.window() {
                             if let Some(icon) = icon {
                                 window.set_cursor(icon);
@@ -480,8 +482,20 @@ pub fn init_output(
                                 frame_render.bands,
                                 trace.is_some(),
                             ) {
-                                Ok(timing) => frame_render.headless_export = timing,
-                                Err(reason) => frame_render.headless_skip = Some(reason),
+                                Ok((timing, owner)) => {
+                                    frame_render.headless_export = timing;
+                                    full_frame_owner = owner;
+                                }
+                                Err(reason) => {
+                                    if matches!(
+                                        reason,
+                                        crate::frame_trace::ExportSkip::DeliveryFailed
+                                    ) {
+                                        let effect = state.remote_input.capture_closed();
+                                        state.apply_remote_input_effect(effect);
+                                    }
+                                    frame_render.headless_skip = Some(reason);
+                                }
                             }
                         }
                         (
@@ -516,6 +530,13 @@ pub fn init_output(
                         render::capture_screenshot_window(backend.renderer(), request, scale);
                     }
                     state.confirm_session_lock_frame(locked);
+                    if let Some(owner) = full_frame_owner {
+                        state.remote_input.capture_full_frame(
+                            owner,
+                            state.session_lock.generation,
+                            locked,
+                        );
+                    }
 
                     state.output_frame_presented(&presented);
                     let submit_done = trace.as_ref().map(|_| Instant::now());

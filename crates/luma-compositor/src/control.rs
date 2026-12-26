@@ -513,6 +513,12 @@ impl Control {
                         | "remote_input_acquire"
                         | "remote_input_begin_retire"
                         | "remote_input_status" => {
+                            if command == "remote_input_acquire" {
+                                state.remote_input.check_capture_lock(
+                                    state.session_lock.generation,
+                                    state.session_locked(),
+                                );
+                            }
                             let (result, effect) = state
                                 .remote_input
                                 .command(peer.id, peer.pid, command, &request);

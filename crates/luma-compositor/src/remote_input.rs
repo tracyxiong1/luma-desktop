@@ -8,6 +8,8 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+mod capture;
+
 const SOURCE_ENV: &str = "LUMA_REMOTE_INPUT_SOURCE";
 const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
 pub(crate) const TERMINAL_KEY: u32 = 201;
@@ -92,6 +94,7 @@ pub struct RemoteInput {
     blocked_reason: Option<&'static str>,
     layout_changes_enabled: bool,
     changing_layout: bool,
+    capture: Option<capture::Capture>,
 }
 
 impl RemoteInput {
@@ -231,6 +234,9 @@ impl RemoteInput {
     }
 
     pub(crate) fn finish_layout_change(&mut self, next_source: String) {
+        if let Some(capture) = &mut self.capture {
+            capture.reset_gateway();
+        }
         self.source_epoch = Some(next_source);
         self.lease = None;
         self.changing_layout = false;
@@ -274,7 +280,9 @@ impl RemoteInput {
         if request.get("source_epoch").and_then(Value::as_str) != self.source_epoch.as_deref() {
             return Err("source_epoch_mismatch");
         }
-        if !self.matches_owner(peer_id, pid, request) {
+        if !self.matches_owner(peer_id, pid, request)
+            || self.capture.as_ref().is_some_and(|c| !c.allows(pid))
+        {
             return Err("remote_owner_mismatch");
         }
         if !self.lease.as_ref().is_some_and(|lease| {
@@ -291,7 +299,7 @@ impl RemoteInput {
     /// Generation counters never move backwards; absent owner fields mean the
     /// previous owner no longer has command authority.
     pub fn snapshot(&self) -> Value {
-        json!({
+        let mut state = json!({
             "enabled": self.enabled(),
             "phase": self.phase.name(),
             "allows_input": self.allows_input(),
@@ -314,7 +322,11 @@ impl RemoteInput {
             "marker_down": self.marker_down,
             "blocked_reason": self.blocked_reason,
             "changing_layout": self.changing_layout,
-        })
+        });
+        if let Some(capture) = &self.capture {
+            capture.describe(&mut state);
+        }
+        state
     }
 
     /// `peer_id` must be unique for the lifetime of a control connection; `pid`
@@ -418,6 +430,9 @@ impl RemoteInput {
         if pid <= 0 {
             return (Err("invalid_owner_pid"), InputEffect::None);
         }
+        if self.capture.as_ref().is_some_and(|c| !c.allows(pid)) {
+            return (Err("remote_input_not_fenced"), InputEffect::None);
+        }
         if let Some(owner) = &self.owner {
             return if owner.peer_id == peer_id && owner.pid == pid {
                 (Ok(()), InputEffect::None)
@@ -480,6 +495,9 @@ impl RemoteInput {
         else {
             return (Err("terminal_count_mismatch"), InputEffect::None);
         };
+        if self.capture.as_ref().is_some_and(|c| !c.allows(pid)) {
+            return (Err("remote_input_not_fenced"), InputEffect::None);
+        }
         // A retry must not turn a completed or draining lease active again.
         if self.lease.as_ref().is_some_and(|lease| {
             lease.owner_generation == self.owner_generation
@@ -500,6 +518,9 @@ impl RemoteInput {
         let Some(generation) = self.lease_generation.checked_add(1) else {
             return self.fail("lease_generation_overflow");
         };
+        if self.capture.as_mut().is_some_and(|c| !c.grant()) {
+            return (Err("remote_frame_not_ready"), InputEffect::None);
+        }
         self.lease_generation = generation;
         self.lease = Some(Lease {
             owner_generation: self.owner_generation,
@@ -617,6 +638,9 @@ impl RemoteInput {
             return effect;
         }
         self.owner = None;
+        if let Some(capture) = &mut self.capture {
+            capture.owner_closed();
+        }
         if self.phase == Phase::Active {
             self.retire_active_lease()
         } else {

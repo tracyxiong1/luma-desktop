@@ -1,12 +1,12 @@
 //! A launcher-owned, pull-based channel for the private headless display.
 //! Only the final scene (including the lock screen) may be sent here.
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs::File,
     io::IoSlice,
     mem::MaybeUninit,
     os::{
-        fd::{AsFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::fs::{FileTypeExt, MetadataExt},
     },
     rc::Rc,
@@ -27,7 +27,9 @@ use smithay::{
             ExportMem, TextureMapping,
         },
     },
-    reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction},
+    reexports::calloop::{
+        generic::Generic, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
+    },
     utils::{Clock, Monotonic, Physical, Rectangle, Size},
 };
 
@@ -39,80 +41,158 @@ use std::time::Instant;
 
 type Error = Box<dyn std::error::Error>;
 
+mod recovery;
+
 pub(super) struct FrameExport {
-    socket: Rc<OwnedFd>,
-    request: Rc<Cell<Option<u8>>>,
-    pending_damage: Rc<Cell<Option<Rectangle<i32, Physical>>>>,
+    socket: RefCell<Option<Rc<OwnedFd>>>,
+    registration: Cell<Option<RegistrationToken>>,
+    request: Cell<Option<u8>>,
+    request_owner: Cell<Option<u64>>,
+    pending_damage: Cell<Option<Rectangle<i32, Physical>>>,
     last_size: Cell<Option<Size<i32, Physical>>>,
     trace_delivery: bool,
 }
 
+fn inherited_socket(fd: RawFd) -> Result<OwnedFd, Error> {
+    if fd < 3
+        || !std::fs::metadata(format!("/proc/self/fd/{fd}"))?
+            .file_type()
+            .is_socket()
+    {
+        return Err("Frame export requires a private headless socket".into());
+    }
+    // SAFETY: the launcher transfers this dedicated socket endpoint to Core.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(socket)
+}
+
 impl FrameExport {
-    pub fn install(
-        handle: &LoopHandle<'static, Luma>,
-        supports_export: bool,
-    ) -> Result<Option<Self>, Error> {
+    pub fn install(state: &mut Luma, supports_export: bool) -> Result<Option<Rc<Self>>, Error> {
+        let recovery = std::env::var_os("LUMA_HEADLESS_RECOVERY_FD");
         let Some(value) = std::env::var_os("LUMA_HEADLESS_FRAME_FD") else {
+            if recovery.is_some() {
+                return Err("Headless recovery requires frame export".into());
+            }
             return Ok(None);
         };
-        let fd: RawFd = value.to_str().ok_or("Invalid frame descriptor")?.parse()?;
-        if !supports_export
-            || fd < 3
-            || !std::fs::metadata(format!("/proc/self/fd/{fd}"))?
-                .file_type()
-                .is_socket()
-        {
+        if !supports_export {
             return Err("Frame export requires a private headless socket".into());
         }
-        // SAFETY: the launcher transfers this dedicated socket endpoint to Core.
-        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-        rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+        let fd: RawFd = value.to_str().ok_or("Invalid frame descriptor")?.parse()?;
+        let socket = inherited_socket(fd)?;
+        let exporter = Rc::new(Self {
+            socket: RefCell::default(),
+            registration: Cell::default(),
+            request: Cell::default(),
+            request_owner: Cell::default(),
+            pending_damage: Cell::default(),
+            last_size: Cell::default(),
+            trace_delivery: std::env::var_os("LUMA_TRACE_DELIVERY")
+                .is_some_and(|v| v == "segments"),
+        });
+        if let Some(value) = recovery {
+            let control: RawFd = value
+                .to_str()
+                .ok_or("Invalid recovery descriptor")?
+                .parse()?;
+            if control == fd {
+                return Err("Headless recovery needs a separate socket".into());
+            }
+            recovery::install(state, exporter.clone(), inherited_socket(control)?, &socket)?;
+        }
+        exporter.attach(&state.loop_handle, socket)?;
+        Ok(Some(exporter))
+    }
+
+    fn attach(
+        self: &Rc<Self>,
+        handle: &LoopHandle<'static, Luma>,
+        socket: OwnedFd,
+    ) -> Result<(), Error> {
+        if self.socket.borrow().is_some() {
+            return Err("Previous headless socket still attached".into());
+        }
         let socket = Rc::new(socket);
-        let pending = Rc::new(Cell::new(None));
-        let pending_damage = Rc::new(Cell::new(None));
-        let request = pending.clone();
-        let changed = pending_damage.clone();
-        handle.insert_source(
+        let exporter = self.clone();
+        let token = handle.insert_source(
             Generic::new(socket.clone(), Interest::READ, Mode::Level),
             move |_, channel, state: &mut Luma| {
+                // A retired registration must never mutate the new channel.
+                if exporter
+                    .socket
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|s| s.as_raw_fd() != channel.as_fd().as_raw_fd())
+                {
+                    return Ok(PostAction::Remove);
+                }
                 let mut cmd = [0u8; 2];
                 match recv(channel.as_fd(), &mut cmd, RecvFlags::DONTWAIT) {
                     Ok((1, _)) if matches!(cmd[0], b'F' | b'N') => {
                         // F requests a fresh frame on connect. N waits for a change.
                         // Coalesce any updates while the exporter was busy.
-                        request.set(Some(cmd[0]));
-                        state.needs_redraw |= cmd[0] == b'F' || changed.get().is_some();
+                        exporter.request.set(Some(cmd[0]));
+                        if cmd[0] == b'F' {
+                            exporter
+                                .request_owner
+                                .set(state.remote_input.capture_requested());
+                        }
+                        state.needs_redraw |=
+                            cmd[0] == b'F' || exporter.pending_damage.get().is_some();
                     }
-                    Err(rustix::io::Errno::AGAIN) => {}
+                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
                     _ => {
-                        request.set(None);
-                        let _ = shutdown(channel.as_fd(), Shutdown::Both);
+                        exporter.registration.take();
+                        exporter.disconnect();
+                        let effect = state.remote_input.capture_closed();
+                        state.apply_remote_input_effect(effect);
                         return Ok(PostAction::Remove);
                     }
                 }
                 Ok(PostAction::Continue)
             },
         )?;
-        Ok(Some(Self {
-            socket,
-            request: pending,
-            pending_damage,
-            last_size: Cell::new(None),
-            trace_delivery: std::env::var_os("LUMA_TRACE_DELIVERY")
-                .is_some_and(|v| v == "segments"),
-        }))
+        self.registration.set(Some(token));
+        self.socket.replace(Some(socket));
+        Ok(())
+    }
+
+    fn detach(&self, handle: &LoopHandle<'static, Luma>) {
+        if let Some(token) = self.registration.take() {
+            handle.remove(token);
+        }
+        self.disconnect();
+    }
+
+    fn disconnect(&self) {
+        if let Some(socket) = self.socket.take() {
+            let _ = shutdown(socket.as_fd(), Shutdown::Both);
+        }
+        self.request.set(None);
+        self.request_owner.set(None);
+        self.pending_damage.set(None);
+        self.last_size.set(None);
+    }
+
+    pub fn full_requested(&self) -> bool {
+        self.request.get() == Some(b'F')
     }
 
     // Pointer shape can change without any damage or outstanding frame pull.
     // The private seqpacket channel preserves boundaries with frame descriptors.
     pub fn cursor(&self, name: &str) {
+        let socket = self.socket.borrow();
+        let Some(socket) = socket.as_ref() else {
+            return;
+        };
         let mut packet = [0u8; 17];
         packet[0] = b'C';
         if name.len() <= 16 {
             packet[1..1 + name.len()].copy_from_slice(name.as_bytes());
         }
         let _ = rustix::net::send(
-            self.socket.as_fd(),
+            socket.as_fd(),
             &packet,
             SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
         );
@@ -126,7 +206,10 @@ impl FrameExport {
         damage: Option<Rectangle<i32, Physical>>,
         bands: Option<[Rectangle<i32, Physical>; 2]>,
         trace: bool,
-    ) -> Result<Option<ExportTiming>, ExportSkip> {
+    ) -> Result<(Option<ExportTiming>, Option<u64>), ExportSkip> {
+        if self.socket.borrow().is_none() {
+            return Err(ExportSkip::AwaitingRequest);
+        }
         let bands = bands.filter(|_| {
             self.request.get() == Some(b'N')
                 && self.last_size.get() == Some(size)
@@ -155,10 +238,14 @@ impl FrameExport {
         let regions = bands
             .as_ref()
             .map_or(std::slice::from_ref(&region), |b| &b[..]);
+        let owner = self.request_owner.take().filter(|_| request == b'F');
         self.send_frame(renderer, target, size, regions, request, trace)
+            .map(|timing| (timing, owner))
             .map_err(|error| {
                 tracing::error!(%error, "Cannot deliver headless frame");
-                let _ = shutdown(self.socket.as_fd(), Shutdown::Both);
+                if let Some(socket) = self.socket.borrow().as_ref() {
+                    let _ = shutdown(socket.as_fd(), Shutdown::Both);
+                }
                 ExportSkip::DeliveryFailed
             })
     }
@@ -231,12 +318,16 @@ impl FrameExport {
         if !ancillary.push(SendAncillaryMessage::ScmRights(&fds)) {
             return Err("No space for headless frame descriptor".into());
         }
-        sendmsg(
-            self.socket.as_fd(),
+        let socket = self.socket.borrow();
+        let sent = sendmsg(
+            socket.as_ref().ok_or("No headless socket")?.as_fd(),
             &[IoSlice::new(&header)],
             &mut ancillary,
             SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
         )?;
+        if sent != header.len() {
+            return Err("Incomplete headless frame".into());
+        }
         let timing = start.map(|start| ExportTiming {
             readback_us: readback,
             copy_framebuffer_us: copied,
