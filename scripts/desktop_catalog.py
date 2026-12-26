@@ -91,8 +91,12 @@ def resolve_entry_path(desktop_id, environment):
     return next((path for identity, path in desktop_paths(environment) if identity == desktop_id), None)
 
 
+def _locale(environment):
+    return environment.get('LC_ALL') or environment.get('LC_MESSAGES') or environment.get('LANG') or 'C'
+
+
 def locale_keys(environment):
-    locale = environment.get('LC_ALL') or environment.get('LC_MESSAGES') or environment.get('LANG') or 'C'
+    locale = _locale(environment)
     base, _, modifier = locale.partition('@')
     base = base.split('.', 1)[0]
     language = base.split('_', 1)[0]
@@ -441,9 +445,17 @@ def _parse_groups(raw):
     return MappingProxyType({name: MappingProxyType(dict(parser[name])) for name in parser.sections()})
 
 
-# Repeated scans still read the actual file and re-evaluate TryExec, desktop,
-# and locale. Only reuse immutable syntax for identical small files.
-_cached_groups = lru_cache(maxsize=64)(_parse_groups)
+@lru_cache(maxsize=64)
+def _cached_groups(raw):
+    parser = _parse_groups(raw)
+
+    # Keep at most one immutable entry with each parsed file. Two identical
+    # files can still produce different IDs, %k paths or translated actions.
+    @lru_cache(maxsize=1)
+    def metadata(identity, path, locale):
+        return _entry_metadata(identity, path, parser, {'LC_ALL': locale})
+
+    return parser, metadata
 
 
 def read_entry(identity, path, environment, *, for_handlers=False):
@@ -453,7 +465,7 @@ def read_entry(identity, path, environment, *, for_handlers=False):
         raw = source.read(MAX_FILE_BYTES+1)
     if len(raw) > MAX_FILE_BYTES:
         raise EntryError('Desktop entry exceeds the 128 KiB limit')
-    parser = _cached_groups(raw) if len(raw) <= 32 * 1024 else _parse_groups(raw)
+    parser, metadata = _cached_groups(raw) if len(raw) <= 32 * 1024 else (_parse_groups(raw), None)
     values = parser['Desktop Entry']
     if (values.get('Type') != 'Application' or values.get('Hidden')=='true'
             or(not for_handlers and values.get('NoDisplay')=='true')):
@@ -476,6 +488,14 @@ def read_entry(identity, path, environment, *, for_handlers=False):
         return None
     if values.get('TryExec') and find_executable(unescape(values['TryExec']), environment) is None:
         return None
+    # The file, desktop visibility and TryExec are checked on every read.
+    if metadata is not None:
+        return metadata(identity, path, _locale(environment))
+    return _entry_metadata(identity, path, parser, environment)
+
+
+def _entry_metadata(identity, path, parser, environment):
+    values = parser['Desktop Entry']
     name = localized(values, 'Name', environment)
     if not name or len(name) > 256 or '\x00' in name:
         raise EntryError('Application name is missing or exceeds its limit')

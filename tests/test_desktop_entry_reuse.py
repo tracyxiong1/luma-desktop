@@ -1,0 +1,74 @@
+"""Catalog metadata can be reused only under the original file and locale."""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
+    from desktop_catalog import read_entry
+
+
+class DesktopMetadata(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.entry = self.root / 'notes.desktop'
+        self.tool = self.root / 'app'
+        self.tool.touch(mode=0o700)
+        self.env = dict(LANG='C', PATH=str(self.root), XDG_CURRENT_DESKTOP='Luma')
+        self.entry.write_text('[Desktop Entry]\nType=Application\nOnlyShowIn=Luma;\nTryExec=app\n'
+                              'Name=Notes\nName[fr]=Carnet\nExec=app %k\nActions=New;\n'
+                              '[Desktop Action New]\nName=New\nName[fr]=Nouveau\nExec=app -n\n')
+
+    def read(self, **options):
+        return read_entry(self.entry.name, self.entry, self.env, **options)
+
+    def test_reuse_preserves_locale_and_fresh_public_rows(self):
+        first = self.read()
+        first.public()['name'] = 'changed'
+        self.assertIs(self.read(), first)
+        self.assertEqual(self.read().name, 'Notes')
+        self.env['LC_MESSAGES'] = 'fr_CA.UTF-8'
+        localized = self.read()
+        self.assertEqual((localized.name, localized.action('New').name), ('Carnet', 'Nouveau'))
+        self.env['LC_ALL'] = 'C'
+        self.assertEqual(self.read(), first)
+
+    def test_same_bytes_under_another_id_or_path_use_new_identity(self):
+        first = self.read()
+        copy = self.root / 'second.desktop'
+        copy.write_bytes(self.entry.read_bytes())
+        moved = read_entry(self.entry.name, copy, self.env)
+        self.assertEqual(moved.argv(self.env)[1], str(copy))
+        renamed = read_entry(copy.name, copy, self.env)
+        self.assertEqual((renamed.desktop_id, renamed.app_ids), (copy.name, ('second',)))
+        self.assertEqual(first.argv(self.env)[1], str(self.entry))
+
+    def test_visibility_and_try_exec_are_live_even_on_a_cache_hit(self):
+        first = self.read()
+        self.env['XDG_CURRENT_DESKTOP'] = 'Other'
+        self.assertIsNone(self.read())
+        self.assertEqual(self.read(for_handlers=True), first)
+        self.tool.chmod(0o600)
+        self.assertIsNone(self.read(for_handlers=True))
+        self.tool.chmod(0o700)
+        self.env['PATH'] = str(self.root / 'other')
+        self.assertIsNone(self.read(for_handlers=True))
+
+    def test_same_size_and_time_do_not_hide_new_command(self):
+        first = self.read()
+        stat = self.entry.stat()
+        self.entry.write_text(self.entry.read_text().replace('app %k', 'app %c'))
+        os.utime(self.entry, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.entry.stat().st_size, stat.st_size)
+        self.assertEqual(self.read().argv(self.env)[1], 'Notes')
+        self.assertNotEqual(self.read(), first)
+
+    def test_large_entry_bypasses_metadata_cache(self):
+        self.entry.write_text(self.entry.read_text()+'#'+'x'*32768+'\n')
+        first = self.read()
+        self.assertEqual(first, self.read())
+        self.assertIsNot(first, self.read())
