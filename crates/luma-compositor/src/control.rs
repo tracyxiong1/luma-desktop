@@ -359,6 +359,7 @@ pub struct Control {
     epoch: String,
     revision: u64,
     model: Value,
+    applications_revision: Option<u64>,
     snapshot: OnceCell<Option<Rc<SnapshotWire>>>,
 }
 
@@ -389,12 +390,13 @@ impl Control {
             ),
             revision: 0,
             model: Value::Null,
+            applications_revision: None,
             snapshot: OnceCell::new(),
         })
     }
 
     fn refresh(&mut self, state: &mut Luma) -> bool {
-        let changed = state.update_control_model(&mut self.model);
+        let changed = state.update_control_model(&mut self.model, &mut self.applications_revision);
         if changed {
             self.revision += 1;
             self.snapshot.take();
@@ -1798,11 +1800,15 @@ impl Luma {
 
     pub(crate) fn control_model(&mut self) -> Value {
         let mut model = Value::Null;
-        self.update_control_model(&mut model);
+        self.update_control_model(&mut model, &mut None);
         model
     }
 
-    fn update_control_model(&mut self, previous: &mut Value) -> bool {
+    fn update_control_model(
+        &mut self,
+        previous: &mut Value,
+        applications_revision: &mut Option<u64>,
+    ) -> bool {
         // Reuse the fields at each list position. A reordered or replaced
         // window updates the same fields, including its identity.
         let mut old_windows = match previous.get_mut("windows").map(Value::take) {
@@ -1957,7 +1963,16 @@ impl Luma {
             })
             .collect();
         windows_changed |= old_windows.len() != 0;
-        self.applications.refresh(&windows);
+        let mut applications = previous
+            .get_mut("applications")
+            .map(Value::take)
+            .unwrap_or_default();
+        let applications_changed = self.applications.update_snapshot(
+            &windows,
+            windows_changed,
+            applications_revision,
+            &mut applications,
+        );
         self.refresh_overview_after_applications();
         self.prune_grouped_work();
         for window in &mut windows {
@@ -2024,7 +2039,7 @@ impl Luma {
         {
             workspace_model["last_window"] = Value::Null;
         }
-        let mut model = json!({"applications":self.applications.model, "switcher":self.switcher, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = json!({"applications":null, "switcher":self.switcher, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
             "screencast_generation": self.screencast.active_generation().map(|generation| generation.to_string()),
             "screencast_window": self.screencast.sharing_window(),
@@ -2075,6 +2090,7 @@ impl Luma {
         model["pointer_over_dock"] = Value::Bool(over_dock);
         // Transfer the existing JSON trees into the snapshot. Passing them
         // through json! would serialize each window and output a second time.
+        model["applications"] = applications;
         model["windows"] = Value::Array(windows);
         model["dock_fits_side_items"] = Value::Bool(true);
         model["dock_side_grows"] = Value::Bool(true);
@@ -2101,11 +2117,13 @@ impl Luma {
             self.cancel_switcher();
             model["switcher"] = json!(self.switcher);
         }
-        // Both values have a null window slot during the outer comparison.
-        // The window list was compared field by field while updating it.
+        // Both lists were checked independently. Compare the remaining fields
+        // with the same two null slots in each model.
         let windows = model["windows"].take();
-        let changed = windows_changed || *previous != model;
+        let applications = model["applications"].take();
+        let changed = windows_changed || applications_changed || *previous != model;
         model["windows"] = windows;
+        model["applications"] = applications;
         *previous = model;
         changed
     }

@@ -42,6 +42,7 @@ pub struct Applications {
     membership: HashMap<u64, u64>,
     recent: Vec<u64>,
     next_id: u64,
+    revision: u64,
     pub model: Vec<Application>,
 }
 
@@ -82,6 +83,7 @@ impl Applications {
         if self.recent.first() != Some(&window) {
             self.recent.retain(|id| *id != window);
             self.recent.insert(0, window);
+            self.revision += 1;
         }
     }
 
@@ -126,6 +128,7 @@ impl Applications {
             Some(source) if source == "portal_launch" && backend == "wayland" => "portal_launch",
             _ => return false,
         };
+        self.revision += 1;
         self.claims.insert(
             id,
             Claim {
@@ -142,7 +145,11 @@ impl Applications {
     }
 
     pub fn unbind(&mut self, window: u64) -> bool {
-        self.claims.remove(&window).is_some()
+        let changed = self.claims.remove(&window).is_some();
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     pub fn application_for(&self, window: u64) -> Option<u64> {
@@ -190,7 +197,29 @@ impl Applications {
         (Identity::Window(id), None)
     }
 
-    pub fn refresh(&mut self, windows: &[Value]) {
+    /// Claims and activation order may change even when no window fields do.
+    /// A temporary model (overview, switcher) has its own revision and must
+    /// also invalidate the last published grouping if it refreshes first.
+    pub fn update_snapshot(
+        &mut self,
+        windows: &[Value],
+        windows_changed: bool,
+        applied: &mut Option<u64>,
+        snapshot: &mut Value,
+    ) -> bool {
+        if !windows_changed && *applied == Some(self.revision) {
+            return false;
+        }
+        self.refresh(windows);
+        *applied = Some(self.revision);
+        let next = serde_json::json!(self.model);
+        let changed = next != *snapshot;
+        *snapshot = next;
+        changed
+    }
+
+    fn refresh(&mut self, windows: &[Value]) {
+        self.revision += 1;
         let by_id: HashMap<_, _> = windows
             .iter()
             .filter(|w| w["role"] == "application")
@@ -272,6 +301,41 @@ impl Applications {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn application_snapshot_tracks_claims_and_intervening_temporary_models() {
+        let mut apps = Applications::default();
+        let windows = [json!({
+            "id": 1, "role": "application", "backend": "wayland", "pid": 42,
+            "app_id": "notes", "title": "Untitled", "mapped": true,
+        })];
+        let mut applied = None;
+        let mut state = Value::Null;
+        assert!(apps.update_snapshot(&windows, true, &mut applied, &mut state));
+        let first = applied;
+        assert!(!apps.update_snapshot(&windows, false, &mut applied, &mut state));
+        assert_eq!(applied, first);
+
+        let claim = json!({
+            "desktop_id": "notes.desktop", "instance": "primary", "name": "Notes",
+            "app_id": "notes", "backend": "wayland", "pid": 42,
+        });
+        assert!(apps.bind(&windows[0], &claim));
+        let mut temporary = Value::Null;
+        assert!(apps.update_snapshot(&windows, true, &mut None, &mut temporary));
+        assert!(apps.update_snapshot(&windows, false, &mut applied, &mut state));
+        assert_eq!(state[0]["name"], "Notes");
+        assert_eq!(state[0]["id"], apps.application_for(1).unwrap());
+        assert!(apps.unbind(1));
+        assert!(apps.update_snapshot(&windows, false, &mut applied, &mut state));
+        assert_eq!(state[0]["name"], "Untitled");
+        apps.activated(999);
+        assert!(!apps.update_snapshot(&windows, false, &mut applied, &mut state));
+        assert!(apps.recent_windows().is_empty());
+        assert!(apps.update_snapshot(&[], true, &mut applied, &mut state));
+        assert_eq!(state, json!([]));
+        assert_eq!(apps.application_for(1), None);
+    }
 
     #[test]
     fn window_labels_follow_titles_without_changing_application_identity() {
