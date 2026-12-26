@@ -1420,13 +1420,13 @@ class Desktop(QObject):
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
             self.command("set_menu_bar_material", enabled=enabled)
-        radius = self._appearance.tokens['radius']['dock'] if (
+        radius = self._appearance.token_values['radius']['dock'] if (
             self._appearance.translucentDock and not self._dock_preview_only and not self._appearance.highContrast) else None
         if radius != self._dock_material:
             self._dock_material = radius
             self.command("set_dock_material", radius=radius)
         radius, grid = next(reversed(self._popup_radii.values()),
-                            (self._appearance.tokens['radius']['panel'], False))
+                            (self._appearance.token_values['radius']['panel'], False))
         if not self._appearance.translucentPopups or self._appearance.highContrast:
             radius, grid = None, False
         if radius != self._popup_material or grid != self._popup_grid:
@@ -3292,6 +3292,8 @@ def main():
         finally:
             windows.dispose()
     engine = QQmlApplicationEngine()
+    if not args.demo:
+        appearance.bind_token_engine(engine)
     engine.rootContext().setContextProperty("theme", appearance)
     probe = Probe()
     engine.rootContext().setContextProperty('noteDocument', None)

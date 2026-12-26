@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import weakref
 
 from PySide6.QtCore import QEvent, QLocale, QObject, Property, Signal, Slot, Qt, QTimer, QTranslator
 from PySide6.QtGui import QNativeInterface, QWindow, QColor, QPalette, QFont
@@ -97,6 +98,7 @@ class Appearance(QObject):
         self.fonts, self.typography_state = configure(app, self.source, verified_fonts=verified_fonts)
         self.path = preference_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._token_engine = None
         self._preference = Preferences()
         self._scheme = 'light'
         self._error, self.revision = '', 0
@@ -285,8 +287,43 @@ class Appearance(QObject):
         colors = palette_colors(self.source, self._preference, scheme)
         return dict(fill=colors['accent'], ink=colors['onAccent'])
 
-    @Property('QVariantMap', notify=changed)
+    def bind_token_engine(self, engine):
+        # Only the single-engine Shell opts in. Notes may have multiple engines.
+        if self._token_engine is not None:
+            raise RuntimeError('Appearance already bound to a QML engine')
+        self._token_engine = weakref.ref(engine)
+        engine.destroyed.connect(self._detach_token_engine)
+        self._qml_tokens = self._engine_tokens()
+
+    @Slot()
+    def _detach_token_engine(self):
+        self._token_engine = None
+        self._qml_tokens = self.token_values
+
+    def _engine_tokens(self):
+        # A QVariantMap getter rebuilds the entire tree on each QML binding read.
+        # Share one immutable snapshot in this engine until preferences change.
+        engine = self._token_engine() if self._token_engine else None
+        if engine is None:
+            return self.token_values
+        freeze = engine.globalObject().property('Object').property('freeze')
+
+        def freeze_tree(value, source):
+            for key, child in (source.items() if isinstance(source, dict) else enumerate(source)):
+                if isinstance(child, (list, dict)):
+                    freeze_tree(value.property(key), child)
+            if freeze.call([value]).isError():
+                raise RuntimeError('Cannot freeze Shell theme tokens')
+
+        tokens = engine.toScriptValue(self.token_values)
+        freeze_tree(tokens, self.token_values)
+        return tokens
+
+    @Property('QVariant', notify=changed)
     def tokens(self):
+        return self._qml_tokens
+
+    def _token_values(self):
         colors = palette_colors(self.source, self._preference, self._scheme)
         secondary = (self.source['material']['glassMenuInk'][self._scheme]
                      if self.translucentPopups and not self.highContrast else colors)
@@ -335,13 +372,15 @@ class Appearance(QObject):
             self._scheme, self.highContrast, self.accent)
         self._preference, self._scheme, self._error = preference, scheme, error
         self.revision += 1
+        self.token_values = self._token_values()
+        self._qml_tokens = self._engine_tokens()
         if update_palette:
             self.apply_palette()
         self.changed.emit()
         self.record()
 
     def apply_palette(self):
-        colors = self.tokens['colors']
+        colors = self.token_values['colors']
         palette = QPalette()
         roles = {'Window': 'window', 'WindowText': 'text', 'Base': 'surface', 'AlternateBase': 'panel',
                  'Text': 'text', 'Button': 'panel', 'ButtonText': 'text', 'ToolTipBase': 'surface',
@@ -521,7 +560,7 @@ class Appearance(QObject):
                 light_at=self.lightTime, dark_at=self.darkTime, clock_active=self.clock.isActive(),
                 reduce_motion=self.reduceMotion, high_contrast=self.highContrast, accent=self.accent, revision=self.revision,
                 translucent_popups=self.translucentPopups,
-                token_sha256=self.digest, error=self._error, colors=self.tokens['colors'],
+                token_sha256=self.digest, error=self._error, colors=self.token_values['colors'],
                 typography=self.typography_state,
                 palette={role: self.app.palette().color(getattr(QPalette.ColorRole, role)).name()
                          for role in ('Window', 'WindowText', 'Base', 'Text', 'Button', 'ButtonText', 'Accent', 'Highlight', 'HighlightedText')})))
