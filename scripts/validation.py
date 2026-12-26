@@ -69,6 +69,14 @@ def pin_paths(paths):
         yield records
 
 
+def display_retired(paths, *, count=1):
+    # Other tests can acquire this display number between Xvfb exiting and
+    # the supervisor returning. Compare both pinned inodes, never unlink them.
+    observed = {str(path): dict(before=before, after=path_identity(path)) for path, before in paths.items()}
+    complete = count > 0 and len(paths) == 2 * count
+    return complete and all(p['after'] != p['before'] for p in observed.values()), observed
+
+
 def focus_control_center(send, panel):
     """Reach Control Center on current panels and older installed bundles."""
     send('key', 'End')

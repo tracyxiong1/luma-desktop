@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure Shell recovery against original windows in an isolated Wayland session."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -16,7 +17,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import display_retired, path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
@@ -174,6 +175,8 @@ def main():
     held_dock_key = False
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     reference_before = tuple(map(path_identity, reference))
+    display_pins = ExitStack()
+    display_paths = {}
 
     def manifest():
         return json.loads((run/'session.json').read_text())
@@ -190,6 +193,9 @@ def main():
 
         wait(started, 'private session', 40)
         session = manifest()
+        for key in ('display', 'xwayland_display'):
+            if display := session[key]:
+                display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(display))))
         result['core'] = session['compositor_build']
         result['qt'] = session['qt_build']
         assert digest(Path('/proc', str(session['compositor_pid']), 'exe')) == result['core']['sha256']
@@ -621,11 +627,11 @@ def main():
             owned += session.get('remote_pids', [])
             if fixture:
                 owned.append(fixture.pid)
-            displays = [str(session[key]).removeprefix(':') for key in ('display', 'xwayland_display') if session[key]]
+            count = sum(bool(session[key]) for key in ('display', 'xwayland_display'))
+            retired, result['display_paths'] = display_retired(display_paths, count=count)
             result['cleanup'] = (process.returncode == 0 and not Path(session['runtime']).exists()
-                                 and all(not Path('/proc', str(pid)).exists() for pid in owned)
-                                 and all(not Path('/tmp/.X11-unix/X'+d).exists()
-                                         and not Path('/tmp/.X'+d+'-lock').exists() for d in displays))
+                                 and all(not Path('/proc', str(pid)).exists() for pid in owned) and retired)
+        display_pins.close()
         result['sources_unchanged'] = all(digest(source_files[name]) == sha for name, sha in hashes.items())
         if bundle:
             try:

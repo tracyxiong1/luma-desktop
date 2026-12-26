@@ -39,9 +39,23 @@ class LauncherInputTest(unittest.TestCase):
                     path.write_text('other session')
                 passed, identities = retired(pinned)
                 self.assertTrue(passed)
+                self.assertFalse(retired(pinned, count=2)[0])
                 for path in paths:
                     self.assertNotEqual(identities[str(path)]['after'], pinned[path])
                     self.assertEqual(path.read_text(), 'other session')
+
+    def test_host_and_xwayland_must_both_release_their_original_display(self):
+        retired = display['display_retired']
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory)/name for name in ('X45', '.X45-lock', 'X46', '.X46-lock')]
+            for path in paths:
+                path.touch()
+            with display['pin_paths'](paths) as pinned:
+                for path in paths:
+                    self.assertFalse(retired(pinned, count=2)[0])
+                    path.unlink()
+                    path.touch()
+                self.assertTrue(retired(pinned, count=2)[0])
 
     def test_recenter_after_motion_requires_hover_on_the_new_dock(self):
         observations = Mock(side_effect=[presented(380, 520, True), presented(380, 456, False),

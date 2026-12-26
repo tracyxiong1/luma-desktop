@@ -18,20 +18,14 @@ from capture import capture
 from control_client import ControlClient
 from control_frames import FRAME_BYTES
 from releasectl import Releases
-from validation import path_identity, pin_paths, source_digests, verification_root, wait, x11_display_paths
+from validation import (display_retired, path_identity, pin_paths, source_digests, verification_root, wait,
+                        x11_display_paths)
 from validation_dock import activate_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
 from qt_runtime import prepare
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def display_retired(paths):
-    # Other tests can acquire this display number between Xvfb exiting and
-    # the supervisor returning. Compare both pinned inodes, never unlink them.
-    observed = {str(path): dict(before=before, after=path_identity(path)) for path, before in paths.items()}
-    return len(paths) == 2 and all(p['after'] != p['before'] for p in observed.values()), observed
 
 
 def inputs(product):
