@@ -67,11 +67,12 @@ def main():
                   remote_validation=False, ime_validation=False, gpu_validation=False)
     original = (ROOT / 'scripts/run-session.py').read_text()
     fixture = original.replace('ROOT = Path(__file__).resolve().parents[1]', f'ROOT = Path({str(ROOT)!r})')
-    original_command = '[str(ROOT / ".local/venv/bin/python"), "shell/main.py"],'
+    original_command = '[str(ROOT / ".local/venv/bin/python"), "shell/launch.py"],'
     worker_command = ('[str(ROOT / ".local/venv/bin/python"), '
                       'str(ROOT / "tests/clients/shell_registration_worker.py"), '
                       '"--expected-compositor-sha256", ' + repr(args.expected_compositor_sha256) + '],')
-    assert original.count(original_command) == 2
+    # Initial start and replacement both use launch_shell.
+    assert original.count(original_command) == 1
     assert original.count('ROOT = Path(__file__).resolve().parents[1]') == 1
     fixture = fixture.replace(original_command, worker_command)
     launcher = case / 'run-session-fixture.py'

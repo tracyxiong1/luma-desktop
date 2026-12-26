@@ -12,7 +12,7 @@ import tempfile
 
 from control_client import ControlClient
 from releasectl import Releases
-from validation import wait
+from validation import supervised_shell_entry, wait
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
 
@@ -41,6 +41,15 @@ def inspect(trace, product, pid, app, module, legacy):
               and path.suffix in ('.qml', '.qmlc')]
     assert shared, 'missing shared QML'
     evidence = dict(pid=pid, qml=str(qml.relative_to(product)), shared_qml_count=len(shared))
+    if app == 'shell' and supervised_shell_entry(product) == 'shell/launch.py':
+        # Checked-hash caches still require a read of the sibling source.
+        main = product/'shell/main.py'
+        caches = [path for path in opened if path.parent == main.parent/'__pycache__'
+                  and path.match('main.*.pyc')]
+        assert main in opened and len(caches) == 1
+        with caches[0].open('rb') as stream:
+            assert stream.read(8)[4:] == b'\x03\0\0\0', 'expected a checked-hash cache'
+        evidence['shell_cache'] = str(caches[0].relative_to(product))
     if not legacy:
         package, = (product/'.local/venv/lib').glob('python*/site-packages/luma')
         source = package/app/f'{module}.py'
@@ -72,7 +81,7 @@ def verify(base, store, name, *, legacy):
     # A real checkout on the import path must not take precedence over the
     # private installation. Keep HOME and the desktop profile private.
     env = dict(PYTHONPATH=str(ROOT/'src'))
-    for command in ('shell/main.py', 'files/main.py'):
+    for command in dict.fromkeys((supervised_shell_entry(product), 'shell/main.py', 'files/main.py')):
         subprocess.run([product/'.local/venv/bin/python', product/command, '--help'], cwd=home,
                        env=dict(os.environ, **env, HOME=str(home)), stdout=subprocess.DEVNULL, check=True)
     with launch(run, home, None, demo=False, extra_env=env, extra_args=['--direct-desktop']) as (_, session):

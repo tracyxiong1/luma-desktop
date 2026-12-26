@@ -135,7 +135,7 @@ def main():
         event('worker_owns_registration', reply=registered, registration=old)
 
         shell_log = run / 'registered-shell.log'
-        shell = launch([sys.executable, str(ROOT / 'shell/main.py')], shell_log.name)
+        shell = launch([sys.executable, str(ROOT / 'shell/launch.py')], shell_log.name)
         result['child_pid'] = shell.pid
         result['shell_log'] = str(shell_log)
 

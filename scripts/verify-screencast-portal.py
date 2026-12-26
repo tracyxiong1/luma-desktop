@@ -26,7 +26,7 @@ from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
 from session_profile import SessionProfile
-from validation import focus_control_center, wait
+from validation import focus_control_center, supervised_shell_entry, wait
 from validation_remote import RemoteInput
 from validation_screencast import add_bundle_arguments, select_bundle
 
@@ -588,8 +588,8 @@ async def exercise(desktop, base, work, runtime, result, record):
             wait(visible_indicator, 'the Shell presented its sharing indicator')
             with os.fdopen(os.pidfd_open(shell), 'rb') as process:
                 arguments = Path(f'/proc/{shell}/cmdline').read_bytes().split(b'\0')
-                assert any(value == b'shell/main.py' or value == os.fsencode(product_root/'shell/main.py')
-                           for value in arguments)
+                entry = supervised_shell_entry(product_root)
+                assert arguments[1] in (os.fsencode(entry), os.fsencode(product_root/entry))
                 signal.pidfd_send_signal(process.fileno(), signal.SIGKILL)
             await client.wait_closed(share)
             await retire_fd(descriptor)

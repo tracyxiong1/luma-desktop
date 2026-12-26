@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -12,9 +13,42 @@ import venv
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
     from releasectl import python_runtime_ignore
+    from validation import supervised_shell_entry
 
 
 class DesktopPackageTests(unittest.TestCase):
+    def test_supervised_shell_reads_only_its_own_main_and_checks_the_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            product = Path(directory)
+            self.assertEqual(supervised_shell_entry(product), 'shell/main.py')
+            shell = product/'shell'
+            shell.mkdir()
+            entry = shell/'launch.py'
+            shutil.copyfile(ROOT/'shell/launch.py', entry)
+            self.assertEqual(supervised_shell_entry(product), 'shell/launch.py')
+            (product/'main.py').write_text('raise SystemExit(45)\n')
+            main = shell/'main.py'
+            main.write_text('from time import monotonic_ns\nloaded = monotonic_ns()\n'
+                            'def main(entry_ns):\n    assert entry_ns <= loaded\n    return 21\n')
+            cache = Path(py_compile.compile(str(main), doraise=True,
+                                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH))
+
+            def launch():
+                return subprocess.run([sys.executable, '-B', str(entry)], cwd=product,
+                                      env=dict(os.environ, PYTHONPATH=str(product)), capture_output=True)
+
+            self.assertEqual(launch().returncode, 21)
+            # Keep size and timestamp so only the source hash detects the edit.
+            original = main.stat()
+            main.write_text(main.read_text().replace('return 21', 'return 22'))
+            os.utime(main, ns=(original.st_atime_ns, original.st_mtime_ns))
+            self.assertEqual(main.stat().st_size, original.st_size)
+            self.assertEqual(launch().returncode, 22)
+            cache.unlink()
+            self.assertEqual(launch().returncode, 22)
+            main.unlink()
+            self.assertIn(b'FileNotFoundError', launch().stderr)
+
     def test_producer_packages_and_editable_hooks_are_not_copied(self):
         source = Path('/producer/venv')
         ignore = python_runtime_ignore(source, ROOT/'dependencies/desktop-python-exclusions.txt',

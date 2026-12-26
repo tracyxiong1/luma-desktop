@@ -16,7 +16,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, source_digests, verification_root, wait
+from validation import path_identity, source_digests, supervised_shell_entry, verification_root, wait
 from validation_dock import bottom_dock_width, side_dock_height, activate_window, drag_bottom_thumb
 from validation_remote import RemoteInput
 
@@ -810,7 +810,7 @@ def main():
             ROOT, product, drivers=('scripts/verify-dock-scroll.py', 'scripts/verify-session-profile.py',
                                     'scripts/capture.py', 'scripts/validation.py', 'scripts/validation_dock.py',
                                     'scripts/validation_remote.py'),
-            runtime=('shell/Shell.qml', 'shell/main.py', 'scripts/run-session.py'))
+            runtime=('shell/Shell.qml', 'shell/main.py', supervised_shell_entry(product), 'scripts/run-session.py'))
         result['product_shell_sha256'] = result['source_sha256']['shell/Shell.qml']
         profile = None
         if args.short_sidebar or args.keyboard_pages or args.compact_switcher:

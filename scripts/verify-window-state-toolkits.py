@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import path_identity, supervised_shell_entry, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -136,7 +136,7 @@ from pathlib import Path
 import signal
 import sys
 
-if sys.argv[0].endswith('shell/main.py'):
+if sys.argv[0].endswith({supervised_shell_entry(product)!r}):
     sys.path.insert(0, str(Path(sys.argv[0]).resolve().parent))
     from window_actions import WindowActions
     original_reply = WindowActions.reply

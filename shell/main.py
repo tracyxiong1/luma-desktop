@@ -3234,11 +3234,11 @@ class Probe(QObject):
         self.record_ime()
 
 
-def main():
+def main(entry_ns=_STARTUP_ENTRY_NS):
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     args = parse_args()
     if not args.demo:
-        trace_startup('entry', _STARTUP_ENTRY_NS)
+        trace_startup('entry', entry_ns)
         trace_startup('imports')
     health_value = os.environ.pop('LUMA_SHELL_HEALTH_FD', None)
     notification_value = os.environ.pop('LUMA_NOTIFICATION_FD', None)

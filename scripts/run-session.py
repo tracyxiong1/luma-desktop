@@ -1451,7 +1451,7 @@ def launch_generation(parser, args, core_recovery=None):
                 if verified_fonts_fd is not None:
                     child_env[VERIFIED_FONTS_FD_ENV] = str(verified_fonts_fd)
                     child_fds += (verified_fonts_fd,)
-                process = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], name,
+                process = launch([str(ROOT / ".local/venv/bin/python"), "shell/launch.py"], name,
                                  child_env, pass_fds=child_fds)
             except BaseException:
                 parent.close()

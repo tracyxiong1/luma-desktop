@@ -23,6 +23,11 @@ def verification_root(repo_root):
     return (repo_root/'.local/verification').resolve()
 
 
+def supervised_shell_entry(product):
+    """Use the archived revision's Shell entry. Notes still starts main.py directly."""
+    return 'shell/launch.py' if (product/'shell/launch.py').is_file() else 'shell/main.py'
+
+
 def verification_path(repo_root, path):
     """Use the checkout-relative spelling in the evidence index."""
     return str(Path('.local/verification') / path.relative_to(verification_root(repo_root)))

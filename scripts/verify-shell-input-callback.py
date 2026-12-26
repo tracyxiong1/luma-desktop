@@ -92,12 +92,13 @@ def prepare_private_shell(run, wsi_probe=None):
     section=section.replace(needle,"        with (Path(os.environ['LUMA_CALLBACK_GATE'])/'sent.jsonl').open('a') as log:\n            log.write(json.dumps(dict(message=request, encoded_hex=encoded.hex()))+'\\n')\n"+needle)
     source=source[:start]+section+source[end:]
     main.write_text(source)
+    entry=private/'launch.py'
     launcher=run/'private-launcher.py'
     source=(ROOT/'scripts/run-session.py').read_text()
     source=source.replace('ROOT = Path(__file__).resolve().parents[1]',f'ROOT = Path({str(ROOT)!r})')
-    needle='launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"],'
+    needle='launch([str(ROOT / ".local/venv/bin/python"), "shell/launch.py"],'
     assert source.count(needle)==1
-    source=source.replace(needle,f'launch([str(ROOT / ".local/venv/bin/python"), {str(main)!r}],')
+    source=source.replace(needle,f'launch([str(ROOT / ".local/venv/bin/python"), {str(entry)!r}],')
     launcher.write_text(source)
     return private,launcher
 

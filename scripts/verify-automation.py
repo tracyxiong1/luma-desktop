@@ -13,7 +13,7 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from session_profile import SessionProfile
-from validation import path_identity, source_digests, verification_root, wait
+from validation import path_identity, source_digests, supervised_shell_entry, verification_root, wait
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -696,7 +696,8 @@ def main():
         if args.installed_bundle:
             product, bundle, launch = HELPERS['installed_launch'](*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
-        result['source_sha256'] = source_digests(ROOT, product, drivers=drivers, runtime=runtime)
+        result['source_sha256'] = source_digests(ROOT, product, drivers=drivers,
+                                                runtime=[*runtime, supervised_shell_entry(product)])
         flags = ['--profile', bundle['profile'] if bundle else args.profile]
         lock_commands = None
         if args.lock_steps:

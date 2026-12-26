@@ -15,7 +15,7 @@ import tempfile
 
 from control_client import ControlClient
 from releasectl import PYTHON_EXCLUSIONS, STAGE_LEASE, STAGE_PREFIX, stage_identity
-from validation import path_identity, upstream_qt_mappings, wait
+from validation import path_identity, supervised_shell_entry, upstream_qt_mappings, wait
 from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,7 +148,8 @@ def verify_qt(pid, root, command):
     args = (directory/'cmdline').read_bytes().split(b'\0')
     assert args[0] == os.fsencode(root/'.local/venv/bin/python'), args[:2]
     assert (directory/'cwd').resolve() == root or Path(os.fsdecode(args[1])).is_absolute()
-    assert (root/Path(os.fsdecode(args[1]))).resolve() == root/command
+    entry = supervised_shell_entry(root) if command == 'shell/main.py' and b'--demo' not in args else command
+    assert (root/Path(os.fsdecode(args[1]))).resolve() == root/entry
     environment = (directory/'environ').read_bytes().split(b'\0')
     maps = (directory/'maps').read_text()
     verify_gui_notifier(root, command, args, environment, maps)
