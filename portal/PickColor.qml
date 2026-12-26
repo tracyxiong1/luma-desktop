@@ -26,6 +26,13 @@ ApplicationWindow {
         canFullscreen: false
     }
     Shortcut { sequence: "Escape"; onActivated: picker.finish(false) }
+    Connections {
+        target: picker
+        function onChanged() {
+            preview.enterKey = 0
+            confirmButton.cancelPending()
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -55,7 +62,7 @@ ApplicationWindow {
 
                 Image {
                     id: preview
-                    property bool enterHeld: false
+                    property int enterKey: 0
                     readonly property real insetX: (width - paintedWidth) / 2
                     readonly property real insetY: (height - paintedHeight) / 2
                     anchors.fill: parent
@@ -66,7 +73,7 @@ ApplicationWindow {
                     Accessible.role: Accessible.Graphic
                     Accessible.name: qsTr("Desktop snapshot. Use the arrow keys to move the selection.")
                     Component.onCompleted: forceActiveFocus()
-                    onActiveFocusChanged: { if (!activeFocus) enterHeld = false }
+                    onActiveFocusChanged: { if (!activeFocus) enterKey = 0 }
                     Keys.onPressed: event => {
                         switch (event.key) {
                         case Qt.Key_Left: picker.select(picker.x - 1, picker.y); break;
@@ -74,14 +81,14 @@ ApplicationWindow {
                         case Qt.Key_Up: picker.select(picker.x, picker.y - 1); break;
                         case Qt.Key_Down: picker.select(picker.x, picker.y + 1); break;
                         case Qt.Key_Return:
-                        case Qt.Key_Enter: if (!event.isAutoRepeat) enterHeld = true; break;
+                        case Qt.Key_Enter: if (!event.isAutoRepeat) enterKey = event.key; break;
                         default: return;
                         }
                         event.accepted = true
                     }
                     Keys.onReleased: event => {
-                        if (enterHeld && !event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
-                            enterHeld = false
+                        if (enterKey === event.key && !event.isAutoRepeat) {
+                            enterKey = 0
                             event.accepted = true
                             picker.finish(true)
                         }
@@ -180,6 +187,7 @@ ApplicationWindow {
                 onActivated: picker.finish(false)
             }
             ConsentButton {
+                id: confirmButton
                 Layout.preferredHeight: root.compact ? 30 : implicitHeight
                 label: qsTr("Use Color")
                 primary: true

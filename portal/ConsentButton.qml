@@ -17,15 +17,16 @@ Item {
     Accessible.role: Accessible.Button
     Accessible.name: label
 
-    // A completed keyboard or pointer gesture makes this one-shot decision.
-    onActiveFocusChanged: { if (!activeFocus) pressedKey = 0 }
-    onPointerBoundsChanged: pointerArmed = false
-    onPointerChoiceChanged: pointerArmed = false
-    onDecisionRevisionChanged: {
+    // A press belongs to the choice that was visible when it began.
+    function cancelPending() {
         pointerArmed = false
         pressedKey = 0
     }
-    onEnabledChanged: if (!enabled) pointerArmed = false
+    onActiveFocusChanged: { if (!activeFocus) pressedKey = 0 }
+    onPointerBoundsChanged: pointerArmed = false
+    onPointerChoiceChanged: cancelPending()
+    onDecisionRevisionChanged: cancelPending()
+    onEnabledChanged: if (!enabled) cancelPending()
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             if (!event.isAutoRepeat) pressedKey = event.key

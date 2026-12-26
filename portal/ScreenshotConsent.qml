@@ -184,6 +184,7 @@ ApplicationWindow {
                      : captureMode === "color" ? qsTr("Choose Color")
                      : captureMode === "region" ? qsTr("Select Region") : qsTr("Allow Once")
                 primary: true
+                pointerChoice: root.selectedSource
                 enabled: !root.casting || root.selectedSource >= 0
                 opacity: enabled ? 1 : 0.5
                 onActivated: review.finish(true, root.casting ? root.selectedSource : 0)

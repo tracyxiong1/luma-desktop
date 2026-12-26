@@ -114,6 +114,7 @@ ApplicationWindow {
             ConsentButton {
                 Layout.preferredHeight: root.compact ? 30 : implicitHeight
                 label: qsTr("Preview Window")
+                pointerChoice: windows.currentIndex
                 enabled: windows.currentIndex >= 0
                 primary: true
                 opacity: enabled ? 1 : 0.5

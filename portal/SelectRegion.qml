@@ -65,7 +65,11 @@ ApplicationWindow {
             onActivated: index => picker.selectScope(index)
             Connections {
                 target: picker
-                function onChanged() { captureArea.currentIndex = picker.scopeIndex }
+                function onChanged() {
+                    preview.enterKey = 0
+                    confirmButton.cancelPending()
+                    captureArea.currentIndex = picker.scopeIndex
+                }
             }
         }
 
@@ -197,6 +201,7 @@ ApplicationWindow {
             onActivated: picker.finish(false)
         }
         ConsentButton {
+            id: confirmButton
             Layout.row: 3
             Layout.column: 3
             Layout.preferredHeight: root.compact ? 30 : implicitHeight
