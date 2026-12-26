@@ -4681,8 +4681,12 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 actor = accessibility(session, run)
                 wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
 
+                def scan_label(name, size=3):
+                    # These .txt fixtures have a known MIME type, as in verify-files-kinds.
+                    return f'{name}, plain text document, {size} B'
+
                 def object_path(name, size=3):
-                    return actor.node(f'{name}, File, {size} B')['path']
+                    return actor.node(scan_label(name, size))['path']
 
                 def refreshed(previous, matches):
                     def observed():
@@ -4719,12 +4723,12 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 before = files()['generation']
                 inserted.unlink()
                 refreshed(before, lambda rows: [row['name'] for row in rows] == list(original_paths))
-                assert not actor.find('aa.txt, File, 3 B')
+                assert not actor.find(scan_label('aa.txt'))
                 assert {name: object_path(name, 7 if name == 'm.txt' else 3)
                         for name in original_paths} == original_paths
                 record('watcher removes a row and preserves the original accessible objects')
 
-                accessible_names = {name: f'{name}, File, {7 if name == "m.txt" else 3} B'
+                accessible_names = {name: scan_label(name, 7 if name == 'm.txt' else 3)
                                     for name in original_paths}
                 initial_nodes = {name: actor.node(label) for name, label in accessible_names.items()}
                 assert {node['role'] for node in initial_nodes.values()} == {'list item'}
