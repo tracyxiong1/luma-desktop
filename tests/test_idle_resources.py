@@ -152,6 +152,44 @@ class ConnectionTests(unittest.TestCase):
 
 
 class IdleWindowTests(unittest.TestCase):
+    def test_control_sampling_requires_a_fresh_reply_of_the_right_size_and_identity(self):
+        state = dict(windows=[dict(role='application', pid=100, mapped=True, buffer=True, id=42)])
+        remote = dict(phase='fenced', allows_input=False, lease_generation=2, terminal_count=2)
+        metrics = dict(remote_input=remote, frame_trace=dict(enabled=True, generation=1, total=0,
+                                                          samples=[], overwritten=0))
+        result = dict(windows=[42], after=WINDOWS['counters'](metrics))
+        control = SimpleNamespace(snapshot=None, state=lambda: dict(state=state), request=lambda command: metrics)
+        sample = WINDOWS['control_round_trips']
+        sample(control, 100, None, result, 2)
+        self.assertEqual(len(result['control_round_trips']), 2)
+        self.assertTrue(all(r['snapshot_bytes'] < 65536 for r in result['control_round_trips']))
+        control.snapshot = control.state()
+        control.state = lambda: control.snapshot
+        with self.assertRaisesRegex(ValueError, 'fresh snapshot'):
+            sample(control, 100, None, result, 1)
+        control.state = lambda: dict(state=state, padding='x'*65536)
+        with self.assertRaisesRegex(ValueError, 'budget'):
+            sample(control, 100, None, result, 1)
+        state['windows'][0]['id'] = 43
+        with self.assertRaisesRegex(ValueError, 'original windows'):
+            sample(control, 100, None, result, 1)
+
+    def test_sampling_a_streamed_snapshot_rejects_a_new_lease(self):
+        app = dict(role='application', mapped=True, buffer=True)
+        windows = [dict(app, pid=100, id=42)] + [dict(app, id=i, pid=101, title='😀'*512) for i in range(22)]
+        remote = dict(phase='fenced', allows_input=False, lease_generation=2, terminal_count=2)
+        metrics = dict(remote_input=remote, frame_trace=dict(enabled=True, generation=1, total=0,
+                                                          samples=[], overwritten=0))
+        result = dict(windows=[*range(22), 42], after=WINDOWS['counters'](metrics))
+        control = SimpleNamespace(snapshot=None, state=lambda: dict(state=dict(windows=windows), padding='x'*24000),
+                                  request=lambda command: metrics)
+        sample = WINDOWS['control_round_trips']
+        sample(control, 100, 101, result, 1)
+        self.assertGreater(result['control_round_trips'][0]['snapshot_bytes'], 65536)
+        remote['lease_generation'] += 1
+        with self.assertRaisesRegex(ValueError, 'ownership'):
+            sample(control, 100, 101, result, 1)
+
     def test_count_only_the_original_editor_and_buffered_fixture_windows(self):
         app = dict(role='application', mapped=True, buffer={'width': 80})
         state = dict(windows=[dict(app, id=42, pid=100), dict(app, id=43, pid=102, role='shell')])
