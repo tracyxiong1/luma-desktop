@@ -48,9 +48,9 @@ def hd(desk, viewer, count):
     return viewer.hd_connection(desk.session, desk.control, desk.owner(), desk.leases[-1], scale=2)
 
 
-def reconnect(desk, viewer, result):
+def reconnect(desk, viewer, result, *, count=1):
     previous = desk.owner()
-    assert hd(desk, viewer, 1) == result['initial']
+    assert hd(desk, viewer, count) == result['initial']
     desk.page.locator('#disconnect').click()
     wait(lambda: desk.owner()['phase'] == 'fenced', 'the previous browser lease reaches its fence')
     assert len(viewer.handshakes) == 1
@@ -61,7 +61,7 @@ def reconnect(desk, viewer, result):
     desk.ready()
     current = desk.owner()
     result['lease'] = DIRECT['check_lease'](previous, current)
-    result['reconnected'] = hd(desk, viewer, 2)
+    result['reconnected'] = hd(desk, viewer, count+1)
     wait(lambda: DIRECT['clean_seat'](desk.control.request('metrics')), 'no stuck input after reconnect')
     wait_for_frame_encoding(log, 'tight', offset)
     assert desk.post('/files/list', lease=previous['browser_lease']) == (409, {'error':'stale_connection'})
@@ -130,7 +130,104 @@ def exercise(desk, viewer, target, base, result):
     result.update(bytes=len(PAYLOAD), sha256=digest(saved), encoding='tight', same_window=True)
 
 
-def verify(base, target, firefox, result):
+def exercise_batch_reconnect(desk, viewer, result):
+    """Lose the second file's two replies while an earlier conflict stays queued."""
+    page = desk.page
+    inbox, staging = (desk.run/'remote-files'/name for name in ('Inbox', '.staging'))
+    conflict, target, last = (inbox/name for name in ('batch-conflict', 'batch-resumed', 'batch-last'))
+    conflict.write_bytes(b'original')
+    original = conflict.stat().st_ino
+    prefix = 0x10003
+    upload = desk.panel.locator('#files-upload')
+    endpoint = desk.base + '/files/upload/resume'
+    attempts, probes = [], []
+    trace = result['batch_reconnect'] = dict(replies=[], reconnects=[])
+
+    def progress(request):
+        if request.url == desk.base + '/files/upload/progress':
+            offer = request.post_data_json
+            if offer['name'] == target.name and not offer.get('live') and not offer.get('pause'):
+                probes.append((offer['lease'], offer['ticket']))
+
+    def interrupt(route):
+        request = route.request
+        headers = request.headers
+        if headers.get('x-luma-name') != target.name:
+            route.continue_()
+            return
+        offset = int(headers['x-luma-upload-offset'])
+        attempts.append((headers['x-luma-lease'], headers['x-luma-upload'], offset))
+        if len(attempts) > 2:
+            route.continue_()
+            return
+        # Only forward bytes supplied by the actual browser. A driver which
+        # omits the Blob is insufficient evidence of the requested offset.
+        body = request.post_data_buffer
+        try:
+            assert body == PAYLOAD[offset:]
+            if len(attempts) == 1:
+                body = body[:prefix]
+            reply = route.fetch(headers={k:v for k,v in headers.items() if k != 'content-length'},
+                                post_data=body, max_redirects=0)
+            trace['replies'].append(dict(offset=offset, bytes=len(body), intercepted_body=True,
+                                         status=reply.status, progress=reply.json()))
+        finally:
+            # The actual gateway has answered. Only this viewer misses its reply.
+            route.abort()
+
+    page.on('request', progress)
+    page.route(endpoint, interrupt)
+    try:
+        desk.button.click()
+        picker = desk.panel.locator('#files-input')
+        expect(picker).to_be_enabled()
+        picker.set_input_files([dict(name=file.name, mimeType='application/octet-stream', buffer=data)
+                                for file, data in ((conflict, b'replacement'), (target, PAYLOAD), (last, b'last'))])
+        for index, (offset, stop) in enumerate(((0, prefix), (prefix, len(PAYLOAD)))):
+            upload.press('Enter')
+            expect(desk.status).to_have_text('已上传 0 个，剩余 3 个。')
+            assert len(attempts) == len(trace['replies']) == index+1
+            ticket = attempts[0][1]
+            assert attempts[index] == (desk.leases[-1], ticket, offset)
+            reply = trace['replies'][index]
+            assert reply['bytes'] == stop-offset and reply['status'] == (201 if index else 202)
+            assert reply['progress'] == dict(offset=stop, complete=bool(index))
+            assert conflict.read_bytes() == b'original' and not last.exists()
+            if not index:
+                part, = staging.glob('upload-*')
+                assert part.read_bytes() == PAYLOAD[:prefix] and not target.exists()
+            else:
+                assert target.read_bytes() == PAYLOAD and not any(staging.iterdir())
+                published = target.stat().st_ino
+            desk.close_panel()
+            old = desk.leases[-1]
+            check = dict(initial=hd(desk, viewer, index+2))
+            reconnect(desk, viewer, check, count=index+2)
+            trace['reconnects'].append(check['lease'])
+            offer = dict(ticket=ticket, name=target.name, size=len(PAYLOAD))
+            assert desk.post('/files/upload/progress', offer, lease=old) == (409, {'error':'stale_connection'})
+            desk.button.click()
+            expect(upload).to_be_enabled()
+            expect(upload).to_have_text('重试剩余 3 个文件')
+
+        upload.press('Enter')
+        expect(desk.status).to_have_text('已上传 2 个，剩余 1 个。')
+        expect(upload).to_have_text('重试剩余 1 个文件')
+        expect(desk.panel.locator('#files-results')).to_contain_text(target.name+' · 已存入远端 Remote Inbox。')
+        assert len(attempts) == 2 and probes == [(lease, ticket) for lease in desk.leases[-2:]]
+        assert target.stat().st_ino == published and target.read_bytes() == PAYLOAD
+        assert conflict.stat().st_ino == original and conflict.read_bytes() == b'original'
+        assert last.read_bytes() == b'last' and not any(staging.iterdir())
+        desk.close_panel()
+        assert hd(desk, viewer, 4) == check['reconnected'] and not desk.errors
+        assert files_identity(desk.state()) == result['window']
+        trace.update(progress_checks=len(probes), single_publication=True, conflict_preserved=True)
+    finally:
+        page.unroute(endpoint, interrupt)
+        page.remove_listener('request', progress)
+
+
+def verify(base, target, firefox, result, *, batch_reconnect=False):
     run, home, browser_home = base/'session', base/'home', base/'browser-home'
     home.mkdir(mode=0o700)
     (browser_home/'Downloads').mkdir(parents=True)
@@ -159,6 +256,8 @@ def verify(base, target, firefox, result):
                 desk = FILES['Viewer'](run, session, control, browser.page, viewer_url=link)
                 browser.focus()
                 exercise(desk, viewer, target, base, result)
+                if batch_reconnect:
+                    exercise_batch_reconnect(desk, viewer, result)
     assert process.returncode == 0 and not (run/'remote-url').exists()
     result['cleanup'] = True
 
@@ -167,6 +266,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, required=True, metavar=('STORE', 'NAME'))
     parser.add_argument('--firefox-executable', type=Path, help='exercise the Playwright Firefox fixture separately')
+    parser.add_argument('--batch-reconnect', action='store_true',
+                        help='also resume a conflicted batch after losing a partial and a final upload reply')
     args = parser.parse_args()
     if not __debug__:
         parser.error('assertions required')
@@ -184,10 +285,12 @@ def main():
                   bundle={key: target.manifest[key] for key in ('name', 'commit', 'payload')},
                   driver_sha256={name: digest(ROOT/'scripts'/name) for name in names})
     try:
-        verify(base, target, firefox, result)
-        target.check_seal(result)
-        result['sources_unchanged'] = result['driver_sha256'] == {name: digest(ROOT/'scripts'/name) for name in names}
-        assert result['sources_unchanged']
+        try:
+            verify(base, target, firefox, result, batch_reconnect=args.batch_reconnect)
+        finally:
+            target.check_seal(result)
+            result['sources_unchanged'] = result['driver_sha256'] == {name: digest(ROOT/'scripts'/name) for name in names}
+            assert result['sources_unchanged']
         result['passed'] = True
     except Exception as error:
         result['failure'] = dict(kind=type(error).__name__,
