@@ -366,17 +366,7 @@ static void check_split_scroll(rfbScreenInfoPtr screen, rfbClientPtr client,
     sraRgnMakeEmpty(client->copyRegion);
 }
 
-// Send the same sealed partial frame as the compositor while the viewer
-// has requested only its one-pixel connection probe.
-static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
-                               const void *pixels, uint16_t width, uint16_t height, int prepare) {
-    int channel[2], waiting = -1, previous = viewer;
-    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
-    viewer = channel[1];
-    sraRgnMakeEmpty(client->requestedRegion);
-    sraRegion *probe = sraRgnCreateRect(0, 0, 1, 1);
-    sraRgnOr(client->requestedRegion, probe);
-    sraRgnDestroy(probe);
+static void send_partial(int peer, const void *pixels, uint16_t width, uint16_t height) {
     int fd = memfd_create("scroll-test", MFD_ALLOW_SEALING);
     size_t size = (size_t)width * height * 4;
     assert(fd >= 0 && write(fd, pixels, size) == (ssize_t)size);
@@ -393,8 +383,46 @@ static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
     item->cmsg_type = SCM_RIGHTS;
     item->cmsg_len = CMSG_LEN(sizeof(fd));
     memcpy(CMSG_DATA(item), &fd, sizeof(fd));
-    assert(sendmsg(channel[1], &msg, 0) == sizeof(header));
+    assert(sendmsg(peer, &msg, 0) == sizeof(header));
     close(fd);
+}
+
+// An N response can cross the disconnect in either direction. It must not
+// start a new viewer, change its framebuffer or request another update.
+static void check_retired_pull(rfbScreenInfoPtr screen) {
+    int channel[2], waiting = -1;
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
+    viewer = channel[1];
+    disconnected(NULL);
+    assert(!resume_capture(channel[0], NULL));
+    char byte;
+    assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'D');
+    uint32_t stale = ~backing[Y][X];
+    for (int i = 0; i < 2; ++i) {
+        int peer = i ? channel[1] : -1;
+        waiting = peer;
+        send_partial(channel[1], &stale, 1, 1);
+        assert(!frame(channel[0], screen, &waiting));
+        assert(waiting == peer && viewer < 0 && backing[Y][X] != stale);
+        assert(!resume_capture(channel[0], NULL));
+        assert(recv(channel[1], &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    }
+    close(channel[0]);
+    close(channel[1]);
+}
+
+// Send the same sealed partial frame as the compositor while the viewer
+// has requested only its one-pixel connection probe.
+static void check_probe_pacing(rfbScreenInfoPtr screen, rfbClientPtr client,
+                               const void *pixels, uint16_t width, uint16_t height, int prepare) {
+    int channel[2], waiting = -1, previous = viewer;
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel));
+    viewer = channel[1];
+    sraRgnMakeEmpty(client->requestedRegion);
+    sraRegion *probe = sraRgnCreateRect(0, 0, 1, 1);
+    sraRgnOr(client->requestedRegion, probe);
+    sraRgnDestroy(probe);
+    send_partial(channel[1], pixels, width, height);
     assert(!frame(channel[0], screen, &waiting));
     assert(!sraRgnEmpty(client->copyRegion));
     assert(awaiting_copy == prepare && awaiting_pull == !prepare);
@@ -2186,6 +2214,7 @@ int main(int argc, char **argv) {
     rfbScreenInfoPtr screen = rfbGetScreen(&argc, argv, PITCH, ROWS, 8, 3, 4);
     assert(screen);
     screen->frameBuffer = (char *)backing;
+    check_retired_pull(screen);
     if (argc == 2 && !strcmp(argv[1], "--bench-pane")) {
         int sockets[2];
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);

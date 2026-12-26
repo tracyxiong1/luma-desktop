@@ -141,6 +141,13 @@ impl FrameExport {
                         state.needs_redraw |=
                             cmd[0] == b'F' || exporter.pending_damage.get().is_some();
                     }
+                    // The viewer retired. Keep accumulated damage and any fresh
+                    // connection's F, including its recovery authorization.
+                    Ok((1, _)) if cmd[0] == b'D' => {
+                        if exporter.request.get() == Some(b'N') {
+                            exporter.request.set(None);
+                        }
+                    }
                     Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
                     _ => {
                         exporter.registration.take();

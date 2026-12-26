@@ -30,6 +30,7 @@ enum { MAX_GRID_PIXELS = 768 * 1024, MAX_SCROLL_PIXELS = 2 * 1024 * 1024 };
 static int viewer = -1;
 static int awaiting_pull = 0;
 static int awaiting_copy = 0;
+static int cancel_pull = 0;
 static int pull_count, fast_intervals;
 static int64_t last_pull_ms, pipeline_until_ms;
 
@@ -1194,6 +1195,7 @@ static void disconnected(rfbClientPtr client) {
     free(last_dense);
     last_dense = NULL;
     last_dense_length = 0;
+    if (viewer >= 0) cancel_pull = 1;
     viewer = -1;
     awaiting_copy = 0;
     awaiting_pull = 0;
@@ -2073,6 +2075,12 @@ static int copy_request_ready(rfbClientPtr client, int peer, short events) {
 }
 
 static int resume_capture(int channel, rfbClientPtr client) {
+    // Retire a possible outstanding N on the same ordered channel, before
+    // the next accept can send F. A reply already in flight is dropped by frame().
+    if (cancel_pull) {
+        cancel_pull = 0;
+        return send(channel, "D", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+    }
     if (awaiting_copy && client) {
         if (!sraRgnEmpty(client->copyRegion)) return 0;
         awaiting_copy = 0;
