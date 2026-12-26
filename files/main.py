@@ -32,6 +32,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from standard_folders import LOCATIONS, SIDEBAR_LOCATIONS, standard_folders
 from appearance import Appearance
+from font_profile import take_files_profile
 from atspi_announcements import announcement_listeners
 from desktop_catalog import normalize_uri
 from filename_jump import find_name_prefix, fold_name
@@ -2712,6 +2713,7 @@ class FilesWindows(QObject):
 
 
 def main():
+    verified_fonts = take_files_profile()
     os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory')
@@ -2757,7 +2759,7 @@ def main():
     app.setApplicationName('Luma Files')
     app.setApplicationDisplayName(app.translate('Files', 'Files'))
     app.setDesktopFileName('org.luma.Files')
-    appearance = Appearance(app, multiple_engines=True)
+    appearance = Appearance(app, verified_fonts=verified_fonts, multiple_engines=True)
     outputs = OutputObserver(app)
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')

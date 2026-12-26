@@ -39,6 +39,7 @@ from desktop_catalog import EntryError, desktop_paths, scan_catalog,read_entry,r
 from launcher_pinyin import pinyin_forms
 from application_content import FOLDER_HANDLER,TERMINAL_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
+from font_profile import FILES_FONTS_ENV, verified_profile_fd
 from usage_store import UsageStore, can_limit_launches
 
 MAX_MESSAGE = 16384
@@ -225,13 +226,15 @@ class Peer:
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
                  owned_processes=(), recovery=None, document_recovery=None, portal_socket=None,
-                 usage_state=None):
+                 usage_state=None, files_fonts=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
         self.environment.pop('LUMA_CONTROL_TOKEN', None)
         self.environment.pop(WORKER_PID, None)
         self.environment.pop(WORKER_CAPABILITY, None)
+        self.environment.pop(FILES_FONTS_ENV, None)
+        self.files_fonts = files_fonts
         self.environment.pop('DISPLAY', None)
         self.environment.pop('XAUTHORITY', None)
         # Generic X11 applications may use only this session's private server.
@@ -1159,6 +1162,14 @@ class ApplicationService(NativeWindowOwners):
                 if self.peers.get(peer.socket.fileno()) is peer:
                     self.reply_commit(peer, request, result)
 
+    def files_font_record(self, slot):
+        # A desktop ID alone does not establish which program will run.
+        if (self.files_fonts is None or slot.desktop_id != FOLDER_HANDLER or slot.content is not None
+                or slot.desktop_action or slot.portal_sequence):
+            return None
+        command, record = self.files_fonts
+        return record if slot.argv == command else None
+
     def spawn(self, slot, plan, claim, *, portal_readers=(), portal_activation_token=''):
         go_read = go_write = status_read = status_write = None
         content_fd=None
@@ -1208,10 +1219,11 @@ class ApplicationService(NativeWindowOwners):
             command.extend(['--',*slot.argv])
             slot.execution_state = 'spawning'
             slot.state, slot.detail = 'starting', 'Starting…'
-            with (directory/'output.log').open('wb') as log:
+            with ((directory/'output.log').open('wb') as log,
+                  verified_profile_fd(self.files_font_record(slot), files_environment=environment) as font_fd):
                 slot.process = OwnedApplicationProcess(subprocess.Popen(command, cwd=slot.cwd,
                     env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                    pass_fds=tuple(fd for fd in (go_read, status_write, content_fd, *portal_readers)
+                    pass_fds=tuple(fd for fd in (go_read, status_write, content_fd, font_fd, *portal_readers)
                                    if fd is not None)), reap_authorized=False)
             self.children.append(slot.process)
             os.close(go_read); go_read = None

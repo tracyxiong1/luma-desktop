@@ -1,5 +1,5 @@
 """Locked, process-local font assets; no host fontconfig changes."""
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import json
@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / 'dependencies/fonts/source.json'
 CURRENT = ROOT / '.local/fonts-current'
 VERIFIED_FONTS_FD_ENV = 'LUMA_SHELL_VERIFIED_FONTS_FD'
+FILES_FONTS_ENV = 'LUMA_FILES_VERIFIED_FONTS'
 _PROFILE_SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
 _MAX_PROFILE_RECORD = 64 * 1024
 
@@ -78,7 +79,7 @@ def validate(directory, verified=None):
 
 
 def prepare_verified_profile(directory, *, session_stamp):
-    """Seal a fully validated profile record for the session's Shell children."""
+    """Keep immutable validated bytes for the lifetime of one session generation."""
     directory = Path(directory).resolve(strict=True)
     profile = _locked_profile(directory)
     paths = _asset_paths(directory, profile['files'])
@@ -92,17 +93,44 @@ def prepare_verified_profile(directory, *, session_stamp):
     if validate(directory) != profile or _profile_identities(directory, paths) != before:
         return None
     record = json.dumps(dict(profile=profile, identities=before)).encode()
-    if len(record) > _MAX_PROFILE_RECORD:
-        return None
+    return record if len(record) <= _MAX_PROFILE_RECORD else None
+
+
+def _seal_profile(record, files_environment):
     fd = os.memfd_create('luma-verified-fonts', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     try:
-        if os.write(fd, record) != len(record):
+        if fd < 3 or os.write(fd, record) != len(record):
             raise OSError('Incomplete verified font profile')
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _PROFILE_SEALS)
+        if files_environment is not None:
+            files_environment[FILES_FONTS_ENV] = files_profile_hint(fd)
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+@contextmanager
+def verified_profile_fd(record, *, files_environment=None):
+    """Own a single launch descriptor. Setup failures fall back to full hashing."""
+    fd = None
+    if files_environment is not None:
+        files_environment.pop(FILES_FONTS_ENV, None)
+    try:
+        if record is not None:
+            with suppress(OSError):
+                fd = _seal_profile(record, files_environment)
+        yield fd
+    finally:
+        if fd is not None:
+            if files_environment is not None:
+                files_environment.pop(FILES_FONTS_ENV, None)
+            os.close(fd)
+
+
+def files_profile_hint(fd):
+    info = os.fstat(fd)
+    return f'{fd}:{info.st_dev}:{info.st_ino}'
 
 
 def read_verified_profile(fd):
@@ -120,3 +148,20 @@ def read_verified_profile(fd):
     finally:
         with suppress(OSError, OverflowError):
             os.close(fd)
+
+
+def take_files_profile():
+    """Consume only the descriptor inherited by a managed Files launch."""
+    value = os.environ.pop(FILES_FONTS_ENV, None)
+    if not value or not os.environ.get('LUMA_APPLICATION_INSTANCE'):
+        return None
+    try:
+        fd, device, inode = map(int, value.split(':'))
+        if fd > 2 and os.get_inheritable(fd):
+            # A stale environment value must not close an unrelated descriptor.
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) == (device, inode):
+                return read_verified_profile(fd)
+    except (OSError, ValueError, OverflowError):
+        pass
+    return None

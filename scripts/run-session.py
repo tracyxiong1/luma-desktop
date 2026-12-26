@@ -36,7 +36,8 @@ from mime_preferences import prepare as prepare_mime_preferences
 from orca_runtime import ORCA_RUNTIME, OrcaRuntime, ScreenReader, verify_stock_orca
 from profile_record import read_private_json, write_private_json
 from qt_runtime import prepare as prepare_qt
-from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
+from font_profile import (CURRENT as FONT_PROFILE, FILES_FONTS_ENV, VERIFIED_FONTS_FD_ENV,
+                          prepare_verified_profile, verified_profile_fd)
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, HeadlessCapture, RemoteSupervisor, SourceFailure, StockCapture
 from remote_files import FileTransfer
@@ -794,6 +795,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
     env.pop(VERIFIED_FONTS_FD_ENV, None)
+    env.pop(FILES_FONTS_ENV, None)
     env.pop('LUMA_SESSION_LOCKER', None)
     env.pop('LUMA_BUILTIN_LOCKER_WATCHDOG', None)
     env.pop('LUMA_RECOVERY_START_LOCKED', None)
@@ -876,7 +878,7 @@ def launch_generation(parser, args, core_recovery=None):
     session_bus = None
     appmenu = None
     notification_broker = None
-    verified_fonts_fd = None
+    verified_fonts = None
     core_health = None
     frame_peer = None
     frame_supervisor = None
@@ -1442,7 +1444,7 @@ def launch_generation(parser, args, core_recovery=None):
         # The first validation hashes every locked asset. Replacement Shells
         # can reuse it only while the exact on-disk profile still matches.
         with suppress(OSError, ValueError, KeyError, TypeError):
-            verified_fonts_fd = prepare_verified_profile(env['LUMA_FONT_PROFILE'], session_stamp=run.stat())
+            verified_fonts = prepare_verified_profile(env['LUMA_FONT_PROFILE'], session_stamp=run.stat())
 
         def launch_shell(name):
             nonlocal shell_health, shell_started_ns, shell_stop_reason
@@ -1453,11 +1455,12 @@ def launch_generation(parser, args, core_recovery=None):
                 notification_fd = notification_child.fileno()
                 child_env = dict(shell_env, LUMA_SHELL_HEALTH_FD=str(fd), LUMA_NOTIFICATION_FD=str(notification_fd))
                 child_fds = (fd, notification_fd)
-                if verified_fonts_fd is not None:
-                    child_env[VERIFIED_FONTS_FD_ENV] = str(verified_fonts_fd)
-                    child_fds += (verified_fonts_fd,)
-                process = launch([str(ROOT / ".local/venv/bin/python"), "shell/launch.py"], name,
-                                 child_env, pass_fds=child_fds)
+                with verified_profile_fd(verified_fonts) as font_fd:
+                    if font_fd is not None:
+                        child_env[VERIFIED_FONTS_FD_ENV] = str(font_fd)
+                        child_fds += (font_fd,)
+                    process = launch([str(ROOT / ".local/venv/bin/python"), "shell/launch.py"], name,
+                                     child_env, pass_fds=child_fds)
             except BaseException:
                 parent.close()
                 notification_peer.close()
@@ -1645,6 +1648,7 @@ def launch_generation(parser, args, core_recovery=None):
             portal_worker, portal_launcher = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
+            files_fonts=(tuple(files_command), verified_fonts) if verified_fonts is not None else None,
             document_recovery=documents, portal_socket=portal_worker,
             usage_state=env['XDG_STATE_HOME'] if args.with_usage_time else None,
             owned_processes=[process for process in (demo, gtk, gtk4, x11) if process is not None])
@@ -2621,8 +2625,6 @@ def launch_generation(parser, args, core_recovery=None):
     finally:
         signal.signal(signal.SIGTERM, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
         signal.signal(signal.SIGINT, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
-        if verified_fonts_fd is not None:
-            os.close(verified_fonts_fd)
         gateway_signalled = False
         if gateway is not None:
             try:

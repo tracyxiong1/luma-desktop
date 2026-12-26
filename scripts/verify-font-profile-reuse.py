@@ -43,16 +43,14 @@ def main():
                     raise AssertionError('fixture did not reach a new filesystem tick')
                 time.sleep(.005)
                 os.utime(session)
-            fd = font_profile.prepare_verified_profile(directory, session_stamp=stamp)
-            assert fd is not None
-            try:
+            serialized = font_profile.prepare_verified_profile(directory, session_stamp=stamp)
+            with font_profile.verified_profile_fd(serialized) as fd:
+                assert fd is not None
                 with patch.object(font_profile, 'file_info', side_effect=AssertionError('unexpected rehash')):
                     for _ in range(2):
                         record = font_profile.read_verified_profile(os.dup(fd))
                         assert record is not None
                         assert font_profile.validate(directory, record)['files'][font.name] == expected
-            finally:
-                os.close(fd)
             print('sealed record can be read by successive children without rehashing unchanged fonts')
 
             before = font.stat()
