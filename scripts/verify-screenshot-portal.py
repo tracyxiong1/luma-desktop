@@ -398,6 +398,52 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         await bus.wait_for_disconnect()
 
 
+async def hold_picker(desktop, access, images, client, handle, window, label, initial, changed, result, record):
+    from validation_portal_order import held_button
+
+    evidence = result['held_selection'] = {}
+    access.node(initial)
+    gesture = result['hold_picker']
+    if gesture == 'pointer':
+        with held_button(desktop, access, window, label, evidence):
+            desktop.send('key', 'Right')
+            access.node(changed)
+            evidence['changed'] = True
+    elif gesture == 'keyboard':
+        desktop.send('keydown', 'Return')
+        try:
+            desktop.send('key', 'Right')
+            access.node(changed)
+            evidence['changed'] = True
+        finally:
+            desktop.send('keyup', 'Return')
+    else:
+        assert gesture == 'enter-pair'
+        # Two real depressed keys. The old keypad press lost its focus,
+        # so its release must not finish a newer Return gesture.
+        desktop.send('keydown', 'KP_Enter')
+        try:
+            desktop.send('key', 'Tab', 'Shift_L+Tab')
+            access.node('Desktop snapshot. Use the arrow keys to move the selection.', focused=True)
+            desktop.send('keydown', 'Return')
+        finally:
+            desktop.send('keyup', 'KP_Enter')
+    try:
+        await asyncio.sleep(.35)
+        reply = client.replies.get(handle)
+        evidence.update(status=reply[0] if reply else None, outputs=list(reply[1]) if reply else [],
+                        files=len(list(images.iterdir())))
+        current = desktop.window(PROMPT)
+        assert current and current['id'] == window['id'] and reply is None and not evidence['files'], evidence
+    finally:
+        if gesture == 'enter-pair':
+            desktop.send('key', 'Tab', 'keyup', 'Return', 'key', 'Shift_L+Tab')
+    if gesture != 'enter-pair':
+        desktop.send('key', 'Left')
+    access.node(initial)
+    record('a changed selection or a mismatched release cannot authorize a held picker decision')
+
+
 async def picker_order(desktop, access, images, client, open_picker, action, result, record):
     from validation_portal_order import button_box, cancel_first, focus_cancel
 
@@ -551,6 +597,9 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
         frame('02-picker')
         inspect_picker(handle)
         a11y.node(f'{center}, {y}')
+        if result['hold_picker']:
+            await hold_picker(desktop, a11y, images, client, handle, picker, 'Use Color',
+                              f'{center}, {y}', f'{center+1}, {y}', result, record)
         a11y.node('#%02X%02X%02X' % right)
         loupe = a11y.node('Magnified pixels')
         confirm = None
@@ -771,6 +820,10 @@ async def exercise_region(desktop, directory, commands, result, record):
         assert not list(images.iterdir())
         w, h = original.size
         a11y.node(f'{w//4}, {h//4} · {w//2} × {h//2}')
+        if result['hold_picker']:
+            await hold_picker(desktop, a11y, images, client, handle, window, 'Capture',
+                              f'{w//4}, {h//4} · {w//2} × {h//2}', f'{w//4+1}, {h//4} · {w//2} × {h//2}',
+                              result, record)
         desktop.send('key', 'Right', 'Down', 'Shift_L+Right', 'Shift_L+Up')
         selection = f'{w//4+1}, {h//4+1} · {w//2+1} × {h//2-1}'
         a11y.node(selection)
@@ -999,6 +1052,8 @@ def main():
                         help='exercise a default cancellation ahead of a click with an active AT-SPI key listener')
     parser.add_argument('--picker-order', action='store_true',
                         help='test cancellation ahead of a click in the approved color or region picker')
+    parser.add_argument('--hold-picker', choices=('pointer', 'keyboard', 'enter-pair'),
+                        help='exercise held input while the proposed capture changes')
     parser.add_argument('--picker-qt', choices=('luma', 'upstream'),
                         help='check the picker runtime and verify consent (defaults to Luma Qt)')
     parser.add_argument('--remote-input', action='store_true')
@@ -1022,6 +1077,8 @@ def main():
         parser.error('--consent-order requires --compact-consent --remote-input')
     if args.picker_order and not (args.remote_input and (args.pick_color or args.region) and not args.dual_output):
         parser.error('--picker-order requires a single output, --remote-input and --pick-color or --region')
+    if args.hold_picker and not (args.pick_color or (args.region and args.hold_picker != 'enter-pair')):
+        parser.error('--hold-picker requires --pick-color or --region, and enter-pair is specific to --pick-color')
     product, launch = ROOT, HELPERS['launch']
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -1048,6 +1105,7 @@ def main():
         inputs.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
                   consent_order=args.consent_order, picker_order=args.picker_order, fullscreen_notes=args.fullscreen_notes,
+                  hold_picker=args.hold_picker,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
                   profile=args.profile, compositor_sha256=sha(product/'target'/args.profile/'luma-compositor'),

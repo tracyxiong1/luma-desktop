@@ -26,7 +26,7 @@ from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
 from session_profile import SessionProfile
-from validation import focus_control_center, supervised_shell_entry, wait
+from validation import focus_control_center, record_bundle_seal, supervised_shell_entry, wait
 from validation_remote import RemoteInput
 from validation_screencast import add_bundle_arguments, select_bundle
 
@@ -793,6 +793,54 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator()
         record('canceling the two-display chooser never starts a stream')
 
+        if result.get('hold_source'):
+            from validation_portal_order import button_box, held_button
+            share, handle = await begin()
+            window = prompt()
+            evidence = result['held_source'] = {}
+            with closing(Accessibility(session, desk.run)) as access:
+                # The backend created the Wayland socketpair, so peer
+                # credentials identify the parent rather than its Qt child.
+                backend = Path('/proc', str(session['portal_backend_pid']))
+                children = (backend/'task'/backend.name/'children').read_text().split()
+                prompt_path = os.fsencode(runtime.parents[2]/'scripts/portal_screenshot_ui.py')
+                pid, = (int(child) for child in children
+                        if prompt_path in Path('/proc', child, 'cmdline').read_bytes().split(b'\0'))
+                access.request('retarget', pid=pid)
+                access.node('Cancel', focused=True)
+                desk.send('key', 'Shift_L+Tab', 'space', 'Home', 'Return')
+                access.node('Source to share', focused=True)
+                access.node('Share Display')
+                box = button_box(access, window['title'], 'Source to share')
+                x, y = desk.hit_point(window, dict(box, width=0, height=0))
+
+                def source_image():
+                    return image().crop((x, y, x+box['width'], y+box['height'])).tobytes()
+
+                with held_button(desk, access, window, 'Share Display', evidence):
+                    first = source_image()
+                    desk.send('key', 'Down')
+                    wait(lambda: source_image() != first, 'selected display changes while Share is held')
+                    evidence['changed'] = True
+                await asyncio.sleep(.35)
+                evidence.update(stream=pipe.exists(), indicator=bool(indicator()),
+                                reply=client.replies.get(handle, [None])[0])
+                if evidence['reply'] == 0:
+                    (_, selected), = client.replies[handle][1]['streams'].value
+                    evidence['shared_position'] = selected['position'].value
+                    evidence['expected_second'] = [outputs[1]['x'], outputs[1]['y']]
+                assert prompt() and prompt()['id'] == window['id'] and not pipe.exists() and not indicator(), evidence
+                assert handle not in client.replies, evidence
+                desk.click(window, button_box(access, window['title'], 'Share Display'))
+            code, details = await client.response(handle)
+            assert code == 0
+            (_, properties), = details['streams'].value
+            assert properties['position'].value == [outputs[1]['x'], outputs[1]['y']], properties
+            evidence['fresh_position'] = properties['position'].value
+            await client.call(FRONTEND, share, SESSION, 'Close')
+            wait(lambda: not indicator() and not pipe.exists(), 'fresh display approval retires')
+            record('changing displays while Share is held requires a fresh approval of the new display')
+
         result['outputs'] = outputs
         physical_x = 0
         for index, output in enumerate(outputs):
@@ -1086,6 +1134,8 @@ async def exercise_window(desk, base, work, runtime, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--hold-source', action='store_true',
+                        help='change the selected display during a held Share press')
     add_bundle_arguments(parser)
     upstream = parser.add_mutually_exclusive_group()
     upstream.add_argument('--upstream-portal', action='store_true',
@@ -1098,6 +1148,8 @@ def main():
                        help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
     scope.add_argument('--handoff', action='store_true', help='exercise a Start arriving during media teardown')
     options = parser.parse_args()
+    if options.hold_source and not options.dual_output:
+        parser.error('--hold-source requires --dual-output')
     if (options.upstream_portal or options.upstream_portal_version) and options.installed_bundle:
         parser.error('--upstream-portal is available for workspace sessions')
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
@@ -1130,10 +1182,15 @@ def main():
     profile_name = installed['profile'] if installed else 'release'
     compositor = product_root/'target'/profile_name/'luma-compositor'
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
+                  hold_source=options.hold_source,
                   window=options.window, handoff_only=options.handoff, frontend_owner_fault=options.frontend_owner_fault,
                   compositor_sha256=digest(compositor),
                   runtime=runtime.name, consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'),
+                  consent_button_sha256=digest(product_root/'portal/ConsentButton.qml'),
+                  driver_sha256=digest(Path(__file__)),
                   controls_sha256=digest(product_root/'shell/ControlCenter.qml'))
+    if options.hold_source:
+        result['hold_driver_sha256'] = digest(ROOT/'scripts/validation_portal_order.py')
     if installed:
         result['installed_bundle'] = installed
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
@@ -1208,7 +1265,11 @@ def main():
             assert not Path(session['runtime']).exists()
             result['passed'] = True
     finally:
+        if installed:
+            record_bundle_seal(result, *options.installed_bundle, product_root, installed)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise SystemExit('The installed ScreenCast bundle failed its post-run integrity check.')
 
 
 if __name__ == '__main__':

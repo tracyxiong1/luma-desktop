@@ -119,6 +119,25 @@ def exercise(desk, a11y, commands, result, record):
         key = 'Down' if a11y.node(file_row)['rect'][1] < a11y.node(note_row)['rect'][1] else 'Up'
         SHARED['click'](desk, a11y, window, CHOOSER, file_row)
         a11y.node(file_row, selected=True)
+        if result['hold_window']:
+            from validation_portal_order import held_button
+            evidence = result['held_window'] = {}
+            with held_button(desk, a11y, window, 'Preview Window', evidence):
+                desk.send('key', key)
+                a11y.node(note_row, selected=True)
+                evidence['changed'] = True
+            # Only the new, explicit click later in this check may open the preview.
+            desk.send('key', 'Tab')
+            wait(lambda: SHARED['review_pid'](desk.run) != pid or a11y.find('Cancel', focused=True),
+                 'review process or current chooser focus')
+            current = wait(lambda: SHARED['window'](desk, PORTAL), 'chooser or premature preview is mapped')
+            evidence.update(original=original_id, current=current['id'] if current else None,
+                            title=current['title'] if current else None)
+            assert current['id'] == original_id and current['title'] == CHOOSER, evidence
+            assert SHARED['review_pid'](desk.run) == pid
+            SHARED['click'](desk, a11y, window, CHOOSER, file_row)
+            a11y.node(file_row, selected=True)
+            record('changing the window during a held Preview press keeps the original chooser open')
         geometry = result['compact_geometry'] = {}
 
         def fitted(label, area):
@@ -283,7 +302,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--with-xwayland', action='store_true')
     mode.add_argument('--compact-chooser', action='store_true')
+    parser.add_argument('--hold-window', action='store_true')
     args = parser.parse_args()
+    if args.hold_window and not args.compact_chooser:
+        parser.error('--hold-window requires --compact-chooser')
     base = Path(tempfile.mkdtemp(prefix='screen-text-windows-', dir=ROOT/'.local/verification'))
     commands = base/'commands'
     commands.mkdir(mode=0o700)
@@ -299,13 +321,14 @@ def main():
         extra += ['--with-x11']
     paths = [Path(__file__), *(ROOT/path for path in (
         'scripts/verify-screen-text.py', 'scripts/portal_screen_text.py', 'scripts/portal_screenshot.py',
+        'scripts/validation_portal_order.py', 'portal/ConsentButton.qml',
         'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'scripts/portal_backend.py', 'portal/ChooseTextWindow.qml',
         'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
         'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs',
         'crates/luma-compositor/src/focus.rs',
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'tests/clients/gtk_probe.py'))]
     result = dict(passed=False, remote=args.remote_input, xwayland=args.with_xwayland, profile=args.profile,
-                  compact_chooser=args.compact_chooser, checks=[], source_sha256={
+                  compact_chooser=args.compact_chooser, hold_window=args.hold_window, checks=[], source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(name):

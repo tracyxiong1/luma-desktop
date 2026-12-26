@@ -1,6 +1,8 @@
 """Exercise a completed keyboard cancellation followed by a queued pointer gesture."""
 from contextlib import contextmanager
 
+from capture import capture
+from validation import wait
 from validation_remote import _transport
 
 
@@ -14,11 +16,34 @@ def focus_cancel(desktop, access):
     access.node('Cancel', focused=True)
 
 
-def button_box(access, title, action):
-    left, top, width, height = access.node(title)['rect']
-    x, y, w, h = access.node(action)['rect']
+def button_box(access, title, action, role=None):
+    left, top, width, height = wait(lambda: next((n['rect'] for n in access.snapshot()
+        if n.get('name') == title and n.get('role') in ('frame', 'window', 'dialog') and n.get('rect')), None),
+        'accessible dialog frame for '+title)
+    x, y, w, h = access.node(action, role)['rect']
     assert 0 <= x-left < x-left+w <= width and 0 <= y-top < y-top+h <= height
     return dict(x=x-left, y=y-top, width=w, height=h)
+
+
+@contextmanager
+def held_button(desktop, access, window, label, evidence):
+    """Require a painted press before changing the proposed decision."""
+    box = button_box(access, window['title'], label, 'push button')
+    point = desktop.hit_point(window, dict(box, width=box['width']/2, y=box['y']+box['height']/4))
+
+    def pixel():
+        session = desktop.session
+        return capture(session['display'], session['xauthority'], None, session['host_window']).getpixel(point)
+
+    idle = pixel()
+    desktop.send('mousemove', *point, 'mousedown', 1)
+    try:
+        pressed = wait(lambda: rgb if (rgb := pixel()) != idle else None, label+' paints its pressed state')
+        evidence.update(button=box, point=point, idle=idle, pressed=pressed)
+        yield
+        assert button_box(access, window['title'], label, 'push button') == box
+    finally:
+        desktop.send('mouseup', 1)
 
 
 def cancel_application(desktop, access, window, application, result, label):
