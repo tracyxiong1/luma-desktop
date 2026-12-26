@@ -36,6 +36,7 @@ pub(crate) use caption::{CaptionPress, TitleBarDoubleClick, TitleClicks};
 mod caption_text;
 mod caption_touch;
 pub(crate) use caption_touch::CaptionTouch;
+mod drag_icon;
 mod drop_site;
 pub(crate) use drop_site::DropSite;
 mod lifecycle;
@@ -857,7 +858,14 @@ impl XwmHandler for Luma {
             }
         }
     }
-    fn mapped_override_redirect_window(&mut self, _: XwmId, surface: X11Surface) {
+    fn mapped_override_redirect_window(&mut self, xwm: XwmId, surface: X11Surface) {
+        if surface.window_type() == Some(smithay::xwayland::xwm::WmWindowType::Dnd)
+            && self.xwm.as_ref().map(X11Wm::id) == Some(xwm)
+        {
+            if let Some(runtime) = &self.xwayland_runtime {
+                runtime.drag_icon_mapped(surface.window_id());
+            }
+        }
         self.insert_x11(surface, None);
     }
     fn unmapped_window(&mut self, _: XwmId, surface: X11Surface) {

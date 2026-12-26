@@ -20,4 +20,4 @@ rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "
 calloop = { version = "0.14", features = ["signals"] }
 wayland-scanner = "=0.31.11"
 wayland-backend = "=0.3.17"
-x11rb = { version = "=0.13.2", features = ["shm"] }
+x11rb = { version = "=0.13.2", features = ["shape", "shm"] }

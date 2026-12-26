@@ -24,6 +24,7 @@ const RETRY_WINDOW: Duration = Duration::from_secs(20);
 const RETRY_LIMIT: usize = 3;
 
 struct Server {
+    drag_icons: Option<super::drag_icon::DragIcons>,
     pid: u32,
     process: OwnedFd,
     spawned_for_recovery: bool,
@@ -40,6 +41,14 @@ pub(crate) struct XwaylandRuntime {
     server: Option<Server>,
     retry: Option<RegistrationToken>,
     attempts: VecDeque<Instant>,
+}
+
+impl XwaylandRuntime {
+    pub(super) fn drag_icon_mapped(&self, window: u32) {
+        if let Some(icons) = self.server.as_ref().and_then(|s| s.drag_icons.as_ref()) {
+            icons.mapped(window);
+        }
+    }
 }
 
 impl Luma {
@@ -147,6 +156,7 @@ impl Luma {
                 let _ = pidfd_send_signal(&process, Signal::KILL);
             })?;
         self.xwayland_runtime.as_mut().unwrap().server = Some(Server {
+            drag_icons: None,
             pid,
             process,
             spawned_for_recovery: recovering,
@@ -171,6 +181,11 @@ impl Luma {
             self.loop_handle.remove(deadline);
         }
         server.ready = true;
+        server.drag_icons = super::drag_icon::DragIcons::start(display)
+            .inspect_err(
+                |error| tracing::warn!(%error, "Could not connect XWayland drag icon worker"),
+            )
+            .ok();
         self.invalidate_window_owner_source();
         self.xwayland_generation = self
             .xwayland_generation

@@ -257,10 +257,6 @@
       "sha256": "04fad376cbf1cb2381f344ac15cbdda36434159c5d90ba33935d378a0b192e3c"
     },
     {
-      "path": "dependencies/smithay/0066-make-x11-drag-icons-input-transparent.patch",
-      "sha256": "89f40ff99acfe0742ce77f5574168024746ced0bb083dd9ead5f61cfece909f3"
-    },
-    {
       "path": "dependencies/smithay/0067-send-only-a-notification-when-acknowledging-x11-configure.patch",
       "sha256": "ea50dfc538063b00243097250b20cccfa314b6da8ecef7c821e9f2a48a6b0520"
     },
