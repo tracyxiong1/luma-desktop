@@ -21,4 +21,11 @@ Timer {
         else if (pending[existing].selected !== selected) pending.splice(existing, 1)
         restart()
     }
+
+    function retire(item) {
+        // The same delegate can represent another file before this timer fires.
+        if (!pending.length) return
+        const existing = pending.findIndex(event => event.item === item)
+        if (existing !== -1) pending.splice(existing, 1)
+    }
 }

@@ -5597,10 +5597,14 @@ ApplicationWindow {
                         required property bool entrySelected
                         property bool pooled: false
                         objectName: pooled ? "" : "file-row-" + index
+                        // Ignoring removes this child from its parent. A reader holding the
+                        // old AT-SPI object must also observe that it is no longer showing.
+                        visible: !pooled
                         Accessible.ignored: pooled
                         GridView.onPooled: {
                             pooled = true
                             selectionEventsReady = false
+                            selectionEvents.retire(row)
                             if (detailCells.includes(detailHint.target?.parent)) detailHint.target = null
                             if (detailCells.includes(detailHint.dismissedCell)) detailHint.dismissedCell = null
                             rowPointer.awaitingRefresh = false
