@@ -356,31 +356,17 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         record('the same prompt can expand and shrink again before an actual Cancel click')
 
         if result['consent_order']:
-            from validation_remote import _transport
+            from validation_portal_order import cancel_first
 
-            remote = desktop.remote
-            keys = b''.join(_transport.key(remote.symbol(key), down)
-                            for key in ('z', 'Return') for down in (True, False))
             # Establish that Return actually selects Cancel before appending
             # a complete pointer gesture to the same WebSocket message.
             for label in ('cancel_only', 'cancel_first'):
                 handle = await request()
                 current, _, buttons = inspect(label)
-                a11y.node('Cancel', focused=True)
-                payload = keys
-                if label == 'cancel_first':
-                    remote.position = desktop.hit_point(current, buttons['Allow Once'])
-                    payload += b''.join(_transport.pointer(mask, *remote.position) for mask in (0, 1, 0))
-                assert a11y.request('consume_key', text='z', delay_ms=25)
-                evidence = result[label] = {}
-                try:
-                    remote.send(payload, label)
+                with cancel_first(desktop, a11y, current, buttons['Allow Once'], result, label) as evidence:
                     response = await client.response(handle)
                     evidence.update(status=response[0], outputs=list(response[1]), files=len(list(images.iterdir())))
-                finally:
-                    evidence['consumed'] = a11y.request('stop_consuming_key')
                 assert response == [1, {}] and not evidence['files'], evidence
-                assert evidence['consumed'] == [0, 1], evidence
                 record('the default Cancel key dismisses the prompt while AT-SPI consumes the previous key'
                        if label == 'cancel_only' else 'the cancellation survives a later Allow Once click')
 
@@ -398,6 +384,21 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         a11y.close()
         bus.disconnect()
         await bus.wait_for_disconnect()
+
+
+async def picker_order(desktop, access, images, client, open_picker, action, result, record):
+    from validation_portal_order import button_box, cancel_first, focus_cancel
+
+    for label in ('cancel_only', 'cancel_first'):
+        handle, window = await open_picker()
+        focus_cancel(desktop, access)
+        button = button_box(access, window['title'], action)
+        with cancel_first(desktop, access, window, button, result, label) as evidence:
+            response = await client.response(handle)
+            evidence.update(status=response[0], outputs=list(response[1]), files=len(list(images.iterdir())))
+        assert response == [1, {}] and not evidence['files'], evidence
+        wait(lambda: not desktop.window(PROMPT), 'the canceled picker retired')
+    record('the picker keeps a keyboard cancellation ahead of a later pointer approval during AT-SPI input')
 
 
 def snapshot_process(requests, handle, qt=None, previous=None):
@@ -524,6 +525,14 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
         assert await client.response(canceled) == [1, {}]
         no_portal_window()
         record('the default confirmation action cancels before opening a snapshot')
+
+        if result['picker_order']:
+            async def accessible_picker():
+                handle, picker = await open_picker()
+                inspect_picker(handle)
+                return handle, picker
+
+            await picker_order(desktop, a11y, images, client, accessible_picker, 'Use Color', result, record)
 
         handle, picker = await open_picker()
         wait(lambda: picker['id'] in control.request('metrics')['presented_windows'], 'picker frame is presented')
@@ -743,6 +752,9 @@ async def exercise_region(desktop, directory, commands, result, record):
             a11y.request('retarget', pid=pid)
             return handle, window
 
+        if result['picker_order']:
+            await picker_order(desktop, a11y, images, client, open_region, 'Capture', result, record)
+
         handle, window = await open_region()
         assert not list(images.iterdir())
         w, h = original.size
@@ -961,6 +973,8 @@ def main():
                         help='check the runtime of each standard screenshot approval process')
     parser.add_argument('--consent-order', action='store_true',
                         help='exercise a default cancellation ahead of a click with an active AT-SPI key listener')
+    parser.add_argument('--picker-order', action='store_true',
+                        help='test cancellation ahead of a click in the approved color or region picker')
     parser.add_argument('--picker-qt', choices=('luma', 'upstream'),
                         help='check the picker runtime and verify consent (defaults to Luma Qt)')
     parser.add_argument('--remote-input', action='store_true')
@@ -978,6 +992,8 @@ def main():
         parser.error('--picker-qt requires a color or region picker')
     if args.consent_order and not (args.compact_consent and args.remote_input):
         parser.error('--consent-order requires --compact-consent --remote-input')
+    if args.picker_order and not (args.remote_input and (args.pick_color or args.region) and not args.dual_output):
+        parser.error('--picker-order requires a single output, --remote-input and --pick-color or --region')
     product, launch = ROOT, HELPERS['launch']
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -987,7 +1003,8 @@ def main():
     print(base, flush=True)
     inputs = [Path(__file__), LOCK['CLIENT'], *[ROOT/name for name in (
         'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py', 'scripts/validation.py',
-        'scripts/validation_dock.py', 'shell/WallpaperWindow.qml',
+        'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/validation_portal_order.py',
+        'shell/WallpaperWindow.qml',
         'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'portal/ScreenshotConsent.qml', 'portal/luma.portal',
         'portal/ConsentButton.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'scripts/verify-shell-accessibility.py',
         'tests/clients/atspi_probe.py', 'scripts/wallpaper.py',
@@ -1001,7 +1018,7 @@ def main():
     if args.upstream_portal_version:
         inputs.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
-                  consent_order=args.consent_order,
+                  consent_order=args.consent_order, picker_order=args.picker_order,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
                   profile=args.profile, compositor_sha256=sha(product/'target'/args.profile/'luma-compositor'),
