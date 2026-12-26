@@ -10,15 +10,15 @@
 
 构建前后核对完整源码、私有 SDK/依赖树、补丁、协议、构建脚本、编译工具及 wheel Qt/Quick/PySide/Shiboken 库。封存前还检查 Gui feature、三产物既有动态导出及对象符号尺寸、SONAME 和必需桥接入口。早期候选曾因 Vulkan 头过旧缺少19个原有导出；该反例已加入封存拒绝检查。符号和 feature 检查之后仍须运行实际应用回归。
 
-通过构建检查后生成同时绑定三产物的 `runtime/build.json` v4；默认命令再将 `.local/qt-wayland` 指向新运行目录。`--no-activate` 保留当前入口。启用前检查可读进程映射，旧项目 Gui、WaylandClient 或 xdg-shell 插件 仍被加载时拒绝切换；同用户受保护服务的不可读 maps 单独记录。更新前应结束自有验证会话。首次替换旧实体目录时保留 `previous-runtime`，后续旧构建目录同样保留，不原地覆盖 ELF。没有字节级可复现构建或跨版本 ABI 承诺；当前编译器生成库的系统符号要求见实际验证记录。
+构建清单 `runtime/build.json` v5 绑定三份 Qt 产物和一份 Luma 辅助库。默认构建会将本项目的 `.local/qt-wayland` 指向新目录。使用 `--no-activate` 可以独立构建，再用 `LUMA_QT_RUNTIME_PREFIX` 对候选运行验证。启用前检查本用户可读的进程映射，旧项目 Gui、WaylandClient 或 xdg-shell 插件仍在使用时拒绝切换，无法读取的映射单独记录。旧版本保留在原目录。首次替换实体目录时保留 `previous-runtime`。每个封存包使用自己的脚本和库。
 
-`qt_runtime.prepare()` 在启动前固定一次解析后的运行目录，再校验该目录的构建清单、产品源锁、协议和三产物实际摘要；过期构建需要重新构建。返回的搜索路径保持固定目录，后续入口切换不会改变本会话或 Shell 重启加载的版本。metadata 记录实际三产物、来源树、构建清单、各补丁和协议摘要。构建封装用于识别项目内版本混用，不替代对本地工作区或操作系统的信任。SDK/依赖已按构建隔离；下载缓存和 Python 构建工具安装仍要求协调写入。
+`qt_runtime.prepare()` 在启动前固定一次解析后的运行目录，校验构建清单、源锁、协议和四份产物。更换开发入口不影响已经启动的会话及其 Shell 重启。会话元数据记录来源、构建清单、库和协议摘要。新构建需要运行实际应用回归，符号校验无法证明跨版本兼容。
 
-PySide 扩展自带的 `DT_RPATH` 会优先选择 wheel Gui，仅设置 `LD_LIBRARY_PATH` 不足以替换它。`prepare()` 为自有 Qt 环境提供精确 `LUMA_QT_GUI_LIBRARY`、`LUMA_QT_GUI_LIBRARY_SHA256`、`LUMA_QT_XDG_SHELL_PLUGIN` 和 `LUMA_QT_XDG_SHELL_PLUGIN_SHA256`；Shell、Notes 与 Qt 测试入口在导入 PySide Gui 前调用 `preload_python_gui()`。它校验绝对路径、实际摘要和已映射库，再通过 `RTLD_GLOBAL | RTLD_NOW` 加载；已加载不同 Gui 或 xdg-shell 插件时拒绝继续；插件搜索路径仅加入同一已校验 prefix。此机制不使用 `LD_PRELOAD`，普通非 Qt 子进程不会因继承这些变量而加载 Qt。应用服务使用公共应用环境，只有内置 Notes 的 desktop 命令显式携带会话固定的 Qt 选择，外部 PySide 应用使用自己的库。调用者原有的 loader 环境仍按既有行为透传。`upstream` 模式移除选择，让诊断用应用使用 wheel；产品 Shell 仍明确选择项目库。
+PySide 扩展自带的 `DT_RPATH` 会优先选择 wheel Gui，仅设置 `LD_LIBRARY_PATH` 不足以替换它。`prepare()` 为自有 Qt 环境提供精确 `LUMA_QT_GUI_LIBRARY`、`LUMA_QT_GUI_LIBRARY_SHA256`、`LUMA_QT_XDG_SHELL_PLUGIN` 和 `LUMA_QT_XDG_SHELL_PLUGIN_SHA256`；Shell、Files、Notes 与 Qt 测试入口在导入 PySide Gui 前调用 `preload_python_gui()`。它校验绝对路径、实际摘要和已映射库，再通过 `RTLD_GLOBAL | RTLD_NOW` 加载；已加载不同 Gui 或 xdg-shell 插件时拒绝继续；插件搜索路径仅加入同一已校验 prefix。此机制不使用 `LD_PRELOAD`，普通非 Qt 子进程不会因继承这些变量而加载 Qt。应用服务使用公共应用环境，内置 Notes 与 Files 的 desktop 命令显式携带会话固定的 Qt 选择，外部 PySide 应用使用自己的库。调用者原有的 loader 环境仍按既有行为透传。`upstream` 模式移除选择，让诊断用应用使用 wheel；产品 Shell 仍明确选择项目库。
 
 ## 输入凭据接口边界
 
-第四补丁按实际设备、surface、serial、code/state 一次匹配私有输入元数据，并把不变的 64 位 receipt 放入实际 WSI 对象。仅 `LUMA_SHELL_INPUT_RECEIPTS=1` 启用 feed；必须在 Qt 初始化前明确设置。`qt_runtime.prepare()` 返回的环境清除该变量；启动器也清除公共环境，仅为 Shell 设置。Notes 的 `--demo` 入口再次清除继承值。`--qt-wayland upstream` 仅改变诊断用应用的库；Shell 始终使用固定产品库，清单通过 `shell_qt_build` 单独记录。
+第四补丁按实际设备、surface、serial、code/state 一次匹配私有输入元数据，并把不变的 64 位 receipt 放入实际 WSI 对象。仅 `LUMA_SHELL_INPUT_RECEIPTS=1` 启用 feed；必须在 Qt 初始化前明确设置。`qt_runtime.prepare()` 返回的环境清除该变量；启动器清除公共环境的该变量，再为 Shell 和内置 Files 单独设置。Notes 的 `--demo` 入口再次清除继承值。`--qt-wayland upstream` 仅改变诊断用应用的库；Shell 始终使用固定产品库，清单通过 `shell_qt_build` 单独记录。
 
 产品 `shell/input_receipts.py` 在完整 App 构造后安装桥，通过 `RTLD_NOLOAD` 连接已加载的库，并用 `finally` 配对 notify 作用域。作用域故障停止捕获并退出；启动故障不进入主循环。Shell 首次 hello 的 core epoch 固定到进程生命周期，变化时退出交给监督器重启。产品 Dock 现有应用左键已消费完整手势；其余旧动作入口继续迁移，范围见[动作消费验证](../../docs/verification/2026-11-06-m1-shell-actions.md)。
 
@@ -54,7 +54,9 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 
 ## Python 通知与 QML 加载线程
 
-补丁 0012 提供 `luma_input_deliver_notify_v1`，只接受当前 QGuiApplication 并调用其原生基类 `notify`。Shell 与 Files 的 Python 输入桥通过 `ctypes.CDLL` 调用，让 Python 在等待 Qt 分发期间释放 GIL；否则同步创建 QML 组件时，主线程等待加载线程、加载线程等待进入 Python 的 `notify`，可能互相阻塞。GUI 线程仍在原通知前后执行原凭据 begin/end；其他线程只转发通知，不取得输入凭据。此入口不签发凭据，也不改变 Core 的动作授权。
+v4 的补丁 0012 曾由 Qt WaylandClient 导出 `luma_input_deliver_notify_v1`。它仅供历史构建复验。v5 从[现役清单](source.json)移除 0012，改用 [Luma 的独立辅助库](../../shell/gui_notify.cpp)。`libluma-gui-notify.so.1` 只链接 QtCore 和 QtGui，唯一导出 `luma_gui_notify_v1`。它校验当前应用对象，调用公开的 `QGuiApplication::notify` 基类方法。
+
+Shell 和 Files 从已校验的 QtGui 同级目录加载辅助库，核对 `LUMA_GUI_NOTIFY_SHA256`、文件身份和实际映射。Python 通过 `ctypes.CDLL` 调用时释放 GIL，允许 QML 加载线程继续分发事件。GUI 线程在调用前后配对凭据作用域，工作线程只转发通知。构建前缀验证和[加载线程复验](../../scripts/verify-gui-notify.py)都通过后，再检查原生与远程交互。
 
 ## 已销毁表面的迟到凭据
 
@@ -88,7 +90,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 
 ## 标准公告的监听状态
 
-补丁 0019 在 Qt 刷新 AT-SPI 注册表时记录是否有明确订阅 `Object:Announcement` 的监听者。Files 用该状态选择结算反馈方式。普通对象事件订阅仍可读取文件列表和可聚焦的结算文字。
+历史补丁 0019 曾在 Qt 的 AT-SPI 桥记录公告订阅。当前由 [Luma 应用侧](../../scripts/atspi_announcements.py)通过 AT-SPI 注册表跟踪 `Object:Announcement`，Files 根据订阅状态选择反馈方式。普通对象事件订阅仍可读取文件列表和可聚焦的结算文字。
 
 ## 已显示窗口的父窗变更
 
