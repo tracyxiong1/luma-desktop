@@ -20,6 +20,7 @@ from application_model import process_start
 from capture import capture
 from control_client import ControlClient
 from validation import unix_socket_inode, wait
+from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = 'x'
@@ -51,7 +52,8 @@ def hashes():
              ROOT/'scripts/launch-ime.py', ROOT/'scripts/application_model.py',
              ROOT/'scripts/application_service.py', ROOT/'scripts/application_process.py',
              ROOT/'scripts/desktop_catalog.py', ROOT/'scripts/display_lease.py',
-             ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/capture.py',
+             ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/validation_dock.py',
+             ROOT/'scripts/capture.py',
              ROOT/'scripts/qt_runtime.py', ROOT/'shell/main.py', ROOT/'shell/Probe.qml', ROOT/'shell/Shell.qml',
              ROOT/'dependencies/ime-host-packages.tsv', ROOT/'dependencies/smithay/source.json',
              *sorted((ROOT/'dependencies/smithay').glob('*.patch')),
@@ -151,8 +153,10 @@ def main():
 
         def activate(pid):
             value = wait(lambda: window(pid), 'owned editable window')
-            assert control.request('activate', window=value['id'])['status'] == 'accepted'
-            wait(lambda: window(pid)['active'], 'core focus changed')
+            if not value['active']:
+                activate_window_menu(control, run, value['id'], ev)
+            target = wait(lambda: w if (w := window(pid)) and w['active'] else None, 'core focus changed')
+            ev('mousemove', target['x']+100, target['y']+180, 'click', 1)
 
         def ime_ready():
             value = metrics()
@@ -219,10 +223,11 @@ def main():
             save()
             return value
 
-        wait(lambda: window(session['demo_pid']) and note().get('focused'), 'original Notes editor')
         wait(lambda: state()['shell_connected'] and any(w['app_id'] == 'org.luma.Shell' and w['mapped'] and w['buffer']
                                                      for w in state()['windows']), 'mapped connected Shell')
         ev('windowfocus', '--sync', session['host_window'])
+        activate(session['demo_pid'])
+        wait(lambda: note().get('focused'), 'original Notes editor')
         wait(ime_ready, 'original IME keyboard grab')
         environment = dict(item.split('=', 1) for item in Path('/proc', str(session['demo_pid']), 'environ')
                            .read_text().split('\0') if '=' in item)
@@ -232,8 +237,8 @@ def main():
             other = subprocess.Popen([str(ROOT/'.local/venv/bin/python'), 'shell/main.py', '--demo'],
                                      cwd=ROOT, env=environment, stdout=log, stderr=log, start_new_session=True)
         result['other_pid'] = other.pid
-        wait(lambda: window(other.pid) and note(True).get('focused'), 'second actual editor')
         activate(other.pid)
+        wait(lambda: note(True).get('focused'), 'second actual editor')
         wait(ime_ready, 'destination IME ready')
         ev('type', '--delay', 20, '--', 'destination')
         wait(lambda: note(True)['text'] == 'destination' and not note(True)['preedit'], 'destination English calibration')
