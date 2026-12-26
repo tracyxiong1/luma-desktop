@@ -8,9 +8,26 @@ Item {
     property int legacyDelay: 0
     visible: false
     property bool standardAnnouncement: false
-    Accessible.role: standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-    Accessible.name: announcement
-    Accessible.focusable: false
+
+    // A reader may cache the role at first discovery. Give each delivery
+    // mode its own stable identity so a polite label never doubles as a
+    // legacy notification when it becomes visible.
+    Item {
+        id: standard
+        anchors.fill: parent
+        visible: notice.standardAnnouncement
+        Accessible.role: Accessible.StaticText
+        Accessible.name: notice.standardAnnouncement ? notice.announcement : ""
+        Accessible.focusable: false
+    }
+    Item {
+        anchors.fill: parent
+        visible: !notice.standardAnnouncement
+        Accessible.role: Accessible.Notification
+        Accessible.name: notice.standardAnnouncement ? "" : notice.announcement
+        Accessible.focusable: false
+    }
+
     onAnnouncementChanged: queue()
     onSourceVisibleChanged: queue()
 
@@ -27,7 +44,7 @@ Item {
         standardAnnouncement = bridge.hasAnnouncementListener()
         visible = true
         if (standardAnnouncement)
-            Accessible.announce(announcement, Accessible.Polite)
+            standard.Accessible.announce(announcement, Accessible.Polite)
     }
 
     Timer {

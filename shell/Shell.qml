@@ -3699,6 +3699,18 @@ ApplicationWindow {
                                     && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
                                     && desktop.directory.count === 0
                                 property bool settledEmpty: false
+                                // Legacy readers can still be echoing earlier keys when
+                                // a long burst has already reached the end of the query.
+                                Timer {
+                                    id: keyEchoBurst
+                                    property int edits: 0
+                                    interval: 100
+                                    onTriggered: edits = 0
+                                }
+                                onTextEdited: {
+                                    keyEchoBurst.edits = Math.min(40, keyEchoBurst.edits + 1)
+                                    keyEchoBurst.restart()
+                                }
                                 Timer {
                                     id: emptySearchDelay
                                     onTriggered: applicationSearch.settledEmpty = true
@@ -3708,8 +3720,10 @@ ApplicationWindow {
                                         emptySearchDelay.stop()
                                         settledEmpty = false
                                     } else if (!settledEmpty) {
-                                        // Legacy notifications can be interrupted by queued keyboard input.
-                                        emptySearchDelay.interval = desktop.hasAnnouncementListener() ? 250 : 1200
+                                        // Keep the normal delay for short edits and paste.
+                                        // Allow up to 2 s for queued legacy character echo.
+                                        emptySearchDelay.interval = desktop.hasAnnouncementListener()
+                                            ? 250 : Math.max(1200, keyEchoBurst.edits * 50)
                                         emptySearchDelay.restart()
                                     }
                                 }
