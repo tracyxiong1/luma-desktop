@@ -1,6 +1,7 @@
 from pathlib import Path
 import runpy
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,7 +9,8 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     hover = runpy.run_path(str(SCRIPTS / 'verify-window-state-withdrawal.py'))['hover_launcher']
-    snapshot = runpy.run_path(str(SCRIPTS / 'verify-display-settings.py'))['launcher_snapshot']
+    display = runpy.run_path(str(SCRIPTS / 'verify-display-settings.py'))
+    snapshot = display['launcher_snapshot']
 
 
 def presented(x, width, hovered):
@@ -20,6 +22,27 @@ def presented(x, width, hovered):
 
 
 class LauncherInputTest(unittest.TestCase):
+    def test_display_cleanup_tracks_both_files_even_when_the_number_is_reused(self):
+        retired = display['display_retired']
+        self.assertFalse(retired({})[0])
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory)/name for name in ('X123', '.X123-lock')]
+            for path in paths:
+                path.touch()
+            with display['pin_paths'](paths) as pinned:
+                self.assertFalse(retired(pinned)[0])
+                paths[0].unlink()
+                self.assertFalse(retired(pinned)[0])
+                paths[1].unlink()
+                self.assertTrue(retired(pinned)[0])
+                for path in paths:
+                    path.write_text('other session')
+                passed, identities = retired(pinned)
+                self.assertTrue(passed)
+                for path in paths:
+                    self.assertNotEqual(identities[str(path)]['after'], pinned[path])
+                    self.assertEqual(path.read_text(), 'other session')
+
     def test_recenter_after_motion_requires_hover_on_the_new_dock(self):
         observations = Mock(side_effect=[presented(380, 520, True), presented(380, 456, False),
                                          presented(412, 456, True), presented(412, 456, False),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Use the real Launcher and native settings controls to configure a private output."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -17,13 +18,34 @@ from capture import capture
 from control_client import ControlClient
 from control_frames import FRAME_BYTES
 from releasectl import Releases
-from validation import wait
+from validation import path_identity, pin_paths, source_digests, verification_root, wait, x11_display_paths
 from validation_dock import activate_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
 from qt_runtime import prepare
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def display_retired(paths):
+    # Other tests can acquire this display number between Xvfb exiting and
+    # the supervisor returning. Compare both pinned inodes, never unlink them.
+    observed = {str(path): dict(before=before, after=path_identity(path)) for path, before in paths.items()}
+    return len(paths) == 2 and all(p['after'] != p['before'] for p in observed.values()), observed
+
+
+def inputs(product):
+    drivers = ['scripts/verify-display-settings.py', 'tests/clients/title_updates.py', 'scripts/releasectl.py',
+               'scripts/control_client.py', 'scripts/control_frames.py', 'scripts/validation.py',
+               'scripts/validation_dock.py', 'scripts/validation_launch.py', 'scripts/validation_remote.py',
+               'scripts/verify-remote-input-integration.py', 'scripts/capture.py']
+    runtime = ['scripts/appearance.py', 'ui/tokens.json', 'tests/clients/switcher_budget.py',
+               'tests/clients/stdin_fixture.py', 'tests/clients/qt_bootstrap.py', 'scripts/run-session.py',
+               'scripts/run-session.sh', 'scripts/application_service.py', 'scripts/output_observer.py',
+               'scripts/application_model.py', 'scripts/desktop_catalog.py', 'scripts/qt_runtime.py']
+    for pattern in ('settings/*.*', 'ui/Luma/*', 'shell/*.py', 'shell/*.qml', 'crates/luma-compositor/src/**/*.rs'):
+        runtime.extend(str(p.relative_to(product)) for p in sorted(product.glob(pattern)) if p.is_file())
+    return source_digests(ROOT, product, drivers=drivers, runtime=runtime)
 
 
 def launcher_snapshot(shell):
@@ -46,6 +68,8 @@ def main():
     parser.add_argument('--large-snapshot', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('assertions are required')
     if args.compact_controls and (args.remote_input or args.installed_bundle or args.preview_recovery):
         parser.error('compact controls require native input on a source build without preview recovery')
     if args.remote_input and args.default_output_limit:
@@ -54,20 +78,13 @@ def main():
         parser.error('background update coverage uses the native input path')
     if args.preview_recovery and args.remote_input:
         parser.error('output preview recovery uses the native input path')
-    run = ROOT/'.local/verification'/f'display-settings-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/title_updates.py',
-        ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
-        ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
-        *sorted((ROOT/'ui/Luma').glob('*')),
-        *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml', ROOT/'shell/TopPanel.qml',
-        *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
-        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py','output_observer.py',
-        'application_model.py','desktop_catalog.py','control_client.py','control_frames.py','validation.py','validation_dock.py','validation_launch.py',
-        'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
+    run = verification_root(ROOT)/f'display-settings-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='actual native display settings and remote read-only behavior', gpu_validation=False,
-        input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
-        source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
+        input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[])
+    display_pins = ExitStack()
+    display_paths = {}
+    server_pid = None
     process = session = remote = app_pid = noise = fleet = None
     product = ROOT
     temporary = tempfile.TemporaryDirectory(prefix='luma-display-preview.') if args.preview_recovery else None
@@ -81,10 +98,11 @@ def main():
             store, bundle_name = args.installed_bundle
             releases = Releases(Path(store))
             product, bundle = releases.validate(bundle_name)
-            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             result['settings_sha256'] = digest(product/'settings/main.py')
             launch = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store',
                       str(releases.store), 'launch', '--bundle', bundle_name, '--']
+        result['source_sha256'] = inputs(product)
         process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
             cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
@@ -92,6 +110,10 @@ def main():
             return (run/'session.json').exists()
         wait(ready,'private session starts',40)
         session = json.loads((run/'session.json').read_text())
+        display_paths = display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
+        backend = json.loads((run/'backend-display.json').read_text())
+        server_pid = backend['server_pid']
+        assert {str(path): before for path, before in display_paths.items()} == backend['files']
         result['compositor_build'] = session['compositor_build']
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
@@ -515,15 +537,22 @@ def main():
             stdout,stderr=process.communicate(timeout=20);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr);result['supervisor_exit']=process.returncode
         if session:
             pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])+([noise.pid]if noise else[])+([fleet.pid]if fleet else[])
+            if server_pid is not None:
+                pids.append(server_pid)
             port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
-            n=session['display'][1:].split('.')[0]
-            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+            retired, paths = display_retired(display_paths)
+            remaining = sorted(pid for pid in set(pids) if Path('/proc', str(pid)).exists())
+            runtime_removed = not Path(session['runtime']).exists()
+            result['cleanup_details'] = dict(display_retired=retired, display_paths=paths, remaining_pids=remaining,
+                                             runtime_removed=runtime_removed, remote_port_closed=port)
+            result['cleanup'] = process.returncode == 0 and runtime_removed and not remaining and port and retired
             result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
+        display_pins.close()
         if temporary:
             temporary.cleanup()
-        result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
+        result['sources_unchanged'] = 'source_sha256' in result and inputs(product) == result['source_sha256']
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
         run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
