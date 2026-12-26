@@ -9,6 +9,27 @@ const errors = {
 
 const reselectErrors = new Set(['text_input_changed', 'text_input_unavailable', 'text_input_busy']);
 
+// A viewer action can refocus the desktop before its physical key is
+// released. Keep repeats and the release in the original local context.
+export class ViewerKeyGuard {
+  held = new Map();
+
+  consumes(event, canvas) {
+    const key = event.code || event.key;
+    // The canvas is a child of the local panning region.
+    const local = event.target !== canvas && event.target.closest?.('dialog, header, .preview-scroll');
+    if (event.type === 'keydown' && !event.repeat) {
+      // A fresh press also recovers from a missing release during focus loss.
+      if (local) this.held.set(key, local);
+      else this.held.delete(key);
+      return false;
+    }
+    const origin = this.held.get(key);
+    if (event.type === 'keyup') this.held.delete(key);
+    return Boolean(origin && origin !== local);
+  }
+}
+
 export class TextInputPanel {
   constructor(release, refocus, healthy) {
     this.release = release;
@@ -29,7 +50,6 @@ export class TextInputPanel {
     this.ready = false;
     this.edit = null;
     this.composing = false;
-    this.localKeys = new Set();
     this.button.addEventListener('click', () => this.open());
     this.closeButton.addEventListener('click', () => this.dismiss());
     this.dialog.addEventListener('cancel', event => {
@@ -75,20 +95,6 @@ export class TextInputPanel {
     this.button.hidden = !this.limit;
     this.button.disabled = !this.ready;
     this.render();
-  }
-
-  // A commit can refocus the desktop before Enter is released. Keep
-  // repeats and the release with the dialog that received the press.
-  // A fresh press recovers immediately even if focus loss hid a keyup.
-  consumesAfterClose(event) {
-    const key = event.code || event.key;
-    if (event.type === 'keydown' && !event.repeat) {
-      if (this.dialog.open) this.localKeys.add(key);
-      else this.localKeys.delete(key);
-      return false;
-    }
-    const local = event.type === 'keyup' ? this.localKeys.delete(key) : this.localKeys.has(key);
-    return local && !this.dialog.open;
   }
 
   render() {

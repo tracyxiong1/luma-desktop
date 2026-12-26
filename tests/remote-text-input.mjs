@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/text-input.js', import.meta.url));
-const { TextInputPanel } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+const { TextInputPanel, ViewerKeyGuard } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
 test('only a deliberate insert shortcut submits a ready local draft once', t => {
   const element = () => Object.assign(new EventTarget(), {value: '', querySelector: element});
@@ -41,16 +41,18 @@ test('only a deliberate insert shortcut submits a ready local draft once', t => 
 });
 
 test('local keys stay local until release even across a dialog close', () => {
-  const panel = Object.assign(Object.create(TextInputPanel.prototype), {
-    localKeys: new Set(), dialog: {open: true},
-  });
-  const down = (code, repeat = false) => panel.consumesAfterClose({type:'keydown', code, repeat});
-  const up = code => panel.consumesAfterClose({type:'keyup', code});
+  const guard = new ViewerKeyGuard();
+  const dialog = {};
+  const field = {closest: () => dialog};
+  const canvas = {closest: () => { throw new Error('canvas is not a local control'); }};
+  let target = field;
+  const down = (code, repeat = false) => guard.consumes({type:'keydown', code, repeat, target}, canvas);
+  const up = code => guard.consumes({type:'keyup', code, target}, canvas);
   assert.equal(down('ControlLeft'), false);
   assert.equal(down('Enter'), false);
   assert.equal(down('Enter', true), false);
   assert.equal(up('ControlLeft'), false);
-  panel.dialog.open = false;
+  target = canvas;
   assert.equal(down('Enter', true), true);
   assert.equal(down('NumpadEnter'), false);
   assert.equal(up('NumpadEnter'), false);
@@ -60,10 +62,31 @@ test('local keys stay local until release even across a dialog close', () => {
   assert.equal(up('Enter'), false);
 
   // If the operating system consumed a keyup, never eat the next press.
-  panel.dialog.open = true;
+  target = field;
   assert.equal(down('Escape'), false);
-  panel.dialog.open = false;
+  target = canvas;
   assert.equal(down('Escape'), false);
   assert.equal(up('Escape'), false);
-  assert.equal(panel.localKeys.size, 0);
+  assert.equal(guard.held.size, 0);
+});
+
+test('a held local key cannot activate another dialog or repeat on the canvas after focus moves', () => {
+  const guard = new ViewerKeyGuard();
+  const header = {}, dialog = {}, pan = {};
+  const opener = {closest: () => header}, action = {closest: () => dialog};
+  const view = {closest: () => pan}, canvas = {closest: () => pan};
+  const key = (target, code, type, repeat = false) => guard.consumes({target, code, type, repeat}, canvas);
+  for (const [from, to, code] of [
+    [opener, action, 'Enter'], [action, canvas, 'Enter'], [opener, canvas, 'NumpadEnter'],
+    [view, canvas, 'ArrowLeft'], [action, opener, 'Escape'],
+  ]) {
+    assert.equal(key(from, code, 'keydown'), false);
+    assert.equal(key(from, code, 'keydown', true), false);
+    assert.equal(key(to, code, 'keydown', true), true);
+    assert.equal(key(to, code, 'keyup'), true);
+    assert.equal(key(to, code, 'keydown'), false);
+    assert.equal(key(to, code, 'keydown', true), false);
+    assert.equal(key(to, code, 'keyup'), false);
+  }
+  assert.equal(guard.held.size, 0);
 });

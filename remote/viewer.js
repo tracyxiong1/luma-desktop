@@ -12,7 +12,7 @@ import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
 import { RemoteFiles } from '/files.js';
-import { TextInputPanel } from '/text-input.js';
+import { TextInputPanel, ViewerKeyGuard } from '/text-input.js';
 
 const modifierFlags = new Map([
   ['ControlLeft', 'ctrlKey'], ['ControlRight', 'ctrlKey'],
@@ -2064,6 +2064,7 @@ let clipboardSequence = 0;
 let clipboardEdit = null;
 let clipboardAbort = null;
 let textInputCapability = null;
+const viewerKeys = new ViewerKeyGuard();
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
 
 function loadSessionOptions(key) {
@@ -3405,7 +3406,7 @@ document.addEventListener('visibilitychange', () => {
 // carries modifier state without changing the held pointer buttons.
 for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup', 'wheel']) {
   window.addEventListener(type, event => {
-    if ((type === 'keydown' || type === 'keyup') && textInput.consumesAfterClose(event)) {
+    if ((type === 'keydown' || type === 'keyup') && viewerKeys.consumes(event, rfb?._canvas)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
