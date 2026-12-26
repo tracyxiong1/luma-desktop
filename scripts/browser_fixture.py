@@ -456,7 +456,7 @@ def chromium_profile(path):
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
                  firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1,
-                 firefox_native_viewport=False, chromium_executable=None):
+                 firefox_native_viewport=False, chromium_executable=None, chromium_native_scale=False):
         self.children = []
         self.browser = None
         self.display_lease = None
@@ -486,23 +486,27 @@ class BrowserFixture:
                         device_scale_factor=device_scale_factor, accept_downloads=True)
                 self.page = context.new_page()
                 return
+            # Keep Chromium's original CDP context when real tab focus loss is under test.
+            # New Playwright contexts can emulate focus even after the tab is hidden.
+            scale_flags = [f'--force-device-scale-factor={device_scale_factor}'] if chromium_native_scale else []
             profile = self.profiles.enter_context(chromium_profile(run / 'browser-profile'))
             with (run / 'browser.log').open('wb') as log:
                 self.children.append(subprocess.Popen([
                     str(chromium_executable or '/usr/bin/chromium'), '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
                     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
                     '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
-                    f'--window-size={size[0]},{size[1]}', 'about:blank'], env=self.env,
+                    *scale_flags, f'--window-size={size[0]},{size[1]}', 'about:blank'], env=self.env,
                     stdout=log, stderr=log, start_new_session=True))
             wait(lambda: (profile / 'DevToolsActivePort').exists(), 'measurement browser endpoint')
             port = int((profile / 'DevToolsActivePort').read_text().splitlines()[0])
             self.browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
             viewport = {'width': size[0], 'height': size[1]}
-            if device_scale_factor != 1:
+            if device_scale_factor != 1 and not chromium_native_scale:
                 self.page = self.browser.new_context(viewport=viewport, device_scale_factor=device_scale_factor).new_page()
             else:
                 self.page = self.browser.contexts[0].pages[0]
-                self.page.set_viewport_size(viewport)
+                if not chromium_native_scale:
+                    self.page.set_viewport_size(viewport)
         except BaseException:
             self.close()
             raise
