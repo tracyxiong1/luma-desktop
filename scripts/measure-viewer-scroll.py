@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure Files text movements on a real viewer window under trusted wheel input."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 import hashlib
 import json
 import math
@@ -27,6 +27,62 @@ STEPS = 120
 INTERVAL_NS = 17_000_000
 SETTLE_MS = 2200
 INPUT = runpy.run_path(str(ROOT/'scripts/verify-remote-input.py'))['Input']
+
+
+# An automatic reconnect clears the previous reason. Observe only the
+# viewer's own status attributes and keep the first few failure summaries.
+HEALTH_OBSERVER = """() => {
+    const failures = [];
+    const record = () => {
+        const body = document.body.dataset;
+        const reason = body.healthReason;
+        if (!reason || failures.length >= 8) return;
+        const known = ['graphics_timeout', 'probe_timeout', 'send_timeout', 'connect_timeout',
+            'transport_closed', 'handshake_closed', 'peer_closed', 'send_limit', 'authentication'];
+        const row = {at_ms: Math.round(performance.now()), reason: known.includes(reason) ? reason : 'other'};
+        let detail;
+        try { detail = JSON.parse(body.healthDetails || 'null'); } catch {}
+        for (const name of ['pendingFrameAgeMs', 'lastFrameProgressAgeMs', 'bufferedBytes',
+                            'pendingWrites', 'sinceLastCheckMs', 'closeCode']) {
+            if (Number.isFinite(detail?.[name])) row[name] = detail[name];
+        }
+        failures.push(row);
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(document.body, {attributeFilter: ['data-health-reason']});
+    record();
+    return {stop() { observer.disconnect(); return failures; }};
+}"""
+
+
+def connection_status(proxy):
+    # Keep counts only. Requests, URLs and transport errors may include a lease.
+    with proxy.lock:
+        sockets = [item for item in proxy.connections if item['websocket']]
+        return [{key: item[key] for key in ('closed', 'server_eof', 'sent_up', 'sent_down',
+                 'queued_up', 'queued_down', 'peak_queued_up', 'peak_queued_down')} for item in sockets[:8]]
+
+
+@contextmanager
+def observe_connection(page, proxy, report):
+    trace = page.evaluate_handle(HEALTH_OBSERVER)
+    try:
+        yield
+    except Exception:
+        with suppress(Exception):
+            report['websockets_at_failure'] = connection_status(proxy)
+        report['completed_bursts'] = len(report['runs'])
+        try:
+            report['health_failures'] = trace.evaluate('t => t.stop()')
+        except Exception as error:
+            report['health_read_error'] = type(error).__name__
+        raise
+    else:
+        report['health_failures'] = trace.evaluate('t => t.stop()')
+        assert not report['health_failures'], 'Viewer reported a health failure'
+    finally:
+        with suppress(Exception):
+            trace.dispose()
 
 
 def movement(observations, start, end):
@@ -156,7 +212,10 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
     page.wait_for_timeout(1200)
     original = layout()['contentY']
     path = base/'pixels.jsonl'
-    link = proxy.latest()
+    try:
+        link = proxy.latest()
+    except StopIteration:
+        raise AssertionError('Viewer disconnected before the first wheel input') from None
     with (closing(INPUT(browser.env['DISPLAY'], browser.env['XAUTHORITY'], lambda *_a, **_kw: None)) as pointer,
           path.open('wb') as log, (base/'probe.stderr').open('wb') as err,
           owned_process([str(probe), str(viewer_window), *map(str, region)], env=browser.env,
@@ -259,22 +318,23 @@ def measure(args, flags, base, report):
             assert link_mode(link) == args.viewer_mode
             with closing(ViewerMeasurement(page)) as observation:
                 page.goto(link)
-                page.locator('body[data-state=connected]').wait_for()
-                set_fixed_viewer_size(page, 1280, 800)
-                viewer = report['viewer'] = observation.read(args.viewer_mode)
-                scale = 1 if args.viewer_mode == 'low-bandwidth' else 2
-                output, = control.state()['state']['outputs']
-                assert (output['width'], output['height'], output['scale']) == (1280, 800, scale)
-                assert (viewer['width'], viewer['height'], viewer['dpr']) == (1280*scale, 800*scale, 2)
-                assert viewer['bandwidth_mode'] == 'automatic'
-                report['framebuffer_updates'] = framebuffer_update_mode(page)
-                assert report['framebuffer_updates'] == 'pull'
-                exercise(browser, run, live, control, report, proxy, probe, base)
-                report['encodings'] = frame_encoding_history(run/'remote-exporter-1.log', 0)
-                assert report['encodings'] and (args.viewer_mode == 'rfb' or set(report['encodings']) == {'tight'})
-                assert observation.read(args.viewer_mode) == viewer and framebuffer_update_mode(page) == 'pull'
-                report['reconnections'] = sum(c['websocket'] for c in proxy.connections) - 1
-                assert report['reconnections'] == 0
+                with observe_connection(page, proxy, report):
+                    page.locator('body[data-state=connected]').wait_for()
+                    set_fixed_viewer_size(page, 1280, 800)
+                    viewer = report['viewer'] = observation.read(args.viewer_mode)
+                    scale = 1 if args.viewer_mode == 'low-bandwidth' else 2
+                    output, = control.state()['state']['outputs']
+                    assert (output['width'], output['height'], output['scale']) == (1280, 800, scale)
+                    assert (viewer['width'], viewer['height'], viewer['dpr']) == (1280*scale, 800*scale, 2)
+                    assert viewer['bandwidth_mode'] == 'automatic'
+                    report['framebuffer_updates'] = framebuffer_update_mode(page)
+                    assert report['framebuffer_updates'] == 'pull'
+                    exercise(browser, run, live, control, report, proxy, probe, base)
+                    report['encodings'] = frame_encoding_history(run/'remote-exporter-1.log', 0)
+                    assert report['encodings'] and (args.viewer_mode == 'rfb' or set(report['encodings']) == {'tight'})
+                    assert observation.read(args.viewer_mode) == viewer and framebuffer_update_mode(page) == 'pull'
+                    report['reconnections'] = sum(c['websocket'] for c in proxy.connections) - 1
+                    assert report['reconnections'] == 0
         report['cleanup'] = not Path(live['runtime']).exists() and not (run/'remote-url').exists()
         assert report['cleanup']
         if args.delivery_timing:
@@ -288,7 +348,8 @@ def measure(args, flags, base, report):
             stats = json.loads(transport.read_bytes())
             report['transport'] = {key: stats[key] for key in
                 ('reason', 'joined_wheel_messages', 'peak_input_bytes', 'peak_output_bytes',
-                 'peak_unconfirmed_bytes') if key in stats}
+                 'peak_unconfirmed_bytes', 'lifetime_s', 'browser_probe_count', 'browser_receipt_count',
+                 'max_pong_rtt_ms', 'discarded_output_bytes', 'retire_acknowledged') if key in stats}
         target.check_seal(report)
         report['sources_unchanged'] = report['sources'] == sources(target.root)
         assert report['sources_unchanged']
