@@ -58,6 +58,19 @@ def crossing_observation(log, enter_atom):
     return evidence
 
 
+def check_unread_refusal(log, generation, control):
+    offer = crossing_observation(log, None)
+    assert all(offer.get(k) for k in ('accepted_status', 'released', 'dropped')), offer
+    assert not offer['delivered'], offer
+    target = offer['target']
+    reads = re.findall(r'Wayland destination requested XDND data id=(\d+)', log)
+    assert not reads, reads
+    # Even the exact marker cannot authorize an ordinary control connection.
+    reply = control.request('dock_x11_reject', action_id=f'{int(generation):016x}{target:016x}')
+    assert reply['status'] == 'rejected' and reply['reason'] == 'shell_not_registered', reply
+    return dict(target=target, data_requests=len(reads), control_rejection=reply['reason'])
+
+
 def start_dock_client(desk, resources):
     """Open one unregistered Wayland fixture, without a launcher click or animation."""
     run, session = desk.run, desk.session
@@ -216,7 +229,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
              trash_drop=False, trash_presence=False, a11y=None, position='bottom', check_badge=False,
-             dock_reflow=None, dock_client_reflow=None):
+             dock_reflow=None, dock_client_reflow=None, refusal=None):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -1599,6 +1612,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
         record('a MIME-only edit invalidates the original review before launch without changing its app identity',
                fingerprint=fingerprint, capability=capability)
 
+        if refusal is not None:
+            trace = run/'compositor.log'
+            offset = trace.stat().st_size
         previous = drag([first], documents.DESKTOP)
         entry.write_bytes(incompatible_entry)
         wait(lambda: declaration(False), 'the file capability changes while the original drag remains held')
@@ -1619,6 +1635,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
                 owners=state['window_owners'],
             ), indent=2)+'\n')
             check_x11_source(original)
+            if refusal is not None:
+                with trace.open('rb') as stream:
+                    stream.seek(offset)
+                    events = stream.read().decode(errors='replace')
+                refusal.update(check_unread_refusal(events, original['xwayland_generation'], control))
         assert not review().get('request') and launches() == original_count
         entry.write_bytes(previous_entry)
         wait(lambda: declaration(True), 'the next drag can use the restored application capability')
@@ -1869,6 +1890,8 @@ def main():
                         help='check rejection for apps without declared file types or file arguments')
     parser.add_argument('--capability-change', action='store_true',
                         help='change MIME declarations during a drag and again during review')
+    parser.add_argument('--expect-prompt-refusal', action='store_true',
+                        help='require the unread X11 offer to finish before the two-second Dock receipt expires')
     parser.add_argument('--multiple-folders', action='store_true', help='offer several folders in one Dock drag')
     parser.add_argument('--trash-drop', action='store_true', help='move local files to Trash from the dedicated Dock tile and undo the batch')
     parser.add_argument('--trash-notification-undo', action='store_true', help='use a real Trash notification action after the drop')
@@ -1882,6 +1905,10 @@ def main():
                          or args.fullscreen_source or args.scroll_overflow or args.trash_drop):
         parser.error('Dock reflow checks require --auto-hide --xwayland-source on the bottom Dock '
                      'without fullscreen, scroll overflow or Trash')
+    if args.capability_change and (args.trash_drop or args.scroll_overflow):
+        parser.error('--capability-change needs the application drop path, which Trash and overflow skip')
+    if args.expect_prompt_refusal and not (args.xwayland_source and args.capability_change):
+        parser.error('--expect-prompt-refusal requires --xwayland-source and --capability-change')
     if args.trace_xdnd_order and not args.xwayland_source:
         parser.error('--trace-xdnd-order requires --xwayland-source')
     if args.retire_on_crossing and not args.remote_input:
@@ -2058,6 +2085,7 @@ def main():
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                              multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
                              trash_presence=args.trash_presence, a11y=a11y, position=args.dock_position, check_badge=not args.installed_bundle,
+                             refusal=result.setdefault('x11_refusal', {}) if args.expect_prompt_refusal else None,
                              dock_reflow=result.get('dock_reflow'), dock_client_reflow=result.get('dock_client_reflow'))
                 finally:
                     if desk.remote:
@@ -2070,6 +2098,12 @@ def main():
             product, product_files=paths, checks=driver_files)
         assert result['sources_unchanged'], 'Dock driver or product changed during verification'
         record('isolated session stops and leaves the reference display intact')
+        if args.capability_change and args.xwayland_source:
+            timing = json.loads((base/'dock-capability-source.json').read_text())
+            elapsed = result['release_to_finished_ms'] = timing['release_to_finished_ms']
+            if args.expect_prompt_refusal:
+                assert elapsed < 2000, f'unread Dock drop took {elapsed:.1f} ms to finish'
+                record('a revoked X11 offer finishes inside the Dock receipt lifetime without a read')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result,indent=2)+'\n')
