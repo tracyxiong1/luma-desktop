@@ -5,6 +5,7 @@ use crate::Luma;
 use smithay::{
     desktop::Window,
     output::Output,
+    reexports::calloop::Idle,
     utils::{Logical, Point},
 };
 use std::{collections::HashMap, hash::Hash};
@@ -28,6 +29,9 @@ struct Record<W> {
     // The requested work-area offset while output geometry clamps the window.
     // It survives minimization but belongs only to the current mapping.
     floating_offset: Option<Origin>,
+    // A post-grab fit belongs to the mapping that ended the drag, even
+    // when the next mapping reuses both the Window and its public ID.
+    move_fit: Option<Idle<'static>>,
     // Anchor for the grab and the final Wayland commit. Space still
     // decides whether the output is mapped and what geometry it has.
     resize_output: Option<Output>,
@@ -67,6 +71,7 @@ impl<W: Eq + Hash> WindowStore<W> {
                 parent: None,
                 children: Vec::new(),
                 floating_offset: None,
+                move_fit: None,
                 resize_output: None,
                 retained: unmapped.map(|p| (Retained::Unmapped, p)),
             },
@@ -78,6 +83,9 @@ impl<W: Eq + Hash> WindowStore<W> {
         // stored relations before the identity can disappear.
         if let Some(record) = self.records.remove(window) {
             debug_assert!(record.parent.is_none() && record.children.is_empty());
+            if let Some(fit) = record.move_fit {
+                fit.cancel();
+            }
         }
     }
 
@@ -193,8 +201,28 @@ impl<W: Eq + Hash> WindowStore<W> {
         self.records.get_mut(window)?.floating_offset.take()
     }
 
+    pub(crate) fn defer_move_fit(&mut self, window: &W, fit: Idle<'static>) {
+        let Some(record) = self.records.get_mut(window) else {
+            fit.cancel();
+            return;
+        };
+        if let Some(previous) = record.move_fit.replace(fit) {
+            previous.cancel();
+        }
+    }
+
+    pub(crate) fn begin_move_fit(&mut self, window: &W) {
+        // A running idle must not try to cancel itself during reflow.
+        if let Some(record) = self.records.get_mut(window) {
+            record.move_fit = None;
+        }
+    }
+
     pub(crate) fn withdraw_position(&mut self, window: &W, unmapped: Option<Origin>) {
         if let Some(record) = self.records.get_mut(window) {
+            if let Some(fit) = record.move_fit.take() {
+                fit.cancel();
+            }
             record.floating_offset = None;
             if let Some(origin) = unmapped {
                 record.retained = Some((Retained::Unmapped, origin));
@@ -272,6 +300,50 @@ mod tests {
                 model: name.into(),
             },
         )
+    }
+
+    #[test]
+    fn deferred_move_fit_cannot_follow_a_remapped_or_removed_role() {
+        use smithay::reexports::calloop::EventLoop;
+        use std::time::Duration;
+
+        let mut event_loop = EventLoop::<Vec<u32>>::try_new().unwrap();
+        let handle = event_loop.handle();
+        let fit = |value| handle.insert_idle(move |seen| seen.push(value));
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        store.register(2, None);
+        store.register(3, None);
+        store.defer_move_fit(&1, fit(1));
+        store.defer_move_fit(&2, fit(2));
+        store.defer_move_fit(&3, fit(3));
+        store.withdraw_position(&1, Some((10, 20).into()));
+        assert_eq!(store.take_unmapped(&1), Some((10, 20).into()));
+        store.remove(&2);
+        store.defer_move_fit(&2, fit(4));
+        store.defer_move_fit(&1, fit(5));
+        store.defer_move_fit(&1, fit(6));
+
+        let mut seen = Vec::new();
+        event_loop.dispatch(Duration::ZERO, &mut seen).unwrap();
+        assert_eq!(seen, [3, 6]);
+    }
+
+    #[test]
+    fn running_move_fit_can_withdraw_the_mapping_during_reflow() {
+        use smithay::reexports::calloop::EventLoop;
+        use std::time::Duration;
+
+        let mut event_loop = EventLoop::<WindowStore<u32>>::try_new().unwrap();
+        let mut store = WindowStore::default();
+        store.register(1, None);
+        let idle = event_loop.handle().insert_idle(|state| {
+            state.begin_move_fit(&1);
+            state.withdraw_position(&1, Some((12, 34).into()));
+        });
+        store.defer_move_fit(&1, idle);
+        event_loop.dispatch(Duration::ZERO, &mut store).unwrap();
+        assert_eq!(store.take_unmapped(&1), Some((12, 34).into()));
     }
 
     #[test]

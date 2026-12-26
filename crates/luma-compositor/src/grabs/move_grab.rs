@@ -431,7 +431,11 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         data.set_operation_cursor(None);
         if let Some(window) = self.window.as_ref().filter(|_| self.layout_drag.is_some()) {
             data.finish_layout_drag(window, false);
-        } else if let Some(window) = self.window.as_ref() {
+        } else if let Some(window) = self
+            .window
+            .as_ref()
+            .filter(|w| data.mapped_windows.contains(*w))
+        {
             if data
                 .tile_preview
                 .as_ref()
@@ -451,11 +455,13 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             {
                 // Reflow after Smithay releases the pointer lock, including when an
                 // output changed in place while this drag was held.
-                let window = window.clone();
+                let dragged = window;
+                let window = dragged.clone();
                 let save_move = self.save_move;
                 let original = self.initial_window_rect.size;
                 let deferred_fits = std::mem::take(self.deferred_output_fits.get_mut());
-                data.loop_handle.insert_idle(move |state| {
+                let fit = data.loop_handle.insert_idle(move |state| {
+                    state.window_store.begin_move_fit(&window);
                     if save_move {
                         state.window_store.set_floating_offset(&window, None);
                     }
@@ -485,6 +491,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                         state.save_moved_window_placement(&window);
                     }
                 });
+                data.window_store.defer_move_fit(dragged, fit);
             } else if self.save_move {
                 data.save_moved_window_placement(window);
             }
