@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl,Qt
 from PySide6.QtGui import QGuiApplication,QKeySequence
 from PySide6.QtQml import QQmlApplicationEngine
 from chooser_batch import names as batch_names
+from chooser_identity import decision_fingerprint
 from output_observer import show_window_with_work_area
 from task_worker import valid_entry_name
 from window_placement_client import ForeignParent
@@ -313,7 +314,7 @@ class Chooser(QObject):
                         writable = self.mode in ('save', 'save-files') or request.get('writable', False)
                         results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=writable)
                         if self.filters:results['current_filter']=self.filters[self.filter_index]
-                        self.finish(0,results)
+                        self.finish(0,results,fingerprint=decision_fingerprint(result))
                     elif result['status']=='confirm':self._confirmation=result['confirmation']
                     else:self._message=result.get('message','Choose another item.')
                 except(ValueError,KeyError,TypeError)as error:self._message=str(error)
@@ -325,9 +326,11 @@ class Chooser(QObject):
 
     @Slot()
     def cancel(self):self.finish(1,{})
-    def finish(self,response,results):
+    def finish(self,response,results,*,fingerprint=None):
         if self.closing:return
         self.result=dict(response=response,results=results);self.closing=True
+        if fingerprint is not None:
+            self.result['fingerprint'] = fingerprint
         for process in tuple(self.workers):process.kill()
         self.browser.shutdown();self.changed.emit();self.closed()
     def closed(self):

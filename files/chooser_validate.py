@@ -21,7 +21,11 @@ def validate(request):
     items=request['items']
     if mode=='save-files':
         if not isinstance(items,list)or len(items)!=1:raise ValueError('Choose one folder for these files.')
-        return validate_batch(items[0],request.get('files'),request.get('confirmation'))
+        result = validate_batch(items[0],request.get('files'),request.get('confirmation'))
+        if result['status'] == 'accepted':
+            parent = request['confirmation']['target']
+            result['identities'] = [(parent, None, None)] * len(result['uris'])
+        return result
     if mode not in ('open','save','directory')or not isinstance(items,list)or not 1<=len(items)<=64:
         raise ValueError('Choose between one and 64 items.')
     if mode=='save'and len(items)!=1:raise ValueError('Choose one save location.')
@@ -30,7 +34,7 @@ def validate(request):
     if bind_directory and len(items) != 1:
         raise ValueError('Choose one destination folder.')
     directory = None
-    uris=[]
+    entries = {}
     for item in items:
         path=item['path']
         if not isinstance(path,str)or not os.path.isabs(path)or '\0'in path:raise ValueError('Choose an absolute local path.')
@@ -72,8 +76,10 @@ def validate(request):
             if identity(os.stat(path))!=identity(target):raise ValueError('The selected target changed during validation. Try again.')
         if identity(os.stat(os.path.dirname(path)))!=parent:raise ValueError('The selected folder changed during validation. Try again.')
         if own is not None and identity(os.lstat(path))!=own:raise ValueError('The selected item changed during validation. Try again.')
-        uris.append(Path(path).as_uri())
-    result = dict(status='accepted',uris=list(dict.fromkeys(uris)))
+        # Use the original snapshots, never fetch a replacement to construct
+        # the fingerprint after validation has completed.
+        entries.setdefault(Path(path).as_uri(), (parent, own, identity(target) if own else None))
+    result = dict(status='accepted', uris=list(entries), identities=list(entries.values()))
     if directory is not None:
         result['directory'] = directory
     return result

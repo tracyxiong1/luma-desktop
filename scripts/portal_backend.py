@@ -17,6 +17,7 @@ sys.path.insert(0,str(verify()))
 from dbus_next import Message,MessageFlag,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
 from application_content import current_identity
+from chooser_identity import still_selected
 import portal_settings
 import portal_screenshot
 import portal_screencast
@@ -502,16 +503,30 @@ class Backend:
                 else:
                     process.stdin.write(encoded);await process.stdin.drain();process.stdin.close()
                 data=bytearray()
-                while len(data)<=65536:
-                    chunk=await process.stdout.read(min(8192,65537-len(data)))
+                # Keep the original 64 KiB limit plus one private fingerprint.
+                limit = 65536 + len(json.dumps({'fingerprint': '0'*64}))
+                while len(data)<=limit:
+                    chunk=await process.stdout.read(min(8192,limit+1-len(data)))
                     if not chunk:break
                     data.extend(chunk)
-                if len(data)>65536:await self.stop_request(value);raise ValueError('The chooser reply exceeds 64 KiB')
+                if len(data)>limit:await self.stop_request(value);raise ValueError('The chooser reply is oversized')
                 await process.wait()
                 result=dict(response=1,results={})if value['cancelled']else json.loads(data)
+                fingerprint = result.pop('fingerprint', None)
+                if len(data) > 65536 and len(json.dumps(result))+1 > 65536:
+                    raise ValueError('The chooser reply exceeds 64 KiB')
                 if process.returncode and not value['cancelled']:raise ValueError('The chooser stopped before returning a result')
                 if result['response'] == 0 and (self.stopping or not await self.authorized(message)):
                     result = dict(response=2, results={})
+                if result['response'] == 0 and not value['cancelled']:
+                    require_live_request(lock_reader)
+                    try:
+                        async with asyncio.timeout(15):
+                            unchanged = await asyncio.to_thread(still_selected, result['results'].get('uris'), fingerprint)
+                    except TimeoutError:
+                        unchanged = False
+                    if not unchanged:
+                        result = dict(response=2, results={})
                 if result['response'] == 0 and needs_document_export:
                     # The frontend exports the selection after the backend
                     # returns. An unavailable or replaced store cannot complete

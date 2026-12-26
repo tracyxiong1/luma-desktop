@@ -10,9 +10,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
+ROOT = Path(__file__).resolve().parents[1]
+with patch.object(sys, 'path', [str(ROOT/'scripts'), str(ROOT/'files'), *sys.path]):
     import portal_backend as backend
     import portal_screenshot as shot
+    from chooser_validate import validate
+    from chooser_identity import decision_fingerprint
 
 
 class LateRevocationTests(unittest.IsolatedAsyncioTestCase):
@@ -55,11 +58,22 @@ class LateRevocationTests(unittest.IsolatedAsyncioTestCase):
 
     async def file(self, method='OpenFile', *, after_exit=None, app=''):
         options = {'files': backend.Variant('aay', [b'new.txt\0'])} if method == 'SaveFiles' else {}
-        data = json.dumps(dict(response=0, results={'uris': ['file:///test.txt']})).encode()
+        target = self.root/'test.txt'
+        target.write_text('original')
+        if method == 'SaveFiles':
+            request = dict(mode='save-files', items=[dict(path=str(self.root))], files=['new.txt'])
+        else:
+            request = dict(mode='save' if method == 'SaveFile' else 'open', items=[dict(path=str(target))])
+        decision = validate(request)
+        if decision['status'] == 'confirm':
+            decision = validate(dict(request, confirmation=decision['confirmation']))
+        data = json.dumps(dict(response=0, fingerprint=decision_fingerprint(decision), results={'uris': decision['uris']})).encode()
         process = SimpleNamespace(returncode=0, wait=AsyncMock(side_effect=after_exit),
             stdout=SimpleNamespace(read=AsyncMock(side_effect=[data, b''])),
             stdin=SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock()))
-        api = SimpleNamespace(create_subprocess_exec=AsyncMock(return_value=process),
+        async def inline(function, *args):
+            return function(*args)
+        api = SimpleNamespace(create_subprocess_exec=AsyncMock(return_value=process), to_thread=inline, timeout=asyncio.timeout,
             subprocess=asyncio.subprocess, get_running_loop=asyncio.get_running_loop)
         with patch.object(backend, 'asyncio', api):
             return await self.request(backend.INTERFACE, method, app, '', 'Pick', options)
@@ -70,7 +84,18 @@ class LateRevocationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.file(method, after_exit=self.lock), [1, {}])
                 status, results = await self.file(method)
                 self.assertEqual(status, 0)
-                self.assertEqual(results['uris'].value, ['file:///test.txt'])
+                self.assertEqual(set(results), {'uris'})
+                name = 'new.txt' if method == 'SaveFiles' else 'test.txt'
+                self.assertEqual(results['uris'].value, [(self.root/name).as_uri()])
+
+    async def test_unchanged_bytes_do_not_approve_a_different_object(self):
+        def replace():
+            other = self.root/'different.txt'
+            other.write_text('original')
+            other.replace(self.root/'test.txt')
+        for method in ('OpenFile', 'SaveFile'):
+            with self.subTest(method=method):
+                self.assertEqual(await self.file(method, after_exit=replace), [2, {}])
 
     async def test_lock_during_last_documents_owner_check(self):
         def owner():

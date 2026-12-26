@@ -167,6 +167,7 @@ def main():
     display_pins=ExitStack()
     display_paths={}
     bundle = None
+    product = ROOT
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name, passed=True):
         result['checks'].append(dict(name=name, passed=passed))
@@ -204,6 +205,8 @@ def main():
         else:
             result['chooser_qml_sha256'] = sha(ROOT/'files/Chooser.qml')
             command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        if (product/'scripts/chooser_identity.py').is_file():
+            source_paths['scripts/chooser_identity.py'] = product/'scripts/chooser_identity.py'
         result['sources'] = {name: sha(path) for name, path in source_paths.items()}
         command += ['--with-portal', '--output-dir', str(desktop)]
         if delayed:
