@@ -1743,16 +1743,15 @@ if sys.argv[0].endswith('/files/scan.py'):
     if bundle:
         file_drag_env.update(LUMA_ENV_ROOT='',
                              LUMA_QT_RUNTIME_PREFIX=str(session_root/'.local/qt-wayland'))
-    extras = ('files/favorites.py','files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','files/scan.py','scripts/validation_dock.py',
+    extras = ('files/favorites.py','files/file_clipboard.py','files/tasks.py','files/file_queue.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
-              'dependencies/smithay/0016-xwayland-file-drag-import.patch',str(Path(__file__).relative_to(ROOT)))
-    hashes = application.sources() | {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in extras}
+              'dependencies/smithay/0016-xwayland-file-drag-import.patch')
+    checks = ['scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT))]
     if args.assert_x11_drag_icon:
-        hashes['scripts/x11_test_client.py'] = hashlib.sha256((ROOT/'scripts/x11_test_client.py').read_bytes()).hexdigest()
-    if bundle:
-        hashes = {name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in hashes}
+        checks.append('scripts/x11_test_client.py')
+    hashes = application.sources(session_root, product_files=extras, checks=checks)
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,

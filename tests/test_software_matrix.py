@@ -1,5 +1,6 @@
 from argparse import ArgumentParser, Namespace
 from contextlib import nullcontext
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -14,6 +15,30 @@ import software_matrix
 
 
 class MatrixTests(unittest.TestCase):
+    def test_release_provenance_uses_installed_modules_and_local_drivers(self):
+        sources = runpy.run_path(str(SCRIPTS/'verify-application-recovery.py'))['sources']
+        driver = 'scripts/verify-file-drag.py'
+        checkout = sources(checks=[driver])
+        with TemporaryDirectory() as directory:
+            product = Path(directory)
+            for name in checkout:
+                if name.endswith('.rs'):
+                    continue
+                path = product/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'old release')
+            old = 'crates/luma-compositor/src/retired/module.rs'
+            (product/old).parent.mkdir(parents=True)
+            (product/old).write_bytes(b'old module')
+            report = sources(product, checks=[driver])
+            self.assertEqual([name for name in report if name.endswith('.rs')], [old])
+            self.assertEqual(report[old], hashlib.sha256(b'old module').hexdigest())
+            self.assertEqual(report['files/main.py'], hashlib.sha256(b'old release').hexdigest())
+            self.assertEqual(report[driver], checkout[driver])
+            (product/'files/main.py').unlink()
+            with self.assertRaises(FileNotFoundError):
+                sources(product)
+
     def run_m1(self, selected=()):
         with TemporaryDirectory() as directory, patch('releasectl.Releases') as releases:
             root = Path(directory)

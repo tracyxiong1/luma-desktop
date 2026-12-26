@@ -2,7 +2,6 @@
 """Drop real Wayland or XWayland file drags onto the Dock."""
 import argparse
 from contextlib import ExitStack
-import hashlib
 import importlib.util
 import json
 import os
@@ -1423,12 +1422,10 @@ def main():
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py','scripts/application_content.py',
              'shell/dock_trash.py', 'files/file_queue.py', 'files/trash_monitor.py', 'files/trash_entries.py',
              'shell/NotificationBanner.qml', 'shell/NotificationBadge.qml', 'shell/DockArtwork.qml', 'shell/notifications.py',
-             'scripts/notification_service.py', 'scripts/verify-shell-accessibility.py',
-             'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
+             'scripts/notification_service.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
-             'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
-    sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
-    result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
+             'dependencies/smithay/0017-xwm-retired-window-errors.patch')
+    result = dict(passed=False,checks=[], xwayland_source=args.xwayland_source, pinned=args.pinned,
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
@@ -1445,6 +1442,9 @@ def main():
         launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
+    result['source_sha256'] = application.sources(product, product_files=paths, checks=(
+        'scripts/verify-shell-accessibility.py', 'scripts/verify-document-recovery.py',
+        'scripts/validation_dock.py', str(Path(__file__).relative_to(ROOT))))
 
     def record(name, **details):
         result['checks'].append(dict(name=name,passed=True,**details))

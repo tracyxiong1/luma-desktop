@@ -23,17 +23,25 @@ FILES, SETTINGS = 'org.luma.Files', 'org.luma.Settings'
 FILES_ID, SETTINGS_ID = (app+'.desktop' for app in (FILES, SETTINGS))
 
 
-def sources():
-    files = [Path(__file__).resolve(), ROOT/'settings/Displays.qml']
-    files += [ROOT/'files'/name for name in ('Files.qml', 'main.py', 'tab_session.py', 'task_worker.py', 'scan.py',
-                                            'window_placement_client.c')]
-    files += [ROOT/'protocols/luma-window-placement-v1.xml', ROOT/'scripts/build.sh', ROOT/'scripts/window_placement_client.py']
-    files += [ROOT/'scripts'/name for name in ('application_recovery.py', 'application_service.py',
-              'application_exec_gate.py', 'application_journal.py', 'application_model.py', 'run-session.py',
-              'session_profile.py', 'verify-window-placement.py', 'verify-workspace-profile.py',
-              'verify-session-profile.py', 'profile_record.py', 'validation.py', 'validation_remote.py')]
-    files += list((ROOT/'crates/luma-compositor/src').rglob('*.rs'))
-    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
+def sources(product_root=ROOT, *, product_files=(), checks=()):
+    # A sealed release can have a different set of Rust modules from the
+    # checkout running the verifier. Enumerate and read from the same tree.
+    runtime = {
+        'settings/Displays.qml', 'protocols/luma-window-placement-v1.xml', 'scripts/build.sh',
+        'scripts/window_placement_client.py', *product_files,
+        *('files/'+name for name in ('Files.qml', 'main.py', 'tab_session.py', 'task_worker.py', 'scan.py',
+                                     'window_placement_client.c')),
+        *('scripts/'+name for name in ('application_recovery.py', 'application_service.py', 'application_exec_gate.py',
+                                       'application_journal.py', 'application_model.py', 'run-session.py',
+                                       'session_profile.py', 'profile_record.py')),
+    }
+    runtime.update(str(p.relative_to(product_root)) for p in (product_root/'crates/luma-compositor/src').rglob('*.rs'))
+    files = {name: product_root/name for name in runtime}
+    drivers = (str(Path(__file__).resolve().relative_to(ROOT)), 'scripts/verify-window-placement.py',
+               'scripts/verify-workspace-profile.py', 'scripts/verify-session-profile.py',
+               'scripts/validation.py', 'scripts/validation_remote.py', *checks)
+    files.update({name: ROOT/name for name in drivers})
+    return {name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in sorted(files.items())}
 
 
 def service(run):
