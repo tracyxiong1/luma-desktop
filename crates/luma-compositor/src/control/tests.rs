@@ -308,3 +308,77 @@ fn streamed_snapshot_shares_its_last_write_budget_with_queued_replies() {
         assert!(peer.wants_snapshot(6));
     }
 }
+
+#[test]
+fn only_successful_observations_can_skip_a_second_model_refresh() {
+    let ok = json!({"status":"accepted"});
+    let mut after = AfterIo::Idle;
+    for command in [
+        "snapshot",
+        "usage_foreground",
+        "remote_input_status",
+        "remote_keyboard_layout_status",
+    ] {
+        after.observe(command, &ok);
+        assert_eq!(after, AfterIo::Publish);
+    }
+    after.observe(
+        "snapshot",
+        &json!({"status":"rejected","reason":"stale_epoch"}),
+    );
+    assert_eq!(after, AfterIo::Refresh);
+    for command in [
+        "hello",
+        "subscribe",
+        "register_shell",
+        "remote_keyboard_layout_commit",
+        "remote_input_begin_retire",
+        "remote_seat_input",
+        "unknown",
+    ] {
+        let mut mixed = AfterIo::Publish;
+        mixed.observe(command, &ok);
+        assert_eq!(mixed, AfterIo::Refresh);
+        mixed.observe("snapshot", &ok);
+        assert_eq!(mixed, AfterIo::Refresh);
+    }
+}
+
+#[test]
+fn pending_reads_do_not_extend_the_authentication_deadline() {
+    let (mut peer, mut client) = local_peer();
+    peer.authenticated = false;
+    peer.connected -= Duration::from_secs(3);
+    client.write_all(b"{\"command\":\"snapshot\"}\n").unwrap();
+    let _ = peer.read();
+    assert!(peer.closed);
+}
+
+#[test]
+fn read_only_turn_offers_latest_snapshot_only_after_previous_output_drains() {
+    let (mut peer, mut client) = local_peer();
+    rustix::net::sockopt::set_socket_send_buffer_size(&peer.stream, 4096).unwrap();
+    let first = SnapshotWire::encode("e", 2, &json!({"title":"x".repeat(MAX_QUEUE)})).unwrap();
+    peer.publish_snapshot(2, || Some(&first));
+    peer.flush();
+    assert!(peer.snapshot_write.as_ref().unwrap().sent > 0);
+    let mut after = AfterIo::Idle;
+    let reply = json!({"status":"accepted"});
+    after.observe("usage_foreground", &reply);
+    assert_eq!(after, AfterIo::Publish);
+    peer.queue(&reply);
+    peer.publish_snapshot(3, || panic!("the old snapshot is still pending"));
+    assert_eq!(
+        drain(&mut peer, &mut client),
+        [
+            &first.header[..],
+            &first.body,
+            format!("{reply}\n").as_bytes()
+        ]
+        .concat()
+    );
+    let latest = SnapshotWire::encode("e", 4, &json!({})).unwrap();
+    peer.publish_snapshot(4, || Some(&latest));
+    peer.publish_snapshot(4, || panic!("do not send the same revision twice"));
+    assert_eq!(drain(&mut peer, &mut client), latest.body);
+}

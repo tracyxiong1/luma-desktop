@@ -320,6 +320,9 @@ impl Peer {
     }
 
     fn read(&mut self) -> Vec<Value> {
+        if !self.authenticated && self.connected.elapsed() > Duration::from_secs(2) {
+            self.closed = true;
+        }
         let mut bytes = [0; MAX_MESSAGE];
         match self.stream.read(&mut bytes) {
             Ok(0) => self.closed = true,
@@ -385,6 +388,35 @@ impl Peer {
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, PartialEq)]
+enum AfterIo {
+    Idle,
+    Publish,
+    Refresh,
+}
+
+impl AfterIo {
+    fn observe(&mut self, command: &str, reply: &Value) {
+        // Decide after authorization and execution. Never downgrade an earlier
+        // change, including one from a different connection in this turn.
+        if *self == Self::Refresh {
+            return;
+        }
+        *self = if matches!(
+            command,
+            "snapshot"
+                | "usage_foreground"
+                | "remote_input_status"
+                | "remote_keyboard_layout_status"
+        ) && reply["status"] == "accepted"
+        {
+            Self::Publish
+        } else {
+            Self::Refresh
+        };
+    }
+}
+
 pub struct Control {
     listener: UnixListener,
     token: String,
@@ -436,7 +468,11 @@ impl Control {
             self.revision += 1;
             self.snapshot.take();
         }
-        let locked = state.session_locked();
+        self.publish(state.session_locked());
+        changed
+    }
+
+    fn publish(&mut self, locked: bool) {
         for peer in &mut self.peers {
             if !peer.closed
                 && peer
@@ -452,7 +488,6 @@ impl Control {
                     .as_ref()
             });
         }
-        changed
     }
 
     pub fn pump(&mut self, state: &mut Luma) {
@@ -491,13 +526,13 @@ impl Control {
             }
         }
         state.refresh_shell_actions();
-        let mut refresh_after_io = self.refresh(state);
+        let mut after_io = if self.refresh(state) {
+            AfterIo::Refresh
+        } else {
+            AfterIo::Idle
+        };
         for peer in &mut self.peers {
-            if !peer.authenticated && peer.connected.elapsed() > Duration::from_secs(2) {
-                peer.closed = true;
-            }
             for request in peer.read() {
-                refresh_after_io = true;
                 if peer.closed {
                     break;
                 }
@@ -1240,6 +1275,7 @@ impl Control {
                         }
                     }
                 }
+                after_io.observe(command, &reply);
                 peer.queue(&reply);
             }
             peer.flush();
@@ -1331,14 +1367,18 @@ impl Control {
                 if let Some(token) = peer.input_wake.take() {
                     state.loop_handle.remove(token);
                 }
+                after_io = AfterIo::Refresh;
             }
-            refresh_after_io |= peer.closed;
             !peer.closed
         });
-        // Settle derived state and publish command or teardown effects in
-        // this turn. With a stable model and no I/O, rebuilding it adds no update.
-        if refresh_after_io {
-            self.refresh(state);
+        // A read-only turn can drain a stalled subscriber. Offer its latest
+        // snapshot and lock notification without rebuilding a stable model.
+        match after_io {
+            AfterIo::Refresh => {
+                self.refresh(state);
+            }
+            AfterIo::Publish => self.publish(state.session_locked()),
+            AfterIo::Idle => {}
         }
     }
 }
