@@ -14,7 +14,8 @@ use smithay::{
                 GlesError, GlesFrame, GlesRenderer, GlesTarget, GlesTexture,
             },
             sync::SyncPoint,
-            Bind, ContextId, DebugFlags, ImportAll, Renderer, RendererSuper, TextureFilter,
+            Bind, ContextId, DebugFlags, ImportAll, ImportMemWl, Renderer, RendererSuper,
+            TextureFilter,
         },
     },
     reexports::wayland_server::{protocol::wl_buffer::WlBuffer, Resource},
@@ -37,26 +38,28 @@ impl ImportAll for SceneRenderer {
         surface: Option<&SurfaceData>,
         damage: &[Rectangle<i32, Buffer>],
     ) -> Option<Result<GlesTexture, GlesError>> {
-        if !damage.is_empty() {
-            // Read only the size. Other buffer types keep their normal import path.
-            if let Ok(bounds) = with_buffer_contents(buffer, |_, _, data| {
-                Rectangle::from_size((data.width, data.height).into())
-            }) {
-                if exceeds_buffer(bounds, damage) {
-                    // The history refers to a different extent. Include every
-                    // current pixel even if the old damage lies entirely outside.
-                    tracing::debug!(
-                        width = bounds.size.w,
-                        height = bounds.size.h,
-                        regions = damage.len(),
-                        buffer_id = buffer.id().protocol_id(),
-                        "refreshing resized SHM texture"
-                    );
-                    return self.0.import_buffer(buffer, surface, &[bounds]);
-                }
-            }
-        }
-        self.0.import_buffer(buffer, surface, damage)
+        // Check the kind and size in one access. Drop the pool guard before
+        // asking GLES to read the pixels, just as in the normal dispatch.
+        let Ok(bounds) = with_buffer_contents(buffer, |_, _, data| {
+            Rectangle::from_size((data.width, data.height).into())
+        }) else {
+            return self.0.import_buffer(buffer, surface, damage);
+        };
+        let upload = if exceeds_buffer(bounds, damage) {
+            // Cover all current pixels even if an older damage rectangle
+            // lies entirely outside the buffer.
+            tracing::debug!(
+                width = bounds.size.w,
+                height = bounds.size.h,
+                regions = damage.len(),
+                buffer_id = buffer.id().protocol_id(),
+                "refreshing resized SHM texture"
+            );
+            std::slice::from_ref(&bounds)
+        } else {
+            damage
+        };
+        Some(self.0.import_shm_buffer(buffer, surface, upload))
     }
 }
 
