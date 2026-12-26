@@ -51,10 +51,22 @@ struct Pending {
     edge: GestureEdge<InputOrigin>,
     fence: u64,
     deadline: Instant,
+    yielded_redraw: bool,
     _cancel: LifecycleFenceCancel,
 }
 
 impl Outgoing {
+    pub(crate) fn yield_redraw(&mut self) -> bool {
+        let Some(pending) = self.pending.as_mut() else {
+            return false;
+        };
+        if pending.yielded_redraw || Instant::now() >= pending.deadline {
+            return false;
+        }
+        pending.yielded_redraw = true;
+        true
+    }
+
     pub(crate) fn clear_motion(&mut self) {
         self.press = None;
         self.site = None;
@@ -170,6 +182,7 @@ impl Luma {
                 edge,
                 fence,
                 deadline,
+                yielded_redraw: false,
                 _cancel: cancel,
             })
         };

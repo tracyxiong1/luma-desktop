@@ -294,6 +294,15 @@ pub fn init_output(
                     if schedule_after_dispatch || input_redraw_enabled {
                         redraw_event.begin(state);
                     }
+                    // Input and a software redraw can share one Winit dispatch.
+                    // Give a pending XWM reply one turn first. Keep the damage
+                    // for the regular scheduler and never delay an expose or lock.
+                    if state.needs_redraw
+                        && !state.session_locked()
+                        && state.outgoing.yield_redraw()
+                    {
+                        return;
+                    }
                     let force_upload = !state.needs_redraw;
                     let trace = state.frame_trace.begin();
                     state.needs_redraw = false;
