@@ -54,32 +54,39 @@ class FirefoxViewport:
         return self.page.evaluate("""() => new Promise(resolve => {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve({
               css: [innerWidth, innerHeight],
-              visual: [visualViewport.width, visualViewport.height]
+              visual: [visualViewport.width, visualViewport.height], dpr: devicePixelRatio
           })));
         })""")
 
+    def zoom(self, steps, scale, resize, attempt):
+        key = 'ctrl+equal' if steps > 0 else 'ctrl+minus'
+        canvas = self.page.evaluate_handle('document.activeElement.closest("canvas")')
+        has_canvas_focus = canvas.as_element() is not None
+        try:
+            # noVNC forwards shortcuts from its canvas to the guest. Give
+            # the browser its zoom shortcut from the local toolbar instead.
+            if has_canvas_focus:
+                self.page.locator('#fit').focus()
+            # Dispatch one compound native operation. Waiting for browser
+            # layout between its parts leaves an intermediate viewport live.
+            attempt['at_ns'] = time.monotonic_ns()
+            self.xdotool('key', '--clearmodifiers', *([key] * abs(steps)), *resize)
+            attempt['sent_ns'] = time.monotonic_ns()
+            wait(lambda: self.page.evaluate('devicePixelRatio') == scale, 'Firefox applies real browser zoom')
+            attempt['zoom_ns'] = time.monotonic_ns()
+        finally:
+            if has_canvas_focus:
+                canvas.evaluate('(canvas) => canvas.focus({preventScroll: true})')
+            canvas.dispose()
+
     def __call__(self, width, height, scale):
         self.attempts = []
-        steps = self.scales.index(scale) - self.scales.index(self.page.evaluate('devicePixelRatio'))
-        if steps:
-            key = 'ctrl+equal' if steps > 0 else 'ctrl+minus'
-            canvas = self.page.evaluate_handle('document.activeElement.closest("canvas")')
-            has_canvas_focus = canvas.as_element() is not None
-            try:
-                # noVNC forwards shortcuts from its canvas to the guest. Give
-                # the browser its zoom shortcut from the local toolbar instead.
-                if has_canvas_focus:
-                    self.page.locator('#fit').focus()
-                self.xdotool('key', '--clearmodifiers', *([key] * abs(steps)))
-                wait(lambda: self.page.evaluate('devicePixelRatio') == scale, 'Firefox applies real browser zoom')
-            finally:
-                if has_canvas_focus:
-                    canvas.evaluate('(canvas) => canvas.focus({preventScroll: true})')
-                canvas.dispose()
+        current_scale = self.page.evaluate('devicePixelRatio')
+        steps = self.scales.index(scale) - self.scales.index(current_scale)
         requested = [width, height]
         actual = self.viewport_size()
         for _ in range(3):
-            if actual['css'] == requested:
+            if not steps and actual['css'] == requested:
                 return
             geometry = dict(line.split('=', 1) for line in self.xdotool(
                 'getwindowgeometry', '--shell', self.window).splitlines())
@@ -88,29 +95,43 @@ class FirefoxViewport:
             # Use the fractional measurements where scrollbars haven't changed the visual viewport.
             target = []
             for size, css, visual, desired in zip(outer, actual['css'], actual['visual'], requested):
-                if css == desired:
-                    target.append(size)
-                    continue
                 measured = visual if abs(visual-css) <= .5 else css
-                pixels = round((desired-measured)*scale)
-                target.append(size + (pixels or (1 if desired > css else -1)))
-            attempt = dict(before=actual, outer=outer, target=target, at_ns=time.monotonic_ns(), stale=0)
+                if steps:
+                    # Native browser chrome remains in physical pixels as the page zooms.
+                    chrome = size - round(measured * current_scale)
+                    target.append(chrome + round(desired * scale))
+                elif css == desired:
+                    target.append(size)
+                else:
+                    pixels = round((desired-measured)*scale)
+                    target.append(size + (pixels or (1 if desired > css else -1)))
+            attempt = dict(before=actual, outer=outer, target=target, from_dpr=current_scale,
+                           to_dpr=scale, zoom_steps=steps, stale=0)
             self.attempts.append(attempt)
-            self.xdotool('windowsize', '--sync', self.window, *target)
+            # --sync can block indefinitely if no native dimension changes.
+            resize = ['windowsize', '--sync', self.window, *target] if target != outer else []
+            if steps:
+                self.zoom(steps, scale, resize, attempt)
+            else:
+                attempt['at_ns'] = time.monotonic_ns()
+                self.xdotool(*resize)
+                attempt['sent_ns'] = time.monotonic_ns()
 
             def resized():
-                # --sync waits for X11, not Firefox layout. Never add a large
-                # delta twice if either CSS axis still reflects the old window.
-                # Keep single-pixel retries for fractional zoom rounding.
+                # X11 can be done while Firefox is still presenting the old
+                # geometry or an intermediate zoom. Never apply that delta
+                # again. Keep single-pixel retries for fractional rounding.
                 sample = self.viewport_size()
                 attempt['after'] = sample
-                if any(old == current and abs(desired-old) > 1
+                if any(abs(desired-current) > 1 and (steps != 0 or old == current)
                        for old, current, desired in zip(actual['css'], sample['css'], requested)):
                     attempt['stale'] += 1
                     return None
                 return sample
 
             actual = wait(resized, f'Firefox layout after X11 resize to {target}', timeout=3)
+            attempt['layout_ns'] = time.monotonic_ns()
+            current_scale, steps = scale, 0
         assert actual['css'] == requested, (
             f'Firefox viewport {actual} differs from {requested} at {scale}×, X11 resize attempts: {self.attempts}'
         )
