@@ -59,6 +59,7 @@ class FirefoxViewport:
         })""")
 
     def __call__(self, width, height, scale):
+        self.attempts = []
         steps = self.scales.index(scale) - self.scales.index(self.page.evaluate('devicePixelRatio'))
         if steps:
             key = 'ctrl+equal' if steps > 0 else 'ctrl+minus'
@@ -77,7 +78,6 @@ class FirefoxViewport:
                 canvas.dispose()
         requested = [width, height]
         actual = self.viewport_size()
-        attempts = []
         for _ in range(3):
             if actual['css'] == requested:
                 return
@@ -94,11 +94,25 @@ class FirefoxViewport:
                 measured = visual if abs(visual-css) <= .5 else css
                 pixels = round((desired-measured)*scale)
                 target.append(size + (pixels or (1 if desired > css else -1)))
-            attempts.append(dict(before=actual, outer=outer, target=target))
+            attempt = dict(before=actual, outer=outer, target=target, at_ns=time.monotonic_ns(), stale=0)
+            self.attempts.append(attempt)
             self.xdotool('windowsize', '--sync', self.window, *target)
-            actual = self.viewport_size()
+
+            def resized():
+                # --sync waits for X11, not Firefox layout. Never add a large
+                # delta twice if either CSS axis still reflects the old window.
+                # Keep single-pixel retries for fractional zoom rounding.
+                sample = self.viewport_size()
+                attempt['after'] = sample
+                if any(old == current and abs(desired-old) > 1
+                       for old, current, desired in zip(actual['css'], sample['css'], requested)):
+                    attempt['stale'] += 1
+                    return None
+                return sample
+
+            actual = wait(resized, f'Firefox layout after X11 resize to {target}', timeout=3)
         assert actual['css'] == requested, (
-            f'Firefox viewport {actual} differs from {requested} at {scale}×, X11 resize attempts: {attempts}'
+            f'Firefox viewport {actual} differs from {requested} at {scale}×, X11 resize attempts: {self.attempts}'
         )
 
 
@@ -294,6 +308,8 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
         finally:
             page.remove_listener('request', record_output_post)
             check['output_posts'] = output_posts.copy()
+            if isinstance(viewport, FirefoxViewport):
+                check['native_resize_attempts'] = viewport.attempts
         serial = canvas['configuration_id']
         presented = canvas['presented_configuration_id']
         check.update(configuration_id=serial, presented_configuration_id=presented, canvas=[width, height, dpr],
