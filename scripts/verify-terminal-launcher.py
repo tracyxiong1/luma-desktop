@@ -14,7 +14,7 @@ from control_client import ControlClient
 from desktop_catalog import read_entry
 from releasectl import Releases
 from terminal_session import VTE_LIBRARY
-from validation import path_identity, wait
+from validation import path_identity, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,7 +161,7 @@ def main():
         store, name = args.installed_bundle
         product, bundle, launch = helpers.installed_launch(store, name)
     flags = ('--terminal-backend', args.terminal_backend) if args.terminal_backend else ()
-    base = ROOT/'.local/verification'/f'terminal-launcher-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    base = verification_root(ROOT)/f'terminal-launcher-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, cwd = base/'home', base/'session', base/'Project 路径'
     home.mkdir(parents=True, mode=0o700)
     cwd.mkdir()
