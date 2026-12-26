@@ -28,6 +28,26 @@ def pause_files_for_drag(pid):
             signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
 
 
+def collect_drag_frames(report, trace):
+    """Keep only timing and coverage from the compositor's rolling frame trace."""
+    assert trace['enabled']
+    if not report:
+        report.update(generation=trace['generation'], through=0, samples=[], missing=[])
+    assert report['generation'] == trace['generation']
+    through = report['through']
+    assert trace['total'] >= through
+    for frame in trace['samples']:
+        if frame['index'] <= through:
+            continue
+        if frame['index'] > through + 1:
+            report['missing'].append([through + 1, frame['index'] - 1])
+        report['samples'].append({key: frame[key] for key in (
+            'index', 'start_us', 'bind_render_us', 'submit_us', 'post_submit_us', 'total_us')})
+        through = frame['index']
+    assert through == trace['total']
+    report['through'] = through
+
+
 def gtk_drag_finished(previous, current, *, delivered):
     """Match the source's drag-end to the drag-begin after the initial sample."""
     # A queued Files copy can finish before GTK dispatches drag-end. A delta

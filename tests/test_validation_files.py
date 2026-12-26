@@ -5,7 +5,29 @@ import unittest
 from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from validation_files import confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
+from validation_files import collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
+
+
+class DropFrames(unittest.TestCase):
+    def test_overlapping_snapshots_and_evictions_are_explicit(self):
+        result = {}
+
+        def sample(*indices, generation=13):
+            collect_drag_frames(result, dict(
+                enabled=True, generation=generation, total=indices[-1],
+                samples=[dict(index=i, start_us=50*i, bind_render_us=3, submit_us=2,
+                              post_submit_us=1, total_us=6, render={'ignored': True}) for i in indices]))
+
+        sample(1, 2)
+        sample(2, 3)
+        sample(6, 7)
+        self.assertEqual([s['index'] for s in result['samples']], [1, 2, 3, 6, 7])
+        self.assertNotIn('render', result['samples'][0])
+        self.assertEqual(result['missing'], [[4, 5]])
+        with self.assertRaises(AssertionError):
+            sample(7, generation=14)
+        with self.assertRaises(AssertionError):
+            sample(4, 5)
 
 
 def sample(started, finished, reads):

@@ -14,7 +14,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import path_identity, verification_root, wait
 from validation_dock import activate_window_menu
-from validation_files import confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
+from validation_files import collect_drag_frames, confirmed_x11_copy, gtk_drag_finished, pause_files_for_drag
 from validation_remote import RemoteInput
 
 
@@ -1722,6 +1722,8 @@ def main():
     backend.add_argument('--xwayland-incremental', action='store_true', help='exercise large X11 source transfers into Files')
     parser.add_argument('--assert-x11-drag-icon', action='store_true',
                         help='check the actual GTK drag icon input shape during a folder-row copy')
+    parser.add_argument('--trace-x11-frames', action='store_true',
+                        help='Save frame timing at completed drag checkpoints for comparison with XWM session_us')
     parser.add_argument('--trace-x11-drop', action='store_true',
                         help='Preserve existing drag metrics and probe state on a Files to X11 timeout')
     parser.add_argument('--trace-x11-status', choices=('observe', 'confirmed'),
@@ -1729,6 +1731,8 @@ def main():
     parser.add_argument('--trace-x11-source', choices=('immediate', 'entry', 'active', 'both', 'delayed'),
                         help='Trace normal, synchronized or deliberately late Files drag starts')
     args = parser.parse_args()
+    if args.trace_x11_frames and not args.trace_x11_drop:
+        parser.error('--trace-x11-frames requires --trace-x11-drop')
     if args.trace_x11_source and args.trace_x11_status != 'confirmed':
         parser.error('--trace-x11-source requires --trace-x11-status confirmed')
     if args.trace_x11_status and not args.trace_x11_drop:
@@ -1904,8 +1908,19 @@ if sys.argv[0].endswith('/files/scan.py'):
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
+                def sample_frames():
+                    collect_drag_frames(result['drag_frames'], control.request('metrics')['frame_trace'])
+
+                def checkpoint(name):
+                    record(name)
+                    if args.trace_x11_frames:
+                        sample_frames()
+
                 try:
-                    exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
+                    if args.trace_x11_frames:
+                        result['drag_frames'] = {}
+                        assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
+                    exercise(desk, source, external, checkpoint, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
                              args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon,
                              args.trace_x11_drop, result.get('x11_status'))
@@ -1914,6 +1929,11 @@ if sys.argv[0].endswith('/files/scan.py'):
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')
                         record('the live compositor and Files load the installed release and its sealed Qt runtime')
                 except AssertionError as error:
+                    if args.trace_x11_frames:
+                        try:
+                            sample_frames()
+                        except Exception as diagnostic_error:
+                            error.add_note(f'Could not read frame timings: {type(diagnostic_error).__name__}')
                     if args.trace_x11_source:
                         try:
                             # Inspect the original held press before the input lease is retired.
