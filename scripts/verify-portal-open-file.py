@@ -16,9 +16,8 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
-from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, paused_process, upstream_qt_mappings, verification_root, wait
+from validation import path_identity, paused_process, record_bundle_seal, upstream_qt_mappings, verification_root, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -385,7 +384,7 @@ def main():
              'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/workspaces.rs',
              'dependencies/portal/0003-openfile-bind-original-file.patch')
-    sources = [Path(__file__), PROBE, *(ROOT/name for name in names)]
+    sources = [Path(__file__), PROBE, ROOT/'scripts/validation.py', *(ROOT/name for name in names)]
     result = dict(passed=False, checks=[], sandbox=args.sandbox, remote_input=args.remote_input,
                   locker_sha256=sha(locker), lock_protocol_sha256=sha(protocol),
                   sources={str(path.relative_to(ROOT)): sha(path) for path in sources})
@@ -400,8 +399,8 @@ def main():
         result['checks'].append(note)
         print(note, flush=True)
 
+    product, bundle, launch = ROOT, None, HELPERS['launch']
     try:
-        product, bundle, launch = ROOT, None, HELPERS['launch']
         extra_args = ['--with-portal', '--session-locker', str(wrapper)]
         if args.flatpak_fixture:
             extra_args.append('--with-flatpak-document-portal')
@@ -427,6 +426,8 @@ def main():
         result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
                       application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'),
                       upstream_portal=bool(portal_version))
+        result['chooser_sources'] = {name: sha(product/'scripts'/name) for name in (
+            'portal_open_uri.py', 'portal_uri_chooser.py', 'portal_qt.py') if (product/'scripts'/name).is_file()}
         if (product/'scripts/portal_chooser_hints.py').is_file():
             result['chooser_hints_sha256'] = sha(product/'scripts/portal_chooser_hints.py')
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
@@ -465,12 +466,13 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in refs]
         record('the isolated runtime retires without changing the reference display')
-        if bundle:
-            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
-            result['sealed_after_run'] = True
         result['passed'] = True
     finally:
+        if bundle:
+            record_bundle_seal(result, store, bundle_name, product, bundle)
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise SystemExit('OpenFile acceptance failed. See result.json.')
 
 
 if __name__ == '__main__':

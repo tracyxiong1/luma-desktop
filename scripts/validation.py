@@ -166,6 +166,18 @@ def portal_launch_is_queued(backend_pid):
     return queued
 
 
+def record_bundle_seal(result, store, name, root, manifest):
+    """Retain the original test failure and also report a failed post-run seal."""
+    from releasectl import Releases
+
+    try:
+        result['sealed_after_run'] = Releases(Path(store)).validate(name) == (root, manifest)
+    except (OSError, ValueError) as error:
+        result.update(sealed_after_run=False, seal_error=str(error))
+    if not result['sealed_after_run']:
+        result['passed'] = False
+
+
 def run_bundle_cases(report, bundle, cases):
     """Run one lane of isolated verifiers and record the exact commands and scripts."""
     directory = Path(__file__).resolve().parent

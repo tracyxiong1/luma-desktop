@@ -19,9 +19,8 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
-from releasectl import Releases
 from session_profile import SessionProfile
-from validation import config_monitor, path_identity, upstream_qt_mappings, verification_root, wait
+from validation import config_monitor, path_identity, record_bundle_seal, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -926,6 +925,8 @@ def main():
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
              'crates/luma-compositor/src/applications.rs', 'crates/luma-compositor/src/switcher.rs',
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py')
+    if (product/'scripts/portal_qt.py').is_file():
+        names += ('scripts/portal_qt.py',)
     if not portal_version:
         names += ('dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
     if portal_version:
@@ -1029,13 +1030,8 @@ def main():
         raise
     finally:
         if bundle:
-            try:
-                result['sealed_after_run'] = Releases(Path(store)).validate(bundle_name) == (product, bundle)
-            except (OSError, ValueError) as error:
-                result.update(sealed_after_run=False, seal_error=str(error))
-            if not result['sealed_after_run']:
-                result['passed'] = False
-            elif 'error' not in result:
+            record_bundle_seal(result, store, bundle_name, product, bundle)
+            if result['sealed_after_run'] and 'error' not in result:
                 record('the real OpenURI frontend and compositor use the selected sealed bundle')
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     if not result['passed']:

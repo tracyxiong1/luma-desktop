@@ -21,9 +21,8 @@ from uuid import uuid4
 from application_model import install_fixture_entry, process_start
 from control_client import ControlClient
 from mime_preferences import parse as parse_preferences
-from releasectl import Releases
 from session_profile import SessionProfile
-from validation import config_monitor, path_identity, wait
+from validation import config_monitor, path_identity, record_bundle_seal, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
 
@@ -471,12 +470,7 @@ def main():
         print(report['error'], flush=True)
     finally:
         if bundle:
-            try:
-                report['sealed_after_run'] = Releases(Path(store)).validate(bundle_name) == (product, bundle)
-            except (OSError, ValueError) as error:
-                report.update(sealed_after_run=False, seal_error=str(error))
-            if not report['sealed_after_run']:
-                report['passed'] = False
+            record_bundle_seal(report, store, bundle_name, product, bundle)
         (base/'result.json').write_text(json.dumps(report, indent=2)+'\n')
     return 0 if report['passed'] else 1
 
