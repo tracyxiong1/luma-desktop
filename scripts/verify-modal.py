@@ -15,9 +15,9 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from qt_runtime import BUILD_INPUTS, prepare
+from qt_runtime import BUILD_INPUTS, PREFIX_ENV, prepare
 from remote_measurement import check_capture
-from validation import source_digests, wait
+from validation import source_digests, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
@@ -25,11 +25,58 @@ from validation_shell_supervision import presented_shell
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def live_parent_wire(wire):
+    """Read requests for the three live roles, ignoring any recycled object IDs."""
+    roles = {}
+    for name in ('parent', 'other', 'live-parent'):
+        role, = set(re.findall(r'(xdg_toplevel[@#]\d+)\.set_title\("Luma Modal ' + name + r'"\)', wire))
+        roles[name] = role
+    assert len(set(roles.values())) == len(roles), roles
+
+    def parents(name):
+        role = roles[name]
+        # The initial set_parent precedes set_title. A new role with the same
+        # object ID must not contribute a clear or a change to this one.
+        before, title, after = wire.partition(f'{role}.set_title("Luma Modal {name}")')
+        lifetime = before.rpartition(f'{role}.destroy()')[2] + title + after.partition(f'{role}.destroy()')[0]
+        return re.findall(re.escape(role) + r'\.set_parent\(([^)]+)\)', lifetime)
+
+    return dict(roles=roles, changes=parents('live-parent'), other_changes=parents('other'))
+
+
+def check_live_parent(wire):
+    roles = wire['roles']
+    assert wire['changes'] == [roles['parent'], 'nil', roles['other']], wire
+    assert roles['live-parent'] not in wire['other_changes'], wire
+
+
+def probe_environment(prepare_qt, base, session, run, home, mode, live):
+    common = dict(XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
+                  DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], QT_QPA_PLATFORM='wayland',
+                  QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none', LUMA_MODAL_LOG=str(run/'modal.json'))
+    if live or mode == 'upstream':
+        # Both sides of the comparison use the same isolated home and clean
+        # environment. Only the Luma selection may inherit a project prefix.
+        home.mkdir(mode=0o700)
+        common.update(PATH=os.defpath, LANG='C.UTF-8', HOME=str(home), PYTHONDONTWRITEBYTECODE='1')
+        base = {PREFIX_ENV: base[PREFIX_ENV]} if PREFIX_ENV in base else {}
+    environment, project = prepare_qt(dict(base, **common), 'luma')
+    assert project['build_manifest_sha256'] == session['qt_build']['build_manifest_sha256']
+    probe = project
+    if mode == 'upstream':
+        environment, probe = prepare_qt(common, 'upstream')
+    if live:
+        environment['WAYLAND_DEBUG'] = 'client'
+    return environment, project, probe
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--live-parent', action='store_true', help='change the transient parent of an already displayed Qt dialog')
+    parser.add_argument('--probe-qt', choices=('luma', 'upstream'), default='luma',
+                        help='switch only the ordinary Qt Widgets probe to the selected runtime')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     args = parser.parse_args()
     product_root, bundle = ROOT, None
@@ -45,17 +92,17 @@ def main():
         launch_env = bundle_environment()
         profile = bundle['profile']
         release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
-    run = ROOT / '.local/verification' / f"modal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    run = verification_root(ROOT) / f"modal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'Qt 6.11.3 xdg-dialog parent-scoped modality; software winit',
               'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST',
-              'live_parent': args.live_parent, 'checks': []}
+              'live_parent': args.live_parent, 'probe_qt': args.probe_qt, 'checks': []}
     drivers = ['scripts/verify-modal.py', 'scripts/capture.py', 'scripts/validation_dock.py',
                'scripts/validation_remote.py', 'scripts/verify-remote-input-integration.py',
                'scripts/remote_measurement.py', 'scripts/control_client.py', 'scripts/validation.py',
                'scripts/validation_shell_supervision.py']
     if bundle:
         drivers.extend(('scripts/releasectl.py', 'scripts/verify-release-bundle.py'))
-    runtime = ['tests/clients/modal_probe.py', 'scripts/application_service.py',
+    runtime = ['tests/clients/modal_probe.py', 'tests/clients/qt_bootstrap.py', 'scripts/application_service.py',
                'scripts/run-session.py', 'scripts/run-session.sh', 'scripts/env.sh', 'shell/Shell.qml',
                *(qt_runtime['BUILD_INPUTS'] if bundle else BUILD_INPUTS)]
     for pattern in ('crates/luma-compositor/src/**/*.rs', 'shell/*.py'):
@@ -126,15 +173,15 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
             release_checks['verify_compositor'](session, product_root, bundle)
         if args.remote_input:
             result['capture'] = check_capture(session, 'x11', product_root, bundle)
-        environment, result['qt_build'] = prepare_qt(dict(launch_env or os.environ, XDG_RUNTIME_DIR=session['runtime'],
-            WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
-            QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
-            LUMA_MODAL_LOG=str(run / 'modal.json')), 'luma')
-        assert result['qt_build']['build_manifest_sha256'] == session['qt_build']['build_manifest_sha256']
-        if args.live_parent:
-            environment['WAYLAND_DEBUG'] = 'client'
+        environment, result['qt_build'], probe = probe_environment(
+            prepare_qt, launch_env or os.environ, session, run, private/'home', args.probe_qt, args.live_parent)
+        if args.probe_qt == 'upstream':
+            result['probe_build'] = probe
+            libraries, = product_root.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+            assert Path(environment['LD_LIBRARY_PATH']).resolve() == libraries.resolve()
+        command_line = [str(product_root / '.local/venv/bin/python'), str(product_root / 'tests/clients/modal_probe.py')]
         with (run / 'fixture.log').open('wb') as log:
-            fixture = subprocess.Popen([str(product_root / '.local/venv/bin/python'), str(product_root / 'tests/clients/modal_probe.py')],
+            fixture = subprocess.Popen(command_line,
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         input_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
         def ev(*args):
@@ -219,9 +266,16 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
 
             admitted('parent')
             maps = Path(f'/proc/{fixture.pid}/maps').read_text()
-            assert all(result['qt_build'][name] in maps for name in ('gui_library', 'receipt_library', 'xdg_shell_plugin'))
+            if args.probe_qt == 'upstream':
+                argv = Path(f'/proc/{fixture.pid}/cmdline').read_bytes().split(b'\0')
+                assert argv[:2] == list(map(os.fsencode, command_line))
+                assert 'libluma-gui-notify.so' not in maps
+                result['actual_mappings'] = upstream_qt_mappings(fixture.pid, libraries)
+            else:
+                assert all(result['qt_build'][name] in maps for name in ('gui_library', 'receipt_library', 'xdg_shell_plugin'))
+                if bundle:
+                    release_checks['verify_qt'](fixture.pid, product_root, 'tests/clients/modal_probe.py')
             if bundle:
-                release_checks['verify_qt'](fixture.pid, product_root, 'tests/clients/modal_probe.py')
                 record('the actual Qt fixture and compositor come from the sealed installation')
             if not remote:
                 ev('windowfocus', '--sync', session['host_window'])
@@ -410,11 +464,8 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                 assert window('live-parent')['id'] == dialog['id']
                 command('parent', name='other', parent='live-parent')
                 assert window('other')['parent'] is None and window('other')['blocked_by'] == dialog['id']
-                wire = (run / 'fixture.log').read_text()
-                dialog_role, = set(re.findall(r'(xdg_toplevel@\d+)\.set_title\("Luma Modal live-parent"\)', wire))
-                other_role, = set(re.findall(r'(xdg_toplevel@\d+)\.set_title\("Luma Modal other"\)', wire))
-                parent_changes = re.findall(re.escape(dialog_role) + r'\.set_parent\(([^)]+)\)', wire)
-                assert parent_changes[-2:] == ['nil', other_role], parent_changes
+                result['live_parent_wire'] = live_parent_wire((run / 'fixture.log').read_text())
+                check_live_parent(result['live_parent_wire'])
                 destroy('live-parent')
                 wait(lambda: active('other'), 'destroy restores focus to the new parent')
                 widget('other', 'entry')
@@ -422,7 +473,7 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
                 ev('type', '--clearmodifiers', 'new parent restored')
                 text('other', 'new parent restored')
                 record('reparenting live Qt modality updates the original role and restores input to the new root on close',
-                       wire_parents=parent_changes)
+                       wire_parents=result['live_parent_wire']['changes'])
 
             activate('other')
             held = create_before_admission('background', 'other')
@@ -503,6 +554,11 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
+        if args.live_parent and fixture and 'live_parent_wire' not in result:
+            try:
+                result['live_parent_wire'] = live_parent_wire((run / 'fixture.log').read_text())
+            except (AssertionError, OSError, ValueError) as wire_error:
+                result['wire_observation_error'] = repr(wire_error)
         if session:
             try:
                 with ControlClient(session['runtime']) as observer:
