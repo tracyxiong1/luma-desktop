@@ -64,7 +64,7 @@ static struct zwp_primary_selection_device_manager_v1 *primary_manager;
 static struct zwp_primary_selection_device_v1 *primary_device;
 static struct zwp_text_input_manager_v3 *text_input_manager;
 static struct zwp_text_input_v3 *text_input;
-static bool text_input_focus;
+static bool text_input_focus, switch_field_on_click;
 static uint32_t text_commits, text_done_serial;
 static uint32_t text_enters, text_leaves, keyboard_leaves;
 static char committed_text[256];
@@ -387,8 +387,20 @@ static void motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_f
     (void)d; (void)p; (void)t; (void)x; (void)y;
 }
 static void button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t state) {
-    (void)d; (void)p; (void)t; (void)b;
+    (void)d; (void)p; (void)t;
     if (pointer_focus && state == WL_POINTER_BUTTON_STATE_PRESSED) input_serial = s;
+    if (switch_field_on_click && pointer_focus && keyboard_focus && text_input_focus
+            && b == 0x110 && state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        switch_field_on_click = false;
+        // Model a busy editor switching fields on release in the same wl_surface.
+        usleep(12000);
+        zwp_text_input_v3_disable(text_input);
+        zwp_text_input_v3_commit(text_input);
+        zwp_text_input_v3_enable(text_input);
+        zwp_text_input_v3_set_surrounding_text(text_input, "second-field", 12, 12);
+        zwp_text_input_v3_commit(text_input);
+        text_commits += 2;
+    }
     save();
 }
 static void axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
@@ -420,6 +432,7 @@ static void text_leave(void *data, struct zwp_text_input_v3 *input, struct wl_su
     (void)data; (void)input;
     if (focused == surface) text_leaves++;
     text_input_focus = false;
+    switch_field_on_click = false;
     save();
 }
 static void text_preedit(void *data, struct zwp_text_input_v3 *input, const char *text, int32_t begin, int32_t end) {
@@ -521,6 +534,8 @@ static bool load_payload(struct payload *format, const char *mime, const char *p
 static void text_command(char **words, size_t count) {
     if (!text_input || !text_input_focus)
         snprintf(command_error, sizeof command_error, "text input requires focus");
+    else if (!strcmp(words[0], "text-switch-on-click") && count == 1)
+        switch_field_on_click = true;
     else if (!strcmp(words[0], "text-enable") && count == 1)
         zwp_text_input_v3_enable(text_input);
     else if (!strcmp(words[0], "text-disable") && count == 1)

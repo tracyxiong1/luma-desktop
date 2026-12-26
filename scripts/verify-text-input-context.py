@@ -23,7 +23,7 @@ PASSWORD = re.compile(rf'{IME}\.content_type\(192, 8\)')
 POPUP_CREATED = re.compile(r'get_input_popup_surface\(new id (zwp_input_popup_surface_v2[@#]\d+)')
 
 
-def exercise(desk, editor, other, result, *, popup_geometry=False, restart_product=None):
+def exercise(desk, editor, other, result, *, popup_geometry=False, restart_product=None, click_keys=False):
     log = desk.run / 'ime.log'
 
     def activate(client, text_focus=False):
@@ -64,6 +64,9 @@ def exercise(desk, editor, other, result, *, popup_geometry=False, restart_produ
         return {'stale_surrounding_text': stale in batch, 'stale_password_type': bool(PASSWORD.search(batch))}
 
     activate(editor, text_focus=True)
+    if click_keys:
+        verify_click_keys(desk, editor, log, enable, record)
+        return
     if popup_geometry:
         verify_popup_geometry(desk, editor, log, enable, record)
         assert all(check['passed'] for check in result['checks'])
@@ -184,6 +187,104 @@ def exercise(desk, editor, other, result, *, popup_geometry=False, restart_produ
     assert all(check['passed'] for check in result['checks'])
 
 
+GRAB = r'zwp_input_method_keyboard_grab_v2[@#](\d+)'
+GRAB_CREATED = re.compile(rf'{IME}\.grab_keyboard\(new id {GRAB}\)')
+GRAB_KEY = re.compile(rf'{GRAB}\.key\(\d+, \d+, (\d+), ([01])\)')
+EDITOR_KEY = re.compile(r'wl_keyboard[@#]\d+\.key\(\d+, \d+, (\d+), ([01])\)')
+BURST = [(42, 1), (45, 1), (45, 0), (42, 0), (21, 1), (21, 0)]  # Shift+X, y
+MARKER = [(44, 1), (44, 0)]  # z
+
+
+def check_click_keys(mode, before, after, old_grab, ime, client):
+    switch, cancel = mode == 'switch', mode == 'cancel'
+    expected = ([] if cancel else BURST) + MARKER
+    changes = {k: v - before['counters'][k] for k, v in after['counters'].items()}
+    required = dict(waits=1, click_waits=1, ready=int(not cancel), click_timeouts=int(mode == 'same'),
+                    pointer_canceled=int(cancel), discarded_keys=len(BURST) if cancel else 0,
+                    focus_canceled=0, ime_canceled=0, overflow=0, timeout=0, virtual_keys_blocked=0)
+    assert required.keys() <= changes.keys(), ('missing IME counters', required.keys() - changes.keys())
+    assert {k: changes[k] for k in required} == required, changes
+    assert after['grab_generation'] == before['grab_generation'] + int(switch)
+    assert after['required_grab_generation'] <= after['grab_generation']
+    assert after['counters']['max_wait_us'] < after['wait_limit_ms'] * 1000
+    assert not after['pending_keys'] and not after['suppressed_keys']
+    grabs = list(GRAB_CREATED.finditer(ime))
+    keys = list(GRAB_KEY.finditer(ime))
+    assert len(grabs) == int(switch) and keys
+    release = re.search(r'\[\s*([\d.]+)\]\s+wl_pointer[@#]\d+\.button\(\d+, \d+, 272, 0\)', client)
+    assert release
+    timings = {}
+    if switch:
+        commits = re.findall(r'\[\s*([\d.]+)\]\s+-> zwp_text_input_v3[@#]\d+\.commit\(\)', client)
+        assert len(commits) == 2
+        elapsed = float(commits[-1]) - float(release[1])
+        assert elapsed >= 10, ('missing delayed field commit', elapsed)
+        timings['release_to_field_commit_ms'] = round(elapsed, 3)
+        assert re.search(rf'{IME}\.deactivate\(\).*?{IME}\.activate\(\).*?second-field.*?{IME}\.done\(\)',
+                         ime[:grabs[0].start()], re.S)
+        assert keys[0].start() > grabs[0].end()
+    grab = grabs[0][1] if switch else old_grab
+    assert [(m[1], int(m[2]), int(m[3])) for m in keys] == [(grab, *key) for key in expected]
+    assert [(int(k), int(s)) for k, s in EDITOR_KEY.findall(client)] == expected
+    assert re.findall(r'wl_pointer[@#]\d+\.button\(\d+, \d+, 272, ([01])\)', client) == ['1', '0'] * (1 + cancel)
+    if not cancel:
+        # The physical Shift press must affect X and be gone before y at the client.
+        assert re.search(r'wl_keyboard[@#]\d+\.modifiers\(\d+, 1, .*?\.key\(\d+, \d+, 45, 1\).*?'
+                         r'wl_keyboard[@#]\d+\.modifiers\(\d+, 0, .*?\.key\(\d+, \d+, 21, 1\)', client, re.S)
+    return dict(grab=grab, keys=expected, generation=after['grab_generation'], counters=changes, **timings)
+
+
+def verify_click_keys(desk, editor, log, enable, record):
+    from validation_remote import _transport as rfb
+
+    def ready():
+        gate = desk.control.request('metrics')['ime_gate']
+        return gate if (desk.state()['input_method_keyboard_grabbed'] and not gate['pending_keys']
+                        and gate['grab_generation'] >= gate['required_grab_generation'] > 0) else None
+
+    enable(('text-surrounding', 'first-field'))
+    wait(ready, 'Fcitx holds the original field grab')
+    window = next(w for w in desk.state()['windows'] if w['pid'] == editor.process.pid)
+    point = desk.hit_point(window, dict(x=0, y=0, width=window['width'], height=window['height']))
+    desk.send('mousemove', *point)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'], 'pointer reaches editor')
+    click = rfb.pointer(1, *point) + rfb.pointer(0, *point)
+    burst = b''.join(rfb.key(desk.remote.symbol(k), down) for k, down in
+                     [('shift', 1), ('X', 1), ('X', 0), ('shift', 0), ('y', 1), ('y', 0)])
+    # The second press cancels the burst. Type z before releasing it so the
+    # second release cannot start another click wait for the end marker.
+    cancel = rfb.pointer(1, *point) + rfb.key(ord('z'), 1) + rfb.key(ord('z'), 0) + rfb.pointer(0, *point)
+    for mode in ('switch', 'same', 'cancel'):
+        if mode == 'switch':
+            editor.command('text-switch-on-click')
+        initial = editor.command('sync')['text_input']
+        before = wait(ready, 'initial grab is ready')
+        old_grab = GRAB_CREATED.findall(log.read_text(errors='replace'))[-1]
+        ime_offset, client_offset = log.stat().st_size, editor.log_path.stat().st_size
+
+        def observed():
+            return editor.log_path.read_bytes()[client_offset:].decode(errors='replace')
+
+        # One ordinary RFB frame. No pacing between button release and the first key.
+        desk.remote.send(click + burst + (cancel if mode == 'cancel' else b''), 'click keys ' + mode)
+        if mode != 'cancel':
+            wait(lambda: len(EDITOR_KEY.findall(observed())) >= len(BURST), 'editor receives initial keys')
+            desk.send('key', 'z')
+        wait(lambda: EDITOR_KEY.findall(observed())[-1:] == [('44', '0')], 'editor receives end marker')
+        final = editor.command('sync')
+        assert final['keyboard_focus'] and final['text_input']['focused']
+        assert all(initial[k] == final['text_input'][k] for k in ('enters', 'leaves', 'keyboard_leaves'))
+        assert final['text_input']['commits'] == initial['commits'] + (2 if mode == 'switch' else 0)
+        assert not final['text_input']['committed'] and not final['text_input']['preedit']
+        after = wait(ready, 'Fcitx grab settles')
+        metrics = desk.control.request('metrics')
+        assert not metrics['keyboard_modifiers']['shift'] and not metrics['pointer_buttons_pressed']
+        assert not metrics['keyboard_pressed_count'] and not metrics['keyboard_forwarded_pressed_count']
+        ime = log.read_bytes()[ime_offset:].decode(errors='replace')
+        details = check_click_keys(mode, before, after, old_grab, ime, observed())
+        record('same-surface click keys ' + mode, True, **details)
+
+
 def restart_ime(desk, product):
     manifest = desk.run / 'session.json'
     old = SESSION['read'](manifest)
@@ -288,10 +389,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='release')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--popup-geometry', action='store_true', help='check the actual Fcitx candidate and caret')
     scenario.add_argument('--restart-pending', action='store_true', help='replace Fcitx with an uncommitted field')
+    scenario.add_argument('--click-keys', action='store_true', help='race Shift+X and y against a field change')
     args = parser.parse_args()
+    if args.installed_bundle and args.profile != 'release':
+        parser.error('installed bundles require the release profile')
+    if args.click_keys and not args.remote_input:
+        parser.error('--click-keys requires --remote-input')
     base = Path(tempfile.mkdtemp(prefix='text-input-context-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
@@ -299,6 +406,8 @@ def main():
     product, launch = ROOT, SESSION['launch']
     result = {'passed': False, 'remote_input': args.remote_input,
               'popup_geometry': args.popup_geometry, 'checks': []}
+    if args.click_keys:
+        result['click_keys'] = True
     if args.restart_pending:
         result['restart_pending'] = True
     if args.installed_bundle:
@@ -308,14 +417,15 @@ def main():
         binary = build_client(base / 'build')
         with launch(run, home, None, remote=args.remote_input, demo=False,
                     extra_env={'LUMA_IME_WAYLAND_DEBUG': 'client'},
-                    extra_args=('--profile', 'release', '--with-ime')) as (process, session):
+                    extra_args=('--profile', args.profile, '--with-ime')) as (process, session):
+            result['compositor_build'] = session['compositor_build']
             with (ControlClient(session['runtime']) as control,
-                  SelectionFixture(binary, session, run, text_input=True) as editor,
+                  SelectionFixture(binary, session, run, text_input=True, debug=args.click_keys) as editor,
                   SelectionFixture(binary, session, run, name='other', app_id='org.luma.TextInputOther') as other):
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), editor, other, result,
-                             popup_geometry=args.popup_geometry,
+                             popup_geometry=args.popup_geometry, click_keys=args.click_keys,
                              restart_product=product if args.restart_pending else None)
                 finally:
                     if remote:
