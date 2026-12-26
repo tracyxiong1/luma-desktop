@@ -1,1 +1,1 @@
-"""Files window models."""
+"""Files models and shared directory helpers."""

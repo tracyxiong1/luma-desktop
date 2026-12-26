@@ -57,6 +57,11 @@ def inspect(trace, product, pid, app, module, legacy):
                                        and path.match(f'{module}.*.pyc') for path in opened)
         assert not any(path.is_relative_to(ROOT/'src/luma') for path in opened)
         evidence['module'] = str(source.relative_to(product))
+        # The first installed packages predate the shared worker modules.
+        helper = package/app/('directory.py' if app == 'files' else 'search.py')
+        if helper.is_file():
+            assert helper in opened, f'missing installed {app} helper'
+            evidence['helper'] = str(helper.relative_to(product))
     return evidence
 
 

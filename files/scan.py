@@ -14,6 +14,14 @@ import sys
 import time
 import unicodedata
 
+# Standalone workers also need the legacy scripts for content handlers.
+if not sys.path or Path(sys.path[0]) != Path(__file__).resolve().parents[1]/'scripts':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+from desktop_package import activate
+
+activate()
+from luma.files.directory import display, watch
+
 POLL_INTERVAL = 2.0
 LINKED_ENTRIES_PER_POLL = 128
 BREADCRUMB_TARGETS_PER_POLL = 32
@@ -27,13 +35,6 @@ SPECIAL_TYPES = {
     stat.S_IFCHR: 'Character device',
     stat.S_IFBLK: 'Block device',
 }
-
-
-def display(value):
-    # Keep undecodable Linux names in internal paths, replace only for display.
-    text = os.fsencode(str(value)).decode('utf-8', 'replace')
-    return ''.join(({'\n': '\\n', '\r': '\\r', '\t': '\\t'}.get(c, f'\\x{ord(c):02x}')
-                    if ord(c)<32 or ord(c)==127 else c)for c in text)
 
 
 def access(path, mode):
@@ -197,7 +198,6 @@ def poll_linked_entries(entries, cursor):
 
 @lru_cache(maxsize=1)
 def mime_database():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
     from content_handlers import Gio
     return Gio()
 
@@ -315,23 +315,6 @@ def scan(request):
 
 def emit(message):
     print(json.dumps(message, ensure_ascii=True), flush=True)
-
-
-def watch(path):
-    # Watch setup can itself touch slow filesystems; keep it in this worker.
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.inotify_init1.argtypes = [ctypes.c_int]
-    libc.inotify_init1.restype = ctypes.c_int
-    libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-    libc.inotify_add_watch.restype = ctypes.c_int
-    fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
-    if fd < 0:
-        return None, ctypes.get_errno()
-    if libc.inotify_add_watch(fd, os.fsencode(path), 0x00000fce) < 0:
-        error = ctypes.get_errno()
-        os.close(fd)
-        return None, error
-    return fd, None
 
 
 def checked_scan(request, folder):

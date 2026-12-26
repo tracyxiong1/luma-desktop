@@ -65,6 +65,8 @@ class DesktopPackageTests(unittest.TestCase):
             stage.mkdir()
             (stage/'scripts').mkdir()
             shutil.copy(ROOT/'scripts/desktop_package.py', stage/'scripts')
+            (stage/'files').mkdir()
+            shutil.copy(ROOT/'files/scan.py', stage/'files')
             shutil.copytree(ROOT/'src/luma', stage/'src/luma')
             venv.EnvBuilder(symlinks=True).create(stage/'.local/venv')
             subprocess.run([stage/'.local/venv/bin/python', '-IB', stage/'scripts/desktop_package.py'], check=True)
@@ -78,6 +80,16 @@ class DesktopPackageTests(unittest.TestCase):
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (installed/'scripts', ROOT/'src'))))
             location = Path(subprocess.check_output(command, cwd=home, env=env, text=True).strip())
             self.assertTrue(location.is_relative_to(installed/'.local/venv'))
+            worker = [*command[:-1], 'import runpy, sys; scan = runpy.run_path(sys.argv[1]); '
+                      'from luma.files import directory; assert scan["display"] is directory.display; '
+                      'assert scan["watch"] is directory.watch; print(directory.__file__)',
+                      installed/'files/scan.py']
+            helper = Path(subprocess.check_output(worker, cwd=home, env=env, text=True).strip())
+            self.assertEqual(helper, location.parent/'files/directory.py')
+            helper.unlink()
+            missing = subprocess.run(worker, cwd=home, env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('luma.files.directory', missing.stderr)
             mixed = subprocess.run([*command[:-1], 'import luma; '+code], cwd=home, env=env,
                                    capture_output=True, text=True)
             self.assertNotEqual(mixed.returncode, 0)
@@ -86,6 +98,31 @@ class DesktopPackageTests(unittest.TestCase):
             failure = subprocess.run(command, cwd=home, env=env, capture_output=True, text=True)
             self.assertNotEqual(failure.returncode, 0)
             self.assertIn('Missing Luma application package', failure.stderr)
+
+    def test_shell_workers_use_directory_helpers_without_importing_the_files_scanner(self):
+        subprocess.run([sys.executable, '-B', '-c', r"""
+import errno, os, sys
+from pathlib import Path
+from unittest.mock import patch
+before = sys.path.copy()
+import desktop_items_scan
+assert sys.path == before
+import file_search_worker
+from luma.files.directory import display, watch
+from luma.shell.search import search_text
+assert sys.path == before and 'scan' not in sys.modules and 'catalog_search' not in sys.modules
+assert file_search_worker.search_text is search_text
+assert search_text('  résumé　ＦＩＬＥＳ　工作区  ') == 'resume files 工作区'
+assert desktop_items_scan.display is file_search_worker.display is display
+assert desktop_items_scan.watch is watch
+assert display(os.fsdecode(b'a\n\r\t\x00\x7f\xff')) == r'a\n\r\t\x00\x7f' + '\ufffd'
+with (patch('ctypes.CDLL') as libc, patch('ctypes.get_errno', return_value=errno.ENOSPC),
+      patch('os.close') as close):
+    libc.return_value.inotify_init1.return_value = 42
+    libc.return_value.inotify_add_watch.return_value = -1
+    assert watch(Path.cwd()) == (None, errno.ENOSPC)
+    close.assert_called_once_with(42)
+"""], cwd=ROOT/'scripts', check=True)
 
     def test_source_models_and_shell_probe(self):
         subprocess.run([sys.executable, '-B', '-c', """

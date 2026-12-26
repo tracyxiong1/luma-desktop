@@ -1,22 +1,13 @@
 """Offline search over the session application's catalog."""
 from functools import lru_cache
-from unicodedata import category, name as character_name, normalize
 
+if __package__:
+    from scripts.desktop_package import activate
+else:
+    from desktop_package import activate
 
-def search_text(value):
-    if value.isascii():
-        return ' '.join(value.lower().split())
-    value = normalize('NFKD', normalize('NFKC', value).casefold())
-    folded = []
-    latin = False
-    for char in value:
-        if category(char).startswith('M'):
-            if latin:
-                continue
-        else:
-            latin = character_name(char, '').startswith('LATIN ')
-        folded.append(char)
-    return ' '.join(normalize('NFC', ''.join(folded)).split())
+activate()
+from luma.shell.search import search_text
 
 
 @lru_cache(maxsize=1024)

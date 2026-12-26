@@ -15,6 +15,11 @@ import tempfile
 import time
 import traceback
 
+from desktop_package import activate
+
+activate()
+from luma.files import directory
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -232,7 +237,8 @@ signal.pause()
             os.kill(reader_pid,signal.SIGKILL)
             try:os.waitpid(reader_pid,0)
             except ChildProcessError:pass
-        result['sources']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in [Path(__file__),ROOT/'files/scan.py']}
+        paths = [Path(__file__), ROOT/'files/scan.py', ROOT/'scripts/desktop_package.py', Path(directory.__file__)]
+        result['sources'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
         result['cleanup']=all(p.poll()is not None for p in processes)and not any(run.glob('fixture-*'))
         result['passed']=result.get('passed',False)and result['cleanup']
         (run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)

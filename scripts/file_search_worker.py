@@ -17,16 +17,16 @@ import time
 
 from application_catalog_watch import ENTRY_EVENTS, EVENT, IN_IGNORED, IN_ONLYDIR, IN_Q_OVERFLOW, SELF_EVENTS
 from application_content import FIELDS, current_identity
+from desktop_package import activate
 from document_search_extract import (DOCUMENT_MEMORY, FORMATS, LIMITED, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_TEXT,
                                      NEEDS_OCR, OCR_MEMORY, PARTIAL, UNSUPPORTED)
 from ocr_runtime import verify as verify_ocr
 from search_index_cache import MAX_BODY_MEMORY, SearchIndexCache
 from search_preferences import SearchPreferences
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.extend((str(ROOT/'files'), str(ROOT/'shell')))
-from catalog_search import search_text
-from scan import display
+activate()
+from luma.files.directory import display
+from luma.shell.search import search_text
 
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 LIMIT_DIRS = 256

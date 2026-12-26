@@ -9,9 +9,10 @@ import stat
 import sys
 
 from application_content import FIELDS, current_identity
+from desktop_package import activate
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'files'))
-from scan import display, watch
+activate()
+from luma.files.directory import display, watch
 
 
 MAX_ITEMS = 240
