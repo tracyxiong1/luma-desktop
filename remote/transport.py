@@ -518,7 +518,10 @@ class SeatDelivery:
 class DeliveryTrace:
     """Bounded metadata for one private diagnostic connection, without message contents."""
 
-    LIMIT = 16384
+    # Two marks per chunk plus splits and startup traffic. With 100 clicks
+    # and animated background windows Firefox exceeded 16,384 marks.
+    LIMIT = 65536
+    SEAT_LIMIT = 16384
 
     def __init__(self):
         self.events = []
@@ -534,7 +537,7 @@ class DeliveryTrace:
         self.events.append((kind, time.monotonic_ns() // 1000, time.thread_time_ns() // 1000, size, payload))
 
     def seat_reply(self, start_us, count):
-        if len(self.seat) >= self.LIMIT:
+        if len(self.seat) >= self.SEAT_LIMIT:
             self.truncated = True
             return
         self.seat.append((start_us, time.monotonic_ns() // 1000, count))
