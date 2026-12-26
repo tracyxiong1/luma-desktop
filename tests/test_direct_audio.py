@@ -62,6 +62,23 @@ class DirectAudioTests(unittest.TestCase):
         launch.assert_called_once_with('store', Path('base/run'), 'home', Path('base/profile'),
                                        bundle='name', remote=True, with_audio=True)
 
+    def test_playback_belongs_to_the_actual_browser_window(self):
+        speaker = object()
+        sink = dict(index=5, name=AUDIO['SINK'])
+        stream = dict(sink=5, properties={'application.process.id': '71'})
+        query = AUDIO['browser_stream']
+        with patch.dict(query.__globals__, audio_call=Mock(side_effect=[[sink], [stream]])), \
+                patch.object(Path, 'read_text', return_value='71 (audio) child) S 70 7'):
+            self.assertEqual(query(speaker, 70), 71)
+        with patch.dict(query.__globals__, audio_call=Mock(side_effect=[[sink], [stream]])), \
+                patch.object(Path, 'read_text', return_value='71 (other) S 1 7'), self.assertRaises(AssertionError):
+            query(speaker, 70)
+        for streams in ([], [dict(stream, sink=4)], [stream, stream]):
+            with self.subTest(streams=streams), \
+                    patch.dict(query.__globals__, audio_call=Mock(side_effect=[[sink], streams])), \
+                    self.assertRaises(ValueError):
+                query(speaker, 70)
+
     def test_unsupported_combinations_are_rejected_before_startup(self):
         installed = ['--installed-bundle', 'store', 'sealed']
         for options, expected in (

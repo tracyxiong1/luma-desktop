@@ -25,7 +25,7 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
-from measurement_window import firefox_window_pid
+from measurement_window import browser_window_pid
 from network_fault import FaultProxy
 from orca_runtime import ORCA_RUNTIME
 from releasectl import Releases, version_name
@@ -139,6 +139,23 @@ def verify_environment(pid, **expected):
         assert value and os.fsencode(f'{name}={value}') in environment, name
 
 
+def browser_stream(speaker, browser_pid):
+    """Bind playback on the private sink to the browser or its audio process."""
+    index, = (sink['index'] for sink in audio_call(speaker, 'list', 'sinks') if sink['name'] == SINK)
+    stream, = (stream for stream in audio_call(speaker, 'list', 'sink-inputs') if stream['sink'] == index)
+    pid = int(stream['properties']['application.process.id'])
+    owner = pid
+    for _ in range(8):
+        if owner <= 1:
+            break
+        if owner == browser_pid:
+            return pid
+        # Parent PID follows the state field. comm may contain spaces and ')'.
+        stat = Path('/proc', str(owner), 'stat').read_text()
+        owner = int(stat.rsplit(') ', 1)[1].split()[1])
+    raise AssertionError('Playback on the private sink belongs to a different process')
+
+
 def verify_direct_desktop(report, run, session, control, product, manifest, browser, firefox, speaker):
     headless = runpy.run_path(str(ROOT/'scripts/verify-headless.py'))
     report['render_backend'] = headless['check_backend'](run, session, control)
@@ -147,15 +164,19 @@ def verify_direct_desktop(report, run, session, control, product, manifest, brow
     assert link_mode(link) == 'hd' and urlsplit(link).port == session['remote']['port']
     kind = 'firefox' if firefox else 'chromium'
     assert browser.browser.browser_type.name == kind
-    pid = firefox_window_pid(browser) if firefox else browser.children[-1].pid
-    verify_environment(pid, DISPLAY=f':{browser.display_lease.number}', **speaker.client_environment())
+    pid = browser_window_pid(browser)
+    expected = dict(DISPLAY=f':{browser.display_lease.number}', **speaker.client_environment())
+    assert all(browser.env.get(key) == value for key, value in expected.items())
     executable = Path('/proc', str(pid), 'exe').resolve(strict=True)
     if firefox:
+        verify_environment(pid, **expected)
         assert executable in (firefox, firefox.with_name('firefox-bin'))
         assert digest(executable) == digest(firefox)
     else:
-        assert executable.name == 'chromium'
-    report['browser'] = dict(kind=kind, version=browser.browser.version, executable=str(executable),
+        # Chromium can clear /proc/PID/environ. Verify the actual visible
+        # window and the PulseAudio stream from this process tree instead.
+        assert pid == browser.children[-1].pid and executable.name == 'chromium'
+    report['browser'] = dict(kind=kind, pid=pid, version=browser.browser.version, executable=str(executable),
                              sha256=digest(executable), audio_pid=verified_daemon(speaker))
     report['connections'] = []
 
@@ -232,7 +253,7 @@ def collect_launcher_seat(run, direct):
 
 
 class Viewer:
-    def __init__(self, page, run, session, control, *, link=None, ready_timeout_ms=15000, direct=None):
+    def __init__(self, page, run, session, control, *, link=None, ready_timeout_ms=15000, direct=None, speaker=None):
         self.page = page
         self.control = control
         self.run = run
@@ -240,6 +261,7 @@ class Viewer:
         self.base = (link.partition('#')[0] if link else session['remote']['url']).rstrip('/')
         self.direct = direct
         if direct is not None:
+            self.speaker = speaker
             self.session = session
             self.base = urlsplit(self.base)._replace(query='').geturl().rstrip('/')
             self.measurement = ViewerMeasurement(page)
@@ -382,7 +404,14 @@ class Viewer:
     def check_direct(self):
         assert direct_connection(self) == self.direct['connections'][-1] and not self.errors
         assert len(self.leases) == len(set(self.leases)) == len(self.direct['connections'])
+        assert all(row.get('stream_pid') for row in self.direct['playback'])
+        assert {row['connection'] for row in self.direct['playback']} == set(range(1, len(self.leases)+1))
         self.measurement.close()
+
+    def check_playback(self):
+        if self.direct is not None:
+            pid = browser_stream(self.speaker, self.direct['browser']['pid'])
+            self.direct.setdefault('playback', []).append(dict(connection=len(self.leases), stream_pid=pid))
 
 
 def default_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
@@ -623,7 +652,7 @@ def bundle_session(root, playwright, store, name, record, report, *, direct=None
             assert source.socket != browser_audio.socket
             if direct is not None:
                 verify_direct_desktop(direct, run, session, control, bundle, manifest, browser, firefox, browser_audio)
-            desk = Viewer(browser.page, run, session, control, direct=direct)
+            desk = Viewer(browser.page, run, session, control, direct=direct, speaker=browser_audio)
             assert desk.capability() == AUDIO_FORMAT
             browser.focus()
             with playing_tone(source, tone, log):
@@ -632,6 +661,7 @@ def bundle_session(root, playwright, store, name, record, report, *, direct=None
                 recorder = Path('/proc', stream['properties']['application.process.id'], 'exe')
                 assert recorder.resolve() == source.recorder.resolve()
                 levels = wait_for_stereo(browser_audio, stereo_present)
+                desk.check_playback()
                 kind = 'Firefox' if firefox else 'Chromium'
                 record(f'authenticated {kind} receives both real channels from the sealed release',
                        browser_monitor_stereo_amplitudes=levels)
@@ -766,6 +796,7 @@ def browser_speech(desk, source, orca, browser_pcm, action, phrase, *, audible, 
             raise AssertionError(f'{error}: {correlations}') from error
         capture = remote_capture(source)
         assert capture
+        desk.check_playback()
         return dict(speech=speech, browser_waveform_correlations=correlations,
                     capture_sample_specification=capture['sample_specification'])
     desk.stopped()
@@ -1136,7 +1167,7 @@ def orca_session(root, playwright, record, result, args):
             # A full initial framebuffer shares the explicitly limited link with the page.
             ready_timeout_ms = SHARED_LINK_READY_TIMEOUT_MS if args.shared_link_kbps else 15000
             desk = Viewer(browser.page, run, session, control, link=link, ready_timeout_ms=ready_timeout_ms,
-                          direct=direct)
+                          direct=direct, speaker=speaker)
             browser.focus()
             if args.direct_desktop:
                 assert desk.capability() == AUDIO_FORMAT

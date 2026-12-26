@@ -105,7 +105,7 @@ def calibrate_browser_window(browser):
     return window, calibration
 
 
-def firefox_window_pid(browser):
+def browser_window_pid(browser):
     title = 'Luma Latency Fixture'
     browser.page.set_content(f'<title>{title}</title>')
     browser.focus(title)

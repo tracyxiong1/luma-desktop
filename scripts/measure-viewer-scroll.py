@@ -195,7 +195,7 @@ def measure(args, flags, base, report):
     from playwright.sync_api import sync_playwright
 
     from browser_fixture import BrowserFixture
-    from measurement_window import build_host_marker, firefox_window_pid
+    from measurement_window import build_host_marker, browser_window_pid
 
     home, run = base/'home', base/'session'
     home.mkdir()
@@ -227,7 +227,7 @@ def measure(args, flags, base, report):
             assert report['render_backend']['kind'] == ('headless' if args.backend == 'headless' else 'winit')
             page = browser.page
             if firefox:
-                pid = firefox_window_pid(browser)
+                pid = browser_window_pid(browser)
             else:
                 pid = browser.children[-1].pid
                 cdp = page.context.new_cdp_session(page)

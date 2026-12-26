@@ -25,7 +25,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
-from measurement_window import browser_pixel, build_host_marker, calibrate_browser_window, firefox_window_pid
+from measurement_window import browser_pixel, build_host_marker, calibrate_browser_window, browser_window_pid
 from network_fault import FaultProxy
 from remote_measurement import (DEFAULT_LINKS, MODES, NETWORK_PROFILES, ViewerMeasurement, check_capture,
                                 framebuffer_update_mode, frame_encoding_history, launch_flags, link_mode,
@@ -834,7 +834,7 @@ def main():
                 route.fulfill(content_type='text/javascript', body='export function installCanvasDamage() {}')
 
             if firefox:
-                browser_pid = firefox_window_pid(browser)
+                browser_pid = browser_window_pid(browser)
                 browser_pids.append(browser_pid)
                 cdp = None
             else:
