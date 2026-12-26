@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
-    from desktop_catalog import EntryError, expand_exec, read_entry
+    from desktop_catalog import EntryError, desktop_paths, expand_exec, read_entry
 
 
 class DesktopMetadata(unittest.TestCase):
@@ -25,6 +25,22 @@ class DesktopMetadata(unittest.TestCase):
 
     def read(self, **options):
         return read_entry(self.entry.name, self.entry, self.env, **options)
+
+    def test_flattened_ids_keep_first_override_and_observe_nested_directories(self):
+        apps = self.root / 'applications'
+        nested = apps / 'one' / 'two'
+        nested.mkdir(parents=True)
+        winner = apps / 'one-two-app.desktop'
+        for entry in (winner, nested / 'app.desktop', nested / 'second.desktop'):
+            entry.touch()
+        env = dict(XDG_DATA_HOME=str(self.root), XDG_DATA_DIRS=str(self.root / 'unused'))
+        visited = []
+        self.assertEqual(list(desktop_paths(env, visited.append)), [
+            (winner.name, winner), ('one-two-second.desktop', nested / 'second.desktop')])
+        self.assertEqual(visited, [apps, apps / 'one', nested])
+        with patch('desktop_catalog.MAX_FILES', 2):
+            with self.assertRaises(EntryError):
+                list(desktop_paths(env))
 
     def test_reuse_preserves_locale_and_fresh_public_rows(self):
         first = self.read()

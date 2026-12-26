@@ -69,20 +69,23 @@ def desktop_paths(environment, observe_directory=None):
     for root in data_roots(environment):
         directory = root/'applications'
         for current, dirs, files in os.walk(directory, followlinks=False):
+            current = Path(current)
             if observe_directory is not None:
-                observe_directory(Path(current))
+                observe_directory(current)
             dirs.sort()
+            prefix = None
             for name in sorted(files):
                 if not name.endswith('.desktop'):
                     continue
                 count += 1
                 if count > MAX_FILES:
                     raise EntryError('Application directory exceeds the 4096-file limit')
-                path = Path(current)/name
-                identity = path.relative_to(directory).as_posix().replace('/', '-')
+                if prefix is None:
+                    prefix = ''.join(part + '-' for part in current.relative_to(directory).parts)
+                identity = prefix + name
                 if identity not in seen:
                     seen.add(identity)
-                    yield identity, path
+                    yield identity, current/name
 
 
 def resolve_entry_path(desktop_id, environment):
