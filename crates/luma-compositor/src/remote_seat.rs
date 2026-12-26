@@ -53,7 +53,6 @@ impl Luma {
         let time = self.start_time.elapsed().as_millis() as u32;
         let crossing = self.retire_xwayland_crossing();
         let xwayland_drag = self.retire_xwayland_file_drag_input(time);
-        self.cancel_pending_outgoing();
         if let Some(xwm) = self.xwm.as_mut() {
             xwm.cancel_xdnd(&self.loop_handle);
         }

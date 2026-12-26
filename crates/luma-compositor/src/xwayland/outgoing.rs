@@ -64,6 +64,7 @@ impl Outgoing {
         // DnDGrab updates the seat location with this same motion. Matching
         // the last handled target keeps a native Wayland offer out of here.
         self.site = window.and_then(|window| {
+            self.press.as_ref()?;
             Some(Site {
                 window: window.clone(),
                 surface: window.wl_surface()?,
