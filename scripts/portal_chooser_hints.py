@@ -190,9 +190,13 @@ class ChooserHints:
     def remember_backend(self, message, operation, now):
         key = message.sender, message.serial
         _, destination, observed = self.originals.pop((operation, message.body[0]), (0, '', Observation()))
-        if destination not in (FRONTEND, message.sender) or (observed.source and message.body[1]):
+        if destination not in (FRONTEND, message.sender):
             observed.close()
             observed = Observation()
+        elif observed.source and message.body[1]:
+            # Keep the descriptor only as proof for the caller's existing
+            # document grant. It cannot request a silent host launch.
+            observed.default_file = False
         if waiter := self.waiters.get(key):
             if not waiter.done():
                 waiter.set_result(observed)

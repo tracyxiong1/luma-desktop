@@ -32,6 +32,8 @@ PRIMARY, ALTERNATE, DELAYED = ('org.luma.PortalBus'+name for name in ('Primary',
 CLOSED, DISCONNECTED = ('org.luma.PortalBus'+name for name in ('Closed', 'Disconnected'))
 MIME = 'application/x-luma-bus-file'
 CANCEL_MIME = 'application/x-luma-bus-cancel'
+REVOKED = 'org.luma.PortalBusRevoked'
+REVOKE_MIME = 'application/x-luma-bus-revoke'
 PROBE = ROOT/'tests/clients/dbus_launcher_probe.py'
 
 
@@ -51,22 +53,24 @@ def install(profile, base, product):
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="{MIME}"><glob pattern="*.luma-bus"/></mime-type>
   <mime-type type="{CANCEL_MIME}"><glob pattern="*.luma-cancel"/></mime-type>
+  <mime-type type="{REVOKE_MIME}"><glob pattern="*.luma-revoke"/></mime-type>
 </mime-info>
 ''')
     subprocess.run(['/usr/bin/update-mime-database', str(data/'mime')], check=True,
                    capture_output=True, timeout=10, env=dict(os.environ, XDG_DATA_HOME=str(data)))
     entries = ((PRIMARY, f'x-scheme-handler/https;{MIME};'),
                (ALTERNATE, 'x-scheme-handler/https;'), (DELAYED, 'x-scheme-handler/mailto;'),
-               (CLOSED, CANCEL_MIME+';'), (DISCONNECTED, 'x-scheme-handler/webcal;'))
+               (CLOSED, CANCEL_MIME+';'), (REVOKED, REVOKE_MIME+';'), (DISCONNECTED, 'x-scheme-handler/webcal;'))
     for app_id, content_types in entries:
         (apps/(app_id+'.desktop')).write_text(
             f'[Desktop Entry]\nType=Application\nName={app_id}\nDBusActivatable=true\nMimeType={content_types}\n')
-        mode = 'portal-delayed' if app_id in (DELAYED, CLOSED, DISCONNECTED) else 'portal'
+        mode = 'portal-delayed' if app_id in (DELAYED, CLOSED, REVOKED, DISCONNECTED) else 'portal'
         program = ' '.join('"'+str(arg)+'"' for arg in (product/'.local/venv/bin/python', PROBE,
                                                        app_id, base/(app_id+'.json'), mode))
         (services/(app_id+'.service')).write_text(f'[D-BUS Service]\nName={app_id}\nExec={program}\n')
     associations = (f'x-scheme-handler/https={PRIMARY}.desktop;{ALTERNATE}.desktop;\n'
                     f'x-scheme-handler/mailto={DELAYED}.desktop;\n{MIME}={PRIMARY}.desktop;\n'
+                    f'{REVOKE_MIME}={REVOKED}.desktop;\n'
                     f'{CANCEL_MIME}={CLOSED}.desktop;\nx-scheme-handler/webcal={DISCONNECTED}.desktop;\n')
     (apps/'mimeinfo.cache').write_text('[MIME Cache]\n'+associations)
     (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+associations)
@@ -96,6 +100,8 @@ async def exercise(desk, base, sandbox, result, record):
             actual = await caller.response(handle)
         assert actual == [code, {}], (handle, actual)
 
+    exports = {}
+
     async def request_file(path, *, ask=False):
         if sandbox:
             fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
@@ -115,10 +121,8 @@ async def exercise(desk, base, sandbox, result, record):
             assert sandbox.access(sandbox.a, 'digest', str(alias))['sha256'] == sha(path)
             assert not sandbox.access(sandbox.b, 'digest', str(alias))['allowed']
             seq = sandbox.a.send('open-file', path=str(alias), ask=ask)
-            # The stock frontend resolves an export to the host path for this
-            # unsandboxed receiver. The legacy worker uses the caller's view.
-            target = path if result['upstream_portal'] else authorised
-            return sandbox.event(sandbox.a, 'request', seq)['handle'], target.as_uri()
+            exports[path] = document, alias
+            return sandbox.event(sandbox.a, 'request', seq)['handle'], authorised.as_uri()
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
         try:
             reply = await bus.call(Message(destination=FRONTEND, path=OBJECT, interface=INTERFACE,
@@ -290,6 +294,29 @@ async def exercise(desk, base, sandbox, result, record):
             assert handle not in caller.replies
         record('Request.Close after confirmation returns before the cold handler is ready and suppresses delivery and Response')
 
+        if sandbox:
+            revoked = base/'home'/'revoked.luma-revoke'
+            revoked.write_bytes(b'revoke this exact document while the receiver is starting\n')
+            handle, _ = await request_file(revoked, ask=True)
+            select(handle, REVOKED, 'Open File With')
+            wait_for_start(REVOKED)
+            assert not any(e.get('event') == 'response' and e.get('handle') == handle for e in sandbox.a.events())
+            document_id, alias = exports[revoked]
+            await caller.call(DOCUMENTS, DOC_PATH, DOCUMENTS, 'RevokePermissions', 'ssas',
+                              [document_id, sandbox.a.app_id, ['read']])
+            assert not sandbox.access(sandbox.a, 'digest', str(alias))['allowed']
+            permit_name(REVOKED)
+            await response(handle, 2)
+            assert not probe(REVOKED) and not desk.window(REVOKED)
+            replacement = base/'home'/'replacement.luma-revoke'
+            replacement.write_bytes(b'a different explicitly selected document\n')
+            handle, expected = await request_file(replacement, ask=True)
+            select(handle, REVOKED, 'Open File With')
+            await response(handle)
+            arrived(REVOKED, [expected])
+            assert probe(REVOKED)['files'] == [dict(uri=expected, sha256=sha(replacement))]
+            record('revoking the document during cold start suppresses Open and a new grant delivers only the new file')
+
         before = cancelled_count()
         if sandbox:
             await request('webcal://example.invalid/disconnected', owner=sandbox.b)
@@ -353,7 +380,8 @@ def main():
                ROOT/'scripts/document_portal_validation.py', ROOT/'scripts/validation.py')}
     sources.update({name: sha(product/name) for name in (
         'scripts/application_service.py', 'scripts/application_dbus.py', 'scripts/portal_open_uri.py',
-        'scripts/application_content.py', 'scripts/portal_backend.py', 'scripts/run-session.py',
+        'scripts/application_content.py', 'scripts/portal_backend.py', 'scripts/portal_chooser_hints.py',
+        'scripts/run-session.py',
         'scripts/portal_launch_lifetime.py', 'scripts/application_exec_gate.py',
         'dependencies/portal/frontend-source.json', 'dependencies/portal/0005-cancel-pending-open-uri-launch.patch',
         'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/launch_intents.rs',

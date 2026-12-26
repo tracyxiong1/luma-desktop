@@ -127,6 +127,30 @@ def choice_file_unchanged(proof):
         return False
 
 
+def scoped_choice_file(runtime, app_id, path, original, grants, source):
+    """Match the caller's descriptor to its own already readable document.
+
+    The stock frontend supplied a host path, but a Flatpak OpenFile descriptor
+    is on the Documents FUSE mount. Only pass the exact caller-scoped URI to
+    the worker. Its normal pre-delivery checks then cover grant revocation.
+    """
+    fd, snapshot = source
+    if current_identity(os.fstat(fd)) != snapshot or not stat.S_ISREG(snapshot[2]):
+        raise ValueError('The original document descriptor changed')
+    for _, document, root, identity in grants:
+        if identity != original.sources[0].target:
+            continue
+        # Grants came from application_choice_grants, which verifies the
+        # application, document and path components against Documents.Info.
+        relative = Path(path).relative_to(root)
+        scoped = Path(runtime)/'doc'/'by-app'/app_id/document/root.name/relative
+        if current_identity(scoped.lstat()) == snapshot:
+            proof = ContentIntent((ContentSource(scoped.as_uri(), snapshot, snapshot),))
+            proof.validate_files()
+            return proof
+    raise ValueError('The original descriptor does not match a readable document')
+
+
 def prepare_reveal(proof, source, document=None, *, desktop_reveal=False):
     # The original scoped FUSE path remains an independent gate on the
     # launch, even when the native browser displays the original location.
@@ -425,7 +449,7 @@ class OpenURI:
             return initial.value
         return choices[0] if len(choices) == 1 and not initial else None
 
-    async def open_choice(self, message, value, choice, generation, *, host_file=None):
+    async def open_choice(self, message, value, choice, generation, *, bound_file=None, scoped=None):
         if generation != value['offer']['generation']:
             return 1, {}
         fingerprint = value['fingerprints'].get(choice)
@@ -440,14 +464,20 @@ class OpenURI:
                 entry, current = chooser_entry(choice, content, False, self.backend.environment)
                 if current != fingerprint:
                     return 2, {}
-                if host_file is not None:
-                    # Only a matched original host descriptor can authorize a
-                    # local D-Bus Open. Leave document export to the frontend.
+                if bound_file is not None:
+                    # Only a descriptor-bound file can authorize a native
+                    # D-Bus Open. Leave other exports to the frontend.
                     if entry.isolated or not entry.dbus_name:
                         require_live_request(value['lock_reader'])
                         return 0, {'choice': Variant('s', choice)}
-                    host_file.validate_files()
-                    content = host_file
+                    if scoped is not None:
+                        bound_file = await asyncio.to_thread(scoped_choice_file, *scoped)
+                        if value['cancelled'] or self.backend.stopping or generation != value['offer']['generation']:
+                            return 1, {}
+                        require_live_request(value['lock_reader'])
+                    else:
+                        bound_file.validate_files()
+                    content = bound_file
                     fingerprint, _, _ = entry_plan(entry, self.backend.environment, content)
             except (OSError, ValueError, ConfigError):
                 return 2, {}
@@ -507,7 +537,8 @@ class OpenURI:
                     return Message.new_method_return(message, 'ua{sv}', [response, results])
             grants = set()
             original = None
-            host_file = None
+            bound_file = None
+            scoped = None
             if local_path is not None and identity is None:
                 # The caller's original FD and the conveyed native path must
                 # refer to the same file. Sandbox FD identities use a separate
@@ -518,16 +549,23 @@ class OpenURI:
                         source, default_file = await backend.chooser_hints.take_file(message)
                     original = pin_choice_file(handles, canonical, local_path, source)
                     if source is not None:
-                        host_file = original
+                        bound_file = original
                 except (OSError, ValueError):
                     return Message.new_method_return(message, 'ua{sv}', [2, {}])
                 if app_id and backend.with_document_portal:
                     grants = await backend.application_choice_grants(app_id, local_path)
-                if host_file is not None and default_file:
+                    if grants and original is not None and backend.chooser_hints:
+                        scoped_source, _ = await backend.chooser_hints.take_file(message)
+                        if scoped_source is not None:
+                            handles.callback(os.close, scoped_source[0])
+                            bound_file = original
+                            scoped = (backend.environment['XDG_RUNTIME_DIR'], app_id, local_path,
+                                      original, grants, scoped_source)
+                if bound_file is not None and default_file:
                     default = await self.default_handler(message, uri.value, choices, options, default_file=True)
                     if default and value['offer'] is offer:
                         response, results = await self.open_choice(
-                            message, value, default, offer['generation'], host_file=host_file)
+                            message, value, default, offer['generation'], bound_file=bound_file)
                         return Message.new_method_return(message, 'ua{sv}', [response, results])
             if value['cancelled']:
                 return Message.new_method_return(message, 'ua{sv}', [1, {}])
@@ -568,9 +606,10 @@ class OpenURI:
                             unchanged = grants <= await backend.application_choice_grants(app_id, local_path)
                         if unchanged and not value['cancelled'] and not backend.stopping:
                             require_live_request(value['lock_reader'])
-                            if managed or host_file is not None:
+                            if managed or bound_file is not None:
                                 response, results = await self.open_choice(
-                                    message, value, choice, submitted['generation'], host_file=host_file)
+                                    message, value, choice, submitted['generation'], bound_file=bound_file,
+                                    scoped=scoped)
                             else:
                                 response, results = self.confirm_choice(message.sender, handle, submitted, value)
             if value['cancelled']:

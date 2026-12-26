@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
     import portal_backend
+    import portal_chooser_hints as hints
     import portal_open_uri as uri
     from application_service import ApplicationService, EntryError, PortalBusOpen
     from portal_screenshot import Screenshot
@@ -90,6 +91,88 @@ class ChoiceRevocationTests(unittest.IsolatedAsyncioTestCase):
             return True
         self.owner.authorized.side_effect = authorize
         await self.choose(2)
+
+    async def test_sandbox_file_observation_can_only_prove_an_explicit_choice(self):
+        monitor = hints.ChooserHints(Mock(), ':1.3')
+        now = asyncio.get_running_loop().time()
+        with self.file.open('rb') as original:
+            request = SimpleNamespace(member='OpenFile', sender=':1.2', destination=hints.FRONTEND,
+                unix_fds=[original.fileno()], body=['', 0, {'handle_token': uri.Variant('s', 'choice')}])
+            reply = SimpleNamespace(sender=':1.1', serial=4, body=[self.handle, 'test.Requester'])
+            monitor.remember_original(request, hints.OPEN_URI, now)
+            monitor.remember_backend(reply, hints.OPEN_URI, now)
+            source, silent = await monitor.take_file(reply)
+            self.assertFalse(silent)
+            self.assertIsNotNone(source)
+            self.addCleanup(os.close, source[0])
+            self.assertEqual(source[1], uri.current_identity(self.file.stat()))
+            self.assertFalse(monitor.observations)
+
+    async def test_unmatched_destination_discards_the_sandbox_descriptor(self):
+        monitor = hints.ChooserHints(Mock(), ':1.3')
+        now = asyncio.get_running_loop().time()
+        with self.file.open('rb') as original:
+            request = SimpleNamespace(member='OpenFile', sender=':1.2', destination=':1.9',
+                unix_fds=[original.fileno()], body=['', 0, {'handle_token': uri.Variant('s', 'choice')}])
+            reply = SimpleNamespace(sender=':1.1', serial=4, body=[self.handle, 'test.Requester'])
+            monitor.remember_original(request, hints.OPEN_URI, now)
+            observed = monitor.originals[(hints.OPEN_URI, self.handle)][2]
+            self.assertIsNotNone(observed.source.fd)
+            monitor.remember_backend(reply, hints.OPEN_URI, now)
+            self.assertIsNone(observed.source.fd)
+            self.assertEqual(await monitor.take_file(reply), (None, False))
+
+    def scope(self, *, nested=False):
+        root = self.file.parent
+        view = root/'doc/by-app/test.Requester/grant'
+        original = self.file
+        if nested:
+            original = root/'folder'
+            original.mkdir()
+            self.file = self.file.rename(original/'sample.txt')
+            view /= original.name
+        view.mkdir(parents=True)
+        alias = view/self.file.name
+        alias.write_bytes(self.file.read_bytes())
+        handles = self.enterContext(ExitStack())
+        host = uri.pin_choice_file(handles, self.file.as_uri(), self.file)
+        source = self.enterContext(alias.open('rb'))
+        proof = (source.fileno(), uri.current_identity(os.fstat(source.fileno())))
+        grants = {(':1.5', 'grant', original, uri.current_identity(self.file.lstat()))}
+        return alias, (root, 'test.Requester', self.file, host, grants, proof)
+
+    def test_only_the_original_caller_view_is_delivered(self):
+        alias, args = self.scope()
+        content = uri.scoped_choice_file(*args)
+        self.assertEqual(content.uris, (alias.as_uri(),))
+        saved = uri.ContentIntent.parse(content.public())
+        saved.validate_files()
+        alias.unlink()
+        with self.assertRaises(OSError):
+            saved.validate_files()
+        self.assertTrue(self.file.is_file())
+
+    def test_directory_export_requires_the_same_child_and_descriptor(self):
+        alias, args = self.scope(nested=True)
+        self.assertEqual(uri.scoped_choice_file(*args).uris, (alias.as_uri(),))
+        wrong = alias.with_name('unrelated')
+        wrong.write_bytes(alias.read_bytes())
+        wrong.replace(alias)
+        with self.assertRaises(ValueError):
+            uri.scoped_choice_file(*args)
+
+    def test_matching_file_bytes_cannot_substitute_for_a_caller_grant(self):
+        alias, args = self.scope()
+        other = args[0]/'doc/by-app/test.Other/grant'/alias.name
+        other.parent.mkdir(parents=True)
+        other.write_bytes(alias.read_bytes())
+        with self.assertRaises(ValueError):
+            uri.scoped_choice_file(args[0], 'test.Other', *args[2:])
+        with self.assertRaises(ValueError):
+            uri.scoped_choice_file(*args[:4], set(), args[5])
+        alias.write_text('new data')
+        with self.assertRaises(ValueError):
+            uri.scoped_choice_file(*args)
 
     async def test_lock_and_unlock_during_frontend_recheck(self):
         def authorize(_):
