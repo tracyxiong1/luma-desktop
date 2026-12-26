@@ -17,7 +17,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
-from validation import wait
+from validation import record_bundle_seal, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -29,6 +29,28 @@ APP_ID = 'LumaXtermReflow'
 DESKTOP_ID = 'org.luma.XtermReflow.desktop'
 
 
+def fitted_size(area, preferred, *, base=(0, 0), increments=(1, 1), minimum=(1, 1), aspect=None):
+    """Predict these fixtures from the published work area and original ICCCM hints."""
+    limits = (area['width'], area['height'])
+    steps = [(min(limit, wanted) - start) // step
+             for limit, wanted, start, step in zip(limits, preferred, base, increments)]
+    if aspect:
+        # This fixture's grid cell has exactly the requested fixed aspect.
+        x, y, upper_x, upper_y = aspect
+        assert (x, y) == (upper_x, upper_y) and x * increments[1] == y * increments[0]
+        steps = [min(steps)] * 2
+    result = []
+    for start, step, count, low in zip(base, increments, steps, minimum):
+        # An unavoidable overflow on one axis uses the first legal grid point.
+        first = max(0, (low - start + step - 1) // step)
+        result.append(start + max(first, count) * step)
+    assert all(size <= wanted for size, wanted in zip(result, preferred))
+    assert sum(size > limit for size, limit in zip(result, limits)) <= 1
+    if aspect:
+        assert (result[0] - base[0]) * y == (result[1] - base[1]) * x
+    return tuple(result)
+
+
 def exercise(desk, remote, home, xterm, result):
     x11 = dict(os.environ, DISPLAY=desk.session['xwayland_display'], XAUTHORITY=desk.session['xwayland_authority'])
     scale = 1.5 if remote else 1
@@ -37,8 +59,14 @@ def exercise(desk, remote, home, xterm, result):
         reply = (remote.configure_output(width, height, scale) if remote else
                  desk.control.request('configure_output', width=width, height=height, scale=scale))
         assert reply['status'] == 'accepted', reply
-        return wait(lambda: o if (o := desk.state()['outputs'][0])['presented_configuration_id']
-                    == reply['configuration_id'] else None, 'the requested output is presented')['work_area']
+        current = wait(lambda: o if (o := desk.state()['outputs'][0])['presented_configuration_id']
+                       == reply['configuration_id'] else None, 'the requested output is presented')
+        assert (current['width'], current['height'], current['scale']) == (width, height, scale)
+        area = current['work_area']
+        assert current['x'] <= area['x'] < area['x'] + area['width'] <= current['x'] + width
+        assert current['y'] < area['y'] < area['y'] + area['height'] <= current['y'] + height
+        result.setdefault('work_areas', {})[str(reply['configuration_id'])] = area
+        return area
 
     def window(title):
         return next((w for w in desk.state()['windows']
@@ -71,10 +99,12 @@ def exercise(desk, remote, home, xterm, result):
         result.setdefault(label, {})[title] = {name: win[name] for name in fields}
         return win
 
+    gtk_initial = (920, 688)
+    gtk_preferred = (896, 672)
     wide = output(1280, 900)
     gtk = wait(lambda: window(GTK), 'the initial GTK X11 window is visible')
-    query('xdotool', 'windowsize', str(gtk['x11_id']), '920', '688')
-    snapshot('wide', GTK, gtk, (920, 688), wide)
+    query('xdotool', 'windowsize', str(gtk['x11_id']), *map(str, gtk_initial))
+    snapshot('wide', GTK, gtk, gtk_initial, wide)
     install_fixture_entry(desk.run/'data', DESKTOP_ID, XTERM,
                           ['/usr/bin/env', 'DISPLAY='+x11['DISPLAY'], 'XAUTHORITY='+x11['XAUTHORITY'],
                            xterm, '-class', APP_ID, '-T', XTERM, '-geometry', '145x46', '-e', '/bin/bash'],
@@ -89,11 +119,10 @@ def exercise(desk, remote, home, xterm, result):
     snapshot('wide', XTERM, terminal, initial, wide)
 
     def grid_size(area):
-        return tuple(start + (min(original, limit)-start)//step*step for start, step, original, limit
-                     in zip(base, increments, initial, (area['width'], area['height'])))
+        return fitted_size(area, initial, base=base, increments=increments)
 
     narrow = output(640, 480)
-    snapshot('narrow', GTK, gtk, (640, 332), narrow)
+    snapshot('narrow', GTK, gtk, fitted_size(narrow, gtk_initial), narrow)
     tmp_size = grid_size(narrow)
     focused = snapshot('narrow', XTERM, terminal, tmp_size, narrow)
     assert focused['active'] and not window(GTK)['active']
@@ -108,16 +137,17 @@ def exercise(desk, remote, home, xterm, result):
     result['checks'].append('xterm_obeys_its_grid_hints_and_retains_pty_input')
 
     intermediate = output(900, 652)
-    snapshot('intermediate', GTK, gtk, (900, 504), intermediate)
+    snapshot('intermediate', GTK, gtk, fitted_size(intermediate, gtk_initial), intermediate)
     snapshot('intermediate', XTERM, terminal, grid_size(intermediate), intermediate)
     assert output(1280, 900) == wide
-    snapshot('expanded', GTK, gtk, (920, 688), wide)
+    snapshot('expanded', GTK, gtk, gtk_initial, wide)
     snapshot('expanded', XTERM, terminal, initial, wide)
     result['checks'].append('the_original_sizes_return_when_space_is_available')
 
     xid = str(gtk['x11_id'])
     short = output(1280, 480)
-    before_move = snapshot('before_narrow_move', GTK, gtk, (920, 332), short)
+    short_size = fitted_size(short, gtk_initial)
+    before_move = snapshot('before_narrow_move', GTK, gtk, short_size, short)
     activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
     px, py = before_move['x'] + 150, before_move['y'] + 24
     def move(x, y):
@@ -134,16 +164,16 @@ def exercise(desk, remote, home, xterm, result):
     finally:
         desk.send('mouseup', 1)
     def moved_window():
-        w = observed(GTK, gtk, (920, 332), short)
+        w = observed(GTK, gtk, short_size, short)
         return w if (w and w['x'] == before_move['x'] + 72
                      and not desk.control.request('metrics')['pointer_grabbed']) else None
     moved = wait(moved_window, 'the same GTK window moves by its real title bar')
-    query('xdotool', 'windowsize', xid, '920', '332')
-    assert snapshot('after_narrow_move', GTK, gtk, (920, 332), short)['x'] == moved['x']
+    query('xdotool', 'windowsize', xid, *map(str, short_size))
+    assert snapshot('after_narrow_move', GTK, gtk, short_size, short)['x'] == moved['x']
     assert output(1280, 900) == wide
     after = window(GTK)
     result['first_after_move_expansion'] = sample_size = [after['width'], after['height']]
-    enlarged = snapshot('expanded_after_narrow_move', GTK, gtk, (920, 688), wide)
+    enlarged = snapshot('expanded_after_narrow_move', GTK, gtk, gtk_initial, wide)
     assert (enlarged['x'], enlarged['y']) == (moved['x'], moved['y']), (sample_size, enlarged)
     result['checks'].append('moving_fitted_gtk_preserves_its_original_size_and_new_position')
 
@@ -152,14 +182,15 @@ def exercise(desk, remote, home, xterm, result):
                        env=x11, check=True, timeout=5)
 
     aspect_hints = dict(minimum=[360, 270], base=[0, 0], increments=[16, 12], aspect=[4, 3, 4, 3])
-    query('xdotool', 'windowsize', xid, '896', '672')
-    snapshot('aspect_wide', GTK, gtk, (896, 672), wide)
+    query('xdotool', 'windowsize', xid, *map(str, gtk_preferred))
+    snapshot('aspect_wide', GTK, gtk, gtk_preferred, wide)
     set_hints(**aspect_hints)
     activate_window_menu(desk.control, desk.run, terminal['id'], desk.send, operation='minimize')
     wait(lambda: any(w['id'] == terminal['id'] and w['minimized'] for w in desk.state()['windows']),
          'the original xterm is minimized')
     assert output(640, 480) == narrow
-    snapshot('aspect_narrow', GTK, gtk, (432, 324), narrow)
+    aspect_size = fitted_size(narrow, gtk_preferred, **aspect_hints)
+    snapshot('aspect_narrow', GTK, gtk, aspect_size, narrow)
     activate_window_menu(desk.control, desk.run, terminal['id'], desk.send)
     snapshot('aspect_narrow', XTERM, terminal, tmp_size, narrow)
     result['checks'].append('aspect_ratio_and_increments_fit_together')
@@ -169,14 +200,14 @@ def exercise(desk, remote, home, xterm, result):
     snapshot('manual', XTERM, terminal, chosen, narrow)
     assert output(1280, 900) == wide
     snapshot('manual_expanded', XTERM, terminal, chosen, wide)
-    snapshot('manual_expanded', GTK, gtk, (896, 672), wide)
+    snapshot('manual_expanded', GTK, gtk, gtk_preferred, wide)
     result['checks'].append('an_explicit_x11_resize_is_preserved_on_output_growth')
 
     set_hints(minimum=[800, 600])
     assert output(640, 480) == narrow
     # The app's minimum is larger than the work area. Verify the actual
     # unscaled buffer and server geometry while the reachable origin is retained.
-    w = snapshot('cannot_fit', GTK, gtk, (896, 672), wide)
+    w = snapshot('cannot_fit', GTK, gtk, gtk_preferred, narrow)
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     result['checks'].append('a_minimum_larger_than_the_output_keeps_the_existing_size')
 
@@ -184,13 +215,14 @@ def exercise(desk, remote, home, xterm, result):
     width_hints = dict(minimum=[803, 180], base=[0, 0], increments=[16, 4])
     set_hints(**width_hints)
     assert output(640, 480) == narrow
-    w = snapshot('width_minimum', GTK, gtk, (816, 332), narrow)
+    width_size = fitted_size(narrow, gtk_preferred, **width_hints)
+    w = snapshot('width_minimum', GTK, gtk, width_size, narrow)
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     result['checks'].append('an_unavoidable_width_still_fits_the_height_and_rounds_the_minimum_to_the_x11_grid')
 
     activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
     geometry = SESSION['read'](desk.run/'x11-geometry.json')
-    fit = narrow['width'] / w['width']
+    fit = narrow['width'] / width_size[0]
     output_scale = desk.state()['outputs'][0]['scale']
 
     def display_point(x, y):
@@ -236,16 +268,17 @@ def exercise(desk, remote, home, xterm, result):
         desk.send('mouseup', 1)
     assert moved['id'] == w['id']
     assert output(1280, 900) == wide
-    expanded = snapshot('expanded_after_width_minimum', GTK, gtk, (896, 672), wide)
+    expanded = snapshot('expanded_after_width_minimum', GTK, gtk, gtk_preferred, wide)
     assert expanded['y'] == moved['y']
     result['checks'].append('the fitted X11 window keeps its new position and original size after a real title drag')
 
-    set_hints(minimum=[180, 603], base=[0, 0], increments=[16, 8])
+    height_hints = dict(minimum=[180, 603], base=[0, 0], increments=[16, 8])
+    set_hints(**height_hints)
     assert output(640, 480) == narrow
-    w = snapshot('height_minimum', GTK, gtk, (640, 608), narrow)
+    w = snapshot('height_minimum', GTK, gtk, fitted_size(narrow, gtk_preferred, **height_hints), narrow)
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     assert output(1280, 900) == wide
-    snapshot('expanded_after_height_minimum', GTK, gtk, (896, 672), wide)
+    snapshot('expanded_after_height_minimum', GTK, gtk, gtk_preferred, wide)
     result['checks'].append('an_unavoidable_height_still_fits_the_width_and_the_original_size_returns')
 
     def request_state(original, action, state, *extra):
@@ -278,7 +311,7 @@ def exercise(desk, remote, home, xterm, result):
         desk.send('mouseup', 1)
     initial_gtk = wait(lambda: w if (w := window(GTK)) and abs(w['x']-260) <= 1 and abs(w['y']-100) <= 1 else None,
                        'the real title drag sets the saved GTK window position')
-    snapshot('before_layout_restore', GTK, gtk, (896, 672), wide)
+    snapshot('before_layout_restore', GTK, gtk, gtk_preferred, wide)
     query('xdotool', 'windowsize', str(terminal['x11_id']), *map(str, initial))
     snapshot('before_layout_restore', XTERM, terminal, initial, wide)
     request_state(terminal, 'add', 'horizontal', '--second', 'vertical')
@@ -295,7 +328,7 @@ def exercise(desk, remote, home, xterm, result):
     result['gtk_first_restored'] = wait(
         lambda: w if (w := window(GTK)) and not w['layout_pending'] and not w['fullscreen'] else None,
         'GTK exits fullscreen')
-    snapshot('narrow_layout_restore', GTK, gtk, (432, 324), narrow)
+    snapshot('narrow_layout_restore', GTK, gtk, aspect_size, narrow)
     assert '_NET_WM_STATE_FULLSCREEN' not in query('xprop', '-id', xid, '_NET_WM_STATE')
     mode(XTERM, 'maximized', (narrow['width'], narrow['height']))
     request_state(terminal, 'remove', 'horizontal', '--second', 'vertical')
@@ -316,13 +349,13 @@ def exercise(desk, remote, home, xterm, result):
     mode(GTK, 'fullscreen', (640, 480))
     set_hints(**aspect_hints)
     request_state(gtk, 'remove', 'fullscreen')
-    snapshot('second_narrow_layout_restore', GTK, gtk, (432, 324), narrow)
+    snapshot('second_narrow_layout_restore', GTK, gtk, aspect_size, narrow)
     request_state(terminal, 'add', 'horizontal', '--second', 'vertical')
     mode(XTERM, 'maximized', (narrow['width'], narrow['height']))
     request_state(terminal, 'remove', 'horizontal', '--second', 'vertical')
     snapshot('second_narrow_layout_restore', XTERM, terminal, tmp_size, narrow)
     assert output(1280, 900) == wide
-    expanded_gtk = snapshot('expanded_after_layout_restore', GTK, gtk, (896, 672), wide)
+    expanded_gtk = snapshot('expanded_after_layout_restore', GTK, gtk, gtk_preferred, wide)
     snapshot('expanded_after_layout_restore', XTERM, terminal, initial, wide)
     assert (expanded_gtk['x'], expanded_gtk['y']) == (initial_gtk['x'], initial_gtk['y'])
     result['checks'].append('the_same_x11_windows_recover_their_original_size_after_nested_layout_changes')
@@ -333,7 +366,7 @@ def exercise(desk, remote, home, xterm, result):
     mode(GTK, 'fullscreen', (640, 480))
     set_hints(minimum=[800, 600])
     request_state(gtk, 'remove', 'fullscreen')
-    w = snapshot('restore_minimum_exceeds_output', GTK, gtk, (896, 672), wide)
+    w = snapshot('restore_minimum_exceeds_output', GTK, gtk, gtk_preferred, narrow)
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     result['checks'].append('a_minimum_larger_than_the_output_preserves_size_and_reachable_origin_on_restore')
 
@@ -344,9 +377,9 @@ def exercise(desk, remote, home, xterm, result):
     mode(GTK, 'fullscreen', (640, 480))
     set_hints(**width_hints)
     request_state(gtk, 'remove', 'fullscreen')
-    snapshot('one_axis_fits_on_restore', GTK, gtk, (816, 332), narrow)
+    snapshot('one_axis_fits_on_restore', GTK, gtk, width_size, narrow)
     assert output(1280, 900) == wide
-    snapshot('expanded_after_one_axis_restore', GTK, gtk, (896, 672), wide)
+    snapshot('expanded_after_one_axis_restore', GTK, gtk, gtk_preferred, wide)
     result['checks'].append('leaving_fullscreen_refits_the_axis_that_can_fit_and_keeps_the_original_size')
 
     set_hints(minimum=[180, 120])
@@ -361,14 +394,14 @@ def exercise(desk, remote, home, xterm, result):
                  and desk.state()['outputs'][0]['work_area']['width'] < 1280,
                  'the live right Dock reserves its work area')
         original_area = desk.state()['outputs'][0]['work_area']
-        floating = snapshot('axis_start_'+axis, GTK, gtk, (896, 672), original_area)
+        floating = snapshot('axis_start_'+axis, GTK, gtk, gtk_preferred, original_area)
         state = 'maximized_'+axis
 
         def axis_size(area):
             width, height = (area['width'], area['height'])
             if axis == 'horizontal':
-                return width, min(floating['height'], height)
-            return min(floating['width'], width), height
+                return width, min(gtk_preferred[1], height)
+            return min(gtk_preferred[0], width), height
 
         request_state(gtk, 'add', axis)
         wide_max = server_rect(mode(GTK, state, axis_size(original_area)))
@@ -396,7 +429,7 @@ def exercise(desk, remote, home, xterm, result):
         assert server_rect(expanded) == wide_max
         assert [expanded[k] for k in ('x', 'y', 'width', 'height')] == wide_max
         request_state(gtk, 'remove', axis)
-        final = snapshot('axis_floating_'+axis, GTK, gtk, (896, 672), original_area)
+        final = snapshot('axis_floating_'+axis, GTK, gtk, gtk_preferred, original_area)
         assert (final['x'], final['y']) == (floating['x'], floating['y'])
         if results[axis]['passed']:
             result['checks'].append(f'{axis}_maximization_refits_inside_the_dock_after_fullscreen_and_recovers_on_growth')
@@ -411,10 +444,10 @@ def main():
     product, bundle, launch = ROOT, None, SESSION['launch']
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
-    report = Path(tempfile.mkdtemp(prefix='x11-floating-reflow-', dir=ROOT/'.local/verification'))
+    report = Path(tempfile.mkdtemp(prefix='x11-floating-reflow-', dir=verification_root(ROOT)))
     print(report, flush=True)
     paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py', 'scripts/capture.py',
-             'scripts/x11-modal-state.py', 'tests/clients/gtk_probe.py',
+             'scripts/x11-modal-state.py', 'scripts/validation.py', 'tests/clients/gtk_probe.py',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/window_placement.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs',
@@ -453,6 +486,8 @@ def main():
         result['error'] = traceback.format_exc()
         print(result['error'], flush=True)
     finally:
+        if bundle:
+            record_bundle_seal(result, *args.installed_bundle, product, bundle)
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if result['passed'] else 1
 
