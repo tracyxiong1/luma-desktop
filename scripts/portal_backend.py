@@ -23,6 +23,7 @@ import portal_screencast
 import portal_open_uri
 import portal_lockdown
 from portal_chooser_hints import ChooserHints
+from portal_qt import upstream_child_environment
 from qt_runtime import prepare
 from x11_client_identity import X11IdentityError, process_start_ticks
 
@@ -293,7 +294,11 @@ class Backend:
                 await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:
                 return epoch, None
-            environment = dict(self.environment, WAYLAND_SOCKET=str(child.fileno()))
+            # Only PickColor's second window selects a pixel on an approved snapshot.
+            # Keep the consent window, region selection and OCR on their existing Qt build.
+            environment = (upstream_child_environment(self.environment)
+                           if frame is not None and request['mode'] == 'color' else self.environment.copy())
+            environment['WAYLAND_SOCKET'] = str(child.fileno())
             passed = (child.fileno(),)
             if frame is not None:
                 fd, width, height = frame
