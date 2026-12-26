@@ -36,15 +36,31 @@ class Launch:
 
 
 def process_start(pid):
+    # Check the UID and read stat through the same proc directory, even if
+    # the process exits between the two operations. Never reuse a prior read.
+    name = str(pid)
+    if not name.isascii() or not name.isdecimal():
+        return None
+    directory = descriptor = None
     try:
-        directory = Path('/proc') / str(pid)
-        if directory.stat().st_uid != os.getuid():
+        directory = os.open('/proc/' + name, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        if os.fstat(directory).st_uid != os.getuid():
             return None
-        # comm may itself contain parentheses; fields after the final delimiter
-        # start with field 3, making starttime (field 22) index 19 here.
-        return (directory / 'stat').read_text().rsplit(') ', 1)[1].split()[19]
+        descriptor = os.open('stat', os.O_RDONLY | os.O_CLOEXEC, dir_fd=directory)
+        raw = os.read(descriptor, 16385)
+        if len(raw) > 16384 or not raw.startswith(name.encode() + b' (') or not raw.endswith(b'\n'):
+            return None
+        # comm is arbitrary bytes and can include both parentheses and
+        # newlines. Only decode field 22 (starttime), indexed from field 3.
+        ticks = raw.rsplit(b') ', 1)[1].split(maxsplit=20)[19]
+        return ticks.decode('ascii') if ticks.isdigit() else None
     except (OSError, IndexError):
         return None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if directory is not None:
+            os.close(directory)
 
 
 def install_fixture_entry(data_home, desktop_id, name, argv, *, visible=False, app_ids=(), file_argument=False,
