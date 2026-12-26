@@ -269,6 +269,8 @@ def verify(target, base, result):
             pid = browser_window_pid(browser)
             assert pid == browser.children[-1].pid and Path('/proc', str(pid), 'exe').resolve().name == 'chromium'
             result['browser'] = dict(name=browser.browser.browser_type.name, version=browser.browser.version, pid=pid)
+            with Path('/proc', str(pid), 'exe').open('rb') as executable:
+                result['browser']['sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
             assert result['browser']['name'] == 'chromium'
             # Use the original headed tab for native focus events. Change only the pixel ratio.
             cdp = browser.page.context.new_cdp_session(browser.page)

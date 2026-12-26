@@ -369,7 +369,17 @@ class Desktop:
         assert not self.errors
 
 
-def exercise(driver, kind, args, base, binary, launch, product, manifest, result):
+def direct_children(pid):
+    children = set()
+    for task in Path('/proc', str(pid), 'task').iterdir():
+        try:
+            children.update(map(int, (task/'children').read_text().split()))
+        except FileNotFoundError:
+            continue
+    return children
+
+
+def exercise(driver, driver_pid, kind, args, base, binary, launch, product, manifest, result):
     case = base/kind
     case.mkdir()
     home, commands, run = case/'home', case/'commands', case/'live'
@@ -382,12 +392,23 @@ def exercise(driver, kind, args, base, binary, launch, product, manifest, result
     if not manifest:
         flags += ['--profile', args.profile]
     with launch(run, home, case/'profile', extra_args=flags) as (process, _), ExitStack() as stack:
+        browser_home = case/'browser-home'
+        browser_home.mkdir(mode=0o700)
+        environment = dict(os.environ, HOME=str(browser_home), XDG_CONFIG_HOME=str(browser_home/'config'),
+                           XDG_CACHE_HOME=str(browser_home/'cache'), XDG_DATA_HOME=str(browser_home/'data'))
+        prior = direct_children(driver_pid)
         if kind == 'chromium':
             browser = driver.chromium.launch(executable_path=args.chromium_executable, chromium_sandbox=True,
-                                              args=['--disable-gpu', '--disable-background-networking'])
+                                              args=['--disable-gpu', '--disable-background-networking'], env=environment)
         else:
-            browser = driver.firefox.launch(executable_path=args.firefox_executable)
+            browser = driver.firefox.launch(executable_path=args.firefox_executable, env=environment)
         stack.callback(browser.close)
+        # This headless browser has no X11 window. Bind the digest to the
+        # newly running child rather than a launcher script on disk.
+        browser_pid, = direct_children(driver_pid) - prior
+        with Path('/proc', str(browser_pid), 'exe').open('rb') as executable:
+            result['browser_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
+        assert browser.browser_type.name == kind
         result['version'] = browser.version
         Desktop(stack, browser, process, run, commands, result, product, manifest).exercise()
     assert process.returncode == 0 and not (run/'remote-url').exists()
@@ -422,12 +443,14 @@ def main():
             product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
             result.update(commit=manifest['commit'], payload_sha256=manifest['payload']['sha256'])
         binary, _ = LOCK['build_fixture'](base)
+        existing = direct_children(os.getpid())
         with sync_playwright() as driver:
+            driver_pid, = direct_children(os.getpid()) - existing
             for kind in (('chromium', 'firefox') if args.browser == 'both' else (args.browser,)):
                 case = dict(browser=kind, dpr=args.dpr, passed=False, checks={})
                 result['cases'].append(case)
                 try:
-                    exercise(driver, kind, args, base, binary, launch, product, manifest, case)
+                    exercise(driver, driver_pid, kind, args, base, binary, launch, product, manifest, case)
                 except Exception as error:
                     # Playwright exception messages may contain the private link.
                     case['failure'] = dict(kind=type(error).__name__,
