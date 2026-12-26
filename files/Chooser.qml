@@ -766,9 +766,10 @@ ApplicationWindow {
                     delegate: Rectangle {
                         id: row
                         required property int index; required property var entryInfo
+                        required property bool entrySelected
                         property bool selectionEventsReady: false
                         width: ListView.view.width; height: listing.rowHeight
-                        color: entryInfo.selected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        color: entrySelected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.width: listing.activeFocus && listing.currentIndex === index ? 2 : 0; border.color: theme.tokens.colors.focus
                         radius: theme.highContrast ? 0 : 6
                         Image {
@@ -804,9 +805,9 @@ ApplicationWindow {
                         Accessible.description: entryInfo.directory ? "Folder" : ""
                         Accessible.focusable: true
                         Accessible.selectable: true
-                        Accessible.selected: entryInfo.selected
+                        Accessible.selected: entrySelected
                         Accessible.onSelectedChanged: if (selectionEventsReady && listing.interactionAllowed)
-                            selectionEvents.queue(row, entryInfo.selected)
+                            selectionEvents.queue(row, entrySelected)
                         Accessible.onPressAction: {
                             if (listing.interactionAllowed && !chooser.busy && !browser.busy) {
                                 nameJump.clear()

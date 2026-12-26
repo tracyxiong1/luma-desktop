@@ -5594,6 +5594,7 @@ ApplicationWindow {
                         id: row
                         required property int index
                         required property var entryInfo
+                        required property bool entrySelected
                         property bool pooled: false
                         objectName: pooled ? "" : "file-row-" + index
                         Accessible.ignored: pooled
@@ -5635,12 +5636,12 @@ ApplicationWindow {
                         // Keep the icon and size aligned when metadata folds below the name.
                         Binding on leftPadding { when: !listing.iconView; value: listing.columnPadding }
                         Binding on rightPadding { when: !listing.iconView; value: listing.columnPadding }
-                        highlighted: marquee.preview(index, entryInfo.selected)
+                        highlighted: marquee.preview(index, entrySelected)
                         Accessible.role: Accessible.ListItem
                         Accessible.selectable: true
-                        Accessible.selected: entryInfo.selected
+                        Accessible.selected: entrySelected
                         Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
-                            selectionEvents.queue(row, entryInfo.selected)
+                            selectionEvents.queue(row, entrySelected)
                         Accessible.name: entryInfo.name + ", " + kind + ", " + entryInfo.size_label + (!entryInfo.readable ? qsTr(", not accessible") : (entryInfo.read_only ? qsTr(", read-only") : ""))
                         Accessible.description: (moveTarget ? qsTr("Move here. ") : "") + qsTr("Modified %1").arg(entryInfo.modified_label)
                         Accessible.onPressAction: if (!pooled && root.active && !root.chromeBlocked && !root.previewVisible) selectRow()
@@ -5684,7 +5685,7 @@ ApplicationWindow {
                                 pressModifiers = mouse.modifiers
                                 dragAttempted = false
                                 awaitingRefresh = false
-                                preserveSelection = mouse.modifiers === Qt.NoModifier && row.entryInfo.selected
+                                preserveSelection = mouse.modifiers === Qt.NoModifier && row.entrySelected
                                 // A Shift click selects a range on release. A Shift drag
                                 // starts with just the pressed row or the existing selection.
                                 if (!preserveSelection && mouse.modifiers !== Qt.ShiftModifier)
@@ -5713,7 +5714,7 @@ ApplicationWindow {
                                     awaitingRefresh = true
                                     return
                                 }
-                                if (!row.entryInfo.selected) browser.pick(index, Qt.NoModifier)
+                                if (!row.entrySelected) browser.pick(index, Qt.NoModifier)
                                 listing.startFileDrag(moving)
                             }
                             onClicked: mouse => { listing.forceActiveFocus(); }

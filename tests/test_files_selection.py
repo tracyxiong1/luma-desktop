@@ -5,7 +5,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication, QPersistentModelIndex, Qt
+from PySide6.QtCore import QCoreApplication, QPersistentModelIndex, Qt, QUrl
+from PySide6.QtQml import QQmlComponent, QQmlEngine
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT), str(ROOT/'files'), *sys.path]):
@@ -115,6 +116,45 @@ class SelectionTests(unittest.TestCase):
         browser.stepModified(1, CTRL)
         self.assertIs(browser.sole_selection(), a)
         self.assertEqual(browser.selectedRows, [0])
+
+    def test_qml_selection_changes_do_not_rebuild_metadata(self):
+        browser = self.browser
+        rows = [entry(name, modified_label='—') for name in 'abc']
+        browser.apply_scan_rows(self.tab, rows, set(), False)
+        self.assertIn(b'entrySelected', browser.roleNames().values())
+        engine = QQmlEngine()
+        engine.rootContext().setContextProperty('testBrowser', browser)
+        component = QQmlComponent(engine)
+        component.setData(b"""
+            import QtQml
+            import QtQml.Models
+            Instantiator {
+                model: testBrowser
+                delegate: QtObject {
+                    required property var entryInfo
+                    required property bool entrySelected
+                    property string label: entryInfo.size_label + (entrySelected ? "*" : "")
+                }
+                function labelAt(index) { return objectAt(index).label }
+            }
+        """, QUrl())
+        self.assertTrue(component.isReady(), component.errorString())
+        with patch.object(files, 'thumbnail_request', return_value=None) as thumbnail:
+            items = component.create()
+            self.assertEqual(items.labelAt(0), '1 B')
+            thumbnail.reset_mock()
+            browser.select(0)
+            browser.stepModified(1, 0)
+            self.assertEqual([items.labelAt(i) for i in range(3)], ['1 B', '1 B*', '1 B'])
+            browser.selectAll()
+            self.assertEqual(items.labelAt(2), '1 B*')
+            browser.clearSelection()
+            self.assertEqual(items.labelAt(2), '1 B')
+            thumbnail.assert_not_called()
+            self.tab.selection = {'b'}
+            browser.apply_scan_rows(self.tab, [rows[0], dict(rows[1], size_label='2 B'), rows[2]], set(), True)
+            self.assertEqual(items.labelAt(1), '2 B*')
+            thumbnail.assert_called()
 
     def test_sparse_navigation_and_checkpoint_do_not_walk_the_directory(self):
         browser = self.browser

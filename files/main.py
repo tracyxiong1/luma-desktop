@@ -259,6 +259,7 @@ class Browser(QAbstractListModel):
     favoriteDropProbeFinished = Signal(QObject, int)
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
+    SelectionRole = int(Qt.UserRole) + 2
 
     def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
                  favorites=None, initial_tab=None, extra_folders=(), folder_sorts=None):
@@ -349,7 +350,7 @@ class Browser(QAbstractListModel):
         return next((tab for tab in self._tabs if tab.identity == identity), None)
 
     def roleNames(self):
-        return {self.EntryRole: b'entryInfo'}
+        return {self.EntryRole: b'entryInfo', self.SelectionRole: b'entrySelected'}
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.current.rows)
@@ -425,10 +426,14 @@ class Browser(QAbstractListModel):
         return min(limit, int(widest + 1))
 
     def data(self, index, role=Qt.DisplayRole):
-        if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.current.rows):
-            row=self.current.rows[index.row()]
+        if not index.isValid() or not 0 <= index.row() < len(self.current.rows):
+            return None
+        row = self.current.rows[index.row()]
+        if role == self.SelectionRole:
+            return row['_name'] in self.current.selection
+        if role == self.EntryRole:
             thumbnail = thumbnail_request(row)
-            return dict(self.visible_row(row), selected=row['_name'] in self.current.selection,
+            return dict(self.visible_row(row),
                         modifiedMs=row['modified'] // 1_000_000 if row['modified_label'] != '—' else None,
                         thumbnailKey=thumbnail[0] if thumbnail else '')
         return None
@@ -1044,8 +1049,10 @@ class Browser(QAbstractListModel):
         selection_changes = previous_selection ^ tab.selection
         previous_rows = tab.rows
         tab.replace_rows(rows, positions)
-        self.emit_entry_changes(index for index, (previous, current) in enumerate(zip(previous_rows, rows))
-                                if previous != current or current['_name'] in selection_changes)
+        changes = (index for index, (previous, current) in enumerate(zip(previous_rows, rows))
+                   if previous != current or current['_name'] in selection_changes)
+        roles = [self.EntryRole, self.SelectionRole] if selection_changes else [self.EntryRole]
+        self.emit_entry_changes(changes, roles)
 
     def reorder_scan_rows(self, tab, previous_names, names):
         previous_files, files = set(previous_names), set(names)
@@ -1089,17 +1096,17 @@ class Browser(QAbstractListModel):
             target = next_target
         return ordered
 
-    def emit_entry_changes(self, indices):
+    def emit_entry_changes(self, indices, roles):
         first = last = None
         for index in indices:
             if first is None:
                 first = index
             elif index != last + 1:
-                self.dataChanged.emit(self.index(first, 0), self.index(last, 0), [self.EntryRole])
+                self.dataChanged.emit(self.index(first, 0), self.index(last, 0), roles)
                 first = index
             last = index
         if first is not None:
-            self.dataChanged.emit(self.index(first, 0), self.index(last, 0), [self.EntryRole])
+            self.dataChanged.emit(self.index(first, 0), self.index(last, 0), roles)
 
     def cancel(self):
         self._refresh.stop()
@@ -1748,7 +1755,8 @@ class Browser(QAbstractListModel):
         changed = tab.selection ^ selection
         tab.selection = selection
         if changed:
-            self.emit_entry_changes(tab.matching_positions(changed))
+            # A selection change should not rebuild metadata and thumbnail keys.
+            self.emit_entry_changes(tab.matching_positions(changed), [self.SelectionRole])
         self.checkpoint_selection(tab)
         self.publish()
 
