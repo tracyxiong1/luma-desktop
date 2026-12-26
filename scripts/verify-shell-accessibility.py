@@ -471,6 +471,7 @@ def main():
         point = [round((shell['x']+geometry['x']+geometry['width']/2)*scale),
                  round((shell['y']+geometry['y']+geometry['height']/2)*scale)]
         rounds = []
+        query = ''
         for index in range(count):
             ev('key', '--delay', 0, 'Escape')
             # The next input follows the Shell's real close notification. Do
@@ -479,17 +480,20 @@ def main():
             closed = time.monotonic_ns()
             ev('mousemove', *point, 'mousedown', 1, 'mouseup', 1)
             pressed = time.monotonic_ns()
-            wait(lambda: diagnostic().get('catalog_popup_visible') and
-                 any(w['pid'] == session['shell_pid'] and w['popup_count'] > 0 for w in state()['windows']),
-                 'immediately reopened native popup')
-            ev('type', '--delay', 0, '--', 'x')
-            query = 'x'*(index+1)
+            reopened = wait(lambda: (ui := diagnostic()).get('catalog_popup_visible') and
+                            any(w['pid'] == session['shell_pid'] and w['popup_count'] > 0 for w in state()['windows'])
+                            and ui, 'immediately reopened native popup')
+            # Reopening selects the previous app query. A different key each
+            # time distinguishes replacement from a lost key or an append.
+            assert reopened['catalog_query'] == query
+            query = 'xy'[index % 2]
+            ev('type', '--delay', 0, '--', query)
             wait(lambda: diagnostic().get('catalog_query') == query, 'new popup receives actual key')
             assert diagnostic().get('catalog_popup_visible') and note_text() == expected_text
             rounds.append(dict(round=index+1, closed_observed_ns=closed, click_sent_ns=pressed,
                                input_observed_ns=time.monotonic_ns(), query=query))
         actual = accessibility.node('Search applications', 'text', focused=True)
-        assert actual['text'] == 'x'*count
+        assert actual['text'] == query
         snapshot('rapid-reopen-final')
         record('rapid Escape/reopen cycles keep each native popup alive and route actual keys only to its search',
                iterations=count, rounds=rounds, search=actual)
