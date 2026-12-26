@@ -151,6 +151,11 @@ def exercise(browser, run, live, control, report, proxy, probe, base):
     report['final_text_difference'] = samples[-1]['difference']/samples[0]['ink']
     down, up = report['runs']
     report['returned_to_start'] = down['offset'] > 0 and abs(up['offset']) <= 1 and report['final_text_difference'] < .1
+    # Files applies 48 logical pixels per discrete notch. Starting at the
+    # top can hide a missing down step once the reverse burst hits the edge.
+    if report['viewer']['interactive']:
+        report['expected_down_offset'] = STEPS * 48
+        report['full_down_distance'] = abs(down['offset'] - report['expected_down_offset']) <= 1
 
 
 def sources(product):
@@ -161,6 +166,8 @@ def sources(product):
                  'verify-remote-input-integration.py', 'releasectl.py'))]
     runtime = [product/path for path in ('remote/viewer.js', 'remote/gateway.py', 'remote/transport.py',
                                         'scripts/run-session.py', 'files/Files.qml', 'files/main.py', 'ui/Luma/PixelScroll.qml')]
+    if (product/'remote/wheel-input.js').exists():
+        runtime.append(product/'remote/wheel-input.js')
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for group, root in ((paths, ROOT), (runtime, product)) for p in group}
 
@@ -183,7 +190,9 @@ def measure(args, flags, base, report):
     report.update(propagation_rtt_ms=round(2000*delay), bits_per_second_each_direction=rate)
     firefox = args.firefox_executable.resolve() if args.firefox_executable else None
     try:
-        with (target.launch(run, home, None, demo=False, extra_args=[*flags, '--profile', 'release'],
+        # A new, private profile installs the same first-login Dock pins for
+        # all modes. --desktop-preview would silently turn Headless RFB interactive.
+        with (target.launch(run, home, base/'profile', demo=False, extra_args=[*flags, '--profile', 'release'],
                             extra_env={'LUMA_FILES_SETTLED_SCROLL_LOG': '1'}) as (_, live),
               ControlClient(live['runtime']) as control,
               closing(FaultProxy(live['remote']['port'], delay=delay, bits_per_second=rate)) as proxy,
@@ -227,6 +236,7 @@ def measure(args, flags, base, report):
         report['cleanup'] = not Path(live['runtime']).exists() and not (run/'remote-url').exists()
         assert report['cleanup']
         assert report['returned_to_start'], 'Files scroll offset or visible text did not return to the start'
+        assert report.get('full_down_distance', True), 'Files did not receive the full wheel distance'
     finally:
         probe.unlink(missing_ok=True)
         target.check_seal(report)
