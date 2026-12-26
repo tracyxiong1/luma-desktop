@@ -581,6 +581,10 @@ export class RemoteFiles {
   async send() {
     if (!this.queue.length || !this.capability || this.limitError(this.queue, 'size')) return;
     const files = this.queue.slice();
+    // The gateway keeps one checkpoint. Resolve it before retrying an
+    // earlier name conflict, which would otherwise replace its ticket.
+    const pending = files.indexOf(this.uploadAttempt?.file);
+    if (pending > 0) files.unshift(files.splice(pending, 1)[0]);
     const bytes = files.reduce((total, file) => total + file.size, 0);
     await this.perform('正在上传…', async io => {
       const {current, signal} = io;
