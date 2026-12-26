@@ -2598,8 +2598,30 @@ async function connect(recovering = false) {
   }
 }
 
+function requestedViewport(capabilities) {
+  const target = capabilities.canvas ?? capabilities.output;
+  const bounds = resizeDesktop.checked ? desktop.getBoundingClientRect() : fixedSize;
+  const align = size => Math.floor(size / 4) * 4;
+  const width = Math.max(target.min_width ?? 640, align(bounds.width));
+  const height = Math.max(480, align(bounds.height));
+  const [maxWidth, maxHeight] = target.max_physical_size;
+  const scales = capabilities.scales;
+  const preferred = lowBandwidthPreview() ? scales[0] : (scales.find(value => value >= devicePixelRatio) ?? scales.at(-1));
+  // Keep the logical dimensions when a lower render scale can fit them.
+  const scale = scales.findLast(value => value <= preferred && width * value <= maxWidth &&
+    height * value <= maxHeight) ?? scales[0];
+  return { width: Math.min(width, align(maxWidth / scale)), height: Math.min(height, align(maxHeight / scale)), scale };
+}
+
 async function updateOutput(client, connectionLease, secondaryChange = null, refreshOnForeground = false) {
   if (rfb !== client || !client.transportConnected || !client.initialUpdateReceived) return;
+  // Zoom and ResizeObserver can report the same geometry separately while
+  // the first POST is settling. Preserve its sequence and full-frame barrier.
+  const pending = client.pendingViewport;
+  if (!secondaryChange && !refreshOnForeground && pending?.generation === outputGeneration) {
+    const { width, height, scale } = requestedViewport(pending.capabilities);
+    if (width === pending.width && height === pending.height && scale === pending.scale) return;
+  }
   if (secondaryChange) {
     // A viewport update can be awaiting capabilities while the toolbar is still usable.
     const interruptedResize = !client.changingSecondary && outputAbort?.signal.aborted === false;
@@ -2652,22 +2674,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const target = capabilities.canvas ?? capabilities.output;
-    let { width, height, scale } = target;
-    if (!secondaryChange) {
-      const scales = capabilities.scales;
-      const following = resizeDesktop.checked;
-      const bounds = following ? desktop.getBoundingClientRect() : fixedSize;
-      const align = size => Math.floor(size / 4) * 4;
-      width = Math.max(target.min_width ?? 640, align(bounds.width));
-      height = Math.max(480, align(bounds.height));
-      const [maxWidth, maxHeight] = target.max_physical_size;
-      scale = lowBandwidthPreview() ? scales[0] : (scales.find(value => value >= devicePixelRatio) ?? scales.at(-1));
-      // Keep the logical dimensions when a lower render scale can fit them.
-      scale = scales.findLast(value => value <= scale && width * value <= maxWidth &&
-        height * value <= maxHeight) ?? scales[0];
-      width = Math.min(width, align(maxWidth / scale));
-      height = Math.min(height, align(maxHeight / scale));
-    }
+    const { width, height, scale } = secondaryChange ? target : requestedViewport(capabilities);
     const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
     const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
     // A local fit can change even when the already presented output stays put.
@@ -2692,6 +2699,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       return;
     }
     client.resizeAfterInput = false;
+    if (!secondaryChange) client.pendingViewport = { generation, capabilities, width, height, scale };
 
     // The inert canvas and temporarily disabled controls can lose focus.
     // Carry the original target across superseded requests until one settles.
@@ -2895,6 +2903,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     offerReconnect();
     void retireLease(connectionLease);
   } finally {
+    if (client.pendingViewport?.generation === generation) client.pendingViewport = null;
     if (outputAbort === controller) outputAbort = null;
     if (secondaryChange && current()) {
       client.changingSecondary = false;

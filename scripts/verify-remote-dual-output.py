@@ -1013,15 +1013,50 @@ def exercise_foreground_rotation(desk, canvas, right, viewport, leases, record, 
             other.close()
 
     rotation.select_option('0')
-    wait_mode(desk, *original_geometry)
+    original, _, _ = wait_mode(desk, *original_geometry)
     resize = page.locator('#resize')
-    desk.browser_checked(resize, True)
-    viewport(1280, 720, 1.25)
-    box = page.locator('#desktop').bounding_box()
-    assert box
-    height = max(480, int(box['height']) // 4 * 4)
-    assert height != canvas['height']
-    wait_mode(desk, original_geometry[0], height, *original_geometry[2:])
+    # Let Core apply the first size but withhold its HTTP acknowledgement.
+    # One more CSS pixel triggers ResizeObserver without changing the target.
+    mutation = re.compile(r'/output$')
+    posts = sample['resize_posts'] = []
+    response = None
+
+    def hold_resize(route):
+        nonlocal held, response
+        body = route.request.post_data_json
+        posts.append({key: body[key] for key in ('width', 'height', 'scale', 'sequence')})
+        if len(posts) == 1:
+            response = route.fetch()
+            held = route
+        else:
+            route.continue_()
+
+    page.route(mutation, hold_resize)
+    try:
+        desk.browser_checked(resize, True)
+        viewport(1280, 720, 1.25)
+        box = page.locator('#desktop').bounding_box()
+        assert box
+        height = max(480, int(box['height']) // 4 * 4)
+        assert height != canvas['height']
+        wait(lambda: page.evaluate('document.body.dataset.state') == 'resizing' and held is not None,
+             'first resize applied with the acknowledgement still in flight')
+        assert response.ok and posts[0]['width'] == 1280 and posts[0]['height'] == height
+        viewport(1281, 720, 1.25)
+        assert page.locator('#desktop').bounding_box()['width'] == box['width']+1
+        page.wait_for_timeout(450)  # exceed the viewer's 200 ms resize debounce
+        assert len(posts) == 1 and page.locator('#desktop').evaluate('node => node.inert'), posts
+        held.fulfill(response=response)
+        held = None
+        applied, _, _ = wait_mode(desk, original_geometry[0], height, *original_geometry[2:])
+        assert applied['configuration_id'] == original['configuration_id']+1 and len(posts) == 1, posts
+    finally:
+        if held is not None:
+            held.fulfill(response=response)
+        page.unroute(mutation, hold_resize)
+        if response is not None:
+            response.dispose()
+    record('a repeated viewport notification preserves the in-flight resize and input barrier')
     desk.browser_checked(resize, False)
     viewport(1520, 1020, 1.25)
     wait_mode(desk, *original_geometry)
