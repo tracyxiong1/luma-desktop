@@ -1,3 +1,30 @@
+// A link pause can deliver an entire window at once. When its ACKs arrive
+// together, return those credits at the capture cadence. Never queue speech.
+export class MicrophoneWindow {
+  constructor(limit, frameMs) {
+    this.limit = limit;
+    this.frameMs = frameMs;
+    this.inFlight = 0;
+    this.ackTail = 0;
+  }
+
+  acknowledge(now) {
+    if (!this.inFlight) return false;
+    this.inFlight--;
+    this.ackTail = Math.max(now, this.ackTail) + this.frameMs;
+    return true;
+  }
+
+  take(now) {
+    const spare = this.limit - this.inFlight - 1;
+    if (spare < 0) return false;
+    // A legacy one-frame peer already runs in lockstep with each ACK.
+    if (this.limit > 1 && this.ackTail > now + spare * this.frameMs) return false;
+    this.inFlight++;
+    return true;
+  }
+}
+
 export class RemoteMicrophone {
   constructor(button, status) {
     this.button = button;
@@ -91,7 +118,7 @@ export class RemoteMicrophone {
       const socket = new WebSocket(url);
       capture.socket = socket;
       socket.binaryType = 'arraybuffer';
-      let inFlight = 0;
+      const credits = new MicrophoneWindow(windowFrames, 1000 * frameSamples / rate);
       let ready = false;
       socket.addEventListener('message', event => {
         if (this.capture !== capture) return;
@@ -99,8 +126,7 @@ export class RemoteMicrophone {
         if (data.length !== 1 || data[0] !== 1) return this.stop(failed);
         timeout();
         if (ready) {
-          if (inFlight === 0) return this.stop(failed);
-          inFlight--;
+          if (!credits.acknowledge(performance.now())) return this.stop(failed);
         } else {
           ready = true;
           // The worklet consumes the source and leaves its output silent.
@@ -123,8 +149,7 @@ export class RemoteMicrophone {
         if (this.capture !== capture) return;
         // Keep a bounded window across the round trip. A full window
         // drops new capture instead of queueing speech for later playback.
-        if (inFlight < windowFrames && socket.readyState === WebSocket.OPEN) {
-          inFlight++;
+        if (ready && socket.readyState === WebSocket.OPEN && credits.take(performance.now())) {
           try {
             socket.send(data);
           } catch {
