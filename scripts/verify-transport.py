@@ -15,7 +15,7 @@ from validation import wait
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
-from transport import BoundedWebSocket, CHUNK, Expired, LIMITS, next_credit, proxy
+from transport import BoundedWebSocket, CHUNK, DeliveryTrace, Expired, LIMITS, next_credit, proxy
 from rfb_capture import KeyEvent, PointerEvent, ScrollEvent, VERSION
 
 run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -55,7 +55,7 @@ def read_frame(connection):
 
 @contextmanager
 def connection(frontend_buffer=None, *, receipts=False, interactive=False, capture_input=None, read_cap=None,
-               image_cache=0, cancelled=lambda: False, microphone_active=lambda: False):
+               image_cache=0, cancelled=lambda: False, microphone_active=lambda: False, delivery=None):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     if read_cap:
@@ -72,7 +72,8 @@ def connection(frontend_buffer=None, *, receipts=False, interactive=False, captu
     def work():
         try:
             stats.update(proxy(websocket, target, cancelled, receipts=receipts, interactive=interactive,
-                               capture_input=capture_input, image_cache=image_cache, microphone_active=microphone_active))
+                               capture_input=capture_input, image_cache=image_cache, microphone_active=microphone_active,
+                               delivery=delivery))
         except Exception as error:
             stats['unexpected'] = repr(error)
         finally:
@@ -184,7 +185,9 @@ try:
     record('moderate links grow to 96 KiB and back off on slow receipts', {})
 
     for read_cap in (None, 4096, 3000):
-        with connection(receipts=True, interactive=True, capture_input=lambda events: None, read_cap=read_cap) as (
+        delivery = DeliveryTrace()
+        with connection(receipts=True, interactive=True, capture_input=lambda events: None, read_cap=read_cap,
+                        delivery=delivery) as (
                 client, backend, target, stats, thread):
             prefix = initialize_capture(client, backend)
             target.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
@@ -226,6 +229,10 @@ try:
             finished(thread, stats, {'peer_closed', 'socket_error'})
             assert LIMITS['receipt_window_bytes'] < stats['peak_output_bytes'] <= LIMITS['output_bytes']
             assert stats['peak_unconfirmed_bytes'] <= (LIMITS['interactive_window_bytes'] if read_cap else 64 * 1024)
+            sent = [size for kind, _, _, size, _ in delivery.events if kind == 'sent']
+            assert not delivery.truncated and len(delivery.unconfirmed) == len(sent)
+            assert max(delivery.unconfirmed) == stats['peak_unconfirmed_bytes']
+            assert all(size <= pending for size, pending in zip(sent, delivery.unconfirmed))
             record(f'fragmented capture ({read_cap} byte reads) drains without losing bytes' if read_cap else
                    'blocked capture pulls drain in order without enlarging browser credit', stats)
 

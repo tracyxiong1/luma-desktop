@@ -584,15 +584,20 @@ class DeliveryTrace:
     def __init__(self):
         self.events = []
         self.seat = []
+        self.unconfirmed = []
         self.truncated = False
 
-    def mark(self, kind, size, payload=None):
+    def mark(self, kind, size, payload=None, *, unconfirmed=None):
         if len(self.events) >= self.LIMIT:
             self.truncated = True
             return
         # size counts reconstructed RFB bytes. A data frame's WebSocket
         # payload can be shorter after image reuse, or longer on a cache miss.
         self.events.append((kind, time.monotonic_ns() // 1000, time.thread_time_ns() // 1000, size, payload))
+        if unconfirmed is not None:
+            # Parallel to 'sent' marks only. Keep the original event tuples
+            # readable by diagnostic tools from earlier desktop versions.
+            self.unconfirmed.append(unconfirmed)
 
     def seat_reply(self, start_us, count):
         if len(self.seat) >= self.SEAT_LIMIT:
@@ -798,9 +803,6 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                             outgoing.popleft()
                         else:
                             outgoing[0] = (original[size:], queued_at)
-                        if delivery is not None:
-                            # Count the write once, after any partial WebSocket retries.
-                            delivery.mark('sent', size, len(data))
                         output_size -= size
                         if receipts:
                             websocket.sent_bytes += size
@@ -808,6 +810,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, interac
                             if window:
                                 window.sent(time.monotonic(), websocket.sent_bytes, pending_bytes, len(data))
                             stats['peak_unconfirmed_bytes'] = max(stats['peak_unconfirmed_bytes'], pending_bytes)
+                        if delivery is not None:
+                            # Count the write once, after any partial WebSocket retries.
+                            delivery.mark('sent', size, len(data), unconfirmed=pending_bytes if receipts else None)
                     elif kind == 'ping':
                         pending_ping = None
                     elif kind == 'health':
