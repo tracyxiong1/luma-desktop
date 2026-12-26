@@ -88,11 +88,39 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
     def list_point(y_offset=None, window_id=files_id, slot=1):
         return point(window_id, files(slot)['ui']['listing'], .4, y_offset)
 
-    def drag(src, dest, ready, started=None):
+    def record_start_timeout(src, start_count):
+        observed = time.monotonic_ns()
+        probe = gtk_state()
+        snapshot = dict(
+            monotonic_ns=observed, origin=src, source_window=gtk_id, starts_before=start_count,
+            source={k: probe.get(k) for k in ('file_drags_started', 'file_drags_finished',
+                                             'file_drag_reads', 'file_drag_accepted')},
+            initial_box=gtk_geometry.get('file_drag_source'))
+        try:
+            geometry = helpers.read(run/('x11-geometry.json' if xwayland else 'gtk-geometry.json'))
+            snapshot['current_box'] = geometry.get('file_drag_source')
+            metrics = control.request('metrics')
+            snapshot['pointer'] = {k: metrics.get(k) for k in (
+                'pointer_window', 'pointer_grabbed', 'pointer_buttons_pressed',
+                'pointer_internal_pressed_count', 'file_drag_motion_pending', 'file_drag_outcome')}
+        finally:
+            (run.parent/'gtk-start-timeout.json').write_text(json.dumps(snapshot, indent=2)+'\n')
+
+    def drag(src, dest, ready, start_count=None):
         desk.send('mousemove', *src, 'mousedown', 1)
         desk.send('sleep', .06, 'mousemove', src[0]+25, src[1])
-        if started:
-            wait(started, 'actual GTK source starts its drag before crossing')
+        if start_count is not None:
+            try:
+                wait(lambda: gtk_state()['file_drags_started'] > start_count,
+                     'actual GTK source starts its drag before crossing')
+            except AssertionError as error:
+                # Releasing the pointer at teardown can start a late drag. Read the
+                # source first, before querying the compositor or ending the session.
+                try:
+                    record_start_timeout(src, start_count)
+                except Exception as diagnostic_error:
+                    error.add_note(f'Could not capture GTK start state: {type(diagnostic_error).__name__}')
+                raise
         desk.send('sleep', .1, 'mousemove', *dest)
         desk.send('sleep', .08, 'mousemove', dest[0]+2, dest[1])
         if ready:
@@ -168,7 +196,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             origin = (x + (8 if started % 2 else -8), y)
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches the GTK offer')
-            drag(origin, target(path), ready, lambda: gtk_state()['file_drags_started'] > started)
+            drag(origin, target(path), ready, start_count=started)
 
         incoming(parent.parent, lambda: crumb(parent.parent).get('mode') == 'copy')
         finish()
@@ -416,8 +444,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             origin = (x + (8 if started % 2 else -8), y)
             desk.send('mousemove', *origin)
             wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches GTK')
-            drag(origin, location_point(target), check,
-                 lambda: gtk_state()['file_drags_started'] > started)
+            drag(origin, location_point(target), check, start_count=started)
 
         if location_drop:
             def location_access(path):
@@ -796,8 +823,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         desk.send('mousemove', *origin)
         wait(lambda: control.request('metrics')['pointer_window'] == gtk_id, 'pointer reaches GTK')
         generation = files()['generation']
-        drag(origin, tab_point(), lambda: highlighted('copy'),
-             lambda: gtk_state()['file_drags_started'] > source_started)
+        drag(origin, tab_point(), lambda: highlighted('copy'), start_count=source_started)
         finish()
         wait(lambda: settled(generation) and all((target/p.name).exists() for p in external.iterdir()),
              'external URI list copies to the inactive tab')
@@ -1116,8 +1142,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
             destination = row_point(target.name)
             try:
-                drag(origin, destination, accepted if ready else None,
-                     lambda: gtk_state()['file_drags_started'] > before)
+                drag(origin, destination, accepted if ready else None, start_count=before)
             except AssertionError as error:
                 # Session teardown clears the drag grab and the hovered row.
                 # Retain the negotiation state without reading the file payload.
@@ -1421,7 +1446,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         destination_accepts = lambda: files()['ui']['fileDropActive'] and (
             not xwayland_source or gtk_state()['file_drag_accepted'])
         drag(gtk_point('file_drag_source'), list_point(), destination_accepts if accepts else None,
-             lambda: gtk_state()['file_drags_started'] > started)
+             start_count=started)
 
     if x11_incremental is not None:
         def select_destination(name):
