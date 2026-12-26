@@ -58,6 +58,111 @@ def crossing_observation(log, enter_atom):
     return evidence
 
 
+def start_dock_client(desk, resources):
+    """Open one unregistered Wayland fixture, without a launcher click or animation."""
+    run, session = desk.run, desk.session
+    home = run/'dock-client-home'
+    home.mkdir(mode=0o700)
+    env = dict(HOME=str(home), PATH=os.defpath, LANG='C.UTF-8', XDG_RUNTIME_DIR=session['runtime'],
+               WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+               QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_IM_MODULE='none',
+               LUMA_FRAME_FIXTURE_SIZE='420x260', LUMA_FRAME_FIXTURE_LOG=str(run/'dock-client.json'))
+    with (run/'dock-client.log').open('wb') as log:
+        client = subprocess.Popen([ROOT/'.local/venv/bin/python', '-B', ROOT/'tests/clients/frame_probe.py'],
+                                  env=env, stdin=subprocess.PIPE, stdout=log, stderr=log)
+
+    def cleanup():
+        if client.poll() is None:
+            client.kill()
+            client.wait(timeout=5)
+        client.stdin.close()
+
+    resources.callback(cleanup)
+    return client
+
+
+def check_dock_reflow(desk, files_id, existing, evidence, *, independent=False):
+    """Observe a stationary edge hover through real Dock growth and shrinkage."""
+    def pointer():
+        if desk.remote:
+            return list(desk.remote.position)
+        text = subprocess.check_output(['xdotool', 'getmouselocation', '--shell'], env=desk.env,
+                                       text=True, timeout=3)
+        point = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+        return [int(point['X']), int(point['Y'])]
+
+    with ControlClient(desk.session['runtime']) as observer, ExitStack() as resources:
+        assert observer.request('subscribe')['status'] == 'accepted'
+        frame = observer.snapshot
+        state = frame['state']
+        dock = next(w for w in state['windows'] if w.get('shell_panel') == 'dock' and w['buffer'])
+        output = state['outputs'][0]
+        evidence.update(pointer_source='RFB requested' if desk.remote else 'XTEST host', before=pointer(),
+                        dock=dock['id'], samples=[], expanded=False, restored=False)
+        x, y = (coordinate/output['scale'] for coordinate in evidence['before'])
+        bottom = output['y'] + output['height']
+        assert dock['visible'] and dock['x'] <= x < dock['x'] + dock['width'] and bottom - 4 <= y < bottom, evidence
+
+        if independent:
+            assert not any(w['app_id'] == 'org.luma.FrameProbe' for w in state['windows'])
+            client = start_dock_client(desk, resources)
+            evidence['pid'] = client.pid
+        else:
+            desk.send('key', 'ctrl+n')
+        deadline = time.monotonic()+15
+        previous = None
+        while True:
+            assert frame and frame['event'] == 'snapshot' and frame['epoch'] == observer.epoch
+            windows = {w['id']: w for w in frame['state']['windows']}
+            panel = windows[dock['id']]
+            sample = dict(width=panel['width'], visible=panel['visible'], pending=panel['layout_pending'],
+                          items=frame['state']['dock_items'])
+            original = (sample['width'] == dock['width'] and sample['items'] == state['dock_items']
+                        and not sample['pending'])
+            if independent:
+                window = next((w for w in windows.values() if w['pid'] == client.pid
+                               and w['app_id'] == 'org.luma.FrameProbe'), None)
+                sample['client'] = window['id'] if window else None
+                if (not evidence['expanded'] and window and window['mapped'] and window['buffer']
+                        and sample['items'] == state['dock_items'] + 1 and not sample['pending']
+                        and sample['width'] > dock['width']):
+                    evidence.update(expanded=True, during=pointer(), window=window['id'])
+                    client.stdin.write(b'quit\n')
+                    client.stdin.flush()
+                    evidence['exit_code'] = client.wait(timeout=5)
+                    assert evidence['exit_code'] == 0
+                if evidence['expanded'] and window is None and original and windows[files_id]['active']:
+                    evidence['restored'] = True
+            else:
+                sibling = next((w for w in windows.values() if w['app_id'] == application.FILES
+                                and w['id'] not in existing and w['mapped']), None)
+                sample['grouped'] = bool(sibling and sibling['application']
+                                         and sibling['application'] == windows[files_id]['application'])
+                if sibling and sample['width'] > dock['width']:
+                    evidence['expanded'] = True
+                if evidence['expanded'] and sample['grouped'] and original:
+                    evidence.update(restored=True, sibling=sibling['id'])
+            if sample != previous:
+                evidence['samples'].append(dict(revision=frame['revision'], **sample))
+                previous = sample
+            if evidence['restored']:
+                break
+            remaining = deadline-time.monotonic()
+            if remaining <= 0:
+                break
+            observer.socket.settimeout(remaining)
+            try:
+                frame = observer.frames.read(observer.socket.recv)
+            except TimeoutError:
+                break
+
+    evidence['after'] = pointer()
+    assert evidence['before'] == evidence['after'] == evidence.get('during', evidence['before']), 'Pointer moved'
+    assert evidence['expanded'], 'Not covered: no wider Dock observed while opening the window'
+    assert all(s['visible'] for s in evidence['samples']), 'Dock hid during stationary edge hover'
+    assert evidence['restored'], 'Window change did not restore the original Dock layout'
+
+
 def check_clean_seat(metrics):
     pressed = {k: metrics[k] for k in ('pointer_grabbed', 'pointer_buttons_pressed', 'pointer_internal_pressed_count',
                                         'keyboard_pressed_count', 'keyboard_forwarded_pressed_count')}
@@ -110,7 +215,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
              lock_commands=None, custom_drag_lock=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
-             trash_drop=False, trash_presence=False, a11y=None, position='bottom', check_badge=False):
+             trash_drop=False, trash_presence=False, a11y=None, position='bottom', check_badge=False,
+             dock_reflow=None, dock_client_reflow=None):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -1503,11 +1609,20 @@ def exercise(base, home, desk, record, x11_payload=None, *, xdnd_order=None, pin
 
     navigate(home/'Folders')
     initial_windows = {window['id'] for window in application.windows(control, application.FILES)}
-    desk.send('key', 'ctrl+n')
+    if dock_client_reflow is not None:
+        check_dock_reflow(desk, files_id, initial_windows, dock_client_reflow, independent=True)
+        record('the hovered Dock stays visible while one independent Wayland window opens and closes')
+    if dock_reflow is not None:
+        check_dock_reflow(desk, files_id, initial_windows, dock_reflow)
+    else:
+        desk.send('key', 'ctrl+n')
     sibling = wait(lambda: next((window for window in application.windows(control, application.FILES)
                                  if window['id'] not in initial_windows), None), 'second window of the same Files instance')
     assert sibling['pid'] == source['pid']
     application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+    if dock_reflow is not None:
+        assert sibling['id'] == dock_reflow['sibling']
+        record('the hovered Dock stays visible while a new Files window widens it and then rejoins the original group')
     if x11_payload is not None:
         tile(sibling['id'], 'left')
     activate_source()
@@ -1698,6 +1813,10 @@ def main():
                         help='also cross from a real X11 GtkButton with no file drag')
     parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
     parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
+    parser.add_argument('--check-dock-reflow', action='store_true',
+                        help='require observed Dock growth and shrinkage under stationary edge hover')
+    parser.add_argument('--check-dock-client-reflow', action='store_true',
+                        help='open and close a separate Wayland fixture before the regular Ctrl+n check')
     parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
     parser.add_argument('--scroll-overflow', action='store_true', help='expose a clipped target during an actual file drag')
     parser.add_argument('--minimized-tail', action='store_true', help='add minimized thumbnails beyond the last application')
@@ -1715,6 +1834,11 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    check_reflow = args.check_dock_reflow or args.check_dock_client_reflow
+    if check_reflow and (not args.auto_hide or not args.xwayland_source or args.dock_position != 'bottom'
+                         or args.fullscreen_source or args.scroll_overflow or args.trash_drop):
+        parser.error('Dock reflow checks require --auto-hide --xwayland-source on the bottom Dock '
+                     'without fullscreen, scroll overflow or Trash')
     if args.trace_xdnd_order and not args.xwayland_source:
         parser.error('--trace-xdnd-order requires --xwayland-source')
     if args.retire_on_crossing and not args.remote_input:
@@ -1807,7 +1931,14 @@ def main():
         launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
+    if args.check_dock_reflow:
+        result['dock_reflow'] = {}
+    if args.check_dock_client_reflow:
+        result['dock_client_reflow'] = {}
     driver_files = (
+        *(('scripts/control_client.py', 'scripts/control_frames.py') if check_reflow else ()),
+        *(('tests/clients/frame_probe.py', 'tests/clients/RenderProbe.qml', 'tests/clients/qt_bootstrap.py',
+           'scripts/qt_runtime.py') if args.check_dock_client_reflow else ()),
         'scripts/verify-shell-accessibility.py', 'scripts/verify-document-recovery.py',
         *(('scripts/xdnd_order.py', 'scripts/x11_test_client.py')
           if args.trace_xdnd_order or args.retire_on_crossing or args.release_on_crossing
@@ -1881,7 +2012,8 @@ def main():
                              card_file_feedback=args.card_file_feedback,
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                              multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
-                             trash_presence=args.trash_presence, a11y=a11y, position=args.dock_position, check_badge=not args.installed_bundle)
+                             trash_presence=args.trash_presence, a11y=a11y, position=args.dock_position, check_badge=not args.installed_bundle,
+                             dock_reflow=result.get('dock_reflow'), dock_client_reflow=result.get('dock_client_reflow'))
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
