@@ -7595,11 +7595,24 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 time.sleep(.15)
                 shot=capture(session['display'],session['xauthority'],run/'files-dark.png',session['host_window'])
                 w=window();scale=state()['outputs'][0]['scale']
-                actual=shot.getpixel((round((w['x']-w['geometry_offset']['x']+4)*scale),round((w['y']-w['geometry_offset']['y']+34)*scale)))[:3]
                 palette_key='highContrastColors' if args.contrast else 'colors'
-                expected=tuple(bytes.fromhex(json.loads((product_root/'ui/tokens.json').read_text())[palette_key]['dark']['header'][1:]))
-                assert actual==expected,(actual,expected)
-                result['dark_header_pixel']=dict(actual=actual,expected=expected)
+                colors = json.loads((product_root/'ui/tokens.json').read_text())[palette_key]['dark']
+
+                def check_dark_pixel(name, dx):
+                    point = (round((w['x'] - w['geometry_offset']['x'] + dx) * scale),
+                             round((w['y'] - w['geometry_offset']['y'] + 34) * scale))
+                    actual = shot.getpixel(point)[:3]
+                    expected = tuple(bytes.fromhex(colors[name][1:]))
+                    assert actual == expected, (name, point, actual, expected)
+                    result[f'dark_{name}_pixel'] = dict(actual=actual, expected=expected)
+
+                header_x = 4
+                view = files()['ui']
+                # A unified toolbar extends the sidebar behind the window controls.
+                if args.contrast and view['unifiedToolbar'] and not view['sidebarCollapsed']:
+                    check_dark_pixel('sidebar', 4)
+                    header_x += view['listing']['x']
+                check_dark_pixel('header', header_x)
                 if args.accent:
                     choose(files()['rows'][0]['name'], False)
                     rose = json.loads((product_root/'ui/tokens.json').read_text())['accents']['rose'][palette_key]['dark']
