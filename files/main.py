@@ -2,7 +2,7 @@
 import argparse
 from bisect import bisect_left, insort
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -94,6 +94,22 @@ class ClosedTab:
     history_views: dict[int, VisitView]
 
 
+class RowIndex(Mapping):
+    """Reconcile a scan by original filename, then reuse the positions for navigation."""
+    def __init__(self, rows):
+        self.rows = rows
+        self.positions = {row['_name']: index for index, row in enumerate(rows)}
+
+    def __getitem__(self, name):
+        return self.rows[self.positions[name]]
+
+    def __iter__(self):
+        return iter(self.positions)
+
+    def __len__(self):
+        return len(self.positions)
+
+
 @dataclass
 class Tab:
     identity: int
@@ -122,6 +138,31 @@ class Tab:
     history_views: dict[int, VisitView] = field(default_factory=dict)
     name_filter: str = ''
     unfiltered_rows: tuple | None = None
+    row_positions: dict[str, int] | None = field(default=None, init=False)
+
+    def replace_rows(self, rows, positions=None):
+        self.rows = rows
+        self.row_positions = RowIndex(rows).positions if positions is None else positions
+        if not rows:
+            self.selection.clear()
+
+    def row_position(self, name, default=None):
+        if self.row_positions is not None:
+            return self.row_positions.get(name, default)
+        # Synchronous model observers can see intermediate orders during row moves.
+        return next((i for i, row in enumerate(self.rows) if row['_name'] == name), default)
+
+    def row_named(self, name):
+        position = self.row_position(name)
+        return self.rows[position] if position is not None else None
+
+    def matching_positions(self, names):
+        # A few changed rows must be reported in visual order. For large
+        # selections a single linear pass avoids sorting the entire directory.
+        if self.row_positions is not None and len(names) * len(names).bit_length() < len(self.rows):
+            yield from sorted(self.row_positions[name] for name in names if name in self.row_positions)
+        else:
+            yield from (i for i, row in enumerate(self.rows) if row['_name'] in names)
 
     @property
     def path(self):
@@ -661,7 +702,8 @@ class Browser(QAbstractListModel):
     def selectedCount(self): return len(self.current.selection)
 
     @Property('QVariantList', notify=changed)
-    def selectedRows(self): return [i for i,row in enumerate(self.current.rows)if row['_name'] in self.current.selection]
+    def selectedRows(self):
+        return list(self.current.matching_positions(self.current.selection))
 
     @Property(str, notify=changed)
     def selectionRevision(self):
@@ -676,11 +718,7 @@ class Browser(QAbstractListModel):
         tab = self.current
         if self._closing or tab.loading or len(tab.selection) != 1:
             return None
-        if 0 <= tab.selected_row < len(tab.rows):
-            focused = tab.rows[tab.selected_row]
-            if focused['_name'] in tab.selection:
-                return focused
-        return next((row for row in tab.rows if row['_name'] in tab.selection), None)
+        return tab.row_named(next(iter(tab.selection)))
 
     @Property(bool, notify=changed)
     def canShowOriginal(self):
@@ -736,7 +774,8 @@ class Browser(QAbstractListModel):
     def _status(self, *, summary):
         tab = self.current
         count, total = len(tab.selection), len(tab.rows)
-        selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < total else None
+        # Ctrl+Arrow moves focus independently of the file a command would use.
+        selected = self.sole_selection()
         def label(source):
             return QGuiApplication.translate('Files', source).format(count=count, total=total)
 
@@ -840,14 +879,13 @@ class Browser(QAbstractListModel):
         if not force and not tab.selection_dirty:
             return
         tab.selection_dirty = False
-        by_name = {row['_name']: row for row in tab.rows}
         items = ()
         if len(tab.selection) <= MAX_SELECTION_ITEMS:
-            entries = tuple(self.selection_entry(by_name.get(name)) for name in sorted(tab.selection))
+            entries = tuple(self.selection_entry(tab.row_named(name)) for name in sorted(tab.selection))
             if None not in entries:
                 items = entries
-        tab.saved_selection = SelectionState(items, self.selection_entry(by_name.get(tab.selected)),
-                                             self.selection_entry(by_name.get(tab.anchor))).bounded()
+        tab.saved_selection = SelectionState(items, self.selection_entry(tab.row_named(tab.selected)),
+                                             self.selection_entry(tab.row_named(tab.anchor))).bounded()
 
     def restore_selection(self, tab, by_name):
         def matches(entry):
@@ -937,11 +975,11 @@ class Browser(QAbstractListModel):
         tab.name_filter = query
         rows = self.filter_rows(tab, original)
         if rows != tab.rows:
-            by_name = {row['_name']: index for index, row in enumerate(rows)}
             self._generation += 1
             self._selection_revision += 1
             self.beginResetModel()
-            tab.rows = rows
+            tab.replace_rows(rows)
+            by_name = tab.row_positions
             tab.selection.intersection_update(by_name)
             if tab.selected not in by_name:
                 tab.selected = next((name for name in by_name if name in tab.selection), next(iter(by_name), None))
@@ -955,24 +993,25 @@ class Browser(QAbstractListModel):
         self.nameFilterChanged.emit()
         self.publish()
 
-    def apply_scan_rows(self, tab, rows, previous_selection, same_directory):
+    def apply_scan_rows(self, tab, rows, previous_selection, same_directory, *, positions=None):
         if not tab.rows:
             # A navigation has already cleared the old directory. Populate
             # the empty model without resetting the view a second time.
             if rows:
                 self.beginInsertRows(QModelIndex(), 0, len(rows) - 1)
-                tab.rows = rows
+                tab.replace_rows(rows, positions)
                 self.endInsertRows()
             return
         if not same_directory:
             self.beginResetModel()
-            tab.rows = rows
+            tab.replace_rows(rows, positions)
             self.endResetModel()
             return
 
         previous_names = [row['_name'] for row in tab.rows]
         names = [row['_name'] for row in rows]
         if previous_names != names:
+            tab.row_positions = None
             previous_names = self.reorder_scan_rows(tab, previous_names, names)
         if previous_names != names:
             changes = SequenceMatcher(None, previous_names, names, autojunk=False).get_opcodes()
@@ -990,7 +1029,8 @@ class Browser(QAbstractListModel):
                     self.endInsertRows()
 
         selection_changes = previous_selection ^ tab.selection
-        previous_rows, tab.rows = tab.rows, rows
+        previous_rows = tab.rows
+        tab.replace_rows(rows, positions)
         self.emit_entry_changes(index for index, (previous, current) in enumerate(zip(previous_rows, rows))
                                 if previous != current or current['_name'] in selection_changes)
 
@@ -1227,7 +1267,8 @@ class Browser(QAbstractListModel):
             had_rows = bool(tab.rows)
             if had_rows:
                 self.beginResetModel()
-            tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
+            tab.replace_rows([])
+            tab.selected, tab.error, tab.loading = None, message, False
             tab.unfiltered_rows = None
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
             tab.directory_identity = None
@@ -1268,7 +1309,7 @@ class Browser(QAbstractListModel):
                         tab.name_max = message.get('name_max', 255)
                         self.replace_breadcrumb_targets(tab, (request['path'], message.get('breadcrumb_targets', [])))
                         rows = self.filter_rows(tab, pending)
-                        by_name = {row['_name']: row for row in rows}
+                        by_name = RowIndex(rows)
                         if tab.parent_reveal is not None:
                             self.reveal_parent_child(tab, by_name)
                         elif not self.select_task_entry(tab, by_name):
@@ -1277,8 +1318,8 @@ class Browser(QAbstractListModel):
                             else:
                                 self.reconcile_scan_selection(tab, by_name, same_directory)
                         tab.selection = self.filter_selection(rows, tab.selection, tab.selected)
-                        tab.selected_row = next((i for i, row in enumerate(rows) if row['_name']==tab.selected), -1)
-                        self.apply_scan_rows(tab, rows, previous_selection, same_directory)
+                        tab.selected_row = by_name.positions.get(tab.selected, -1)
+                        self.apply_scan_rows(tab, rows, previous_selection, same_directory, positions=by_name.positions)
                         self.update_places(message['places'])
                         tab.watching = message['watching']
                         if tab.saved_selection is not None:
@@ -1385,13 +1426,13 @@ class Browser(QAbstractListModel):
         had_rows = bool(tab.rows)
         if had_rows:
             self.beginResetModel()
-        tab.rows, tab.selected, tab.error = [], None, ''
+        tab.replace_rows([])
+        tab.selected, tab.error = None, ''
         tab.name_filter, tab.unfiltered_rows = view.name_filter, None
         tab.selected_row, tab.read_only = -1, False
         tab.directory_identity = tab.directory_entry_identity = None
         tab.parent_reveal = parent_reveal
         tab.breadcrumb_targets = None
-        tab.selection.clear()
         tab.anchor = None
         tab.saved_selection, tab.selection_pending = selection, selection is not None
         tab.selection_dirty = False
@@ -1694,7 +1735,7 @@ class Browser(QAbstractListModel):
         changed = tab.selection ^ selection
         tab.selection = selection
         if changed:
-            self.emit_entry_changes(index for index, row in enumerate(tab.rows) if row['_name'] in changed)
+            self.emit_entry_changes(tab.matching_positions(changed))
         self.checkpoint_selection(tab)
         self.publish()
 
@@ -1839,7 +1880,7 @@ class Browser(QAbstractListModel):
         name=tab.rows[index]['_name']
         shift=bool(modifiers & Qt.ShiftModifier.value);control=bool(modifiers & Qt.ControlModifier.value)
         if shift:
-            anchor=next((i for i,row in enumerate(tab.rows)if row['_name']==tab.anchor),tab.selected_row)
+            anchor = tab.row_position(tab.anchor, tab.selected_row)
             names={row['_name'] for row in tab.rows[max(0,min(anchor,index)):max(anchor,index)+1]}
             selection = tab.selection | names if control else names
         elif control:
@@ -1951,8 +1992,9 @@ class Browser(QAbstractListModel):
         first_file = next((i for i, row in enumerate(original) if not row['directory']), len(original))
         rows = self.filter_rows(tab, [*reversed(original[:first_file]), *reversed(original[first_file:])])
         self._generation += 1
-        tab.selected_row = next((i for i, row in enumerate(rows) if row['_name'] == tab.selected), -1)
-        self.apply_scan_rows(tab, rows, tab.selection, same_directory=True)
+        positions = RowIndex(rows).positions
+        tab.selected_row = positions.get(tab.selected, -1)
+        self.apply_scan_rows(tab, rows, tab.selection, same_directory=True, positions=positions)
         self.events.append(dict(event='sort_reversed', generation=self._generation))
         self.publish()
 

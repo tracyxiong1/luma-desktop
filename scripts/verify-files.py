@@ -1895,6 +1895,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 directory.mkdir()
                 for index in range(64):
                     (directory/f'file-{index:02}.txt').touch()
+                (directory/'file-00.txt').chmod(0o444)
 
                 def navigate_list(path):
                     ev('key', 'ctrl+l', 'ctrl+a')
@@ -1921,6 +1922,10 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 navigate_list(directory)
                 ev('key', 'Home')
                 ui = expect_list(0, [0])
+                summary = ui['listingStatus']
+                detail = ui['listingStatusDetail']
+                assert summary.startswith('1 of 64 selected · Read-only'), summary
+                assert detail.startswith('file-00.txt · ') and ' · Read-only' in detail, detail
                 page = int(ui['listing']['height'] // ui['rowHeight'])
                 assert 3 <= page < 32
                 ev('key', 'Page_Down')
@@ -1949,7 +1954,10 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 record('Ctrl with Page Up, Page Down, Home and End moves focus without changing selection')
 
                 ev('key', 'Home', 'ctrl+End')
-                expect_list(63, [0])
+                moved = expect_list(63, [0])
+                assert (moved['listingStatus'], moved['listingStatusDetail']) == (summary, detail)
+                record('the status and accessible detail describe the selected read-only file after Ctrl+End',
+                       summary=summary, detail=detail)
                 ev('key', 'ctrl+space')
                 expect_list(63, [0, 63])
                 ev('key', 'ctrl+Up', 'ctrl+space')

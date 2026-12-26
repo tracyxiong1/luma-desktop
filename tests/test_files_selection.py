@@ -1,0 +1,127 @@
+"""Exercise the Files list model without a window, D-Bus or a directory worker."""
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QCoreApplication, QPersistentModelIndex, Qt
+
+ROOT = Path(__file__).resolve().parents[1]
+with patch.object(sys, 'path', [str(ROOT), str(ROOT/'files'), *sys.path]):
+    import files.main as files
+
+CTRL = Qt.ControlModifier.value
+SHIFT = Qt.ShiftModifier.value
+
+
+def entry(name, **options):
+    return dict(_name=name, name=files.display(name), kind='File', size_label='1 B', readable=True,
+                read_only=False, link=False, _identity=dict.fromkeys(files.FIELDS, 1)) | options
+
+
+class SelectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self):
+        self.enterContext(patch.object(files.Browser, 'refresh'))
+        with patch.object(files, 'announcement_listeners'):
+            self.browser = files.Browser('/Documents', tools=False)
+        self.tab = self.browser.current
+        self.tab.loading = False
+        self.tab.watching = True
+
+    def test_status_describes_the_file_that_actions_will_use(self):
+        browser = self.browser
+        rows = [entry('selected.txt', read_only=True), entry('focused.txt', readable=False)]
+        browser.apply_scan_rows(self.tab, rows, set(), False)
+        browser.select(0)
+        browser.stepModified(1, CTRL)
+        self.assertEqual((browser.selectedRows, browser.selectedRow), ([0], 1))
+        self.assertEqual(browser.status, 'selected.txt · File · 1 B · Read-only')
+        self.assertEqual(browser.selectionSummary, '1 of 2 selected · Read-only')
+        browser.pick(1, CTRL)
+        self.assertEqual(browser.status, '2 selected · 2 items')
+        browser.pick(0, CTRL)
+        self.assertEqual(browser.status, 'focused.txt · File · 1 B · Not accessible')
+        browser.clearSelection()
+        self.assertEqual((browser.selectedRows, browser.selectedRow), ([], 0))
+        self.assertEqual(browser.status, '2 items')
+
+    def test_empty_listing_cannot_report_a_phantom_selection(self):
+        browser = self.browser
+        browser.apply_scan_rows(self.tab, [entry('old')], set(), False)
+        browser.select(0)
+        browser.apply_scan_rows(self.tab, [], {'old'}, False)
+        self.assertEqual((browser.selectedRows, browser.selectedCount), ([], 0))
+        self.assertEqual(browser.selectionSummary, '0 items')
+        browser.apply_scan_rows(self.tab, [entry('old')], set(), False)
+        self.assertFalse(browser.rowSelected(0))
+
+    def test_duplicate_labels_keep_independent_raw_names(self):
+        browser = self.browser
+        a, b = [entry(os.fsdecode(name)) for name in (b'raw-\x80', b'raw-\x81')]
+        self.assertEqual(a['name'], b['name'])
+        browser.apply_scan_rows(self.tab, [a, b], set(), False)
+        browser.select(0)
+        browser.stepModified(1, CTRL)
+        self.assertIs(browser.sole_selection(), a)
+        self.assertEqual(browser.selectedRows, [0])
+
+    def test_sparse_navigation_and_checkpoint_do_not_walk_the_directory(self):
+        class Rows(list):
+            walks = 0
+
+            def __iter__(self):
+                self.walks += 1
+                return super().__iter__()
+
+        browser = self.browser
+        rows = Rows(entry(str(i)) for i in range(2500))
+        browser.apply_scan_rows(self.tab, rows, set(), False)
+        changes = []
+        browser.dataChanged.connect(lambda first, last, roles: changes.append((first.row(), last.row())))
+        rows.walks = 0
+        browser.select(2495)
+        browser.stepModified(1, 0)
+        browser.stepModified(1, CTRL)
+        self.assertEqual(browser.sole_selection()['_name'], '2496')
+        browser.capture_selection(self.tab, force=True)
+        saved = self.tab.saved_selection
+        self.assertEqual((saved.items[0][0], saved.focus[0], saved.anchor[0]), ('2496', '2497', '2496'))
+        browser.stepModified(2, SHIFT)
+        self.assertEqual(browser.selectedRows, [2496, 2497, 2498, 2499])
+        self.assertEqual(changes, [(2495, 2495), (2495, 2496), (2497, 2499)])
+        self.assertEqual(rows.walks, 0)
+        browser.selectAll()
+        self.assertEqual(browser.selectedRows, list(range(len(rows))))
+        browser.clearSelection()
+        self.assertEqual(changes[-1], (0, 2499))
+
+    def test_reorder_filter_and_incremental_rescan_preserve_selection_order(self):
+        browser = self.browser
+        tab = self.tab
+        a, b, c = entry('a.txt'), entry('b.pdf'), entry('c.txt')
+        browser.apply_scan_rows(tab, [a, b, c], set(), False)
+        browser.select(0)
+        browser.pick(2, CTRL)
+        browser.setNameFilter('.txt')
+        self.assertEqual(browser.selectedRows, [0, 1])
+        browser.setNameFilter('')
+        self.assertEqual(browser.selectedRows, [0, 2])
+        original = QPersistentModelIndex(browser.index(0))
+        browser.apply_scan_rows(tab, [c, b, a], tab.selection, True)
+        self.assertEqual(original.row(), 2)
+        browser.select(0)
+        browser.stepModified(1, SHIFT)
+        self.assertEqual(tab.selection, {'c.txt', 'b.pdf'})
+        browser.apply_scan_rows(tab, [b, entry('d.txt'), c], tab.selection, True)
+        self.assertFalse(original.isValid())
+        self.assertEqual(browser.selectedRows, [0, 2])
+        browser.pick(1, SHIFT)
+        self.assertEqual(tab.selection, {'d.txt', 'c.txt'})
+        browser.navigate('/Documents/empty')
+        self.assertEqual(browser.selectedRows, [])
+        self.assertIsNone(browser.sole_selection())

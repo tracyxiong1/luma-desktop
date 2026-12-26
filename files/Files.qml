@@ -6671,6 +6671,7 @@ ApplicationWindow {
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus, vividSelection: listing.vividSelection,
             listingStatusBox: box(listingStatus),
             listingStatus: listingStatus.visible ? listingStatus.text : "",
+            listingStatusDetail: listingStatus.visible ? listingStatus.Accessible.description : "",
             viewWarning: fileWindows.viewWarning,
             iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
             iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
