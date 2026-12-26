@@ -22,6 +22,8 @@ from PIL import Image, ImageDraw
 from capture import capture
 from control_client import ControlClient
 from portal_runtime import verify
+from profile_record import write_private_json
+from session_profile import SessionProfile
 from validation import path_identity, record_bundle_seal, upstream_qt_mappings, verification_root, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -116,7 +118,10 @@ async def exercise(desktop, directory, commands, result, record):
             snapshot_process(active_request, handle, qt)
         return window
 
-    wait(lambda: desktop.window('org.luma.Probe'), 'Notes is visible on the captured desktop')
+    notes = wait(lambda: desktop.window('org.luma.Probe'), 'Notes is visible on the captured desktop')
+    appearance = directory/'appearance'/f"{notes['pid']}.json"
+    observed = wait(lambda: HELPERS['read'](appearance), 'Notes loaded its appearance')
+    assert observed['reduce_motion'] == result['reduce_motion'], observed
     bus = await MessageBus(bus_address=session['dbus_address']).connect()
     try:
         client = PortalClient(bus)
@@ -167,6 +172,13 @@ async def exercise(desktop, directory, commands, result, record):
         assert not list(images.iterdir())
         record('caller disconnect dismisses its permission window without publishing a PNG')
 
+        if result['fullscreen_notes']:
+            notes = wait(lambda: desktop.window('org.luma.Probe'), 'Notes is visible for fullscreen')
+            titlebar = HELPERS['read'](directory/'qt-ime.json')['chrome']['chrome']
+            desktop.click(notes, titlebar['fullscreen'])
+            wait(lambda: (w := desktop.window('org.luma.Probe')) and w['fullscreen'] and not w['layout_pending'],
+                 'Notes fullscreen layout presented')
+            desktop.send('mousemove', 300, 300)
         handle = await client.request()
         window = consent(handle, 'new real consent for approval')
         if desktop.remote:
@@ -937,7 +949,19 @@ async def run(args, base, result, record, launch, product):
     region_mode = args.region or args.compact_region
     color_mode = args.pick_color or args.compact_color
     env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if color_mode or region_mode or args.compact_consent else None
-    with launch(directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
+    profile = None
+    if not (color_mode or region_mode or args.compact_consent):
+        # The reference is read after the PNG. Notes animates its window
+        # border when the prompt returns focus, so a transient frame may
+        # never recur. Keep every pixel in the comparison in both layouts.
+        result['reduce_motion'] = not (args.fullscreen_notes or args.animated_notes)
+        if result['reduce_motion']:
+            profile = base/'profile'
+            SessionProfile(profile).close()
+            preference = profile/'config/luma/appearance.json'
+            preference.parent.mkdir(mode=0o700, exist_ok=True)
+            write_private_json(preference, dict(version=1, scheme='light', reduce_motion=True))
+    with launch(directory, home, profile, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
         if args.installed_bundle:
             proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             proof['verify_compositor'](session, product, result['installed_bundle'])
@@ -985,6 +1009,10 @@ def main():
     mode.add_argument('--region', action='store_true')
     mode.add_argument('--compact-region', action='store_true')
     mode.add_argument('--compact-consent', action='store_true')
+    mode.add_argument('--fullscreen-notes', action='store_true',
+                      help='compare pixels with normal motion and a fullscreen Notes surface')
+    mode.add_argument('--animated-notes', action='store_true',
+                      help='diagnose transient focus frames with normal motion and a decorated Notes window')
     args = parser.parse_args()
     if (args.compact_region or args.compact_color or args.compact_consent) and args.dual_output:
         parser.error('compact tests use a single output')
@@ -1004,7 +1032,8 @@ def main():
     inputs = [Path(__file__), LOCK['CLIENT'], *[ROOT/name for name in (
         'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py', 'scripts/validation.py',
         'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/validation_portal_order.py',
-        'shell/WallpaperWindow.qml',
+        'shell/WallpaperWindow.qml', 'shell/Probe.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/MotionValue.qml',
+        'scripts/profile_record.py', 'scripts/session_profile.py',
         'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'portal/ScreenshotConsent.qml', 'portal/luma.portal',
         'portal/ConsentButton.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'scripts/verify-shell-accessibility.py',
         'tests/clients/atspi_probe.py', 'scripts/wallpaper.py',
@@ -1018,7 +1047,7 @@ def main():
     if args.upstream_portal_version:
         inputs.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
-                  consent_order=args.consent_order, picker_order=args.picker_order,
+                  consent_order=args.consent_order, picker_order=args.picker_order, fullscreen_notes=args.fullscreen_notes,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
                   profile=args.profile, compositor_sha256=sha(product/'target'/args.profile/'luma-compositor'),
