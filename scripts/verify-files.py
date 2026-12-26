@@ -4915,10 +4915,10 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 result['selection_after_replacement'] = dict(previous_inode=original_inode, replacement_inode=new_inode,
                                                              selected=selected, generation=after['generation'])
                 assert selected == ['b.txt'], selected
-                new_label = f'm.txt, File, {new_size} B'
+                new_label = scan_label('m.txt', new_size)
                 wait(lambda: (item := actor.find(new_label, 'list item')) and 'selected' not in item['states'],
                      'AT-SPI does not select the replacement file')
-                assert 'selected' in actor.node('b.txt, File, 11 B', 'list item')['states']
+                assert 'selected' in actor.node(scan_label('b.txt', 11), 'list item')['states']
                 choose('m.txt', False)
                 value = files()
                 assert [value['rows'][i]['name'] for i in value['selected_rows']] == ['m.txt']
