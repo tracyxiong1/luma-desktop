@@ -652,7 +652,7 @@ def main():
     files = [Path(__file__).resolve(), *(ROOT/'scripts'/name for name in (
         'run-session.py', 'logind-lock.py', 'verify-logind-lock.py', 'verify-logind-hint.py', 'verify-session-lock.py')),
         *(ROOT/'crates/luma-compositor/src'/name for name in (
-        'logind_lock.rs', 'session_lock.rs', 'control.rs', 'winit.rs')),
+        'logind_lock.rs', 'session_lock.rs', 'control.rs', 'backend.rs', 'output.rs')),
         ROOT/'tests/clients/session-lock.c']
     result = dict(passed=False, remote_input=args.remote_input, hint=args.with_hint, checks=[],
                   inhibitor_delay=args.inhibitor_delay, monitor_recovery=args.monitor_recovery,

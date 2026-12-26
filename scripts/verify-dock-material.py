@@ -12,6 +12,7 @@ from profile_record import write_private_json
 from session_profile import SessionProfile
 from control_client import ControlClient
 from releasectl import Releases
+from compositor_sources import presentation_sources
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -46,17 +47,11 @@ def main():
     SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
-    inputs = ['crates/luma-compositor/src/winit/render.rs',
-              'crates/luma-compositor/src/winit/render/backdrop.rs',
-              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
-              'crates/luma-compositor/src/frame_trace.rs', 'crates/luma-compositor/src/winit.rs',
+    inputs = [*presentation_sources(product), 'crates/luma-compositor/src/frame_trace.rs',
               'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
               'scripts/appearance.py', 'scripts/appearance_preferences.py',
               'shell/main.py', 'shell/TopPanel.qml', 'shell/Shell.qml', 'settings/Displays.qml',
               'ui/tokens.json', 'scripts/verify-dock-material.py', 'scripts/verify-menu-bar-material.py']
-    if not args.installed_bundle:
-        inputs += ['crates/luma-compositor/src/winit/render/shadow.rs',
-                   'crates/luma-compositor/src/winit/render/shadow.frag']
     tokens = helpers.read(product/'ui/tokens.json')
     normal = {name: tuple(bytes.fromhex(tokens['colors']['light'][name][1:])) for name in ('dock', 'header')}
     contrast = {name: tuple(bytes.fromhex(tokens['highContrastColors']['light'][name][1:]))

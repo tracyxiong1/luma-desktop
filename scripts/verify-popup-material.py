@@ -43,10 +43,10 @@ def main():
         preference.parent.mkdir(parents=True, exist_ok=True)
         write_private_json(preference, dict(version=1, scheme='light', translucent_menu_bar=True,
                                             translucent_popups=True, translucent_dock=True))
-    inputs = ['crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
-              'crates/luma-compositor/src/winit/render/backdrop.rs',
-              'crates/luma-compositor/src/winit/render/shadow.rs', 'crates/luma-compositor/src/winit/render/shadow.frag',
-              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
+    inputs = ['crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs',
+              'crates/luma-compositor/src/render/backdrop.rs',
+              'crates/luma-compositor/src/render/shadow.rs', 'crates/luma-compositor/src/render/shadow.frag',
+              'crates/luma-compositor/src/render/backdrop_blur.frag',
               'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
               'crates/luma-compositor/src/shell_input/popup.rs', 'shell/PopupBackdrop.qml',
               'scripts/appearance.py', 'scripts/appearance_preferences.py', 'settings/Displays.qml',

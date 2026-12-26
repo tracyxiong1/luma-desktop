@@ -9,6 +9,7 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from compositor_sources import presentation_sources
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_launch import build_fixture, launch_fifo_fixture
@@ -1018,8 +1019,7 @@ def main():
                          'crates/luma-compositor/src/handlers/scaling.rs','crates/luma-compositor/src/focus.rs',
                          'crates/luma-compositor/src/overview.rs',
                          'crates/luma-compositor/src/grabs/resize_grab.rs',
-                         'crates/luma-compositor/src/winit.rs',
-                         'crates/luma-compositor/src/winit/virtual_secondary.rs')
+                         *presentation_sources(product))
         }
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['client_source_sha256'] = hashlib.sha256((ROOT/'tests/clients/modal_protocol.c').read_bytes()).hexdigest()

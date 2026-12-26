@@ -78,9 +78,9 @@ def main():
     preferences = profile/'config/luma/appearance.json'
     inputs = ['crates/luma-compositor/src/background_effect.rs', 'crates/luma-compositor/src/main.rs',
               'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/state.rs',
-              'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
-              'crates/luma-compositor/src/winit/render/backdrop.rs',
-              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
+              'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs',
+              'crates/luma-compositor/src/render/backdrop.rs',
+              'crates/luma-compositor/src/render/backdrop_blur.frag',
               'scripts/appearance.py', 'scripts/appearance_preferences.py', 'settings/Displays.qml',
               'shell/main.py', 'tests/clients/background_effect.c', 'scripts/verify-application-material.py']
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]

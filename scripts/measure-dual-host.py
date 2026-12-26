@@ -197,7 +197,7 @@ def main():
     print(base, flush=True)
     run, home = base/'live', base/'home'
     home.mkdir()
-    files = ('crates/luma-compositor/src/winit/render.rs', 'crates/luma-compositor/src/winit/shm_present.rs',
+    files = ('crates/luma-compositor/src/render.rs', 'crates/luma-compositor/src/render/shm_present.rs',
              'scripts/measure-dual-host.py',
              'scripts/measure-frames.py', 'tests/clients/frame_probe.py', 'tests/clients/RenderProbe.qml')
     result = dict(passed=False, cases=[], load_before=os.getloadavg(),

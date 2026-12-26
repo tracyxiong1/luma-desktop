@@ -10,8 +10,8 @@ use smithay::{
 };
 
 use crate::{
+    output::host_delta_to_logical,
     profile_storage::{self, Writer},
-    winit::host_delta_to_logical,
     Luma,
 };
 

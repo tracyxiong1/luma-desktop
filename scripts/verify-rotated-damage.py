@@ -157,7 +157,7 @@ def main():
     ROTATION['quadrant_wallpaper'](profile/'config'/f'wallpaper-output-{file}.png')
     lease.close()
     sources = [Path(__file__).resolve(), *(ROOT/name for name in (
-        'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
+        'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs',
         'crates/luma-compositor/src/frame_trace.rs', 'scripts/verify-dual-output.py',
         'scripts/verify-virtual-output-rotation.py', 'tests/clients/session-lock.c'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={

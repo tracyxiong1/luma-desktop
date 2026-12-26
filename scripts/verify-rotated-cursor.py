@@ -221,7 +221,7 @@ def main():
     before = [path_identity(path) for path in refs]
     result = dict(passed=False, remote=args.remote_input or args.browser, browser=args.browser, checks=[])
     paths = [Path(__file__).resolve(), ROOT/'scripts/verify-cursor.py', ROOT/'scripts/validation_remote.py',
-             ROOT/'crates/luma-compositor/src/input.rs', ROOT/'crates/luma-compositor/src/winit.rs',
+             ROOT/'crates/luma-compositor/src/input.rs', ROOT/'crates/luma-compositor/src/backend.rs', ROOT/'crates/luma-compositor/src/output.rs',
              ROOT/'crates/luma-compositor/src/cursor.rs', ROOT/'ui/Luma/WindowResizeFrame.qml']
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 

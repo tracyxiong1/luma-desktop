@@ -782,7 +782,7 @@ def main():
         'control.rs', 'focus.rs', 'handlers/mod.rs', 'handlers/text_input.rs', 'handlers/xdg_shell.rs',
         'ime_gate.rs', 'input.rs', 'main.rs',
         'remote_seat.rs', 'session_lock.rs', 'state.rs', 'switcher_input.rs', 'window_layout.rs',
-        'winit.rs', 'winit/render.rs', 'xwayland.rs',
+        'backend.rs', 'output.rs', 'render.rs', 'xwayland.rs',
     ))
     if args.launcher:
         files.extend(ROOT/name for name in ('shell/Shell.qml', 'shell/main.py', 'shell/system_actions.py',

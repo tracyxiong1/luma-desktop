@@ -13,6 +13,7 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from compositor_sources import presentation_sources
 from validation import DesktopTarget, path_identity, wait
 from validation_remote import RemoteInput
 
@@ -199,8 +200,7 @@ def main():
     sources = [Path(__file__).resolve(), *(ROOT/name for name in (
         'tests/clients/sdr-color.c', 'crates/luma-compositor/src/color_management.rs',
         'crates/luma-compositor/src/main.rs', 'crates/luma-compositor/src/control.rs',
-        'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/virtual_secondary.rs',
-        'crates/luma-compositor/src/winit/render.rs', 'settings/Displays.qml', 'Cargo.lock'))]
+        *presentation_sources(target.root), 'settings/Displays.qml', 'Cargo.lock'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=target.sources(sources))
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in refs]

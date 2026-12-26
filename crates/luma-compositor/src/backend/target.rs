@@ -23,7 +23,7 @@ use smithay::{
     utils::{Physical, Rectangle, Size},
 };
 
-use super::MIN_DUAL_CANVAS_WIDTH;
+use crate::output::MIN_DUAL_CANVAS_WIDTH;
 use crate::Luma;
 
 type Error = Box<dyn std::error::Error>;

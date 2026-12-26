@@ -301,7 +301,7 @@ def main():
         'scripts/verify-screen-text.py', 'scripts/portal_screen_text.py', 'scripts/portal_screenshot.py',
         'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'scripts/portal_backend.py', 'portal/ChooseTextWindow.qml',
         'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
-        'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
+        'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs',
         'crates/luma-compositor/src/focus.rs',
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'tests/clients/gtk_probe.py'))]
     result = dict(passed=False, remote=args.remote_input, xwayland=args.with_xwayland, profile=args.profile,

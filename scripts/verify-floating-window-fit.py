@@ -769,7 +769,7 @@ def main():
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/tiling.rs',
              'crates/luma-compositor/src/startup_fit.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
-             'crates/luma-compositor/src/grabs/resize_grab.rs', 'crates/luma-compositor/src/winit/render.rs',
+             'crates/luma-compositor/src/grabs/resize_grab.rs', 'crates/luma-compositor/src/render.rs',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/state.rs',
              'crates/luma-compositor/src/pointer_focus.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
              'crates/luma-compositor/src/shell_actions.rs', 'shell/Shell.qml', 'shell/window_actions.py',

@@ -1855,14 +1855,14 @@ def main():
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/window_placement.rs',
-             'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/focus.rs',
+             'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs', 'crates/luma-compositor/src/grabs/resize_grab.rs',
              'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'crates/luma-compositor/src/input.rs', 'crates/luma-compositor/src/switcher.rs',
              'crates/luma-compositor/src/switcher_input.rs',
              'crates/luma-compositor/src/xwayland.rs',
-             'crates/luma-compositor/src/winit/virtual_secondary.rs')
+             'crates/luma-compositor/src/output/virtual_secondary.rs')
     result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation,
                   dock_hotplug=args.dock_hotplug, hotplug_during_move=args.hotplug_during_move,
                   move_across_hotplug_seam=args.move_across_hotplug_seam,

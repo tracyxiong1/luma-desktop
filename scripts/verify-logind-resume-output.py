@@ -10,6 +10,7 @@ import time
 
 from capture import capture
 from releasectl import Releases
+from compositor_sources import presentation_sources
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -183,8 +184,7 @@ def main():
         'scripts/validation_remote.py', 'tests/clients/session-lock.c',
     )}
     sources.update((name, product/name) for name in (
-        'scripts/run-session.py', 'scripts/logind-lock.py', 'crates/luma-compositor/src/winit.rs',
-        'crates/luma-compositor/src/winit/virtual_secondary.rs',
+        'scripts/run-session.py', 'scripts/logind-lock.py', *presentation_sources(product),
         'crates/luma-compositor/src/session_lock.rs', 'crates/luma-compositor/src/logind_lock.rs',
     ))
     if bundle:

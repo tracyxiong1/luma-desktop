@@ -20,6 +20,7 @@ mod frame_trace;
 mod grouped_work;
 mod handlers;
 
+mod backend;
 mod content_input;
 mod desktop_slide;
 mod grabs;
@@ -33,6 +34,7 @@ mod logind_lock;
 mod menu_bar_visibility;
 mod modal;
 mod native_host_keys;
+mod output;
 mod overview;
 mod placement_protocol;
 mod pointer_focus;
@@ -46,6 +48,7 @@ mod remote_input;
 mod remote_seat;
 mod remote_seat_events;
 mod remote_text_input;
+mod render;
 mod screen_keyboard;
 mod screencast;
 mod screenshot;
@@ -70,7 +73,6 @@ mod window_layout;
 mod window_owners;
 mod window_placement;
 mod window_state;
-mod winit;
 mod workspace_storage;
 mod workspaces;
 mod x11_layout;
@@ -129,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let schedule_redraw = crate::winit::init_output(&mut event_loop, &mut data)?;
+    let schedule_redraw = crate::backend::init_output(&mut event_loop, &mut data)?;
     let recovery_lock_ready = match std::env::var("LUMA_RECOVERY_START_LOCKED").as_deref() {
         Ok("1") => data.start_session_lock(),
         Ok("wait_for_logind") => data.wait_for_logind_in_recovery(),

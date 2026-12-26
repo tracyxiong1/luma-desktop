@@ -90,9 +90,9 @@ def main():
     SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
-    inputs = ['crates/luma-compositor/src/winit/render.rs',
-              'crates/luma-compositor/src/winit/render/backdrop.rs',
-              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
+    inputs = ['crates/luma-compositor/src/render.rs',
+              'crates/luma-compositor/src/render/backdrop.rs',
+              'crates/luma-compositor/src/render/backdrop_blur.frag',
               'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
               'scripts/appearance.py', 'scripts/appearance_preferences.py',
               'shell/main.py', 'shell/TopPanel.qml', 'settings/Displays.qml', 'ui/tokens.json',

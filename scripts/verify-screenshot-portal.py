@@ -897,7 +897,7 @@ def main():
         'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/window_owners.rs',
         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/workspaces.rs',
         'crates/luma-compositor/src/screenshot.rs', 'crates/luma-compositor/src/state.rs',
-        'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
+        'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs')]]
     if args.upstream_portal_version:
         inputs.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,

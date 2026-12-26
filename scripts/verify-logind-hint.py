@@ -174,7 +174,7 @@ def main():
     print(base, flush=True)
     files = [Path(__file__).resolve(), *(ROOT/'scripts'/name for name in (
         'run-session.py', 'logind-lock.py', 'verify-logind-lock.py', 'verify-session-lock.py')),
-        *(ROOT/'crates/luma-compositor/src'/name for name in ('logind_lock.rs', 'session_lock.rs', 'winit.rs')),
+        *(ROOT/'crates/luma-compositor/src'/name for name in ('logind_lock.rs', 'session_lock.rs', 'backend.rs', 'output.rs')),
         ROOT/'tests/clients/session-lock.c']
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   compositor_sha256=LOCK['digest'](LOCK['CORE']),

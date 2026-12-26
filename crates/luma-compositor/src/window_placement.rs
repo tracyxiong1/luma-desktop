@@ -14,11 +14,11 @@ use std::{
 };
 
 use crate::{
+    output::SECONDARY_NAME,
     placement_protocol::{valid_identity, ProfileSlot, MAX_PROFILE_SLOTS},
     profile_storage::{self, SaveBarrier, Writer},
     tiling::{fit_wayland_size, size_refusal, Tile},
     window_layout::WindowLayout,
-    winit::SECONDARY_NAME,
     workspace_storage::Layout,
     workspaces::Workspaces,
     Luma,

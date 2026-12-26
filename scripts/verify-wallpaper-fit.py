@@ -14,6 +14,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
+from compositor_sources import presentation_sources
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -162,7 +163,7 @@ def main():
     product_sources = ('shell/panel_translations.py', 'settings/Wallpaper.qml', 'shell/WallpaperWindow.qml',
                        'ui/Luma/WallpaperImage.qml', 'ui/Luma/qmldir',
                        'scripts/wallpaper.py', 'scripts/profile_record.py',
-                       'crates/luma-compositor/src/winit/render.rs', 'crates/luma-compositor/src/window_layout.rs')
+                       'crates/luma-compositor/src/window_layout.rs')
     harness_sources = ('scripts/verify-wallpaper.py', 'scripts/verify-dual-wallpaper.py',
                        'scripts/verify-wallpaper-fit.py', 'scripts/validation_wallpaper.py')
     result = dict(passed=False, chinese=args.chinese, remote_input=args.remote_input, gpu_validation=False, checks=[])
@@ -192,7 +193,7 @@ def main():
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
         flags += ('--profile', bundle['profile'] if bundle else args.profile)
-        result['sources'] = {path: digest(product/path) for path in product_sources}
+        result['sources'] = {path: digest(product/path) for path in (*product_sources, *presentation_sources(product))}
         result['sources'].update({path: digest(ROOT/path) for path in harness_sources})
 
         run = base/'edit'

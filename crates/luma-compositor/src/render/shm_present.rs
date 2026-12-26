@@ -83,7 +83,7 @@ impl Drop for Mapping {
     }
 }
 
-pub(super) struct Presenter {
+pub(crate) struct Presenter {
     connection: RustConnection,
     window: u32,
     gc: u32,
@@ -92,7 +92,7 @@ pub(super) struct Presenter {
 }
 
 impl Presenter {
-    pub(super) fn new(window: &Window) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(window: &Window) -> Result<Self, Box<dyn Error>> {
         let window = match window.window_handle()?.as_raw() {
             RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
             RawWindowHandle::Xcb(handle) => handle.window.get(),

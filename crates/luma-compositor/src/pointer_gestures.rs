@@ -25,7 +25,7 @@ use smithay::{
     },
 };
 
-use crate::{pointer_focus::PointerFocus, winit::host_delta_to_logical, Luma};
+use crate::{output::host_delta_to_logical, pointer_focus::PointerFocus, Luma};
 
 #[cfg(feature = "gesture-test-host")]
 pub(crate) mod test_host;

@@ -46,13 +46,13 @@ def main():
     inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'settings/Displays.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/ToolbarSurface.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
-              'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/winit/render.rs',
+              'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/render.rs',
               'scripts/verify-output-churn.py', 'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
-              'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
+              'crates/luma-compositor/src/render/backdrop.rs', 'crates/luma-compositor/src/render/shadow.rs',
               'protocols/luma-window-placement-v1.xml', 'crates/luma-compositor/src/placement_protocol.rs',
               'crates/luma-compositor/src/dock_keyboard.rs', 'crates/luma-compositor/src/focus.rs',
-              'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
-              'crates/luma-compositor/src/winit/render/shadow.frag']
+              'crates/luma-compositor/src/render/backdrop_blur.frag',
+              'crates/luma-compositor/src/render/shadow.frag']
     protocol = ROOT/inputs[0]
     package = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-protocols-0.32.13'))
     locked = package/'protocols/staging/ext-background-effect/ext-background-effect-v1.xml'

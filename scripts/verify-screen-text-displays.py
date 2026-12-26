@@ -137,7 +137,7 @@ def main():
         'scripts/verify-screen-text.py', 'scripts/portal_screen_text.py', 'scripts/screen_text_worker.py',
         'scripts/portal_screenshot.py',
         'scripts/portal_screenshot_ui.py', 'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
-        'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
+        'crates/luma-compositor/src/backend.rs', 'crates/luma-compositor/src/output.rs', 'crates/luma-compositor/src/render.rs',
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'shell/main.py', 'scripts/application_service.py'))]
     result = dict(passed=False, remote=args.remote_input, profile=args.profile, checks=[], source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})

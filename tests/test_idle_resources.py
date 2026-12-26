@@ -29,7 +29,7 @@ class IdleCpuTests(unittest.TestCase):
     def test_native_measurement_omits_remote_tools(self):
         root = SCRIPTS.parent
         paths = IDLE['measured_sources'](root, root, False)
-        self.assertIn('crates/luma-compositor/src/winit/backend.rs', paths)
+        self.assertIn('crates/luma-compositor/src/backend/target.rs', paths)
         self.assertNotIn('scripts/browser_fixture.py', paths)
         self.assertNotIn('scripts/releasectl.py', paths)
 

@@ -297,7 +297,7 @@ def main():
     before = [path_identity(path) for path in references]
     sources = [Path(__file__).resolve(), ROOT/'tests/clients/cursor_probe.py',
                ROOT/'crates/luma-compositor/src/input.rs', ROOT/'crates/luma-compositor/src/cursor.rs',
-               ROOT/'crates/luma-compositor/src/winit.rs']
+               ROOT/'crates/luma-compositor/src/backend.rs', ROOT/'crates/luma-compositor/src/output.rs']
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 

@@ -31,10 +31,13 @@ use crate::{
 };
 use std::{ops::Range, sync::LazyLock};
 
-use super::{
-    shm_present::{upload_regions, Presenter},
-    RetainedDockThumbnail,
-};
+mod shm_present;
+use shm_present::upload_regions;
+pub(crate) use shm_present::Presenter;
+pub(crate) struct RetainedDockThumbnail {
+    size: Size<i32, Physical>,
+    texture: TextureBuffer<GlesTexture>,
+}
 
 mod backdrop;
 mod shadow;
@@ -112,7 +115,7 @@ struct RotatedTarget {
     tracker: OutputDamageTracker,
 }
 
-pub(super) struct HostFrame {
+pub(crate) struct HostFrame {
     pub trace: bool,
     pub copy_to_egl: bool,
     pub force_upload: bool,
@@ -121,7 +124,7 @@ pub(super) struct HostFrame {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Scene<'a> {
+pub(crate) struct Scene<'a> {
     pub windows: &'a [Window],
     pub omitted_clients: &'a [ClientId],
 }
@@ -137,7 +140,7 @@ impl Scene<'_> {
 }
 
 #[derive(Default)]
-pub(super) struct Canvas {
+pub(crate) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
     retain_host: bool,
     retained_host: Option<OffscreenTarget>,
@@ -147,7 +150,7 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
-    pub(super) fn new(retain_host: bool, presenter: Option<Presenter>) -> Self {
+    pub(crate) fn new(retain_host: bool, presenter: Option<Presenter>) -> Self {
         Self {
             retain_host,
             presenter,
@@ -155,11 +158,11 @@ impl Canvas {
         }
     }
 
-    pub(super) fn backdrop_available(&self) -> bool {
+    pub(crate) fn backdrop_available(&self) -> bool {
         self.backdrop.available()
     }
 
-    pub(super) fn render(
+    pub(crate) fn render(
         &mut self,
         state: &Luma,
         scene: Scene<'_>,
@@ -1469,7 +1472,7 @@ fn thumbnail_fit(
     (Rectangle::new(viewport.loc + margin, fit), ratio)
 }
 
-pub(super) fn capture_thumbnail(
+pub(crate) fn capture_thumbnail(
     renderer: &mut GlesRenderer,
     window: &Window,
 ) -> Option<RetainedDockThumbnail> {
@@ -1515,7 +1518,7 @@ fn render_window_snapshot(
     Some(texture)
 }
 
-pub(super) fn capture_screenshot_window(
+pub(crate) fn capture_screenshot_window(
     renderer: &mut GlesRenderer,
     request: crate::screenshot::Request,
     scale: f64,
