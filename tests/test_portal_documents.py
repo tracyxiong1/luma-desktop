@@ -1,10 +1,12 @@
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from portal_documents import unmount
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]/'scripts'), *sys.path]):
+    from portal_documents import unmount
 
 
 class DocumentUnmountTests(unittest.TestCase):
