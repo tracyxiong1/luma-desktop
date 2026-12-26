@@ -23,6 +23,7 @@ import threading
 import time
 from urllib.parse import quote
 from control_client import ControlClient
+from capture_recovery import CaptureRecovery
 from core_recovery import CoreRecovery
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
@@ -448,6 +449,8 @@ def session_options():
                         help="use the private TURN configuration file for relayed video")
     parser.add_argument("--headless", action="store_true",
                         help="render the desktop offscreen with surfaceless EGL, without a host display")
+    parser.add_argument("--recover-exporter", action="store_true",
+                        help="replace an exited Headless capture process up to twice per Core generation")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -489,6 +492,8 @@ def main():
         # Never reseed an existing profile with preview defaults.
         if args.session_profile is None:
             args.desktop_preview = True
+    if args.recover_exporter and not (args.headless and args.with_remote):
+        parser.error("--recover-exporter requires a supervised Headless remote desktop")
     if args.desktop_preview and args.session_profile:
         parser.error("--desktop-preview cannot be combined with --session-profile")
     if args.chromium_executable is not None:
@@ -779,6 +784,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
     env.pop('LUMA_HEADLESS', None)
     env.pop('LUMA_HEADLESS_FRAME_FD', None)
+    env.pop('LUMA_HEADLESS_RECOVERY_FD', None)
     env.pop('LUMA_HEADLESS_CURSOR', None)
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
@@ -872,6 +878,8 @@ def launch_generation(parser, args, core_recovery=None):
     core_health = None
     frame_peer = None
     frame_supervisor = None
+    recovery_channel = None
+    capture_recovery = None
     screenshot_portal = None
     cast_portal = None
     portal_worker = portal_launcher = None
@@ -1253,6 +1261,11 @@ def launch_generation(parser, args, core_recovery=None):
                 if interactive:
                     compositor_env['LUMA_HEADLESS_CURSOR'] = '1'
                 core_fds += (frame_fd,)
+                if args.recover_exporter:
+                    recovery_channel, recovery_core = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                    recovery_fd = peers.enter_context(recovery_core).fileno()
+                    compositor_env['LUMA_HEADLESS_RECOVERY_FD'] = str(recovery_fd)
+                    core_fds += (recovery_fd,)
             if args.with_portal:
                 screenshot_core, screenshot_portal = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 screenshot_fd = peers.enter_context(screenshot_core).fileno()
@@ -1283,6 +1296,8 @@ def launch_generation(parser, args, core_recovery=None):
             # This socket must be created in the compositor's actual parent.
             # It remains private to this process and is never passed to children.
             supervisor = RemoteSupervisor(runtime, source_epoch)
+            if recovery_channel is not None:
+                capture_recovery = CaptureRecovery(recovery_channel, supervisor)
             supervisor_metadata = dict(source_epoch=source_epoch, registered=True,
                                        registration=supervisor.snapshot, source_failures=[])
             persist_supervisor()
@@ -1788,7 +1803,7 @@ def launch_generation(parser, args, core_recovery=None):
 
         def start_exporter(next_source=None):
             nonlocal exporter, exporter_identity, remote_environment, exporter_generation, frame_supervisor
-            if exporter is not None or rfb_socket.exists():
+            if exporter is not None or os.path.lexists(rfb_socket):
                 raise RuntimeError('Cannot replace an exporter within an existing source epoch')
             remote_environment = {key: value for key, value in env.items()
                                   if not key.startswith(('LUMA_FENCE_', 'X11VNC_')) and key not in (
@@ -1830,6 +1845,8 @@ def launch_generation(parser, args, core_recovery=None):
                                   f'remote-exporter-{exporter_generation}', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
             exporter_identity = exporter_build.verify_process(exporter, rfb_socket, next_source or source_epoch)
+            if capture_recovery is not None:
+                capture_recovery.track(rfb_socket, exporter_identity)
 
         def start_gateway():
             nonlocal gateway, remote_generation
@@ -1866,7 +1883,10 @@ def launch_generation(parser, args, core_recovery=None):
             if frame_supervisor is not None:
                 lifetime = os.pidfd_open(gateway.pid)
                 try:
-                    socket.send_fds(frame_supervisor, [gateway.pid.to_bytes(4, sys.byteorder)], [lifetime])
+                    if socket.send_fds(frame_supervisor, [gateway.pid.to_bytes(4, sys.byteorder)], [lifetime]) != 4:
+                        raise RuntimeError('Incomplete capture gateway registration')
+                    if capture_recovery is not None:
+                        capture_recovery.permit_gateway(gateway.pid, lifetime)
                 finally:
                     os.close(lifetime)
             # This is HTTP readiness only. The core may still be draining an
@@ -1883,6 +1903,86 @@ def launch_generation(parser, args, core_recovery=None):
                 subprocess.run(['xdotool', 'windowfocus', '--sync', host_window],
                                env=env, check=True, capture_output=True)
             return metadata
+
+        def recover_headless_exporter():
+            nonlocal exporter, exporter_identity, frame_supervisor, frame_peer
+            nonlocal source_epoch, gateway_port, gateway_token
+            old = exporter
+            stage = 'retirement_unconfirmed'
+            try:
+                check_stop()
+                if manifest['remote_exporter_restarts'] >= capture_recovery.restart_limit:
+                    stage = 'restart_limit'
+                    raise SourceFailure('exporter_exited', 'Capture replacement limit reached')
+                if remote_circuit_open:
+                    stage = 'gateway_unavailable'
+                    raise SourceFailure('exporter_exited', 'Gateway recovery was already suspended')
+                if (old.returncode is None or old.pid != exporter_identity['pid']
+                        or source_epoch != exporter_identity['source_epoch']):
+                    stage = 'exporter_identity_mismatch'
+                    raise SourceFailure('source_identity_mismatch', 'Unconfirmed capture exit')
+                # Reaping the adapter does not prove that the previous owner
+                # has stopped delivering input. Wait for both acknowledgements.
+                terminal = capture_recovery.retire()
+                stop_gateway()
+                manifest.update(remote_status='recovering_exporter', remote_pids=remote_pids())
+                save_manifest()
+                wait_until(lambda: capture_recovery.drained(terminal, check_stop), [compositor], timeout=2)
+                stage = 'socket_identity_mismatch'
+                if os.path.lexists(run / 'remote-source-fault.json'):
+                    raise SourceFailure('source_identity_mismatch', 'Capture source fault recorded')
+                frame_supervisor.close()
+                frame_supervisor = None
+                capture_recovery.remove_retired(rfb_socket, exporter_identity)
+                children.remove(old)
+                exporter = exporter_identity = None
+                stage = 'exporter_start_failed'
+                next_source = secrets.token_hex(16)
+                frame_core, frame_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                with frame_core, frame_peer:
+                    start_exporter(next_source)
+                    check_stop()
+                    stage = 'frame_bind_unconfirmed'
+                    capture_recovery.bind(frame_core, next_source, terminal)
+                source_epoch = next_source
+                supervisor_metadata.update(source_epoch=source_epoch, remote_input=supervisor.snapshot)
+                manifest.update(remote_input_source=source_epoch, remote_exporter=exporter_identity)
+                # Never carry over a layout change's reconnect token.
+                gateway_port, gateway_token = args.remote_port, None
+                stage = 'gateway_unconfirmed'
+                metadata = start_gateway()
+
+                def registered():
+                    state = supervisor.status(check_stop)
+                    if (state['phase'] == 'blocked' or state['capture_gateway_pid'] != gateway.pid
+                            or not state['capture_frame_required'] or state['capture_replacing']):
+                        raise RuntimeError('New capture gateway lost its authorization')
+                    return state['owner_pid'] == gateway.pid
+
+                wait_until(registered, [compositor, exporter, gateway], timeout=2)
+                persist_supervisor()
+                manifest.update(remote=metadata, remote_status='running', remote_error=None,
+                                remote_exporter_recovery_error=None, remote_pids=remote_pids())
+                manifest['remote_restarts'] += 1
+                manifest['remote_exporter_restarts'] += 1
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                check_stop()
+                manifest['remote_exporter_recovery_error'] = stage
+                fail_remote_source(error.reason if isinstance(error, SourceFailure)
+                                   else 'source_configuration_changed')
+                stop_gateway()
+                if exporter is not None and exporter is not old:
+                    exporter.terminate()
+                    try:
+                        exporter.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        exporter.kill()
+                        exporter.wait()
+                if frame_supervisor is not None:
+                    frame_supervisor.close()
+                    frame_supervisor = None
+                capture_recovery.close()
+                print(f'Capture replacement stopped at {stage} ({type(error).__name__})', file=sys.stderr)
 
         def change_remote_keyboard_layout(pending, state):
             nonlocal exporter, exporter_identity, source_epoch, gateway_port, gateway_token
@@ -1986,7 +2086,10 @@ def launch_generation(parser, args, core_recovery=None):
             if exporter_identity is None or not path.exists():
                 return None
             try:
-                with path.open('rb') as stream:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        return None
                     data = stream.read(4097)
                 if len(data) > 4096:
                     return None
@@ -2084,7 +2187,8 @@ def launch_generation(parser, args, core_recovery=None):
                     "remote_restart_requests": 0, "remote_restart_request_outcome": None,
                     "remote_status": initial_remote_status, "remote_error": initial_remote_error,
                     "remote_input_source": source_epoch, "remote_supervisor": supervisor_metadata,
-                    "remote_exporter": exporter_identity,
+                    "remote_exporter": exporter_identity, "recover_exporter": args.recover_exporter,
+                    "remote_exporter_restarts": 0, "remote_exporter_recovery_error": None,
                     "remote_pids": remote_pids(),
                     "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
                     "backend": backend_label, "gpu_validation": False}
@@ -2415,13 +2519,15 @@ def launch_generation(parser, args, core_recovery=None):
                     persist_supervisor()
                     save_manifest()
             if args.with_remote and exporter is not None and exporter.poll() is not None and not remote_source_failed:
-                # Never create another producer for this core/source. Acknowledged
-                # blocking is the guarantee boundary, not our 100 ms poll period.
-                fail_remote_source('exporter_exited')
-                stop_gateway()
-                remote_circuit_open = True
-                manifest['remote_status'] = 'source_blocked'
                 manifest['remote_exporter_exit_code'] = exporter.returncode
+                if capture_recovery is None:
+                    fail_remote_source('exporter_exited')
+                    stop_gateway()
+                else:
+                    recover_headless_exporter()
+                if remote_source_failed:
+                    remote_circuit_open = True
+                    manifest['remote_status'] = 'source_blocked'
                 manifest['remote_pids'] = remote_pids()
                 save_manifest()
             if args.with_remote and not remote_source_failed:
@@ -2592,6 +2698,10 @@ def launch_generation(parser, args, core_recovery=None):
                 # Closing only after the request preserves the distinction
                 # between accepted quarantine and supervisor-loss fallback.
                 supervisor.close()
+        if capture_recovery is not None:
+            capture_recovery.close()
+        elif recovery_channel is not None:
+            recovery_channel.close()
         if gateway is not None:
             try:
                 stop_gateway(signalled=gateway_signalled)

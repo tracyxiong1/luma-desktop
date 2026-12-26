@@ -51,6 +51,15 @@ class DesktopCommand(unittest.TestCase):
                 self.assertIn(flag + ' requires --session-profile', errors.getvalue())
                 execute.assert_not_called()
 
+    def test_capture_recovery_requires_explicit_opt_in(self):
+        for bundle in ([], ['--installed-bundle', 'store', 'test']):
+            for options in ([], ['--recover-exporter']):
+                with self.subTest(bundle=bundle, options=options), patch.object(cli.os, 'execv') as execute:
+                    cli.main(['desktop', *bundle, *options])
+                    argv = execute.call_args.args[1]
+                    self.assertEqual(argv.count('--recover-exporter'), len(options))
+                    self.assertNotIn('--restore-apps', argv)
+
     def test_recovery_options_are_independent(self):
         flags = ['--restore-apps', '--restore-documents']
         for selected in ([], flags[:1], flags[1:], flags):

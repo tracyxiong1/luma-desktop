@@ -91,6 +91,8 @@ def desktop_command(args):
     flags = ['--direct-desktop', '--with-xwayland', '--with-ime', '--with-x11-ime']
     if args.low_bandwidth:
         flags.append('--low-bandwidth')
+    if args.recover_exporter:
+        flags.append('--recover-exporter')
     for name in ('session_profile', 'output_dir'):
         path = getattr(args, name)
         if path is not None:
@@ -126,6 +128,8 @@ def main(argv=None):
                          help='remember and reopen supported local documents opened through Files')
     desktop.add_argument('--output-dir', type=Path, help='new directory for this run and its private remote-url')
     desktop.add_argument('--low-bandwidth', action='store_true', help='start with HD off and allow switching it on in the viewer')
+    desktop.add_argument('--recover-exporter', action='store_true',
+                         help='allow two supervised Headless capture replacements per Core generation')
     desktop.add_argument('--widgets', action='store_true', help='show the built-in clock and uptime widgets')
     desktop.add_argument('--screen-keyboard', action='store_true', help='show the on-screen keyboard button')
     desktop.add_argument('--usage-time', action='store_true', help='offer local app usage controls in Settings')

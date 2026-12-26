@@ -294,6 +294,9 @@ class RemoteSupervisor:
             self.close()
             raise
 
+    def status(self, check_cancel=None):
+        return self._state(self.client.request('remote_input_status', check_cancel=check_cancel))
+
     def keyboard_layout_status(self, *, check_cancel=None):
         reply = self.client.request('remote_keyboard_layout_status', source_epoch=self.source_epoch,
                                     check_cancel=check_cancel)

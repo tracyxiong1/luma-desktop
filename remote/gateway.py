@@ -128,6 +128,7 @@ class Connection:
     receipts: bool = False
     image_cache: int = 0
     interactive: bool = False
+    capture_frame_required: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     lease: object = None
@@ -848,11 +849,13 @@ class Handler(ProxyRequestHandler):
             with self.server.state_lock:
                 connection.socket = raw_socket
             if not connection.stop.is_set() and not self.server.stopping.is_set():
-                # Only a completed WebSocket upgrade can allocate a barrier.
-                # No exporter connection or browser byte precedes this ACK.
-                lease = owner.acquire(connection.browser_lease)
-                with self.server.state_lock:
-                    connection.lease = lease
+                # The legacy X11 barrier must precede its exporter connection.
+                # A rebound Headless source only grants control after the new
+                # capture process has received a complete protected frame.
+                if not connection.capture_frame_required:
+                    lease = owner.acquire(connection.browser_lease)
+                    with self.server.state_lock:
+                        connection.lease = lease
                 target.settimeout(1)
                 target.connect(self.server.unix_target)
                 owner.verify_target(target)
@@ -866,13 +869,19 @@ class Handler(ProxyRequestHandler):
                 poller = select.poll()
                 poller.register(target, select.POLLIN)
                 poller.register(raw_socket, select.POLLRDHUP)
+                frame_deadline = time.monotonic() + 5
                 while not self.server.stopping.is_set():
                     if connection.stop.is_set() and not retirement_started:
+                        if lease is None:
+                            break
                         owner.begin_retire(lease, stats['reason'])
                         retirement_started = True
                         if control_input:
                             break
                         poller.unregister(raw_socket)
+                    if lease is None and time.monotonic() >= frame_deadline:
+                        stats = {'reason': 'capture_frame_timeout'}
+                        break
                     ready = {fd for fd, _ in poller.poll(100)}
                     if raw_socket.fileno() in ready and not connection.stop.is_set():
                         stats = {'reason': 'peer_closed'}
@@ -882,6 +891,15 @@ class Handler(ProxyRequestHandler):
                         continue
                     if target.recv(1, socket.MSG_PEEK):
                         if not connection.stop.is_set():
+                            if lease is None:
+                                # The private adapter creates the RFB client only
+                                # after accepting F. Core consumes that one frame
+                                # grant and rechecks the current lock generation.
+                                lease = owner.acquire(connection.browser_lease)
+                                with self.server.state_lock:
+                                    if connection.stop.is_set() or self.server.stopping.is_set():
+                                        break
+                                    connection.lease = lease
                             raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                             stats = proxy(self.request, target, lambda: connection.stop.is_set() or
                                           self.server.stopping.is_set() or not owner.pump_allowed(lease),
@@ -1052,6 +1070,7 @@ class Handler(ProxyRequestHandler):
             images = params.get('images')
             connection = Connection(lease, receipts=params.get('receipt') == ['1'],
                                     image_cache=int(images[0]) if images in (['1'], ['2'], ['3']) else 0,
+                                    capture_frame_required=readiness['remote_input'].get('capture_frame_required') is True,
                                     interactive=params.get('interactive') == ['1'])
             self.connection_context = connection
             with self.server.state_lock:
