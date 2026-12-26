@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 from control_client import ControlClient
-from releasectl import PYTHON_EXCLUSIONS, STAGE_LEASE, STAGE_PREFIX, stage_identity
+from releasectl import PYTHON_EXCLUSIONS, QT_RUNTIME_ENV, STAGE_LEASE, STAGE_PREFIX, stage_identity
 from validation import path_identity, supervised_shell_entry, upstream_qt_mappings, wait
 from validation_dock import activate_window_menu
 
@@ -23,9 +23,10 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 REGISTRAR = runpy.run_path(str(ROOT/'scripts/verify-registrar-application-menu.py'))
 
 
-def cli(store, *args, failure='', timeout=20):
+def cli(store, *args, failure='', timeout=20, qt_prefix=None):
+    env = None if qt_prefix is None else {**os.environ, QT_RUNTIME_ENV: str(qt_prefix)}
     result = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store),
-                             *args], capture_output=True, text=True, timeout=timeout)
+                             *args], env=env, capture_output=True, text=True, timeout=timeout)
     if failure:
         assert result.returncode == 1 and failure in result.stderr, result
         return {}
@@ -237,7 +238,16 @@ def main():
         options = stage_options(original)
         slot = roots[args.before]
         identity = path_identity(slot)
-        assert cli(store, 'stage', args.before, '--revision', original['commit'], *options) == original
+        # A workspace may already select the new Qt build. Restaging the
+        # previous release must request its own sealed build explicitly.
+        previous_qt = slot/'.local/qt-wayland'
+        next_qt = roots[args.after]/'.local/qt-wayland'
+        retry = ('stage', args.before, '--revision', original['commit'], *options)
+        assert cli(store, *retry, qt_prefix=previous_qt) == original
+        if (previous_qt/'build.json').read_bytes() != (next_qt/'build.json').read_bytes():
+            cli(store, *retry, qt_prefix=next_qt, failure='Bundle already exists with a different Qt runtime')
+            assert cli(store, 'status') == first
+            record('retrying a previous release with the new Qt build leaves the selection intact')
         assert path_identity(slot) == identity
         cli(store, 'stage', args.before, '--revision', manifests[args.after]['commit'], *options,
             failure='Bundle already exists with a different revision or configuration')
@@ -275,9 +285,9 @@ def main():
             lease.write(STAGE_LEASE + stage_identity(interrupted.lstat()))
             lease.flush()
             fcntl.flock(lease, fcntl.LOCK_EX)
-            assert cli(store, 'stage', args.before, '--revision', original['commit'], *options) == original
+            assert cli(store, *retry, qt_prefix=previous_qt) == original
             assert interrupted.is_dir() and lease_path.is_file()
-        assert cli(store, 'stage', args.before, '--revision', original['commit'], *options) == original
+        assert cli(store, *retry, qt_prefix=previous_qt) == original
         assert not interrupted.exists() and not lease_path.exists() and cli(store, 'status') == first
         record('stage preserves a live staging lease and reclaims the sealed worktree after it is released')
 
@@ -290,7 +300,7 @@ def main():
             cli(store, 'activate', args.after, failure='Bundle files or manifest changed')
             next_release = manifests[args.after]
             cli(store, 'stage', args.after, '--revision', next_release['commit'], *stage_options(next_release),
-                failure='Bundle files or manifest changed')
+                qt_prefix=next_qt, failure='Bundle files or manifest changed')
             assert cli(store, 'status') == first
         finally:
             future.chmod(mode | 0o200)
