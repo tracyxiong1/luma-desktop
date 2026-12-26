@@ -5,9 +5,12 @@ import math
 import os
 from pathlib import Path
 import tempfile
+from threading import Lock
+import time
 from urllib.parse import parse_qs, urlsplit
 
-from remote_audio import MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK
+from remote_audio import (FRAME_BYTES, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES, MICROPHONE_SINK,
+                          MICROPHONE_SOURCE, SINK)
 from validation import owned_process, wait
 
 
@@ -16,6 +19,7 @@ FREQUENCY = 617
 WINDOW = RATE // 10  # 100 ms of complete PCM frames
 SILENCE = 20
 ZERO_FRAME = bytes(MICROPHONE_FRAME_BYTES)
+SILENT_STEREO = bytes(FRAME_BYTES)
 
 
 def microphone_level(samples):
@@ -35,6 +39,69 @@ def wire_frame(stats, payload):
         samples = array('h', payload)
         stats['peak'] = max(stats['peak'], max(map(abs, samples)))
         stats['tone'] = max(stats['tone'], microphone_level(samples))
+
+
+class PlaybackWire:
+    """Observe Luma's unchunked stereo /audio response only during the muted restart."""
+    def __init__(self):
+        self.lock = Lock()
+        self.active = None
+
+    @contextmanager
+    def window(self):
+        with self.lock:
+            assert self.active is None
+            self.active = dict(requests=0, frames=0, peak=0)
+            self.pending = bytearray()
+            self.headers = True
+        try:
+            yield self.active
+        finally:
+            with self.lock:
+                self.pending.clear()
+                self.active = None
+
+    def attach(self):
+        # Called once per watched HTTP request by its relay thread.
+        with self.lock:
+            stats = self.active
+            if stats is not None:
+                stats['requests'] += 1
+                return lambda payload: self.receive(stats, payload)
+
+    def receive(self, stats, payload):
+        with self.lock:
+            if self.active is not stats or stats['requests'] != 1 or stats.get('invalid'):
+                return
+            self.pending.extend(payload)
+            if self.headers:
+                header, separator, rest = self.pending.partition(b'\r\n\r\n')
+                if len(header) > 65536:
+                    stats['invalid'] = True
+                    return
+                if not separator:
+                    return
+                status, *fields = header.lower().split(b'\r\n')
+                if (status.split()[1:2] != [b'200'] or not status.startswith(b'http/1.')
+                        or b'content-type: application/octet-stream' not in fields
+                        or any(line.startswith((b'transfer-encoding:', b'content-encoding:')) for line in fields)):
+                    stats['invalid'] = True
+                    return
+                self.headers = False
+                self.pending = rest
+            sent_ns = time.monotonic_ns()
+            while len(self.pending) >= FRAME_BYTES:
+                frame = self.pending[:FRAME_BYTES]
+                del self.pending[:FRAME_BYTES]
+                stats['frames'] += 1
+                stats.setdefault('first_frame_ns', sent_ns)
+                stats['last_frame_ns'] = sent_ns
+                peak = 0 if frame == SILENT_STEREO else max(map(abs, array('h', frame)))
+                stats['peak'] = max(peak, stats['peak'])
+                if peak >= SILENCE:
+                    stats.setdefault('first_hot_frame', stats['frames'])
+                    stats['last_hot_frame'] = stats['frames']
+                    stats.setdefault('first_hot_ns', sent_ns)
 
 
 class Monitor:
@@ -73,10 +140,12 @@ class Monitor:
 
 
 class DuplexCheck:
-    def __init__(self, desk, source, destination, log, sink_input, audio, *, live_reference=False):
+    def __init__(self, desk, source, destination, log, sink_input, audio, *, live_reference=False, playback_wire=None):
         self.desk, self.source, self.destination, self.log = desk, source, destination, log
         self.sink_input, self.audio = sink_input, audio
         self.live_reference = live_reference
+        self.playback_wire = playback_wire
+        self.observations = []
         self.requests = []
         self.ended = set()
         self.sockets = []
@@ -164,18 +233,24 @@ class DuplexCheck:
                     stack.callback(socket.remove_listener, 'framesent', sent)
                 self.observe_wire = observe
                 stack.callback(setattr, self, 'observe_wire', None)
-            yield
-            ends = [m.frames() + 3*WINDOW for m in monitors]
-            wait(lambda: all(m.frames() >= end for m, end in zip(monitors, ends)), 'both monitors cover the new stream', 6)
+            watch = self.playback_wire if not microphone else None
+            with watch.window() if watch else nullcontext() as downstream:
+                yield
+                ends = [m.frames() + 3*WINDOW for m in monitors]
+                wait(lambda: all(m.frames() >= end for m, end in zip(monitors, ends)),
+                     'both monitors cover the new stream', 6)
             self.check_clicks()
             sent, received = (m.summary(end, start) for m, end, start in zip(monitors, ends, before))
             report = dict(channel='microphone' if microphone else 'speaker', sent=sent, **received)
             if microphone:
                 report.update(wire=wire, playback_muted=mute_reference)
+            elif downstream is not None:
+                report.update(wire=downstream)
+            self.observations.append(report)
             if self.desk.direct is not None:
-                self.desk.direct.setdefault('restart_observations', []).append(report)
+                self.desk.direct['restart_observations'] = self.observations
             assert sent['peak'] < SILENCE, 'the muted private signal source was not silent'
-            assert received['peak'] < SILENCE, 'old audio on a muted restart'
+            assert received['peak'] < SILENCE, 'non-silent output on a muted restart'
             current_playback, current_capture = self.channels()
             if microphone:
                 assert current_capture and current_playback is playback, 'playback changed during microphone restart'
@@ -184,6 +259,11 @@ class DuplexCheck:
                 assert wire['peak'] < SILENCE, 'unexpected microphone samples on the wire'
             else:
                 assert current_playback and current_capture is capture, 'microphone changed during playback restart'
+                if downstream is not None:
+                    assert current_playback.post_data_json.get('profile', 'stereo') == 'stereo'
+                    assert downstream['requests'] == 1 and downstream['frames'] and not downstream.get('invalid'), (
+                        'missing, repeated or malformed playback stream')
+                    assert downstream['peak'] < SILENCE, 'unexpected playback samples on the wire'
             assert bool(self.sink_input()) == bool(current_capture)
             assert bool(self.audio['remote_capture'](self.destination)) == bool(current_playback)
         if mute_reference:

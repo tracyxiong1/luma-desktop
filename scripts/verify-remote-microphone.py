@@ -32,7 +32,7 @@ from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from remote_measurement import SOLID_CANVAS
 from validation import path_identity, verification_root, wait
-from validation_duplex import DuplexCheck, FREQUENCY, RATE, microphone_level
+from validation_duplex import DuplexCheck, FREQUENCY, PlaybackWire, RATE, microphone_level
 from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -174,7 +174,7 @@ def check_direct_connections(desk, expected):
 
 
 def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility,
-             *, display_session=None, duplex=None, live_reference=False):
+             *, display_session=None, duplex=None, live_reference=False, playback_wire=None, diagnostics=None):
     page = browser.page
     probe = None
 
@@ -256,7 +256,10 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     record('explicit stop ends the browser track, closes the PulseAudio writer and returns the source to silence')
 
     if duplex is not None:
-        probe = DuplexCheck(desk, source, destination, log, sink_input, AUDIO, live_reference=live_reference)
+        probe = DuplexCheck(desk, source, destination, log, sink_input, AUDIO,
+                            live_reference=live_reference, playback_wire=playback_wire)
+        if desk.direct is None and diagnostics is not None:
+            diagnostics['restart_observations'] = probe.observations
         duplex.enter_context(AUDIO['playing_tone'](destination, tone, log))
         before_lock = probe.play(microphone_off=True)
     lock_peak = start()
@@ -623,6 +626,8 @@ def parse_args(argv=None):
                         help='verify Headless HD at 2x on a sealed release, optionally over a shaped link')
     parser.add_argument('--duplex-retirement', action='store_true',
                         help='keep playback and microphone active across lock and disconnect on the unshaped path')
+    parser.add_argument('--duplex-playback-wire', action='store_true',
+                        help='diagnose muted playback restarts through an unshaped loopback relay')
     parser.add_argument('--duplex-live-reference', action='store_true',
                         help='keep the test playback audible during microphone restart, with the same silence checks')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
@@ -650,6 +655,8 @@ def parse_args(argv=None):
         parser.error('assertions are required')
     if args.dpr is None:
         args.dpr = 2 if args.direct_desktop else 1
+    if args.duplex_playback_wire and not args.duplex_retirement:
+        parser.error('--duplex-playback-wire requires --duplex-retirement')
     if args.duplex_live_reference and not args.duplex_retirement:
         parser.error('--duplex-live-reference requires --duplex-retirement')
     if args.duplex_retirement and (args.one_way_delay_ms or args.bits_per_second is not None):
@@ -785,7 +792,15 @@ def main():
             firefox = args.firefox_executable
             proxy = None
             link = None
-            if args.one_way_delay_ms or args.bits_per_second:
+            playback_wire = None
+            if args.duplex_playback_wire:
+                playback_wire = PlaybackWire()
+                relay = FaultProxy(urlsplit(session['remote']['url']).port, watch_stream='/audio',
+                                   observe_stream=playback_wire.attach)
+                cleanup.callback(relay.close)
+                link = relay.url((run/'remote-url').read_text().strip())
+                result['duplex_playback_wire'] = 'unshaped loopback relay'
+            elif args.one_way_delay_ms or args.bits_per_second:
                 port = urlsplit(session['remote']['url']).port
                 proxy = FaultProxy(port, delay=args.one_way_delay_ms/1000, bits_per_second=args.bits_per_second,
                                    path=None if args.shape_desktop else '/microphone', shared_rate=args.shared_link)
@@ -987,7 +1002,7 @@ def main():
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox,
                                  args.native_tab_visibility, display_session=cdp,
                                  duplex=cleanup.enter_context(ExitStack()) if args.duplex_retirement else None,
-                                 live_reference=args.duplex_live_reference)
+                                 live_reference=args.duplex_live_reference, playback_wire=playback_wire, diagnostics=result)
                         if args.system_firefox_executable:
                             browser.browser.close()
                             exercise_system_firefox(root, browser, args.system_firefox_executable,
@@ -1028,7 +1043,7 @@ def main():
             assert result['recovery']['resizing']['meets_delivery'], 'too many frames lost while resizing'
         result['passed'] = True
     except Exception as error:
-        if args.direct_desktop:
+        if args.direct_desktop or args.duplex_retirement:
             # Browser exceptions can contain an authenticated URL.
             result['error'] = dict(kind=type(error).__name__, frames=[
                 f'{Path(frame.filename).name}:{frame.lineno}' for frame in traceback.extract_tb(error.__traceback__)

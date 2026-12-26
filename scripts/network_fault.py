@@ -65,11 +65,12 @@ class _StreamingRequest:
 
 class FaultProxy:
     def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False,
-                 watch_stream=None, observe_viewer=False):
+                 watch_stream=None, observe_viewer=False, observe_stream=None):
         if shared_rate and not (bits_per_second and bits_per_second > 0):
             raise ValueError('a shared relay requires a positive bit rate')
         self.target_port = target_port
         self.observe_viewer = observe_viewer
+        self.observe_stream = observe_stream
         self.delay = delay
         self.bits_per_second = bits_per_second
         self.path = path.encode('ascii') if path else None
@@ -173,15 +174,17 @@ class FaultProxy:
             if self.stopped.is_set():
                 return
             watcher = _StreamingRequest(self.watch_stream) if self.watch_stream and not state['websocket'] else None
-            stream_offset = None
+            stream_offset = observer = None
 
             def watch(data):
-                nonlocal stream_offset
+                nonlocal stream_offset, observer
                 if watcher and watcher.path and (path := watcher.feed(data)):
                     # The streaming response closes the HTTP connection. Account
                     # for any earlier response bytes already delivered or queued.
                     stream_offset = state['sent_down'] + state['queued_down']
                     state.update(stream_path=path, stream_sent_down=0)
+                    if self.observe_stream:
+                        observer = self.observe_stream()
 
             watch(request)
             server = socket.create_connection(('127.0.0.1', self.target_port), timeout=3)
@@ -283,6 +286,9 @@ class FaultProxy:
                     state['sent_' + direction] += sent
                     if direction == 'down' and stream_offset is not None:
                         state['stream_sent_down'] = max(0, state['sent_down'] - stream_offset)
+                        if observer and (size := min(sent, state['stream_sent_down'])):
+                            # Only the watched response's bytes accepted by send().
+                            observer(data[sent-size:sent])
                     if sent == len(data):
                         queues[direction].popleft()
                     else:

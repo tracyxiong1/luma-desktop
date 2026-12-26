@@ -320,6 +320,76 @@ class DuplexRestartTests(DuplexFixture):
                 change()
         return self.probe.restarts[-1]
 
+    RESPONSE = (b'HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n'
+                b'Connection: close\r\nPrivate: omit-me\r\n\r\n')
+    AUDIO_FRAME = duplex.SILENT_STEREO
+
+    def test_optional_unshaped_playback_relay_requires_duplex(self):
+        self.assertFalse(MIC['parse_args']([]).duplex_playback_wire)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MIC['parse_args'](['--duplex-playback-wire'])
+        self.assertTrue(MIC['parse_args']([*DIRECT, '--duplex-retirement',
+                                          '--duplex-playback-wire']).duplex_playback_wire)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MIC['parse_args']([*DIRECT, '--duplex-retirement', '--duplex-playback-wire',
+                               '--one-way-delay-ms', '1'])
+
+    def test_playback_observer_accepts_fragmented_stereo_and_ignores_retired_readers(self):
+        observer = self.probe.playback_wire = duplex.PlaybackWire()
+        self.assertIsNone(observer.attach())
+        with observer.window() as previous:
+            old = observer.attach()
+            old(self.RESPONSE + b'\xff')
+        def send():
+            new = observer.attach()
+            old(b'\x80' * len(self.AUDIO_FRAME))
+            new(self.RESPONSE[:-1])
+            new(self.RESPONSE[-1:] + self.AUDIO_FRAME[:-3])
+            new(self.AUDIO_FRAME[-3:] + self.AUDIO_FRAME)
+        report = self.restart(False, change=send)
+        self.assertEqual(report['wire']['frames'], 2)
+        self.assertEqual(report['wire']['peak'], 0)
+        self.assertNotIn('omit-me', json.dumps(report))
+        self.assertFalse(previous['frames'])
+        self.assertFalse(observer.pending)
+        self.assertIsNone(observer.attach())
+
+    def test_playback_wire_rejects_hot_downlink_even_if_both_monitors_report_silence(self):
+        observer = self.probe.playback_wire = duplex.PlaybackWire()
+        self.desk.direct = {}
+        def send():
+            callback = observer.attach()
+            callback(self.RESPONSE + self.AUDIO_FRAME + b'\xa1')
+            callback(b'\xd2' + self.AUDIO_FRAME[2:])
+        with self.assertRaisesRegex(AssertionError, 'unexpected playback samples'):
+            self.restart(False, change=send)
+        record, = self.desk.direct['restart_observations']
+        self.assertEqual(record['wire']['peak'], 11615)
+        self.assertEqual(record['wire']['first_hot_frame'], 2)
+        self.assertEqual(record['wire']['last_hot_frame'], 2)
+        self.assertLessEqual(record['wire']['first_frame_ns'], record['wire']['first_hot_ns'])
+        self.assertEqual(record['wire']['last_frame_ns'], record['wire']['first_hot_ns'])
+        self.assertEqual(record['peak'], 0)
+        self.assertEqual(record['sent']['peak'], 0)
+
+    def test_playback_wire_requires_one_complete_valid_response(self):
+        observer = self.probe.playback_wire = duplex.PlaybackWire()
+        for header in (self.RESPONSE.replace(b'200', b'409'), self.RESPONSE.replace(
+                b'Connection: close', b'Transfer-Encoding: chunked'), b'x'*65537):
+            with observer.window() as stats:
+                observer.attach()(header + self.AUDIO_FRAME)
+                self.assertTrue(stats['invalid'])
+                self.assertEqual(stats['frames'], 0)
+        with self.assertRaisesRegex(AssertionError, 'malformed playback'):
+            self.restart(False, change=lambda: observer.attach()(self.RESPONSE + self.AUDIO_FRAME[:-1]))
+        self.assertIsNone(observer.active)
+        with observer.window() as stats:
+            callback = observer.attach()
+            observer.attach()
+            callback(self.RESPONSE + self.AUDIO_FRAME)
+            self.assertEqual(stats['requests'], 2)
+            self.assertEqual(stats['frames'], 0)
+
     def test_reference_tracks_the_live_request_instead_of_a_playback_count(self):
         report = self.restart()
         self.assertTrue(report['playback_muted'])
@@ -354,7 +424,7 @@ class DuplexRestartTests(DuplexFixture):
                     def inject():
                         fd = self.recorder.call_args_list[offset].kwargs['stdout'].fileno()
                         os.write(fd, b'\xec\xff' + bytes(2))
-                    message = 'signal source' if offset == -2 else 'old audio'
+                    message = 'signal source' if offset == -2 else 'non-silent output'
                     with self.assertRaisesRegex(AssertionError, message):
                         self.restart(microphone, change=inject)
                     report = self.desk.direct['restart_observations'][-1]
