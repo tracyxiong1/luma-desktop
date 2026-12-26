@@ -47,7 +47,7 @@ FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-director
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
 MICROPHONE_LOCK_CLOSE_GRACE = .35
-VIEWER_ASSETS = ('/viewer.js', '/canvas-damage.js', '/connection-health.js', '/audio.js', '/files.js',
+VIEWER_ASSETS = ('/viewer.js', '/canvas-damage.js', '/connection-health.js', '/wheel-input.js', '/audio.js', '/files.js',
                  '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
 
 

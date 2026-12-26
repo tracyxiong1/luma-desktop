@@ -335,8 +335,7 @@ def verify(version):
     start = viewer.index('  extendLaunchPreview(')
     decoder += '\nconst launch = {\n' + viewer[start:viewer.index('  _handleKeyEvent(', start)] + '};\n'
     start = viewer.index('  _sendMouse(')
-    pixels = viewer.index('function wholePixels(')
-    decoder += viewer[pixels:viewer.index('\n}', pixels)+2] + '\n'
+    decoder += f"const {{wholePixels, wheelBurst, wheelUnit}} = require({json.dumps(str(ROOT/'remote/wheel-input.js'))});\n"
     wheel = viewer.index('  _handleWheel(event)')
     mouse = viewer.index('  _handleMouse(event)')
     release = viewer.index('  releaseInput(')
@@ -352,7 +351,7 @@ class PointerProbe extends class {
   _handleDataRect() { return this.rectComplete; }
   _handleRect() { this.paint.push("tight"); return this.rectComplete; }
   _handleMouse() {}
-  _handleWheel(e) { this.notch = e.deltaY; }
+  _handleWheel(e) { this.notch = e.deltaY; this.notches?.push(e.deltaY); }
   _sendMouse(...args) { this.sent = args; }
 } {
 ''' + viewer[viewer.index('  endHDScroll() {'):wheel] + viewer[
@@ -1218,6 +1217,24 @@ pad.notch = undefined;
 sample(90,50,0);
 sample(90,50,64);
 assert.equal(pad.notch, 50); // nor start an accelerated pixel stream
+pad.notches = [];
+function physical(deltaY, extra={}) {
+  now += 17;
+  pad._handleWheel({isTrusted:true, clientX:4, clientY:5, deltaMode:0, deltaX:0, deltaY, ...extra});
+}
+for (const d of [60,120,180,-60,-120]) physical(d);
+assert.deepEqual(pad.notches.splice(0), [50,50,50,50,50,50,-50,-50,-50]);
+physical(6,{deltaMode:1});
+physical(12,{deltaMode:1});
+physical(1,{deltaMode:2});
+physical(2,{deltaMode:2});
+physical(60,{ctrlKey:true});
+physical(120,{ctrlKey:true});
+assert.deepEqual(pad.notches.splice(0), Array(7).fill(50));
+physical(60);
+pad._handleMouse({type:'mouseup',button:0});
+physical(120);
+assert.deepEqual(pad.notches.splice(0), [50,50]);
 now = 1000;
 function releaseCapture() {}
 const pointer = Object.assign(new PointerProbe(), {

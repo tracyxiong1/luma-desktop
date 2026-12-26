@@ -7,6 +7,7 @@ import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, setCapture, stopEvent } from '/novnc/core/util/events.js';
 import { installCanvasDamage, copyVisibleStrip } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
+import { wholePixels, wheelBurst, wheelUnit } from '/wheel-input.js';
 import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
 import { RemoteMicrophone } from '/microphone.js';
@@ -228,10 +229,6 @@ class BrowserGestures extends GestureHandler {
     super._eventHandler(event);
     if (event.type === 'touchend' && !this.contactsRemain) this.finish();
   }
-}
-
-function wholePixels(value) {
-  return Math.trunc(value + Math.sign(value) * 1e-10);
 }
 
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
@@ -1098,6 +1095,7 @@ class ClearRFB extends RFB {
     if (event.type === 'mousedown' || event.type === 'mouseup') {
       this.pixelCarry = null;
       this.wheelAxes = null;
+      this.wheelBurst = null;
     }
     // DOM buttons 3 and 4 overlap RFB wheel bits. The Luma input seat
     // supports Back on bit 7. Forward uses the standard browser key.
@@ -1397,15 +1395,20 @@ class ClearRFB extends RFB {
   _handleWheel(event) {
     this.sceneChanges = 0;
     if (this.touchInputInProgress) return stopEvent(event);
-    if (!interactive || !this.inputConnected()) return super._handleWheel(event);
-    stopEvent(event);
+    if (!this.inputConnected()) return super._handleWheel(event);
     const now = performance.now();
+    this.wheelBurst = wheelBurst(this.wheelBurst, event, now);
+    const notches = this.wheelBurst?.count ?? 1;
+    if (!interactive) {
+      for (let i = 0; i < notches; i++) super._handleWheel(event);
+      return;
+    }
+    stopEvent(event);
     // Use the same distance for HD motion detection and wheel rounding.
     // RFB has no page unit. Send one wheel notch to the hovered surface
     // instead of redirecting a PageDown key to the focused application.
     const mode = event.deltaMode;
-    const unit = mode === WheelEvent.DOM_DELTA_PIXEL ? 1 :
-      mode === WheelEvent.DOM_DELTA_PAGE ? 50 : 19;
+    const unit = wheelUnit(mode);
     const magnitude = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY)) * unit;
     // Empty wheel samples must neither start nor prolong a pixel gesture.
     if (!magnitude) return;
@@ -1443,6 +1446,7 @@ class ClearRFB extends RFB {
       carry.x -= dx;
       carry.y -= dy;
       this.wheelAxes = null;
+      this.wheelBurst = null;
       if (!dx && !dy) return;
       const pos = clientToElement(event.clientX, event.clientY, this._canvas);
       const x = this._display.absX(pos.x), y = this._display.absY(pos.y);
@@ -1473,7 +1477,7 @@ class ClearRFB extends RFB {
     this.pixelCarry = null;
     // RFB wheel buttons represent whole notches. Round a pixel gesture to
     // the nearest notch and carry the rounding error into the next event.
-    // A large mouse detent still produces just one press and release.
+    // Each detected detent needs a separate RFB press and release.
     // Keep partial notches local to the same pointer position, modifiers
     // and wheel unit. A new target must not inherit a pending zoom step.
     const key = [...posKey, event.ctrlKey, mode];
@@ -1495,9 +1499,10 @@ class ClearRFB extends RFB {
     const deltaX = step(this.wheelAxes.x, event.deltaX);
     const deltaY = step(this.wheelAxes.y, event.deltaY);
     if (deltaX || deltaY) {
-      super._handleWheel(new WheelEvent('wheel', {
+      const stepEvent = new WheelEvent('wheel', {
         clientX: event.clientX, clientY: event.clientY, deltaX, deltaY,
-      }));
+      });
+      for (let i = 0; i < notches; i++) super._handleWheel(stepEvent);
     }
   }
   _sendMouse(x, y, mask, cleanup = false) {
@@ -1864,6 +1869,7 @@ class ClearRFB extends RFB {
     clearTimeout(this.copyRepaint);
     this.pixelCarry = null;
     this.wheelAxes = null;
+    this.wheelBurst = null;
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();
     const release = () => {

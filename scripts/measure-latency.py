@@ -717,6 +717,9 @@ def main():
         for path in ('crates/luma-compositor/src/winit/frame_export.rs', 'remote/headless_capture.c'):
             source_files[path] = product_root/path
     source_files.update((path, product_root/path) for path in runtime)
+    wheel_module = 'remote/wheel-input.js'
+    if (product_root/wheel_module).is_file():
+        source_files[wheel_module] = product_root/wheel_module
     canvas_module = 'remote/canvas-damage.js'
     if (product_root/canvas_module).is_file():
         source_files[canvas_module] = product_root/canvas_module
