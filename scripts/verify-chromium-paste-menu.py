@@ -31,6 +31,26 @@ REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 KEYBOARD_LEAVE = re.compile(r'wl_keyboard[@#]\d+\.leave\(')
 
 
+def report_paste_error(result, error):
+    """Report observed failures even when the first assertion or a later probe aborts."""
+    result['error'] = str(error)
+    if not result.get('require_sensitive_menu_preservation'):
+        return
+    failed = []
+    if result.get('transfer', {}).get('editor_text_preserved') is False:
+        failed.append('live_empty' if result['sensitive_menu_live_empty'] else 'withdrawn_during_read')
+    for name, case in result.get('menu_boundaries', {}).items():
+        if case.get('passed') is False:
+            failed.append(name)
+    if result.get('source_exit', {}).get('editor_text_preserved') is False:
+        failed.append('source_exit')
+    if failed:
+        result['menu_preservation_failures'] = failed
+        details = 'Failed selection checks: ' + ', '.join(failed)
+        result['error'] += f' ({details})'
+        error.add_note(details)
+
+
 def launch_desktop_browser(desk, desktop_id, binary, page, result, *, pointer_geometry=False):
     """Start a packaged browser through the session's normal application launcher."""
     query = '?luma-input-trace=1'
@@ -1210,7 +1230,7 @@ def main():
         assert process.returncode == 0
         result['passed'] = True
     except Exception as error:
-        result['error'] = str(error)
+        report_paste_error(result, error)
         raise
     finally:
         (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
