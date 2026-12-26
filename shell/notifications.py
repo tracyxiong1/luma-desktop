@@ -32,6 +32,7 @@ class Notifications(QObject):
         self.collapsed_groups = set()
         self.expanded_bodies = set()
         self.query = ''
+        self._search_text = {}
         self.current = {}
         self.quiet = self.has_closed = self.available = False
         self.quiet_until_ms = 0
@@ -90,6 +91,7 @@ class Notifications(QObject):
             self.current = notice
             self.changed.emit()
         had_notices = bool(self.notice_rows)
+        self._search_text.clear()
         self.notice_rows = snapshot.get('history', [])
         self.expanded_bodies.intersection_update(row['id'] for row in self.notice_rows)
         history_changed = self.update_history()
@@ -119,6 +121,17 @@ class Notifications(QObject):
         seed = zlib.crc32(name.encode())
         return dict(initials=initials, colorIndex=seed % 6, tileVariant=seed >> 28)
 
+    def matches_query(self, row):
+        # Fold each field on demand, only for the active search and snapshot.
+        for field in ('application', 'title', 'body'):
+            text = row[field]
+            folded = self._search_text.get(text)
+            if folded is None:
+                folded = self._search_text[text] = fold_name(text)
+            if self.query in folded:
+                return True
+        return False
+
     def update_history(self):
         counts = Counter(row['application'] for row in self.notice_rows)
         self.collapsed_groups.intersection_update(app for app, count in counts.items() if count > 1)
@@ -126,12 +139,13 @@ class Notifications(QObject):
         if self.query:
             groups = set()
             for row in self.notice_rows:
-                if not any(self.query in fold_name(row[field]) for field in ('application', 'title', 'body')):
+                if not self.matches_query(row):
                     continue
                 application = row['application']
                 rows.append(dict(row, heading=application not in groups, history_ticket='', dismiss_ticket=''))
                 groups.add(application)
         else:
+            self._search_text.clear()
             for row in self.notice_rows:
                 app = row['application']
                 collapsed = app in self.collapsed_groups
