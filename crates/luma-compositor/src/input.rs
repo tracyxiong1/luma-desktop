@@ -4,9 +4,10 @@ use smithay::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
-    input::pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+    desktop::Window,
+    input::pointer::{AxisFrame, ButtonEvent, ClickGrab, GrabStartData, MotionEvent},
     utils::{Logical, Point, Transform, SERIAL_COUNTER},
-    wayland::selection::data_device::DnDGrab,
+    wayland::{compositor::get_parent, selection::data_device::DnDGrab},
 };
 
 use crate::scrolling::Scrolling;
@@ -393,6 +394,31 @@ impl Luma {
             InputEvent::TouchCancel { .. } => self.cancel_touch_sequence(),
             _ => {}
         }
+    }
+
+    /// A ClickGrab keeps the first button's surface for the whole chord.
+    /// The left button can join an existing grab without starting it.
+    pub(crate) fn left_button_click_grab(&self) -> Option<(&Window, u32)> {
+        if !self.pressed_pointer_buttons.contains(&0x110) {
+            return None;
+        }
+        let (mut root, first_button) = self.seat.get_pointer()?.with_grab(|_, grab| {
+            grab.downcast_ref::<ClickGrab<Luma>>()?;
+            let start = grab.start_data();
+            let (focus, _) = start.focus.as_ref()?;
+            Some((focus.surface.clone(), start.button))
+        })??;
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        self.space
+            .elements()
+            .find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == &root)
+            })
+            .map(|window| (window, first_button))
     }
 
     pub(crate) fn route_pointer_button(

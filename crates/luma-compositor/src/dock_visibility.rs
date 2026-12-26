@@ -5,7 +5,6 @@ use crate::{
 };
 use smithay::{
     desktop::Window,
-    input::pointer::ClickGrab,
     output::Output,
     reexports::{
         calloop::{
@@ -15,7 +14,7 @@ use smithay::{
         wayland_server::{protocol::wl_data_source::WlDataSource, Weak},
     },
     utils::{Logical, Point, Rectangle, Transform},
-    wayland::{compositor::get_parent, selection::data_device::with_source_metadata},
+    wayland::selection::data_device::with_source_metadata,
 };
 use std::time::Duration;
 
@@ -554,30 +553,8 @@ impl Luma {
         &self,
         is_panel: impl Fn(&Self, &Window) -> bool,
     ) -> Option<Window> {
-        if !self.pressed_pointer_buttons.contains(&0x110) {
-            return None;
-        }
-        let start = self.seat.get_pointer()?.with_grab(|_, grab| {
-            grab.downcast_ref::<ClickGrab<Luma>>()?;
-            let start = grab.start_data();
-            if start.button != 0x110 {
-                return None;
-            }
-            start.focus.as_ref().map(|(focus, _)| focus.surface.clone())
-        })??;
-        let mut root = start;
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
-        self.space
-            .elements()
-            .find(|window| {
-                is_panel(self, window)
-                    && window
-                        .toplevel()
-                        .is_some_and(|top| top.wl_surface() == &root)
-            })
-            .cloned()
+        let (window, first_button) = self.left_button_click_grab()?;
+        (first_button == 0x110 && is_panel(self, window)).then(|| window.clone())
     }
 
     pub(crate) fn retire_dock_pointer(&mut self) {

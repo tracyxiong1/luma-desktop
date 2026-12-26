@@ -338,7 +338,10 @@ impl Luma {
         // The release can reach the chooser before its control subscription
         // reports the new geometry. Keep the actual grab until button-up, but
         // withdraw the receipt that could confirm the old button position.
-        if self.held_panel_press(Self::is_content_dialog).is_some() {
+        if self
+            .left_button_click_grab()
+            .is_some_and(|(window, _)| self.is_content_dialog(window))
+        {
             self.shell_input.cancel_held(GestureKind::Button, 0x110);
         }
         self.cancel_wallpaper_click();
