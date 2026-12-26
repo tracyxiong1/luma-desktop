@@ -118,31 +118,13 @@ pub fn init_output(
         state.native_host_keys.enable(source);
     }
 
-    let rgba_host = match &backend {
-        OutputBackend::Windowed(host) => {
-            let color = host.egl_surface().pixel_format();
-            (color.color_bits, color.alpha_bits) == (24, 8)
-        }
-        OutputBackend::Headless { .. } => false,
-    };
-    let headless = backend.window().is_none();
+    let capabilities = backend.capabilities();
+    let retain_host = capabilities.damage_policy == target::DamagePolicy::RetainedScene;
     let export_cursor = std::env::var_os("LUMA_HEADLESS_CURSOR").is_some();
-    let exporter = frame_export::FrameExport::install(&state.loop_handle, headless)?;
-    let egl = backend.renderer().egl_context().display();
-    let retain_host = !egl.supports_damage()
-        && rgba_host
-        && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").as_deref() == Some(std::ffi::OsStr::new("1"));
-    state.render_backend = serde_json::json!({
-        "kind": if headless { "headless" } else { "winit" },
-        "damage_policy": if headless { "persistent_target" } else if retain_host { "retained_scene" } else { "full_repaint" },
-        "egl_version": egl.get_egl_version(),
-        "supports_damage": egl.supports_damage(),
-        "damage_extensions": egl.extensions().iter().filter(|name| matches!(name.as_str(),
-            "EGL_EXT_buffer_age" | "EGL_KHR_swap_buffers_with_damage" | "EGL_EXT_swap_buffers_with_damage"
-        )).collect::<Vec<_>>(),
-    });
-
-    initial.map(state, backend.size());
+    let exporter =
+        frame_export::FrameExport::install(&state.loop_handle, capabilities.frame_export)?;
+    state.render_backend = backend.report(&capabilities);
+    initial.map(state, backend.size(), capabilities.model);
     let presenter = backend
         .window()
         .filter(|_| {
@@ -173,7 +155,7 @@ pub fn init_output(
 
     let backend = Rc::new(RefCell::new(backend));
     // Per-dispatch redraws increased tail latency in the software RFB workload.
-    let schedule_after_dispatch = !state.remote_input.enabled();
+    let schedule_after_dispatch = !state.output_control.is_remote();
     state.remote_key_redraw.enabled = key_redraw_enabled;
     state.remote_pointer_redraw.enabled = pointer_redraw_enabled;
     let redraw = Rc::new(RedrawScheduler {

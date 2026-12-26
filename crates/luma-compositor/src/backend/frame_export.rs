@@ -50,13 +50,13 @@ pub(super) struct FrameExport {
 impl FrameExport {
     pub fn install(
         handle: &LoopHandle<'static, Luma>,
-        headless: bool,
+        supports_export: bool,
     ) -> Result<Option<Self>, Error> {
         let Some(value) = std::env::var_os("LUMA_HEADLESS_FRAME_FD") else {
             return Ok(None);
         };
         let fd: RawFd = value.to_str().ok_or("Invalid frame descriptor")?.parse()?;
-        if !headless
+        if !supports_export
             || fd < 3
             || !std::fs::metadata(format!("/proc/self/fd/{fd}"))?
                 .file_type()

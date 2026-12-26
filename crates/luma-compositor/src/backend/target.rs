@@ -38,6 +38,26 @@ pub(super) enum OutputBackend {
     },
 }
 
+/// Properties of the selected presentation target. These do not change when
+/// a viewer connects, when an input lease expires, or when an output is removed.
+#[derive(serde::Serialize)]
+pub(super) struct Capabilities {
+    kind: &'static str,
+    pub model: &'static str,
+    host_window: bool,
+    pub frame_export: bool,
+    synchronous_resize: bool,
+    pub damage_policy: DamagePolicy,
+}
+
+#[derive(PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DamagePolicy {
+    PersistentTarget,
+    RetainedScene,
+    FullRepaint,
+}
+
 pub(super) enum Events {
     Windowed(Box<WinitEventLoop>),
     Headless(PingSource),
@@ -66,6 +86,60 @@ impl Events {
 }
 
 impl OutputBackend {
+    pub fn capabilities(&mut self) -> Capabilities {
+        match self {
+            Self::Windowed(host) => {
+                let color = host.egl_surface().pixel_format();
+                let retain_host = (color.color_bits, color.alpha_bits) == (24, 8)
+                    && !host.renderer().egl_context().display().supports_damage()
+                    && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").as_deref()
+                        == Some(std::ffi::OsStr::new("1"));
+                Capabilities {
+                    kind: "winit",
+                    model: "Winit",
+                    host_window: true,
+                    frame_export: false,
+                    synchronous_resize: false,
+                    damage_policy: if retain_host {
+                        DamagePolicy::RetainedScene
+                    } else {
+                        DamagePolicy::FullRepaint
+                    },
+                }
+            }
+            Self::Headless { .. } => Capabilities {
+                kind: "headless",
+                model: "Headless",
+                host_window: false,
+                frame_export: true,
+                synchronous_resize: true,
+                damage_policy: DamagePolicy::PersistentTarget,
+            },
+        }
+    }
+
+    pub fn report(&mut self, capabilities: &Capabilities) -> serde_json::Value {
+        let egl = self.renderer().egl_context().display();
+        let mut report = serde_json::json!(capabilities);
+        report["egl_version"] = serde_json::json!(egl.get_egl_version());
+        report["supports_damage"] = egl.supports_damage().into();
+        report["damage_extensions"] = egl
+            .extensions()
+            .iter()
+            .filter(|name| {
+                matches!(
+                    name.as_str(),
+                    "EGL_EXT_buffer_age"
+                        | "EGL_KHR_swap_buffers_with_damage"
+                        | "EGL_EXT_swap_buffers_with_damage"
+                )
+            })
+            .cloned()
+            .map(serde_json::Value::String)
+            .collect();
+        report
+    }
+
     pub fn init(
         saved_size: Option<Size<i32, Physical>>,
         dual_output: bool,

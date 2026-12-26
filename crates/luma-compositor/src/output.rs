@@ -24,6 +24,28 @@ pub(crate) const SECONDARY_NAME: &str = "winit-right";
 const OUTPUT_PREVIEW_START_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_PREVIEW_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Geometry policy is selected once for the session. An absent or expired
+/// viewer lease never grants local configuration rights. Individual requests
+/// still need the live owner's authorization in the control protocol.
+#[derive(Clone, Copy)]
+pub(crate) enum OutputControl {
+    Local,
+    Remote { secondary_scale: Option<f64> },
+}
+
+impl OutputControl {
+    pub fn is_remote(self) -> bool {
+        matches!(self, Self::Remote { .. })
+    }
+
+    fn secondary_scale(self, primary: f64, remembered: f64) -> f64 {
+        match self {
+            Self::Local => remembered,
+            Self::Remote { secondary_scale } => secondary_scale.unwrap_or(primary),
+        }
+    }
+}
+
 pub(crate) struct OutputPreview {
     peer: u64,
     serial: u64,
@@ -203,7 +225,7 @@ impl Luma {
     }
 
     pub fn configure_output(&mut self, width: i64, height: i64, scale: f64) -> Option<u64> {
-        if self.virtual_secondary.is_some() && !self.remote_input.enabled() {
+        if self.virtual_secondary.is_some() && !self.output_control.is_remote() {
             return None;
         }
         let min_width = if self.virtual_secondary.is_some() {
@@ -301,7 +323,7 @@ impl Luma {
 
     fn can_preview_output(&self) -> bool {
         !self.session_locked()
-            && !self.remote_input.enabled()
+            && !self.output_control.is_remote()
             && self.output_preview.is_none()
             && self.pending_output.is_none()
             && self.output_presented_serial == self.output_applied_serial
@@ -454,7 +476,8 @@ impl Luma {
         self.cancel_touch_sequence();
         let cancel_resize = if let Some(right) = right {
             let right_scale = if self.pending_output.is_some() {
-                self.fixed_remote_secondary_scale.unwrap_or(scale)
+                self.output_control
+                    .secondary_scale(scale, right.current_scale().fractional_scale())
             } else {
                 right.current_scale().fractional_scale()
             };
@@ -481,7 +504,7 @@ impl Luma {
         }
     }
     pub(crate) fn can_configure_virtual_scale(&self, output: &Output) -> bool {
-        !self.remote_input.enabled() && self.space.outputs().nth(1) == Some(output)
+        !self.output_control.is_remote() && self.space.outputs().nth(1) == Some(output)
     }
 
     pub(crate) fn configure_virtual_output(
@@ -490,7 +513,7 @@ impl Luma {
         scale: f64,
         rotation: Option<u64>,
     ) -> Option<u64> {
-        if self.remote_input.enabled() {
+        if self.output_control.is_remote() {
             return None;
         }
         let old = self
@@ -552,7 +575,7 @@ impl Luma {
     }
 
     pub(crate) fn set_virtual_secondary_rotation(&mut self, rotation: u64) -> Option<u64> {
-        if !self.remote_input.enabled() {
+        if !self.output_control.is_remote() {
             return None;
         }
         let mut mode = self.virtual_output_mode()?;
@@ -677,7 +700,7 @@ impl Luma {
                 .is_some_and(|mode| mode.size != left_size);
         let right_changed = right.current_scale().fractional_scale() != right_scale
             || right.current_transform() != right_transform;
-        let remote = self.remote_input.enabled();
+        let remote = self.output_control.is_remote();
         let track_output = |output: Option<&Output>| match output {
             Some(output) if output == right => Some(true),
             Some(output) if output == left && (left_scale_changed || (remote && left_changed)) => {
@@ -909,6 +932,7 @@ fn update_mode(
 
 fn create_output(
     display: &DisplayHandle,
+    model: &str,
     name: &str,
     size: Size<i32, Physical>,
     scale: f64,
@@ -921,12 +945,7 @@ fn create_output(
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Smithay".into(),
-            model: if std::env::var_os("LUMA_HEADLESS").is_some() {
-                "Headless"
-            } else {
-                "Winit"
-            }
-            .into(),
+            model: model.into(),
         },
     );
     update_mode(&output, size, scale, x, transform);
@@ -961,11 +980,10 @@ impl InitialOutputs {
         {
             return Err("Invalid virtual secondary output scale".into());
         }
-        if state.remote_input.enabled() {
-            state.fixed_remote_secondary_scale = secondary_scale;
-        }
         let mut saved_mode = None;
-        if !state.remote_input.enabled() {
+        if state.remote_input.enabled() {
+            state.output_control = OutputControl::Remote { secondary_scale };
+        } else {
             if let Some(directory) = std::env::var_os("LUMA_DISPLAY_PROFILE_DIR") {
                 (state.display_profile, saved_mode) =
                     DisplayProfile::open(directory.into(), dual_output, state.output_max_size);
@@ -1007,7 +1025,7 @@ impl InitialOutputs {
             rotation,
         })
     }
-    pub fn map(self, state: &mut Luma, size: Size<i32, Physical>) {
+    pub fn map(self, state: &mut Luma, size: Size<i32, Physical>, model: &str) {
         let display_handle = state.display_handle.clone();
         let Self {
             primary_scale,
@@ -1025,6 +1043,7 @@ impl InitialOutputs {
         let primary_size = (split, size.h).into();
         let (primary, _) = create_output(
             &display_handle,
+            model,
             "winit",
             primary_size,
             primary_scale,
@@ -1038,6 +1057,7 @@ impl InitialOutputs {
                 let seam = virtual_output_seam(primary_size, primary_scale);
                 let (output, global) = create_output(
                     &display_handle,
+                    model,
                     SECONDARY_NAME,
                     (size.w - split, size.h).into(),
                     scale,
@@ -1077,6 +1097,28 @@ impl Luma {
                 let mode = self.current_display_mode();
                 self.display_profile.presented(applied_serial, mode);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutputControl;
+
+    #[test]
+    fn secondary_density_follows_the_session_policy_across_reconnects() {
+        let local = OutputControl::Local;
+        let follow = OutputControl::Remote {
+            secondary_scale: None,
+        };
+        let fixed = OutputControl::Remote {
+            secondary_scale: Some(1.25),
+        };
+        assert!(!local.is_remote() && follow.is_remote() && fixed.is_remote());
+        for primary in [1.0, 2.0, 1.5] {
+            assert_eq!(local.secondary_scale(primary, 1.5), 1.5);
+            assert_eq!(follow.secondary_scale(primary, 1.5), primary);
+            assert_eq!(fixed.secondary_scale(primary, 1.5), 1.25);
         }
     }
 }

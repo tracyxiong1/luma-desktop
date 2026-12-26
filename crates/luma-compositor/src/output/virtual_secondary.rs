@@ -82,11 +82,9 @@ impl Luma {
             .as_ref()
             .and_then(|output| self.space.output_geometry(output))
             .map_or(0, |area| area.loc.x);
-        let scale = if self.remote_input.enabled() {
-            self.fixed_remote_secondary_scale.unwrap_or(primary_scale)
-        } else {
-            secondary.scale
-        };
+        let scale = self
+            .output_control
+            .secondary_scale(primary_scale, secondary.scale);
         let retiring = secondary.global.clone();
         if let Some(global) = &retiring {
             if secondary.retired >= MAX_RETIRED_GLOBALS {
@@ -193,6 +191,7 @@ impl Luma {
             update_mode(&primary, left, primary_scale, 0, Transform::Normal);
             let (output, global) = create_output(
                 &self.display_handle,
+                &primary.physical_properties().model,
                 SECONDARY_NAME,
                 (size.w - half, size.h).into(),
                 scale,
